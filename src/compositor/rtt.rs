@@ -926,7 +926,8 @@ impl Compositor {
                     scissor_rect: None,
                     instances: rtt_instances,
                     kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
-                        source: crate::compositor::render::glyph_draw::PlainGlyphSource::TransformedTree,
+                        source:
+                            crate::compositor::render::glyph_draw::PlainGlyphSource::TransformedTree,
                     },
                 },
                 None,

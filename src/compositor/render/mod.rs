@@ -43,6 +43,18 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::ExpandedRect;
 use crate::compositor::request::{AutoBackdropRequest, InstanceRenderRequest, RenderRequest};
 
+/// Frame uniforms, bind groups, sorted items, and prepared text shared by
+/// all four flat-frame render paths (`render_simple`, `render_with_feedback`,
+/// `render_with_backdrop_internal`, `render_with_solid_backdrop`).
+struct PreparedFlatFrame {
+    frame_uniforms: SdfFrameUniforms,
+    frame_bind_group: wgpu::BindGroup,
+    scene_frame_bind_group: Option<wgpu::BindGroup>,
+    render_data: crate::compositor::state::SortedRenderData,
+    #[cfg(feature = "text")]
+    text_ranges: std::collections::HashMap<usize, TextBatchRange>,
+}
+
 impl Compositor {
     /// Builds the per-frame SDF uniforms, applying cursor smoothing when enabled.
     ///
@@ -632,48 +644,49 @@ impl Compositor {
         result
     }
 
-    /// Fast-path rendering without backdrop effects.
-    ///
-    /// This is the internal implementation that works with pre-converted QuadInstances.
-    /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
-    // `scale` feeds the text passes, gated inside.
-    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
-    fn render_simple(
+    /// Prepares frame uniforms, SDF bind groups, sorted render data, quad
+    /// uploads, style sync, and text batches shared by the four flat-frame
+    /// render paths.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_flat_frame(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        request: RenderRequest,
+        time: f64,
+        cursor: Option<&crate::backend::cursors::CursorPosition>,
         instances: &[QuadInstance],
-    ) -> Result<(), CompositorError> {
-        self.note_backdrops_without_a_pass(instances);
-        let drawn = self.with_transparency_fallbacks(instances);
-        let instances = drawn.as_ref();
-        if self.state.feedback_config.is_some() {
-            return self.render_with_feedback(device, queue, request, instances);
-        }
-
+        foreground_instances: &[QuadInstance],
+        solid_quads: Option<&[QuadInstance]>,
+        with_scene_frame: bool,
+    ) -> Result<PreparedFlatFrame, CompositorError> {
         let (width, height) = self.state.physical_size;
+        #[cfg(feature = "text")]
         let scale = self.state.scale_factor;
 
-        // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms =
-            self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
-        let frame_bind_group = {
+        let frame_uniforms = self.frame_uniforms([width as f32, height as f32], time, cursor);
+        let (frame_bind_group, scene_frame_bind_group) = {
             let resources = self
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .create_frame_bind_group(device, &frame_uniforms, None)
+            let sdf = &resources.sdf_pipeline;
+            let frame_bg = sdf.create_frame_bind_group(device, &frame_uniforms, None);
+            let scene_bg = with_scene_frame.then(|| {
+                let scene = &resources.render_targets.scene.view;
+                sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))
+            });
+            (frame_bg, scene_bg)
         };
 
-        // =========================================================================
-        // Unified rendering: interleave quads and text by z-index (painter's algorithm)
-        // =========================================================================
-        let render_data = self.sort_frame_items(instances)?;
+        let render_data = if foreground_instances.is_empty() {
+            self.sort_frame_items(instances)?
+        } else {
+            let mut combined = Vec::with_capacity(instances.len() + foreground_instances.len());
+            combined.extend_from_slice(instances);
+            combined.extend_from_slice(foreground_instances);
+            self.sort_frame_items(&combined)?
+        };
 
-        // Upload ALL sorted quads to GPU buffer ONCE
         if !render_data.sorted_quads.is_empty() {
             let resources = self
                 .resources
@@ -690,7 +703,20 @@ impl Compositor {
             );
         }
 
-        // Sync styles to GPU after quad upload populated them
+        if let Some(solid_quads) = solid_quads {
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.state.scale_and_upload_to_buffer(
+                device,
+                queue,
+                &mut resources.solid_region_buffer,
+                &mut resources.styles,
+                solid_quads,
+            );
+        }
+
         {
             let resources = self
                 .resources
@@ -709,6 +735,53 @@ impl Compositor {
             queue,
             &render_data,
             scale,
+        )?;
+
+        Ok(PreparedFlatFrame {
+            frame_uniforms,
+            frame_bind_group,
+            scene_frame_bind_group,
+            render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+        })
+    }
+
+    /// Fast-path rendering without backdrop effects.
+    ///
+    /// This is the internal implementation that works with pre-converted QuadInstances.
+    /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
+    fn render_simple(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: RenderRequest,
+        instances: &[QuadInstance],
+    ) -> Result<(), CompositorError> {
+        self.note_backdrops_without_a_pass(instances);
+        let drawn = self.with_transparency_fallbacks(instances);
+        let instances = drawn.as_ref();
+        if self.state.feedback_config.is_some() {
+            return self.render_with_feedback(device, queue, request, instances);
+        }
+
+        let (width, height) = self.state.physical_size;
+        let PreparedFlatFrame {
+            frame_uniforms,
+            frame_bind_group,
+            render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+            ..
+        } = self.prepare_flat_frame(
+            device,
+            queue,
+            request.time,
+            request.cursor,
+            instances,
+            &[],
+            None,
+            false,
         )?;
 
         // Build occlusion tracker from sorted quads
@@ -768,8 +841,6 @@ impl Compositor {
     /// 4. Swap feedback buffers for next frame
     ///
     /// Uses unified batching to interleave quads and text by z-index (painter's algorithm).
-    // `scale` feeds the text passes, gated inside.
-    #[cfg_attr(not(feature = "text"), allow(unused_variables))]
     fn render_with_feedback(
         &mut self,
         device: &wgpu::Device,
@@ -778,7 +849,6 @@ impl Compositor {
         instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
         let (width, height) = self.state.physical_size;
-        let scale = self.state.scale_factor;
 
         tracing::debug!(
             width,
@@ -797,63 +867,22 @@ impl Compositor {
                 "Feedback not enabled".to_string(),
             ))?;
 
-        // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms =
-            self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
-        let (frame_bind_group, scene_frame_bind_group) = {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let sdf = &resources.sdf_pipeline;
-            let scene = &resources.render_targets.scene.view;
-            (
-                sdf.create_frame_bind_group(device, &frame_uniforms, None),
-                Some(sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))),
-            )
-        };
-
-        // =========================================================================
-        // UNIFIED EXECUTOR-BASED FEEDBACK RENDERING
-        // =========================================================================
-        let render_data = self.sort_frame_items(instances)?;
-
-        // Upload ALL sorted quads to GPU buffer ONCE
-        if !render_data.sorted_quads.is_empty() {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
-                device,
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                &render_data.sorted_quads,
-                Some(render_data.min_z),
-                Some(render_data.max_z),
-            );
-        }
-
-        // Sync styles to GPU after quad upload populated them
-        {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            resources.sync_styles(device, queue)?;
-        }
-
-        #[cfg(feature = "text")]
-        let text_ranges = text_helpers::prepare_batch_text(
-            &mut self.state,
-            self.resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?,
+        let PreparedFlatFrame {
+            frame_bind_group,
+            scene_frame_bind_group,
+            render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+            ..
+        } = self.prepare_flat_frame(
             device,
             queue,
-            &render_data,
-            scale,
+            request.time,
+            request.cursor,
+            instances,
+            &[],
+            None,
+            true,
         )?;
 
         let Some(plan) = self.plan_feedback(request.clear_color, &render_data) else {
@@ -1019,85 +1048,24 @@ impl Compositor {
         // This implementation uses the unified render plan/executor architecture.
         // All quads are combined into a single SortedRenderData and filtered by
         // z-threshold using ContentSelector during plan execution.
-
-        // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms =
-            self.frame_uniforms([width as f32, height as f32], time, request.cursor);
-        let (frame_bind_group, scene_frame_bind_group) = {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let sdf = &resources.sdf_pipeline;
-            let scene = &resources.render_targets.scene.view;
-            (
-                sdf.create_frame_bind_group(device, &frame_uniforms, None),
-                Some(sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))),
-            )
-        };
-
-        // =========================================================================
-        // Combine all quads into unified SortedRenderData
-        // =========================================================================
-        // z-offset is applied in SortedRenderData::from_items() from each quad's
-        // RenderLayer: Foreground quads (set by .needs_backdrop() or .layer()) are
-        // offset to keep them cleanly separated from Background. Nothing to do here.
-        let mut combined_quads = Vec::with_capacity(instances.len() + foreground_instances.len());
-        combined_quads.extend_from_slice(instances);
-        combined_quads.extend_from_slice(foreground_instances);
-        let render_data = self.sort_frame_items(&combined_quads)?;
-
-        #[cfg(feature = "text")]
-        let text_ranges = text_helpers::prepare_batch_text(
-            &mut self.state,
-            self.resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?,
+        let fallback_quads: Vec<QuadInstance> = fallbacks.iter().map(|(_, quad)| *quad).collect();
+        let PreparedFlatFrame {
+            frame_uniforms,
+            frame_bind_group,
+            scene_frame_bind_group,
+            render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+        } = self.prepare_flat_frame(
             device,
             queue,
-            &render_data,
-            scale,
+            time,
+            request.cursor,
+            instances,
+            foreground_instances,
+            (!fallback_quads.is_empty()).then_some(fallback_quads.as_slice()),
+            true,
         )?;
-
-        // Upload unified quads to background_buffer (used by executor's render_content)
-        {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
-                device,
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                &render_data.sorted_quads,
-                Some(render_data.min_z),
-                Some(render_data.max_z),
-            );
-        }
-        if !fallbacks.is_empty() {
-            let quads: Vec<QuadInstance> = fallbacks.iter().map(|(_, quad)| *quad).collect();
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(
-                device,
-                queue,
-                &mut resources.solid_region_buffer,
-                &mut resources.styles,
-                &quads,
-            );
-        }
-
-        // Sync styles to GPU after quad upload populated them
-        {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            resources.sync_styles(device, queue)?;
-        }
 
         // =========================================================================
         // Prepare material uniforms for all regions (must complete before execution)
@@ -1285,53 +1253,8 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         let (width, height) = self.state.physical_size;
-        let scale = self.state.scale_factor;
 
-        // Prepare frame uniforms for SDF pipeline
-        let frame_uniforms =
-            self.frame_uniforms([width as f32, height as f32], request.time, request.cursor);
-        let (frame_bind_group, scene_frame_bind_group) = {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let sdf = &resources.sdf_pipeline;
-            let scene = &resources.render_targets.scene.view;
-            (
-                sdf.create_frame_bind_group(device, &frame_uniforms, None),
-                Some(sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))),
-            )
-        };
-
-        // =========================================================================
-        // UNIFIED EXECUTOR-BASED SOLID BACKDROP RENDERING
-        // =========================================================================
-        // z-offset is applied in SortedRenderData::from_items() from each quad's
-        // RenderLayer: Foreground quads (set by .needs_backdrop() or .layer()) are
-        // offset to keep them cleanly separated from Background. Nothing to do here.
-        let mut combined_quads = Vec::with_capacity(instances.len() + foreground_instances.len());
-        combined_quads.extend_from_slice(instances);
-        combined_quads.extend_from_slice(foreground_instances);
-        let render_data = self.sort_frame_items(&combined_quads)?;
-
-        // Upload ALL sorted quads to background buffer
-        if !render_data.sorted_quads.is_empty() {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
-                device,
-                queue,
-                &mut resources.background_buffer,
-                &mut resources.styles,
-                &render_data.sorted_quads,
-                Some(render_data.min_z),
-                Some(render_data.max_z),
-            );
-        }
-
-        // Generate and upload solid region quads
+        // Generate solid region quads for upload into solid_region_buffer
         let solid_quads: Vec<QuadInstance> = backdrop
             .regions
             .iter()
@@ -1342,39 +1265,22 @@ impl Compositor {
             .map(|r| r.solid_fallback_quad(self.state.preferences.color_scheme))
             .collect();
 
-        {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(
-                device,
-                queue,
-                &mut resources.solid_region_buffer,
-                &mut resources.styles,
-                &solid_quads,
-            );
-        }
-
-        // Sync styles to GPU after quad upload populated them
-        {
-            let resources = self
-                .resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?;
-            resources.sync_styles(device, queue)?;
-        }
-
-        #[cfg(feature = "text")]
-        let text_ranges = text_helpers::prepare_batch_text(
-            &mut self.state,
-            self.resources
-                .as_mut()
-                .ok_or(CompositorError::NotInitialized)?,
+        let PreparedFlatFrame {
+            frame_uniforms,
+            frame_bind_group,
+            scene_frame_bind_group,
+            render_data,
+            #[cfg(feature = "text")]
+            text_ranges,
+        } = self.prepare_flat_frame(
             device,
             queue,
-            &render_data,
-            scale,
+            request.time,
+            request.cursor,
+            instances,
+            foreground_instances,
+            Some(&solid_quads),
+            true,
         )?;
 
         // Count solid regions for the plan

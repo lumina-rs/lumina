@@ -587,6 +587,26 @@ pub(crate) struct CompositorParts<'a> {
     pub(crate) compositor: &'a mut Compositor,
 }
 
+/// Creates a [`wgpu::Instance`] and selects a headless adapter, trying
+/// [`wgpu::Backends::PRIMARY`] first (or `WGPU_BACKEND` if set) and falling
+/// back to [`wgpu::Backends::SECONDARY`] when no primary adapter is available.
+pub(crate) async fn select_instance_and_adapter(
+    pin: &HeadlessAdapter,
+) -> Result<(wgpu::Instance, wgpu::Adapter), HeadlessError> {
+    let (instance, allow_fallback) = super::primary_instance();
+    match select_adapter(&instance, pin).await {
+        Ok(adapter) => Ok((instance, adapter)),
+        Err(primary_err) if allow_fallback => {
+            let fallback = super::secondary_instance(None);
+            let adapter = select_adapter(&fallback, pin)
+                .await
+                .map_err(|_| primary_err)?;
+            Ok((fallback, adapter))
+        }
+        Err(err) => Err(err),
+    }
+}
+
 impl HeadlessContext {
     /// Creates a new headless rendering context.
     ///
@@ -598,17 +618,7 @@ impl HeadlessContext {
             height = config.height,
             "Creating headless context"
         );
-        let (instance, allow_fallback) = super::primary_instance();
-        let adapter = match select_adapter(&instance, &config.adapter).await {
-            Ok(adapter) => adapter,
-            Err(primary_err) if allow_fallback => {
-                let fallback = super::secondary_instance(None);
-                select_adapter(&fallback, &config.adapter)
-                    .await
-                    .map_err(|_| primary_err)?
-            }
-            Err(err) => return Err(err),
-        };
+        let (_instance, adapter) = select_instance_and_adapter(&config.adapter).await?;
         let adapter_info = adapter.get_info();
         tracing::info!(
             name = %adapter_info.name,

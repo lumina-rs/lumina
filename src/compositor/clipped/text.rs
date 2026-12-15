@@ -742,37 +742,29 @@ impl Compositor {
         for run in band.runs() {
             match run {
                 TextRun::Glyphs(glyphs) => {
-                    #[cfg(feature = "gpu-profiler")]
-                    let query = self
-                        .gpu_timestamps
-                        .as_ref()
-                        .map(|ts| ts.begin_pass_query(glyphs.lane.label(), encoder));
-                    #[cfg(feature = "gpu-profiler")]
-                    let timestamp_writes = query
-                        .as_ref()
-                        .and_then(|q| q.render_pass_timestamp_writes());
-                    #[cfg(not(feature = "gpu-profiler"))]
-                    let timestamp_writes = None;
                     let resources = self
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    draw_glyph_run(
-                        resources,
-                        device,
+                    crate::compositor::gpu_timestamps::with_timestamped_pass(
+                        self.gpu_timestamps.as_ref(),
+                        glyphs.lane.label(),
                         encoder,
-                        target,
-                        *glyphs,
-                        width,
-                        height,
-                        viewport_offset,
-                        scissor_rect,
-                        timestamp_writes,
+                        |encoder, timestamp_writes| {
+                            draw_glyph_run(
+                                resources,
+                                device,
+                                encoder,
+                                target,
+                                *glyphs,
+                                width,
+                                height,
+                                viewport_offset,
+                                scissor_rect,
+                                timestamp_writes,
+                            )
+                        },
                     )?;
-                    #[cfg(feature = "gpu-profiler")]
-                    if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                        ts.end_query(encoder, query);
-                    }
                     self.record_capture_phase(
                         glyphs.lane.label(),
                         1,

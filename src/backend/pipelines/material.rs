@@ -20,9 +20,9 @@
 //!   render each region with dynamic buffer offsets. This avoids the uniform
 //!   race condition where all regions would use the last-written values.
 
+use super::view_bind_group::{ViewBindGroup, ViewBindGroupPool};
 use crate::backend::allocate;
-use std::cell::{OnceCell, Ref, RefCell};
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
 use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
@@ -422,10 +422,10 @@ pub struct MaterialPipeline {
     auxiliary_bind_group_layout: wgpu::BindGroupLayout,
     /// Auxiliary bind group (group 2): blue noise texture/sampler + polygon storage buffer.
     auxiliary_bind_group: wgpu::BindGroup,
-    /// Cached bind groups keyed by texture view pointer address.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
-    /// Cached temporal bind groups keyed by (source, previous) texture view pointer addresses.
-    cached_temporal_bind_groups: RefCell<HashMap<(usize, usize), wgpu::BindGroup>>,
+    /// Cached source-texture bind groups keyed by `TextureView` identity.
+    cached_bind_groups: ViewBindGroupPool,
+    /// Cached temporal bind group keyed by `previous_frame` `TextureView` identity.
+    cached_temporal_bind_groups: ViewBindGroup,
 
     // === Multi-region dynamic uniform support ===
     /// Dynamic uniform buffer for multi-region rendering: a
@@ -715,15 +715,7 @@ impl MaterialPipeline {
             }],
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Material Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = super::linear_clamp_sampler(device, "Material Sampler");
 
         // Create adaptive uniform buffer for temporal path
         let adaptive_uniform_buffer = allocate::buffer_for::<AdaptiveUniforms>(
@@ -746,8 +738,8 @@ impl MaterialPipeline {
             blue_noise_sampler,
             auxiliary_bind_group_layout,
             auxiliary_bind_group,
-            cached_bind_groups: RefCell::new(HashMap::new()),
-            cached_temporal_bind_groups: RefCell::new(HashMap::new()),
+            cached_bind_groups: ViewBindGroupPool::new(max_regions),
+            cached_temporal_bind_groups: ViewBindGroup::default(),
             // Multi-region support
             dynamic_uniform_buffer,
             dynamic_uniform_bind_group,
@@ -776,39 +768,16 @@ impl MaterialPipeline {
         entry_point: &str,
         depth_stencil: Option<wgpu::DepthStencilState>,
     ) -> wgpu::RenderPipeline {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &self.shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &self.shader,
-                entry_point: Some(entry_point),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: self.target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
+        super::fullscreen_pipeline(
+            device,
+            label,
+            layout,
+            &self.shader,
+            entry_point,
+            self.target_format,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
             depth_stencil,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
+        )
     }
 
     fn material_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
@@ -883,54 +852,37 @@ impl MaterialPipeline {
         })
     }
 
-    /// Gets or creates a cached bind group for the texture view.
-    ///
-    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    /// Gets or creates a cached bind group keyed by `texture_view` identity.
     fn get_or_create_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let key = texture_view as *const _ as usize;
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Material Texture Bind Group (Cached)"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
+    ) -> wgpu::BindGroup {
+        self.cached_bind_groups.get(texture_view, || {
+            super::sampled_texture_bind_group(
+                device,
+                &self.texture_bind_group_layout,
+                "Material Texture Bind Group (Cached)",
+                texture_view,
+                &self.sampler,
+            )
+        })
     }
 
     /// Clears the bind group cache.
     pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
-        self.cached_temporal_bind_groups.borrow_mut().clear();
+        self.cached_bind_groups.clear();
+        self.cached_temporal_bind_groups.clear();
     }
 
     /// Returns the number of cached bind groups.
     pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
+        self.cached_bind_groups.len()
     }
 
     /// Returns the number of cached temporal bind groups.
     pub fn cached_temporal_bind_group_count(&self) -> usize {
-        self.cached_temporal_bind_groups.borrow().len()
+        self.cached_temporal_bind_groups.len()
     }
 
     /// Returns a reference to the blue noise texture.
@@ -955,47 +907,32 @@ impl MaterialPipeline {
         );
     }
 
-    /// Gets or creates a cached temporal bind group.
-    ///
-    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    /// Gets or creates a cached temporal bind group keyed by `previous_frame` identity.
     fn get_or_create_temporal_bind_group(
         &self,
         device: &wgpu::Device,
         previous_frame: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let prev_key = previous_frame as *const _ as usize;
-        // Use a dummy source key since we're only binding the previous frame in group 2
-        let key = (0, prev_key);
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_temporal_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Material Temporal Bind Group (Cached)"),
-                    layout: &self.temporal_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(previous_frame),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: self.adaptive_uniform_buffer.as_entire_binding(),
-                        },
-                    ],
-                })
-            });
-        }
-
-        Ref::filter_map(self.cached_temporal_bind_groups.borrow(), |cache| {
-            cache.get(&key)
+    ) -> wgpu::BindGroup {
+        self.cached_temporal_bind_groups.get(previous_frame, || {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Material Temporal Bind Group (Cached)"),
+                layout: &self.temporal_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(previous_frame),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.adaptive_uniform_buffer.as_entire_binding(),
+                    },
+                ],
+            })
         })
-        .ok()
     }
 
     /// Checks if material effects are needed based on parameters.
@@ -1009,16 +946,11 @@ impl MaterialPipeline {
         vibrancy_active || brightness_active || noise_active || displacement_active
     }
 
-    /// Encodes a material composite pass.
-    ///
-    /// Automatically selects between the full material pipeline and a simple
-    /// copy based on whether material effects are needed.
-    pub fn encode_composite(
+    fn upload_single_uniforms(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
-        device: &wgpu::Device,
         params: &MaterialCompositeParams<'_>,
+        source_rect: Option<[f32; 4]>,
     ) {
         let mut uniforms = MaterialUniforms::from_config(
             params.effect_strength,
@@ -1033,8 +965,9 @@ impl MaterialPipeline {
             params.blue_noise,
             params.time,
         );
-
-        // Set clip rect and corner radii for SDF masking
+        if let Some(sr) = source_rect {
+            uniforms.source_rect = sr;
+        }
         if let Some(rect) = params.scissor_rect {
             uniforms.clip_rect = [
                 rect[0] as f32,
@@ -1044,12 +977,25 @@ impl MaterialPipeline {
             ];
             uniforms.corner_radii = params.corner_radii;
         }
-
         self.update_uniforms(queue, &uniforms);
+    }
 
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+    /// Shared render-pass encoder for all 7 material composite entry points.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        label: &'static str,
+        pipeline: &wgpu::RenderPipeline,
+        params: &MaterialCompositeParams<'_>,
+        dynamic_offset: Option<u32>,
+        previous_frame: Option<&wgpu::TextureView>,
+        stencil: Option<&StencilCompositeParams<'_>>,
+    ) {
+        let source_bind_group = self.get_or_create_bind_group(device, params.source);
+        let temporal_bind_group =
+            previous_frame.map(|prev| self.get_or_create_temporal_bind_group(device, prev));
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1057,8 +1003,17 @@ impl MaterialPipeline {
             wgpu::LoadOp::Load
         };
 
+        let depth_stencil_attachment = stencil.map(|s| wgpu::RenderPassDepthStencilAttachment {
+            view: s.depth_stencil_view,
+            depth_ops: None,
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+        });
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Composite Pass"),
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: params.target,
                 resolve_target: None,
@@ -1068,13 +1023,16 @@ impl MaterialPipeline {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: None,
+            depth_stencil_attachment,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
 
-        // Set scissor rect if provided (for per-element backdrop rendering)
+        if let Some(s) = stencil {
+            render_pass.set_stencil_reference(s.stencil_reference);
+        }
+
         if let Some(rect) = params.scissor_rect {
             if let Some((x, y, w, h)) = clamp_scissor_rect(
                 rect[0],
@@ -1086,22 +1044,51 @@ impl MaterialPipeline {
             ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
-                // Scissor rect fully outside viewport, skip rendering
                 return;
             }
         }
 
+        render_pass.set_pipeline(pipeline);
+        if let Some(offset) = dynamic_offset {
+            render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[offset]);
+        } else {
+            render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+        }
+        render_pass.set_bind_group(1, &source_bind_group, &[]);
+        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
+        if let Some(ref temporal_bg) = temporal_bind_group {
+            render_pass.set_bind_group(3, temporal_bg, &[]);
+        }
+        render_pass.draw(0..3, 0..1);
+    }
+
+    /// Encodes a material composite pass.
+    ///
+    /// Automatically selects between the full material pipeline and a simple
+    /// copy based on whether material effects are needed.
+    pub fn encode_composite(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &MaterialCompositeParams<'_>,
+    ) {
+        self.upload_single_uniforms(queue, params, None);
         let pipeline = if Self::needs_material_effects(params) {
             self.material_pipeline(device)
         } else {
             self.copy_pipeline(device)
         };
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Composite Pass",
+            pipeline,
+            params,
+            None,
+            None,
+            None,
+        );
     }
 
     /// Encodes a composite pass with a custom source UV rect.
@@ -1116,88 +1103,22 @@ impl MaterialPipeline {
         params: &MaterialCompositeParams<'_>,
         source_rect: [f32; 4],
     ) {
-        let mut uniforms = MaterialUniforms::from_config(
-            params.effect_strength,
-            params.vibrancy,
-            params.brightness,
-            params.noise_intensity,
-            crate::backend::BlendSpace::effective_filter_space(
-                params.filter_space,
-                crate::backend::BlendSpace::of_format(self.target_format),
-            ),
-            params.stable_noise,
-            params.blue_noise,
-            params.time,
-        );
-        uniforms.source_rect = source_rect;
-
-        // Set clip rect and corner radii for SDF masking
-        if let Some(rect) = params.scissor_rect {
-            uniforms.clip_rect = [
-                rect[0] as f32,
-                rect[1] as f32,
-                rect[2] as f32,
-                rect[3] as f32,
-            ];
-            uniforms.corner_radii = params.corner_radii;
-        }
-
-        self.update_uniforms(queue, &uniforms);
-
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
-
-        let load_op = if params.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Composite Pass (Source Rect)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: params.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                params.viewport_width,
-                params.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                // Scissor rect fully outside viewport, skip rendering
-                return;
-            }
-        }
-
+        self.upload_single_uniforms(queue, params, Some(source_rect));
         let pipeline = if Self::needs_material_effects(params) {
             self.material_pipeline(device)
         } else {
             self.copy_pipeline(device)
         };
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Composite Pass (Source Rect)",
+            pipeline,
+            params,
+            None,
+            None,
+            None,
+        );
     }
 
     /// Encodes a temporal composite pass with adaptive vibrancy.
@@ -1206,13 +1127,6 @@ impl MaterialPipeline {
     /// - Multi-scale backdrop sampling (3x3 or 5x5 kernel)
     /// - Temporal blending with previous frame to reduce flicker
     /// - Configurable blend modes (Auto, Lighten, Darken, Overlay, SoftLight)
-    ///
-    /// # Arguments
-    ///
-    /// * `encoder` - Command encoder for recording GPU commands
-    /// * `queue` - Queue for uploading uniform data
-    /// * `device` - Device for creating bind groups
-    /// * `params` - Temporal composite parameters including previous frame reference
     pub fn encode_composite_temporal(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1220,96 +1134,21 @@ impl MaterialPipeline {
         device: &wgpu::Device,
         params: &TemporalCompositeParams<'_>,
     ) {
-        let base = &params.base;
-
-        // Update material uniforms
-        let mut uniforms = MaterialUniforms::from_config(
-            base.effect_strength,
-            base.vibrancy,
-            base.brightness,
-            base.noise_intensity,
-            crate::backend::BlendSpace::effective_filter_space(
-                base.filter_space,
-                crate::backend::BlendSpace::of_format(self.target_format),
-            ),
-            base.stable_noise,
-            base.blue_noise,
-            base.time,
+        self.upload_single_uniforms(queue, &params.base, None);
+        self.update_adaptive_uniforms(
+            queue,
+            &AdaptiveUniforms::from_config(params.adaptive_config),
         );
-
-        // Set clip rect and corner radii for SDF masking
-        if let Some(rect) = base.scissor_rect {
-            uniforms.clip_rect = [
-                rect[0] as f32,
-                rect[1] as f32,
-                rect[2] as f32,
-                rect[3] as f32,
-            ];
-            uniforms.corner_radii = base.corner_radii;
-        }
-
-        self.update_uniforms(queue, &uniforms);
-
-        // Update adaptive uniforms
-        let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
-        self.update_adaptive_uniforms(queue, &adaptive_uniforms);
-
-        let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
-            return;
-        };
-        let Some(temporal_bind_group) =
-            self.get_or_create_temporal_bind_group(device, params.previous_frame)
-        else {
-            return;
-        };
-
-        let load_op = if base.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Temporal Composite Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: base.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        // Set scissor rect if provided
-        if let Some(rect) = base.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                base.viewport_width,
-                base.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                // Scissor rect fully outside viewport, skip rendering
-                return;
-            }
-        }
-
-        render_pass.set_pipeline(self.temporal_pipeline(device));
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
-
-        render_pass.draw(0..3, 0..1);
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Temporal Composite Pass",
+            self.temporal_pipeline(device),
+            &params.base,
+            None,
+            Some(params.previous_frame),
+            None,
+        );
     }
 
     /// Encodes a temporal composite pass with a custom source UV rect.
@@ -1324,97 +1163,21 @@ impl MaterialPipeline {
         params: &TemporalCompositeParams<'_>,
         source_rect: [f32; 4],
     ) {
-        let base = &params.base;
-
-        // Update material uniforms
-        let mut uniforms = MaterialUniforms::from_config(
-            base.effect_strength,
-            base.vibrancy,
-            base.brightness,
-            base.noise_intensity,
-            crate::backend::BlendSpace::effective_filter_space(
-                base.filter_space,
-                crate::backend::BlendSpace::of_format(self.target_format),
-            ),
-            base.stable_noise,
-            base.blue_noise,
-            base.time,
+        self.upload_single_uniforms(queue, &params.base, Some(source_rect));
+        self.update_adaptive_uniforms(
+            queue,
+            &AdaptiveUniforms::from_config(params.adaptive_config),
         );
-        uniforms.source_rect = source_rect;
-
-        // Set clip rect and corner radii for SDF masking
-        if let Some(rect) = base.scissor_rect {
-            uniforms.clip_rect = [
-                rect[0] as f32,
-                rect[1] as f32,
-                rect[2] as f32,
-                rect[3] as f32,
-            ];
-            uniforms.corner_radii = base.corner_radii;
-        }
-
-        self.update_uniforms(queue, &uniforms);
-
-        // Update adaptive uniforms
-        let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
-        self.update_adaptive_uniforms(queue, &adaptive_uniforms);
-
-        let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
-            return;
-        };
-        let Some(temporal_bind_group) =
-            self.get_or_create_temporal_bind_group(device, params.previous_frame)
-        else {
-            return;
-        };
-
-        let load_op = if base.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Temporal Composite Pass (Source Rect)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: base.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        // Set scissor rect if provided
-        if let Some(rect) = base.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                base.viewport_width,
-                base.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                // Scissor rect fully outside viewport, skip rendering
-                return;
-            }
-        }
-
-        render_pass.set_pipeline(self.temporal_pipeline(device));
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
-
-        render_pass.draw(0..3, 0..1);
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Temporal Composite Pass (Source Rect)",
+            self.temporal_pipeline(device),
+            &params.base,
+            None,
+            Some(params.previous_frame),
+            None,
+        );
     }
 
     // =========================================================================
@@ -1467,6 +1230,7 @@ impl MaterialPipeline {
             return;
         }
         self.max_regions = max_regions;
+        self.cached_bind_groups.set_slots(max_regions);
         self.region_allocator.borrow_mut().set_capacity(max_regions);
     }
 
@@ -1570,73 +1334,28 @@ impl MaterialPipeline {
         device: &wgpu::Device,
         region_index: RegionIndex,
         params: &MaterialCompositeParams<'_>,
-        source_rect: [f32; 4],
+        _source_rect: [f32; 4],
     ) {
-        // Validate region index (debug-only check for performance)
         let index = self
             .region_allocator
             .borrow()
             .validate_unchecked(region_index);
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
-
-        let load_op = if params.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Composite Pass (Dynamic)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: params.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                params.viewport_width,
-                params.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                // Scissor rect fully outside viewport, skip rendering
-                return;
-            }
-        }
-
         let pipeline = if Self::needs_material_effects(params) {
             self.dynamic_material_pipeline(device)
         } else {
             self.dynamic_copy_pipeline(device)
         };
-
-        // Calculate dynamic offset for this region (using validated index)
         let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-
-        // Note: source_rect is already baked into the uniforms via prepare_region_uniforms
-        let _ = source_rect; // Consumed during prepare_region_uniforms
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Composite Pass (Dynamic)",
+            pipeline,
+            params,
+            Some(dynamic_offset),
+            None,
+            None,
+        );
     }
 
     /// Ensures the stencil-test pipeline variants are created.
@@ -1670,75 +1389,23 @@ impl MaterialPipeline {
         };
 
         self.dynamic_material_pipeline_stencil.get_or_init(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Material Dynamic Composite Pipeline (Stencil)"),
-                layout: Some(&self.dynamic_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &self.shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
-                    entry_point: Some("fs_material"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.target_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: Some(stencil_state.clone()),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            self.build_pipeline(
+                device,
+                "Material Dynamic Composite Pipeline (Stencil)",
+                &self.dynamic_pipeline_layout,
+                "fs_material",
+                Some(stencil_state.clone()),
+            )
         });
 
         self.dynamic_copy_pipeline_stencil.get_or_init(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Material Dynamic Copy Pipeline (Stencil)"),
-                layout: Some(&self.dynamic_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &self.shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
-                    entry_point: Some("fs_copy"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.target_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: Some(stencil_state),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            self.build_pipeline(
+                device,
+                "Material Dynamic Copy Pipeline (Stencil)",
+                &self.dynamic_pipeline_layout,
+                "fs_copy",
+                Some(stencil_state),
+            )
         });
     }
 
@@ -1749,12 +1416,6 @@ impl MaterialPipeline {
     /// except the render pass includes a stencil attachment that clips the
     /// composite to the stencil shape. Must call
     /// [`ensure_stencil_variants`](Self::ensure_stencil_variants) before this.
-    ///
-    /// # Panics
-    ///
-    /// Debug builds will panic if `region_index` is stale (from a previous
-    /// `prepare_region_uniforms` call), or if stencil variants have not been
-    /// initialized via `ensure_stencil_variants`.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_composite_with_region_index_stencil(
         &self,
@@ -1762,89 +1423,35 @@ impl MaterialPipeline {
         device: &wgpu::Device,
         region_index: RegionIndex,
         params: &MaterialCompositeParams<'_>,
-        source_rect: [f32; 4],
+        _source_rect: [f32; 4],
         stencil: &StencilCompositeParams<'_>,
     ) {
         let index = self
             .region_allocator
             .borrow()
             .validate_unchecked(region_index);
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
-
-        let load_op = if params.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Composite Pass (Dynamic, Stencil)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: params.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: stencil.depth_stencil_view,
-                depth_ops: None,
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_stencil_reference(stencil.stencil_reference);
-
-        if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                params.viewport_width,
-                params.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                return;
-            }
-        }
-
-        // Callers run ensure_stencil_variants before any stencil encode; if
-        // that contract is broken the region renders nowhere, which is the
-        // same visible result the stencil gating produces elsewhere.
         let (Some(material_pipeline_stencil), Some(copy_pipeline_stencil)) = (
             self.dynamic_material_pipeline_stencil.get(),
             self.dynamic_copy_pipeline_stencil.get(),
         ) else {
             return;
         };
-
         let pipeline = if Self::needs_material_effects(params) {
             material_pipeline_stencil
         } else {
             copy_pipeline_stencil
         };
-
         let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-
-        let _ = source_rect; // Consumed during prepare_region_uniforms
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Composite Pass (Dynamic, Stencil)",
+            pipeline,
+            params,
+            Some(dynamic_offset),
+            None,
+            Some(stencil),
+        );
     }
 
     /// Encodes a temporal composite pass for a specific region using dynamic uniform offsets.
@@ -1852,11 +1459,6 @@ impl MaterialPipeline {
     /// Must call [`prepare_region_uniforms`](Self::prepare_region_uniforms) first
     /// to populate the uniform buffer and obtain validated region indices.
     /// Also requires `update_adaptive_uniforms()` to be called for temporal settings.
-    ///
-    /// # Panics
-    ///
-    /// Debug builds will panic if `region_index` is stale (from a previous
-    /// `prepare_region_uniforms` call).
     #[allow(clippy::too_many_arguments)]
     pub fn encode_composite_temporal_with_region_index(
         &self,
@@ -1865,81 +1467,27 @@ impl MaterialPipeline {
         device: &wgpu::Device,
         region_index: RegionIndex,
         params: &TemporalCompositeParams<'_>,
-        source_rect: [f32; 4],
+        _source_rect: [f32; 4],
     ) {
-        // Validate region index (debug-only check for performance)
         let index = self
             .region_allocator
             .borrow()
             .validate_unchecked(region_index);
-        let base = &params.base;
-
-        // Update adaptive uniforms (these are shared, not per-region)
-        let adaptive_uniforms = AdaptiveUniforms::from_config(params.adaptive_config);
-        self.update_adaptive_uniforms(queue, &adaptive_uniforms);
-
-        let Some(source_bind_group) = self.get_or_create_bind_group(device, base.source) else {
-            return;
-        };
-        let Some(temporal_bind_group) =
-            self.get_or_create_temporal_bind_group(device, params.previous_frame)
-        else {
-            return;
-        };
-
-        let load_op = if base.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Material Temporal Composite Pass (Dynamic)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: base.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        // Set scissor rect if provided
-        if let Some(rect) = base.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                base.viewport_width,
-                base.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                // Scissor rect fully outside viewport, skip rendering
-                return;
-            }
-        }
-
-        // Calculate dynamic offset for this region (using validated index)
+        self.update_adaptive_uniforms(
+            queue,
+            &AdaptiveUniforms::from_config(params.adaptive_config),
+        );
         let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
-
-        render_pass.set_pipeline(self.dynamic_temporal_pipeline(device));
-        render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
-        render_pass.set_bind_group(1, &*source_bind_group, &[]);
-        render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
-        render_pass.set_bind_group(3, &*temporal_bind_group, &[]);
-
-        render_pass.draw(0..3, 0..1);
-
-        // Note: source_rect is already baked into the uniforms via prepare_region_uniforms
-        let _ = source_rect; // Consumed during prepare_region_uniforms
+        self.encode_pass(
+            encoder,
+            device,
+            "Material Temporal Composite Pass (Dynamic)",
+            self.dynamic_temporal_pipeline(device),
+            &params.base,
+            Some(dynamic_offset),
+            Some(params.previous_frame),
+            None,
+        );
     }
 }
 

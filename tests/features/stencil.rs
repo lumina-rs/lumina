@@ -54,53 +54,19 @@ fn stencil_compare_default() {
 // GPU Tests - Stencil Pipelines & Buffers (shared software HeadlessContext)
 // =============================================================================
 
-/// Stencil pipeline creation (Kawase, Blur, DualFilter) and DepthStencilBuffer
-/// creation/error handling share one software `HeadlessContext`.
+/// DepthStencilBuffer creation and error handling share one software
+/// `HeadlessContext`.
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn stencil_pipelines_and_buffers() {
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
-    use lumina::backend::pipelines::{BlurPipeline, DualFilterPipeline, KawasePipeline};
     use lumina::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 
     let config = HeadlessConfig::new(100, 100).software();
     let ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
-    // 1. KawaseStencilPipeline creation
-    {
-        let kawase = KawasePipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
-        let stencil = kawase.create_stencil_variant(
-            ctx.device(),
-            wgpu::TextureFormat::Bgra8Unorm,
-            StencilCompare::Equal,
-        );
-        assert_eq!(stencil.compare(), StencilCompare::Equal);
-    }
-
-    // 2. BlurStencilPipeline creation
-    {
-        let blur = BlurPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
-        let stencil = blur.create_stencil_variant(
-            ctx.device(),
-            wgpu::TextureFormat::Bgra8Unorm,
-            StencilCompare::NotEqual,
-        );
-        assert_eq!(stencil.compare(), StencilCompare::NotEqual);
-    }
-
-    // 3. DualFilterStencilPipeline creation
-    {
-        let dual_filter = DualFilterPipeline::new(ctx.device(), wgpu::TextureFormat::Bgra8Unorm);
-        let stencil = dual_filter.create_stencil_variant(
-            ctx.device(),
-            wgpu::TextureFormat::Bgra8Unorm,
-            StencilCompare::Less,
-        );
-        assert_eq!(stencil.compare(), StencilCompare::Less);
-    }
-
-    // 4. DepthStencilBuffer creation (StencilOnly and DepthStencil)
+    // DepthStencilBuffer creation (StencilOnly and DepthStencil)
     {
         let stencil_only = DepthStencilBuffer::new(
             ctx.device(),

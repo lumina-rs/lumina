@@ -1473,6 +1473,162 @@ pub struct CompositorResources {
 }
 
 impl CompositorResources {
+    /// Allocates the core GPU resources shared by every compositor construction
+    /// path (`new_with_options`, `prewarm_pipelines`, `from_device`, `initialize`)
+    /// and initializes all lazy / optional pipelines, pools, and text buffers to `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_core(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+        surface_format: wgpu::TextureFormat,
+        buffer_capacity: usize,
+        solid_region_capacity: usize,
+        #[cfg(feature = "text")] glyph_contrast: crate::text::GlyphContrast,
+    ) -> Result<Self, crate::CompositorError> {
+        let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
+        let blit_pipeline = BlitPipeline::new(device, surface_format);
+        Self::new_core_with_pipelines(
+            device,
+            sdf_pipeline,
+            blit_pipeline,
+            width,
+            height,
+            surface_format,
+            buffer_capacity,
+            solid_region_capacity,
+            #[cfg(feature = "text")]
+            glyph_contrast,
+        )
+    }
+
+    /// Variant of [`new_core`](Self::new_core) accepting pre-built core
+    /// pipelines (used when startup compiles `SdfPipeline` and `BlitPipeline`
+    /// concurrently on worker threads).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_core_with_pipelines(
+        device: &wgpu::Device,
+        sdf_pipeline: SdfPipeline,
+        blit_pipeline: BlitPipeline,
+        width: u32,
+        height: u32,
+        surface_format: wgpu::TextureFormat,
+        buffer_capacity: usize,
+        solid_region_capacity: usize,
+        #[cfg(feature = "text")] glyph_contrast: crate::text::GlyphContrast,
+    ) -> Result<Self, crate::CompositorError> {
+        // Separate instance buffers per render stage prevent overwrites between passes.
+        let background_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_background");
+        let foreground_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_foreground");
+        let solid_region_buffer =
+            InstanceBuffer::new(device, solid_region_capacity, "lumina_solid_regions");
+        let rtt_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_rtt");
+
+        let render_targets = RenderTargetManager::new(device, width, height, surface_format)?;
+
+        fn init_err(e: impl std::fmt::Display) -> crate::CompositorError {
+            crate::CompositorError::InitializationFailed(e.to_string())
+        }
+        let materials = MaterialCache::new(device).map_err(init_err)?;
+        let gradients = GradientBuffer::new(device).map_err(init_err)?;
+        let polygons = PolygonBuffer::new(device).map_err(init_err)?;
+        let styles = crate::backend::style_buffer::StyleBuffer::new(device).map_err(init_err)?;
+
+        let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+            device,
+            materials.gpu_buffer(),
+            gradients.gpu_buffer(),
+            gradients.stops_gpu_buffer(),
+            polygons.gpu_buffer(),
+            styles.gpu_buffer(),
+            materials.shadow_gpu_buffer(),
+        );
+
+        Ok(Self {
+            sdf_pipeline,
+            blit_pipeline,
+            render_targets,
+            background_buffer,
+            foreground_buffer,
+            solid_region_buffer,
+            rtt_buffer,
+            materials,
+            gradients,
+            polygons,
+            styles,
+            materials_gradients_bind_group,
+            sdf_stencil_write: None,
+            sdf_stencil_test: None,
+            clip_stencil_buffer: None,
+            clipped_scene_target: None,
+            #[cfg(feature = "text")]
+            vibrant_backdrop: None,
+            sdf_mask_write: None,
+            masked_blit: None,
+            alpha_mask_targets: AlphaMaskTargets::new(surface_format),
+            layer_filter_pool: None,
+            isolation_scratch: None,
+            isolation_sums: None,
+            isolation_add: None,
+            layer_filter_composite: None,
+            layer_filter_color: None,
+            layer_filter_shadow: None,
+            layer_filter_pyramid: None,
+            backdrop_pyramid: None,
+            blur_pipeline: None,
+            kawase_pipeline: None,
+            dual_filter_pipeline: None,
+            material_pipeline: None,
+            text_pipeline: None,
+            color_text_pipeline: None,
+            styled_text_pipeline: None,
+            vibrant_text_pipeline: None,
+            region_blur_pool: None,
+            #[cfg(feature = "text")]
+            text_renderer: None,
+            #[cfg(feature = "text")]
+            glyph_contrast,
+            #[cfg(feature = "text")]
+            glyph_atlas: None,
+            #[cfg(feature = "text")]
+            color_glyph_atlas: None,
+            #[cfg(feature = "text")]
+            text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            color_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            styled_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            glyph_styles: None,
+            #[cfg(feature = "text")]
+            vibrant_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            extra_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_text_instance_buffer: None,
+            #[cfg(feature = "text")]
+            rtt_styled_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_text_pipeline: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_atlas: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_generator: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            rtt_sdf_text_instance_buffer: None,
+            feedback_pipeline: None,
+            feedback_texture_a: None,
+            feedback_texture_b: None,
+            feedback_view_a: None,
+            feedback_view_b: None,
+            color_matrix_pipeline: None,
+            view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
+        })
+    }
+
     /// Uploads the material, gradient and polygon tables (and the style
     /// table when `styles` is set, which is only after a quad upload has
     /// filled it) and rebinds what reads them: the SDF pipeline's bind

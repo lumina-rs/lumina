@@ -2,9 +2,8 @@
 //!
 //! Used for copying textures between render targets and final compositing.
 
+use super::view_bind_group::ViewBindGroup;
 use crate::backend::allocate;
-use std::cell::{Ref, RefCell};
-use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -197,10 +196,8 @@ pub struct PremultCompositeParams<'a> {
 ///
 /// # Performance: Bind Group Caching
 ///
-/// This pipeline caches bind groups keyed by texture view pointer address.
-/// This eliminates per-frame bind group allocations during blit passes.
-/// Call [`clear_bind_group_cache`](Self::clear_bind_group_cache) when
-/// render targets are resized/recreated.
+/// This pipeline caches the source texture bind group keyed by
+/// `wgpu::TextureView` identity (`==`).
 pub struct BlitPipeline {
     /// Sample-and-blend pipeline. Uses alpha blending — composites the source
     /// texture over whatever is already in the destination. The name "copy"
@@ -220,9 +217,8 @@ pub struct BlitPipeline {
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached bind groups keyed by texture view pointer address.
-    /// Uses RefCell for interior mutability to allow caching with &self.
-    cached_bind_groups: RefCell<HashMap<usize, wgpu::BindGroup>>,
+    /// Cached bind group keyed by `TextureView` identity.
+    cached_bind_groups: ViewBindGroup,
 }
 
 impl BlitPipeline {
@@ -235,45 +231,17 @@ impl BlitPipeline {
             ),
         });
 
-        // Create uniform bind group layout (group 0)
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Blit Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-
-        // Create texture bind group layout (group 1)
-        let texture_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Blit Texture Bind Group Layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+        let uniform_bind_group_layout = super::uniform_layout(
+            device,
+            "Blit Uniform Bind Group Layout",
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
+            None,
+        );
+        let texture_bind_group_layout = super::sampled_texture_layout(
+            device,
+            "Blit Texture Bind Group Layout",
+            wgpu::ShaderStages::FRAGMENT,
+        );
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Blit Pipeline Layout"),
@@ -284,119 +252,42 @@ impl BlitPipeline {
             immediate_size: 0,
         });
 
-        // Sample-and-blend pipeline (alpha-blended "over" operator).
-        let copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Blit Copy Pipeline (Alpha Blend)"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_copy"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Sample-and-replace pipeline (no blending). Writes the source texture's
-        // RGBA verbatim to the destination, ignoring existing content. Used when
-        // the source already contains the fully-composed image and any blending
-        // would corrupt the alpha channel — for example, the final scene→swapchain
-        // blit at the end of the clipped render path.
-        let opaque_copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Blit Copy Pipeline (Opaque Replace)"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_copy"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let copy_pipeline = super::fullscreen_pipeline(
+            device,
+            "Blit Copy Pipeline (Alpha Blend)",
+            &pipeline_layout,
+            &shader,
+            "fs_copy",
+            target_format,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            None,
+        );
+        let opaque_copy_pipeline = super::fullscreen_pipeline(
+            device,
+            "Blit Copy Pipeline (Opaque Replace)",
+            &pipeline_layout,
+            &shader,
+            "fs_copy",
+            target_format,
+            Some(wgpu::BlendState::REPLACE),
+            None,
+        );
 
         let solid_clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Blit Solid Clear Pipeline Layout"),
             bind_group_layouts: &[Some(&uniform_bind_group_layout)],
             immediate_size: 0,
         });
-
-        let solid_clear_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Blit Solid Clear Pipeline"),
-            layout: Some(&solid_clear_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_solid_clear"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let solid_clear_pipeline = super::fullscreen_pipeline(
+            device,
+            "Blit Solid Clear Pipeline",
+            &solid_clear_layout,
+            &shader,
+            "fs_solid_clear",
+            target_format,
+            Some(wgpu::BlendState::REPLACE),
+            None,
+        );
 
         let uniform_buffer = allocate::buffer_for::<BlitUniforms>(
             device,
@@ -413,15 +304,7 @@ impl BlitPipeline {
             }],
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Blit Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = super::linear_clamp_sampler(device, "Blit Sampler");
 
         Self {
             copy_pipeline,
@@ -431,71 +314,40 @@ impl BlitPipeline {
             uniform_bind_group,
             texture_bind_group_layout,
             sampler,
-            cached_bind_groups: RefCell::new(HashMap::new()),
+            cached_bind_groups: ViewBindGroup::default(),
         }
     }
 
     /// Creates a bind group for a source texture.
-    ///
-    /// Note: Prefer [`ensure_bind_group_cached`](Self::ensure_bind_group_cached)
-    /// for cached access.
     pub fn create_texture_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Source Texture Bind Group"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(texture_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        })
+        super::sampled_texture_bind_group(
+            device,
+            &self.texture_bind_group_layout,
+            "Blit Source Texture Bind Group",
+            texture_view,
+            &self.sampler,
+        )
     }
 
-    /// Gets or creates a cached bind group for the texture view.
-    ///
-    /// This avoids per-frame bind group allocations by caching based on the
-    /// texture view pointer address. Uses interior mutability for ergonomic API.
-    ///
-    /// Returns a `Ref` to the bind group that must be held during the render pass.
+    /// Gets or creates a cached bind group keyed by `texture_view` identity.
     fn get_or_create_bind_group(
         &self,
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
-    ) -> Option<Ref<'_, wgpu::BindGroup>> {
-        let key = texture_view as *const _ as usize;
-
-        // Ensure the bind group exists (mutable borrow scope)
-        {
-            let mut cache = self.cached_bind_groups.borrow_mut();
-            cache.entry(key).or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Blit Source Texture Bind Group (Cached)"),
-                    layout: &self.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(texture_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                })
-            });
-        }
-
-        // Return a mapped Ref to the bind group
-        Ref::filter_map(self.cached_bind_groups.borrow(), |cache| cache.get(&key)).ok()
+    ) -> wgpu::BindGroup {
+        self.cached_bind_groups.get(texture_view, || {
+            super::sampled_texture_bind_group(
+                device,
+                &self.texture_bind_group_layout,
+                "Blit Source Texture Bind Group (Cached)",
+                texture_view,
+                &self.sampler,
+            )
+        })
     }
 
     /// Clears the bind group cache.
@@ -503,14 +355,14 @@ impl BlitPipeline {
     /// Call this when render targets are resized or recreated to avoid
     /// holding references to stale texture views.
     pub fn clear_bind_group_cache(&self) {
-        self.cached_bind_groups.borrow_mut().clear();
+        self.cached_bind_groups.clear();
     }
 
     /// Returns the number of cached bind groups.
     ///
     /// Useful for debugging and performance monitoring.
     pub fn cached_bind_group_count(&self) -> usize {
-        self.cached_bind_groups.borrow().len()
+        self.cached_bind_groups.len()
     }
 
     /// Updates the uniform buffer.
@@ -530,17 +382,7 @@ impl BlitPipeline {
         &self.uniform_bind_group
     }
 
-    /// Encodes a copy pass from source to target.
-    ///
-    /// This method uses bind group caching for improved performance.
-    /// The bind group is cached based on the source texture view pointer.
-    pub fn encode_copy(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        device: &wgpu::Device,
-        params: &BlitCopyParams<'_>,
-    ) {
+    fn copy_uniforms(params: &BlitCopyParams<'_>, allow_positioned: bool) -> BlitUniforms {
         let (clip_rect, corner_radii) = if let Some(clip) = params.sdf_clip_rect {
             (clip, params.corner_radii)
         } else if let Some(rect) = params.scissor_rect {
@@ -557,22 +399,36 @@ impl BlitPipeline {
             ([0.0, 0.0, 0.0, 0.0], [0.0; 4])
         };
 
-        let uniforms = BlitUniforms {
+        let (dest_rect, viewport_size) = if allow_positioned {
+            (
+                params.dest_rect.unwrap_or([0.0; 4]),
+                [params.viewport_width as f32, params.viewport_height as f32],
+            )
+        } else {
+            ([0.0; 4], [0.0, 0.0])
+        };
+
+        BlitUniforms {
             tint: params.tint,
             source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
             clip_rect,
             corner_radii,
-            dest_rect: [0.0, 0.0, 0.0, 0.0], // width=0 means fullscreen mode
-            viewport_size: [0.0, 0.0],
+            dest_rect,
+            viewport_size,
             opacity: 1.0,
             source_premultiplied: 0.0,
-        };
-        self.update_uniforms(queue, &uniforms);
+        }
+    }
 
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
-
+    fn record_copy_pass(
+        encoder: &mut wgpu::CommandEncoder,
+        label: &'static str,
+        pipeline: &wgpu::RenderPipeline,
+        uniform_bind_group: &wgpu::BindGroup,
+        source_bind_group: &wgpu::BindGroup,
+        params: &BlitCopyParams<'_>,
+        vertices: u32,
+    ) {
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         } else {
@@ -580,7 +436,7 @@ impl BlitPipeline {
         };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Blit Copy Pass"),
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: params.target,
                 resolve_target: None,
@@ -596,7 +452,6 @@ impl BlitPipeline {
             multiview_mask: None,
         });
 
-        // Set scissor rect if provided (for region-specific blitting)
         if let Some(rect) = params.scissor_rect {
             if let Some((x, y, w, h)) = clamp_scissor_rect(
                 rect[0],
@@ -608,15 +463,83 @@ impl BlitPipeline {
             ) {
                 render_pass.set_scissor_rect(x, y, w, h);
             } else {
-                // Scissor rect fully outside viewport, skip rendering
                 return;
             }
         }
 
-        render_pass.set_pipeline(&self.copy_pipeline);
-        render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
+        render_pass.set_pipeline(pipeline);
+        render_pass.set_bind_group(0, uniform_bind_group, &[]);
+        render_pass.set_bind_group(1, source_bind_group, &[]);
+        render_pass.draw(0..vertices, 0..1);
+    }
+
+    /// Encodes a copy pass from source to target using the shared uniform buffer
+    /// and identity-keyed source bind-group cache.
+    pub fn encode_copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+    ) {
+        let uniforms = Self::copy_uniforms(params, false);
+        self.update_uniforms(queue, &uniforms);
+        let bind_group = self.get_or_create_bind_group(device, params.source);
+        Self::record_copy_pass(
+            encoder,
+            "Blit Copy Pass",
+            &self.copy_pipeline,
+            &self.uniform_bind_group,
+            &bind_group,
+            params,
+            3,
+        );
+    }
+
+    fn encode_copy_isolated_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+        opaque: bool,
+    ) {
+        let uniforms = Self::copy_uniforms(params, true);
+        let (pipeline, uniform_label, source_label, pass_label) = if opaque {
+            (
+                &self.opaque_copy_pipeline,
+                "Blit Opaque Temp Uniform Bind Group",
+                "Blit Opaque Source Bind Group (Isolated)",
+                "Blit Copy Pass (Opaque)",
+            )
+        } else {
+            (
+                &self.copy_pipeline,
+                "Blit Temp Uniform Bind Group",
+                "Blit Source Bind Group (Isolated)",
+                "Blit Copy Pass (Isolated)",
+            )
+        };
+        let uniform_layout = pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group =
+            super::uniform_bind_group(device, &uniform_layout, uniform_label, &uniforms);
+        let source_bind_group = super::sampled_texture_bind_group(
+            device,
+            &self.texture_bind_group_layout,
+            source_label,
+            params.source,
+            &self.sampler,
+        );
+        // Positioned mode is a 6-vertex quad; fullscreen is the 3-vertex triangle.
+        let vertices = if params.dest_rect.is_some() { 6 } else { 3 };
+        Self::record_copy_pass(
+            encoder,
+            pass_label,
+            pipeline,
+            &temp_uniform_bind_group,
+            &source_bind_group,
+            params,
+            vertices,
+        );
     }
 
     /// Encodes a copy pass with isolated uniform data.
@@ -634,118 +557,7 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        let (clip_rect, corner_radii) = if let Some(clip) = params.sdf_clip_rect {
-            (clip, params.corner_radii)
-        } else if let Some(rect) = params.scissor_rect {
-            (
-                [
-                    rect[0] as f32,
-                    rect[1] as f32,
-                    rect[2] as f32,
-                    rect[3] as f32,
-                ],
-                params.corner_radii,
-            )
-        } else {
-            ([0.0, 0.0, 0.0, 0.0], [0.0; 4])
-        };
-
-        let uniforms = BlitUniforms {
-            tint: params.tint,
-            source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-            clip_rect,
-            corner_radii,
-            dest_rect: params.dest_rect.unwrap_or([0.0; 4]),
-            viewport_size: [params.viewport_width as f32, params.viewport_height as f32],
-            opacity: 1.0,
-            source_premultiplied: 0.0,
-        };
-
-        // Create a temporary uniform buffer for this specific blit
-        let temp_uniform_buffer = allocate::buffer_from(
-            device,
-            "Blit Temp Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-
-        // Create a temporary bind group for the uniforms
-        let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
-        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Temp Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: temp_uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        // Fresh bind group for the source texture. The "isolated" contract
-        // means this method must not depend on shared cache state — callers
-        // may pass stack-local references whose pointer addresses collide
-        // with prior calls, which would cause a pointer-based cache to
-        // return a stale bind group pointing to the wrong texture.
-        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Source Bind Group (Isolated)"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(params.source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let load_op = if params.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Blit Copy Pass (Isolated)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: params.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        // Set scissor rect if provided
-        if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                params.viewport_width,
-                params.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                // Scissor rect fully outside viewport, skip rendering
-                return;
-            }
-        }
-
-        render_pass.set_pipeline(&self.copy_pipeline);
-        render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &source_bind_group, &[]);
-        // Positioned mode is a 6-vertex quad; fullscreen is the 3-vertex triangle.
-        let vertices = if params.dest_rect.is_some() { 6 } else { 3 };
-        render_pass.draw(0..vertices, 0..1);
+        self.encode_copy_isolated_inner(encoder, device, params, false);
     }
 
     /// Encodes a fullscreen blit using the opaque (non-blending) pipeline.
@@ -769,116 +581,7 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        let (clip_rect, corner_radii) = if let Some(clip) = params.sdf_clip_rect {
-            (clip, params.corner_radii)
-        } else if let Some(rect) = params.scissor_rect {
-            (
-                [
-                    rect[0] as f32,
-                    rect[1] as f32,
-                    rect[2] as f32,
-                    rect[3] as f32,
-                ],
-                params.corner_radii,
-            )
-        } else {
-            ([0.0, 0.0, 0.0, 0.0], [0.0; 4])
-        };
-
-        let uniforms = BlitUniforms {
-            tint: params.tint,
-            source_rect: params.source_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-            clip_rect,
-            corner_radii,
-            dest_rect: params.dest_rect.unwrap_or([0.0; 4]),
-            viewport_size: [params.viewport_width as f32, params.viewport_height as f32],
-            opacity: 1.0,
-            source_premultiplied: 0.0,
-        };
-
-        let temp_uniform_buffer = allocate::buffer_from(
-            device,
-            "Blit Opaque Temp Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-
-        let uniform_bind_group_layout = self.opaque_copy_pipeline.get_bind_group_layout(0);
-        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Opaque Temp Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: temp_uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        // Build the source bind group FRESH, never via the address-keyed
-        // `get_or_create_bind_group` cache. This method's callers pass stack-local
-        // views (e.g. the layer-filter persist copies `&current`), whose address is
-        // reused frame to frame — the cache would then return a bind group bound to a
-        // *previous* frame's texture, copying stale content (the view-aliasing hazard
-        // in the crate docs). Isolated per call, as the name and `encode_copy_isolated`
-        // promise.
-        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Opaque Source Bind Group (Isolated)"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(params.source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let load_op = if params.clear {
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Blit Copy Pass (Opaque)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: params.target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some(rect) = params.scissor_rect {
-            if let Some((x, y, w, h)) = clamp_scissor_rect(
-                rect[0],
-                rect[1],
-                rect[2],
-                rect[3],
-                params.viewport_width,
-                params.viewport_height,
-            ) {
-                render_pass.set_scissor_rect(x, y, w, h);
-            } else {
-                return;
-            }
-        }
-
-        render_pass.set_pipeline(&self.opaque_copy_pipeline);
-        render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &source_bind_group, &[]);
-        // Positioned mode is a 6-vertex quad; fullscreen is the 3-vertex triangle.
-        let vertices = if params.dest_rect.is_some() { 6 } else { 3 };
-        render_pass.draw(0..vertices, 0..1);
+        self.encode_copy_isolated_inner(encoder, device, params, true);
     }
 
     /// Clears only `scissor_rect` (`[x, y, width, height]` in physical pixels) on
@@ -916,22 +619,13 @@ impl BlitPipeline {
             ..Default::default()
         };
 
-        let temp_uniform_buffer = allocate::buffer_from(
+        let uniform_layout = self.solid_clear_pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group = super::uniform_bind_group(
             device,
-            "Blit Scissored Clear Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
+            &uniform_layout,
+            "Blit Scissored Clear Uniform Bind Group",
             &uniforms,
         );
-
-        let uniform_bind_group_layout = self.solid_clear_pipeline.get_bind_group_layout(0);
-        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Scissored Clear Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: temp_uniform_buffer.as_entire_binding(),
-            }],
-        });
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Blit Scissored Clear Pass"),
@@ -993,27 +687,15 @@ impl BlitPipeline {
             },
         };
 
-        // Create isolated uniform buffer for this blit
-        let temp_uniform_buffer = allocate::buffer_from(
+        let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
+        let temp_uniform_bind_group = super::uniform_bind_group(
             device,
-            "Blit Positioned Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
+            &uniform_bind_group_layout,
+            "Blit Positioned Uniform Bind Group",
             &uniforms,
         );
 
-        let uniform_bind_group_layout = self.copy_pipeline.get_bind_group_layout(0);
-        let temp_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Positioned Uniform Bind Group"),
-            layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: temp_uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        let Some(bind_group) = self.get_or_create_bind_group(device, params.source) else {
-            return;
-        };
+        let bind_group = self.get_or_create_bind_group(device, params.source);
 
         let load_op = if params.clear {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -1054,7 +736,7 @@ impl BlitPipeline {
 
         render_pass.set_pipeline(&self.copy_pipeline);
         render_pass.set_bind_group(0, &temp_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &*bind_group, &[]);
+        render_pass.set_bind_group(1, &bind_group, &[]);
         // 6 vertices for positioned quad (vs 3 for fullscreen triangle)
         render_pass.draw(0..6, 0..1);
     }

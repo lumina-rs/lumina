@@ -66,7 +66,7 @@ pub use blit::{
     BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams,
     MaskedBlitPipeline, PremultCompositeParams, PremultCompositePipeline,
 };
-pub use blur::{BlurPassParams, BlurPipeline, BlurStencilPipeline, BlurUniforms};
+pub use blur::{BlurPassParams, BlurPipeline, BlurUniforms};
 pub use blur_plan::{
     BlurPlan, DUAL_FILTER_MAX_LEVELS, DUAL_FILTER_VARIANCE_SCALE, DualFilterPlan,
     KAWASE_MAX_ITERATIONS, KAWASE_VARIANCE_SCALE, KawasePlan, dual_filter_model_variance,
@@ -76,9 +76,9 @@ pub use blur_plan::{
 pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
 pub use color_text::ColorTextPipeline;
 pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};
-pub use dual_filter::{DualFilterPipeline, DualFilterStencilPipeline, DualFilterUniforms};
+pub use dual_filter::{DualFilterPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
-pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseStencilPipeline, KawaseUniforms};
+pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
     StencilCompositeParams, TemporalCompositeParams,
@@ -178,6 +178,278 @@ pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(
             binding: 0,
             resource: buffer.as_entire_binding(),
         }],
+    })
+}
+
+/// Single-binding uniform buffer bind group layout (binding 0, no dynamic offset).
+pub(crate) fn uniform_layout(
+    device: &wgpu::Device,
+    label: &str,
+    visibility: wgpu::ShaderStages,
+    min_binding_size: Option<u64>,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: min_binding_size.and_then(wgpu::BufferSize::new),
+            },
+            count: None,
+        }],
+    })
+}
+
+/// Bind group layout for a filterable 2D texture (binding 0) + filtering
+/// sampler (binding 1, fragment stage).
+pub(crate) fn sampled_texture_layout(
+    device: &wgpu::Device,
+    label: &str,
+    texture_visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: texture_visibility,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Bind group pairing a texture view (binding 0) with a sampler (binding 1).
+pub(crate) fn sampled_texture_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+/// Clamp-to-edge linear sampler with nearest mipmap filtering.
+pub(crate) fn linear_clamp_sampler(device: &wgpu::Device, label: &str) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+        ..Default::default()
+    })
+}
+
+/// Full-screen triangle render pipeline (vertex-buffer-less `vs_main` + custom
+/// `fs_entry`, triangle list, no culling).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    fs_entry: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Shared unit-quad geometry, atlas layout/sampler, and identity-keyed atlas
+/// bind-group cache for every glyph-rendering pipeline.
+pub(crate) struct GlyphPipelineCommon {
+    vertex_buffer: wgpu::Buffer,
+    atlas_bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    atlas_bind_group: view_bind_group::ViewBindGroup,
+    atlas_bind_group_label: &'static str,
+}
+
+impl GlyphPipelineCommon {
+    /// Creates the shared glyph pipeline resources.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        vertex_label: &str,
+        atlas_layout_label: &str,
+        sampler_label: &str,
+        atlas_bind_group_label: &'static str,
+    ) -> Self {
+        let vertex_buffer = allocate::buffer_from(
+            device,
+            vertex_label,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            &crate::backend::buffers::QuadVertex::UNIT_QUAD,
+        );
+        let atlas_bind_group_layout = sampled_texture_layout(
+            device,
+            atlas_layout_label,
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
+        );
+        let sampler = linear_clamp_sampler(device, sampler_label);
+        Self {
+            vertex_buffer,
+            atlas_bind_group_layout,
+            sampler,
+            atlas_bind_group: view_bind_group::ViewBindGroup::default(),
+            atlas_bind_group_label,
+        }
+    }
+
+    pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.vertex_buffer
+    }
+
+    pub(crate) fn atlas_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.atlas_bind_group_layout
+    }
+
+    pub(crate) fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
+    pub(crate) fn create_atlas_bind_group(
+        &self,
+        device: &wgpu::Device,
+        atlas_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        sampled_texture_bind_group(
+            device,
+            &self.atlas_bind_group_layout,
+            self.atlas_bind_group_label,
+            atlas_view,
+            &self.sampler,
+        )
+    }
+
+    pub(crate) fn atlas_bind_group(
+        &self,
+        device: &wgpu::Device,
+        atlas_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        self.atlas_bind_group.get(atlas_view, || {
+            self.create_atlas_bind_group(device, atlas_view)
+        })
+    }
+
+    pub(crate) fn clear_cache(&self) {
+        self.atlas_bind_group.clear();
+    }
+
+    pub(crate) fn cached_count(&self) -> usize {
+        self.atlas_bind_group.len()
+    }
+}
+
+/// Instanced unit-quad render pipeline for glyph shaders (`vs_main` + `fs_entry`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn glyph_render_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    fs_entry: &str,
+    instance_layout: wgpu::VertexBufferLayout<'static>,
+    format: wgpu::TextureFormat,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[
+                Some(crate::backend::buffers::QuadVertex::LAYOUT),
+                Some(instance_layout),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
     })
 }
 

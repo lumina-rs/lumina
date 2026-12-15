@@ -11,8 +11,8 @@
 //! - Contrast boost for readability
 //! - Support for primary and secondary text colors
 
+use super::GlyphPipelineCommon;
 use super::view_bind_group::ViewBindGroup;
-use crate::backend::allocate;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -101,15 +101,9 @@ impl VibrantTextUniforms {
 pub struct VibrantTextPipeline {
     pipeline: wgpu::RenderPipeline,
     simple_pipeline: wgpu::RenderPipeline,
-    /// Layout of the uniform bind group each draw
-    /// [creates](Self::create_uniform_bind_group).
     uniform_bind_group_layout: wgpu::BindGroupLayout,
-    atlas_bind_group_layout: wgpu::BindGroupLayout,
     backdrop_bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    /// Unit quad vertex buffer (shared with other text pipelines)
-    vertex_buffer: wgpu::Buffer,
-    atlas_bind_group: ViewBindGroup,
+    common: GlyphPipelineCommon,
     backdrop_bind_group: ViewBindGroup,
 }
 
@@ -124,204 +118,81 @@ impl VibrantTextPipeline {
             ),
         });
 
-        // Uniform bind group layout (group 0): each draw binds a buffer of
-        // its own.
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Vibrant Text Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<
-                            VibrantTextUniforms,
-                        >() as u64),
-                    },
-                    count: None,
-                }],
-            });
-
-        // Text atlas bind group layout (group 1)
-        let atlas_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Vibrant Text Atlas Bind Group Layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        // The vertex stage reads the atlas's size to normalize texel UVs.
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
-        // Backdrop texture bind group layout (group 2)
-        let backdrop_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Vibrant Text Backdrop Bind Group Layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+        let uniform_bind_group_layout = super::uniform_layout(
+            device,
+            "Vibrant Text Uniform Bind Group Layout",
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
+            Some(std::mem::size_of::<VibrantTextUniforms>() as u64),
+        );
+        let common = GlyphPipelineCommon::new(
+            device,
+            "Vibrant Text Vertex Buffer",
+            "Vibrant Text Atlas Bind Group Layout",
+            "Vibrant Text Sampler",
+            "Vibrant Text Atlas Bind Group",
+        );
+        let backdrop_bind_group_layout = super::sampled_texture_layout(
+            device,
+            "Vibrant Text Backdrop Bind Group Layout",
+            wgpu::ShaderStages::FRAGMENT,
+        );
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vibrant Text Pipeline Layout"),
             bind_group_layouts: &[
                 Some(&uniform_bind_group_layout),
-                Some(&atlas_bind_group_layout),
+                Some(common.atlas_layout()),
                 Some(&backdrop_bind_group_layout),
             ],
             immediate_size: 0,
         });
 
-        // Main vibrant text pipeline - uses both QuadVertex and TextInstance layouts
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Vibrant Text Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(QuadVertex::LAYOUT), Some(TextInstance::LAYOUT)],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            // No depth buffer - we use painter's algorithm (back-to-front rendering)
-            // for correct transparency. Depth buffers block transparent content.
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = super::glyph_render_pipeline(
+            device,
+            "Vibrant Text Pipeline",
+            &pipeline_layout,
+            &shader,
+            "fs_main",
+            TextInstance::LAYOUT,
+            target_format,
+            wgpu::BlendState::ALPHA_BLENDING,
+        );
 
-        // Simple pipeline (without backdrop sampling, uses only groups 0 and 1)
         let simple_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Simple Text Pipeline Layout"),
                 bind_group_layouts: &[
                     Some(&uniform_bind_group_layout),
-                    Some(&atlas_bind_group_layout),
+                    Some(common.atlas_layout()),
                 ],
                 immediate_size: 0,
             });
 
-        let simple_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Simple Text Pipeline (Vibrant Fallback)"),
-            layout: Some(&simple_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(QuadVertex::LAYOUT), Some(TextInstance::LAYOUT)],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_simple"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            // No depth buffer - we use painter's algorithm (back-to-front rendering)
-            // for correct transparency. Depth buffers block transparent content.
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Vibrant Text Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
-        // Create unit quad vertex buffer
-        let vertex_buffer = allocate::buffer_for::<[QuadVertex; QuadVertex::UNIT_QUAD.len()]>(
+        let simple_pipeline = super::glyph_render_pipeline(
             device,
-            "Vibrant Text Vertex Buffer",
-            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            "Simple Text Pipeline (Vibrant Fallback)",
+            &simple_pipeline_layout,
+            &shader,
+            "fs_simple",
+            TextInstance::LAYOUT,
+            target_format,
+            wgpu::BlendState::ALPHA_BLENDING,
         );
 
         Self {
             pipeline,
             simple_pipeline,
             uniform_bind_group_layout,
-            atlas_bind_group_layout,
             backdrop_bind_group_layout,
-            sampler,
-            vertex_buffer,
-            atlas_bind_group: ViewBindGroup::default(),
+            common,
             backdrop_bind_group: ViewBindGroup::default(),
         }
     }
 
     /// Initializes the vertex buffer with unit quad data.
-    ///
-    /// Call this once after creating the pipeline.
     pub fn init_vertex_buffer(&self, queue: &wgpu::Queue) {
         queue.write_buffer(
-            &self.vertex_buffer,
+            self.common.vertex_buffer(),
             0,
             bytemuck::cast_slice(&QuadVertex::UNIT_QUAD),
         );
@@ -334,14 +205,7 @@ impl VibrantTextPipeline {
         device: &wgpu::Device,
         texture_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        self.atlas_bind_group.get(texture_view, || {
-            self.texture_bind_group(
-                device,
-                "Vibrant Text Atlas Bind Group",
-                &self.atlas_bind_group_layout,
-                texture_view,
-            )
-        })
+        self.common.atlas_bind_group(device, texture_view)
     }
 
     /// The bind group for a backdrop view, cached until a different view is
@@ -352,41 +216,19 @@ impl VibrantTextPipeline {
         texture_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         self.backdrop_bind_group.get(texture_view, || {
-            self.texture_bind_group(
+            super::sampled_texture_bind_group(
                 device,
-                "Vibrant Text Backdrop Bind Group",
                 &self.backdrop_bind_group_layout,
+                "Vibrant Text Backdrop Bind Group",
                 texture_view,
+                self.common.sampler(),
             )
-        })
-    }
-
-    fn texture_bind_group(
-        &self,
-        device: &wgpu::Device,
-        label: &str,
-        layout: &wgpu::BindGroupLayout,
-        texture_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(label),
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(texture_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
         })
     }
 
     /// Drops the cached bind groups and the views they hold.
     pub fn clear_bind_group_cache(&self) {
-        self.atlas_bind_group.clear();
+        self.common.clear_cache();
         self.backdrop_bind_group.clear();
     }
 
@@ -422,7 +264,7 @@ impl VibrantTextPipeline {
     /// Returns a reference to the atlas bind group layout.
     #[inline]
     pub fn atlas_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.atlas_bind_group_layout
+        self.common.atlas_layout()
     }
 
     /// Returns a reference to the backdrop bind group layout.
@@ -434,7 +276,7 @@ impl VibrantTextPipeline {
     /// Returns a slice of the vertex buffer.
     #[inline]
     pub fn vertex_buffer_slice(&self) -> wgpu::BufferSlice<'_> {
-        self.vertex_buffer.slice(..)
+        self.common.vertex_buffer().slice(..)
     }
 }
 

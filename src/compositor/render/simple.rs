@@ -40,9 +40,7 @@ pub(super) fn render_quad_batch(
     instances: &[QuadInstance],
     scissor_rect: Option<[u32; 4]>,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     let clamped_scissor = match scissor_rect {
         Some([x, y, w, h]) => {
@@ -61,66 +59,50 @@ pub(super) fn render_quad_batch(
         wgpu::LoadOp::Load
     };
 
-    #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query("quad_batch", encoder));
-    #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query
-        .as_ref()
-        .and_then(|q| q.render_pass_timestamp_writes());
+    crate::compositor::gpu_timestamps::with_timestamped_pass(
+        gpu_timestamps,
+        "quad_batch",
+        encoder,
+        |encoder, timestamp_writes| {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Lumina Quad Batch Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: load_op,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Lumina Quad Batch Pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: output,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: load_op,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: {
-            #[cfg(feature = "gpu-profiler")]
-            {
-                timestamp_writes
+            if let Some((cx, cy, cw, ch)) = clamped_scissor {
+                render_pass.set_scissor_rect(cx, cy, cw, ch);
             }
-            #[cfg(not(feature = "gpu-profiler"))]
-            {
-                None
-            }
+
+            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+            render_pass.set_bind_group(2, frame_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+            texture_batching::draw_textured_instances(
+                &mut render_pass,
+                &resources.background_buffer,
+                instances,
+                start,
+                count,
+                &resources.materials,
+                textures,
+                texture,
+                resources.sdf_pipeline.dummy_texture_bind_group(),
+            );
         },
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    if let Some((cx, cy, cw, ch)) = clamped_scissor {
-        render_pass.set_scissor_rect(cx, cy, cw, ch);
-    }
-
-    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-    render_pass.set_bind_group(2, frame_bind_group, &[]);
-    render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-    texture_batching::draw_textured_instances(
-        &mut render_pass,
-        &resources.background_buffer,
-        instances,
-        start,
-        count,
-        &resources.materials,
-        textures,
-        texture,
-        resources.sdf_pipeline.dummy_texture_bind_group(),
     );
-
-    drop(render_pass);
-
-    #[cfg(feature = "gpu-profiler")]
-    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
-        ts.end_query(encoder, query);
-    }
 
     Ok(())
 }

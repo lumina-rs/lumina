@@ -537,7 +537,6 @@ impl Compositor {
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        #[cfg_attr(not(feature = "gpu-profiler"), allow(unused_variables))]
         timestamp_label: &'static str,
         spec: crate::compositor::render::glyph_draw::GlyphPassSpec<'_>,
     ) -> Result<(), CompositorError> {
@@ -545,32 +544,20 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        #[cfg(feature = "gpu-profiler")]
-        let query = self
-            .gpu_timestamps
-            .as_ref()
-            .map(|ts| ts.begin_pass_query(timestamp_label, encoder));
-        #[cfg(feature = "gpu-profiler")]
-        let timestamp_writes = query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes());
-        #[cfg(not(feature = "gpu-profiler"))]
-        let timestamp_writes = None;
-
-        let result = crate::compositor::render::glyph_draw::draw_glyph_pass(
-            resources,
-            device,
+        crate::compositor::gpu_timestamps::with_timestamped_pass(
+            self.gpu_timestamps.as_ref(),
+            timestamp_label,
             encoder,
-            spec,
-            timestamp_writes,
-        );
-
-        #[cfg(feature = "gpu-profiler")]
-        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-            ts.end_query(encoder, query);
-        }
-
-        result
+            |encoder, timestamp_writes| {
+                crate::compositor::render::glyph_draw::draw_glyph_pass(
+                    resources,
+                    device,
+                    encoder,
+                    spec,
+                    timestamp_writes,
+                )
+            },
+        )
     }
 
     /// * `start` - Starting instance index in the text instance buffer
@@ -1005,7 +992,6 @@ impl Compositor {
             label: Some("Lumina Overlay Encoder"),
         });
 
-        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {
             timestamps.begin_frame(&device, &queue);
         }
@@ -1014,7 +1000,6 @@ impl Compositor {
 
         queue.submit(std::iter::once(encoder.finish()));
 
-        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.gpu_timestamps {
             timestamps.after_submit();
         }

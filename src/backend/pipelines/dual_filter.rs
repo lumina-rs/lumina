@@ -26,12 +26,9 @@
 //!
 //! SIGGRAPH 2015 - ARM "Bandwidth-efficient rendering"
 
-use crate::backend::allocate;
 use std::cell::RefCell;
 
 use bytemuck::{Pod, Zeroable};
-
-use super::sdf::StencilCompare;
 
 /// Deepest DualFilter pyramid. Six levels at unit offset reach σ ≈ 38 slot
 /// texels; the planner never stretches the offset past unit, since taps
@@ -124,45 +121,17 @@ impl DualFilterPipeline {
             ),
         });
 
-        // Create uniform bind group layout (group 0)
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("DualFilter Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-
-        // Create texture bind group layout (group 1)
-        let texture_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("DualFilter Texture Bind Group Layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+        let uniform_bind_group_layout = super::uniform_layout(
+            device,
+            "DualFilter Uniform Bind Group Layout",
+            wgpu::ShaderStages::FRAGMENT,
+            None,
+        );
+        let texture_bind_group_layout = super::sampled_texture_layout(
+            device,
+            "DualFilter Texture Bind Group Layout",
+            wgpu::ShaderStages::FRAGMENT,
+        );
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("DualFilter Pipeline Layout"),
@@ -173,157 +142,47 @@ impl DualFilterPipeline {
             immediate_size: 0,
         });
 
-        // Downsample pipeline (sRGB)
-        let downsample_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("DualFilter Downsample Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_downsample"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Downsample pipeline (gamma-space, browser-parity)
-        let downsample_pipeline_gamma =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("DualFilter Downsample Pipeline (Linear)"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_downsample_gamma"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
-        // Upsample pipeline (sRGB)
-        let upsample_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("DualFilter Upsample Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_upsample"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Upsample pipeline (gamma-space, browser-parity)
-        let upsample_pipeline_gamma =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("DualFilter Upsample Pipeline (Linear)"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_upsample_gamma"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("DualFilter Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let downsample_pipeline = super::fullscreen_pipeline(
+            device,
+            "DualFilter Downsample Pipeline",
+            &pipeline_layout,
+            &shader,
+            "fs_downsample",
+            target_format,
+            None,
+            None,
+        );
+        let downsample_pipeline_gamma = super::fullscreen_pipeline(
+            device,
+            "DualFilter Downsample Pipeline (Linear)",
+            &pipeline_layout,
+            &shader,
+            "fs_downsample_gamma",
+            target_format,
+            None,
+            None,
+        );
+        let upsample_pipeline = super::fullscreen_pipeline(
+            device,
+            "DualFilter Upsample Pipeline",
+            &pipeline_layout,
+            &shader,
+            "fs_upsample",
+            target_format,
+            None,
+            None,
+        );
+        let upsample_pipeline_gamma = super::fullscreen_pipeline(
+            device,
+            "DualFilter Upsample Pipeline (Linear)",
+            &pipeline_layout,
+            &shader,
+            "fs_upsample_gamma",
+            target_format,
+            None,
+            None,
+        );
+        let sampler = super::linear_clamp_sampler(device, "DualFilter Sampler");
 
         Self {
             downsample_pipeline,
@@ -522,34 +381,19 @@ impl DualFilterPipeline {
             offset,
             _padding: 0.0,
         };
-        let uniform_buffer = allocate::buffer_from(
+        let uniform_bind_group = super::uniform_bind_group(
             device,
-            "DualFilter Temp Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
+            &self.uniform_bind_group_layout,
+            "DualFilter Temp Uniform Bind Group",
             &uniforms,
         );
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DualFilter Temp Uniform Bind Group"),
-            layout: &self.uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-        let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DualFilter Source Bind Group (Isolated)"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
+        let source_bind_group = super::sampled_texture_bind_group(
+            device,
+            &self.texture_bind_group_layout,
+            "DualFilter Source Bind Group (Isolated)",
+            source,
+            &self.sampler,
+        );
 
         let effective = crate::backend::BlendSpace::effective_filter_space(
             filter_space,
@@ -582,347 +426,6 @@ impl DualFilterPipeline {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);
-        render_pass.draw(0..3, 0..1);
-    }
-
-    /// Creates a stencil-enabled pipeline variant for the final output.
-    ///
-    /// The returned [`DualFilterStencilPipeline`] can be used to perform
-    /// blur operations where the final output is masked by a stencil buffer.
-    /// This is useful for non-rectangular blur regions.
-    ///
-    /// # Arguments
-    ///
-    /// * `device` - The WGPU device
-    /// * `target_format` - The render target format
-    /// * `compare` - Stencil comparison function
-    pub fn create_stencil_variant(
-        &self,
-        device: &wgpu::Device,
-        target_format: wgpu::TextureFormat,
-        compare: StencilCompare,
-    ) -> DualFilterStencilPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("DualFilter Blur Shader (Stencil)"),
-            source: wgpu::ShaderSource::Wgsl(
-                crate::backend::shaders::compose(include_str!("../shaders/dual_filter.wgsl"))
-                    .into(),
-            ),
-        });
-
-        // Create uniform bind group layout (group 0)
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("DualFilter Uniform Bind Group Layout (Stencil)"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-
-        // Create texture bind group layout (group 1)
-        let texture_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("DualFilter Texture Bind Group Layout (Stencil)"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("DualFilter Pipeline Layout (Stencil)"),
-            bind_group_layouts: &[
-                Some(&uniform_bind_group_layout),
-                Some(&texture_bind_group_layout),
-            ],
-            immediate_size: 0,
-        });
-
-        // Stencil state for test-only
-        let depth_stencil = wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Stencil8,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: wgpu::StencilState {
-                front: wgpu::StencilFaceState {
-                    compare: compare.to_wgpu(),
-                    fail_op: wgpu::StencilOperation::Keep,
-                    depth_fail_op: wgpu::StencilOperation::Keep,
-                    pass_op: wgpu::StencilOperation::Keep,
-                },
-                back: wgpu::StencilFaceState {
-                    compare: compare.to_wgpu(),
-                    fail_op: wgpu::StencilOperation::Keep,
-                    depth_fail_op: wgpu::StencilOperation::Keep,
-                    pass_op: wgpu::StencilOperation::Keep,
-                },
-                read_mask: 0xFF,
-                write_mask: 0x00,
-            },
-            bias: wgpu::DepthBiasState::default(),
-        };
-
-        // Upsample pipeline with stencil (sRGB)
-        let upsample_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("DualFilter Upsample Pipeline (Stencil)"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_upsample"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: Some(depth_stencil.clone()),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Upsample pipeline with stencil (gamma-space, browser-parity)
-        let upsample_pipeline_gamma =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("DualFilter Upsample Pipeline (Stencil, Linear)"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_upsample_gamma"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: Some(depth_stencil),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("DualFilter Stencil Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
-        DualFilterStencilPipeline {
-            target_format,
-            upsample_pipeline,
-            upsample_pipeline_gamma,
-            uniform_bind_group_layout,
-            texture_bind_group_layout,
-            sampler,
-            compare,
-        }
-    }
-}
-
-/// A stencil-enabled variant of the DualFilter blur pipeline.
-///
-/// Created by [`DualFilterPipeline::create_stencil_variant`]. This variant
-/// applies stencil masking to the final upsample pass, limiting the blur
-/// output to regions marked in the stencil buffer.
-///
-/// # Note
-///
-/// For DualFilter, only the final output pass uses stencil. The intermediate
-/// downsample/upsample passes operate on the full texture to ensure correct
-/// blur propagation across the entire image.
-pub struct DualFilterStencilPipeline {
-    upsample_pipeline: wgpu::RenderPipeline,
-    upsample_pipeline_gamma: wgpu::RenderPipeline,
-    uniform_bind_group_layout: wgpu::BindGroupLayout,
-    texture_bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    compare: StencilCompare,
-    /// Target format — decides the blend space filter requests clamp against.
-    target_format: wgpu::TextureFormat,
-}
-
-impl DualFilterStencilPipeline {
-    /// Returns a reference to the upsample pipeline.
-    #[inline]
-    pub fn pipeline(&self) -> &wgpu::RenderPipeline {
-        &self.upsample_pipeline
-    }
-
-    /// Returns a reference to the gamma-space upsample pipeline.
-    #[inline]
-    pub fn pipeline_gamma(&self) -> &wgpu::RenderPipeline {
-        &self.upsample_pipeline_gamma
-    }
-
-    /// Returns the stencil comparison function used by this pipeline.
-    #[inline]
-    pub fn compare(&self) -> StencilCompare {
-        self.compare
-    }
-
-    /// Encodes the final upsample pass with stencil masking.
-    ///
-    /// Use this after the standard DualFilter downsample/upsample pyramid
-    /// has been computed. This pass applies the blurred content to the
-    /// target, but only where the stencil test passes.
-    ///
-    /// # Arguments
-    ///
-    /// * `encoder` - Command encoder
-    /// * `device` - Device for resource creation
-    /// * `source` - The blurred texture from the pyramid
-    /// * `target` - Final output target
-    /// * `target_width` - Target width in pixels
-    /// * `target_height` - Target height in pixels
-    /// * `filter_space` - Color space the blur averages in
-    /// * `stencil_view` - Stencil buffer view
-    /// * `stencil_reference` - Reference value for stencil test
-    #[allow(clippy::too_many_arguments)]
-    pub fn encode_final_upsample(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        device: &wgpu::Device,
-        source: &wgpu::TextureView,
-        target: &wgpu::TextureView,
-        target_width: u32,
-        target_height: u32,
-        filter_space: crate::backend::BlendSpace,
-        stencil_view: &wgpu::TextureView,
-        stencil_reference: u32,
-    ) {
-        let offset = 1.0;
-        let uniforms = DualFilterUniforms {
-            texel_size: [1.0 / target_width as f32, 1.0 / target_height as f32],
-            offset,
-            _padding: 0.0,
-        };
-
-        let uniform_buffer = allocate::buffer_from(
-            device,
-            "DualFilter Stencil Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DualFilter Stencil Uniform Bind Group"),
-            layout: &self.uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DualFilter Stencil Texture Bind Group"),
-            layout: &self.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("DualFilter Final Upsample (Stencil)"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: stencil_view,
-                depth_ops: None,
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        let effective = crate::backend::BlendSpace::effective_filter_space(
-            filter_space,
-            crate::backend::BlendSpace::of_format(self.target_format),
-        );
-        let pipeline = if effective.is_linear() {
-            &self.upsample_pipeline
-        } else {
-            &self.upsample_pipeline_gamma
-        };
-
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_stencil_reference(stencil_reference);
-        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &texture_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 }

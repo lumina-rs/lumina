@@ -545,26 +545,25 @@ impl CompositorBuilder {
         queue: std::sync::Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
     ) -> Result<Compositor, CompositorError> {
-        #[cfg(feature = "text")]
-        {
-            self.build_with_text_renderer(device, queue, surface_format, None)
-        }
-        #[cfg(not(feature = "text"))]
-        {
-            self.build_inner(device, queue, surface_format)
-        }
+        self.build_with_text_renderer(
+            device,
+            queue,
+            surface_format,
+            #[cfg(feature = "text")]
+            None,
+        )
     }
 
-    #[cfg(feature = "text")]
     pub(crate) fn build_with_text_renderer(
         self,
         device: std::sync::Arc<wgpu::Device>,
         queue: std::sync::Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
-        prebuilt_text_renderer: Option<crate::text::TextRenderer>,
+        #[cfg(feature = "text")] prebuilt_text_renderer: Option<crate::text::TextRenderer>,
     ) -> Result<Compositor, CompositorError> {
         let glyph_atlas_size = self.effective_glyph_atlas_size();
 
+        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
         let mut compositor = Compositor::new_with_options(
             device,
             queue,
@@ -584,45 +583,18 @@ impl CompositorBuilder {
             self.color_glyph_atlas_max_size,
             self.sdf_atlas_max_size,
             self.enable_feedback,
+            #[cfg(feature = "text")]
             prebuilt_text_renderer,
         )?;
-        compositor.set_glyph_hinting(self.glyph_hinting);
-        compositor.set_glyph_dilation(self.glyph_dilation);
-        compositor.set_glyph_contrast(self.glyph_contrast);
-        compositor.set_text_blend_space(self.text_blend_space);
+        #[cfg(feature = "text")]
+        {
+            compositor.set_glyph_hinting(self.glyph_hinting);
+            compositor.set_glyph_dilation(self.glyph_dilation);
+            compositor.set_glyph_contrast(self.glyph_contrast);
+            compositor.set_text_blend_space(self.text_blend_space);
+        }
 
         Ok(compositor)
-    }
-
-    #[cfg(not(feature = "text"))]
-    fn build_inner(
-        self,
-        device: std::sync::Arc<wgpu::Device>,
-        queue: std::sync::Arc<wgpu::Queue>,
-        surface_format: wgpu::TextureFormat,
-    ) -> Result<Compositor, CompositorError> {
-        let glyph_atlas_size = self.effective_glyph_atlas_size();
-
-        Compositor::new_with_options(
-            device,
-            queue,
-            self.width,
-            self.height,
-            surface_format,
-            self.scale,
-            self.prewarm_set,
-            self.buffer_capacity,
-            self.max_backdrop_regions,
-            self.enable_text,
-            self.bundled_fonts_only,
-            self.locale.as_deref(),
-            glyph_atlas_size,
-            self.glyph_atlas_max_size,
-            self.color_glyph_atlas_size,
-            self.color_glyph_atlas_max_size,
-            self.sdf_atlas_max_size,
-            self.enable_feedback,
-        )
     }
 
     /// Returns whether text support will be enabled.

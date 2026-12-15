@@ -17,6 +17,8 @@ use super::glyph_draw::{GlyphDrawKind, GlyphPassSpec, PlainGlyphSource, draw_gly
 #[cfg(feature = "text")]
 use super::{InstanceRange, Viewport};
 
+use crate::compositor::gpu_timestamps::{GpuTimestamps, with_timestamped_pass};
+
 /// Records `draws` into a load-preserving render pass targeting a feedback
 /// buffer, wrapping the gpu-profiler timestamp-query lifecycle.
 ///
@@ -27,53 +29,35 @@ fn draw_to_feedback_target(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     label: &str,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
-    #[cfg(feature = "gpu-profiler")] profiler_label: &str,
+    gpu_timestamps: Option<&GpuTimestamps>,
+    profiler_label: &str,
     draws: impl FnOnce(&mut wgpu::RenderPass<'_>),
 ) {
-    #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query(profiler_label, encoder));
-    #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query
-        .as_ref()
-        .and_then(|q| q.render_pass_timestamp_writes());
+    with_timestamped_pass(
+        gpu_timestamps,
+        profiler_label,
+        encoder,
+        |encoder, timestamp_writes| {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: {
-            #[cfg(feature = "gpu-profiler")]
-            {
-                timestamp_writes
-            }
-            #[cfg(not(feature = "gpu-profiler"))]
-            {
-                None
-            }
+            draws(&mut render_pass);
         },
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    draws(&mut render_pass);
-
-    drop(render_pass);
-
-    #[cfg(feature = "gpu-profiler")]
-    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
-        ts.end_query(encoder, query);
-    }
+    );
 }
 
 /// Renders a batch of quads to feedback target buffer.
@@ -87,9 +71,7 @@ pub(super) fn render_quad_batch_to_feedback_target(
     texture: Option<&wgpu::BindGroup>,
     textures: Option<&crate::backend::textures::TextureManager>,
     instances: &[crate::backend::buffers::QuadInstance],
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     use crate::compositor::texture_batching;
 
@@ -97,9 +79,7 @@ pub(super) fn render_quad_batch_to_feedback_target(
         encoder,
         target,
         "Feedback Quad Batch",
-        #[cfg(feature = "gpu-profiler")]
         gpu_timestamps,
-        #[cfg(feature = "gpu-profiler")]
         "feedback_quad_batch",
         |render_pass| {
             render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
@@ -131,10 +111,8 @@ fn draw_feedback_glyphs(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     label: &'static str,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
-    #[cfg(feature = "gpu-profiler")] profiler_label: &'static str,
+    gpu_timestamps: Option<&GpuTimestamps>,
+    profiler_label: &'static str,
     range: InstanceRange,
     viewport: Viewport,
     kind: GlyphDrawKind<'_>,
@@ -142,40 +120,31 @@ fn draw_feedback_glyphs(
     if range.count == 0 {
         return Ok(());
     }
-    #[cfg(feature = "gpu-profiler")]
-    let query = gpu_timestamps.map(|ts| ts.begin_pass_query(profiler_label, encoder));
-    #[cfg(feature = "gpu-profiler")]
-    let timestamp_writes = query
-        .as_ref()
-        .and_then(|q| q.render_pass_timestamp_writes());
-    #[cfg(not(feature = "gpu-profiler"))]
-    let timestamp_writes = None;
-
-    let result = draw_glyph_pass(
-        resources,
-        device,
+    with_timestamped_pass(
+        gpu_timestamps,
+        profiler_label,
         encoder,
-        GlyphPassSpec {
-            label,
-            target,
-            load_op: wgpu::LoadOp::Load,
-            width: viewport.width,
-            height: viewport.height,
-            viewport_offset: [0.0, 0.0],
-            explicit_viewport: false,
-            scissor_rect: None,
-            instances: range.start..range.start + range.count,
-            kind,
+        |encoder, timestamp_writes| {
+            draw_glyph_pass(
+                resources,
+                device,
+                encoder,
+                GlyphPassSpec {
+                    label,
+                    target,
+                    load_op: wgpu::LoadOp::Load,
+                    width: viewport.width,
+                    height: viewport.height,
+                    viewport_offset: [0.0, 0.0],
+                    explicit_viewport: false,
+                    scissor_rect: None,
+                    instances: range.start..range.start + range.count,
+                    kind,
+                },
+                timestamp_writes,
+            )
         },
-        timestamp_writes,
-    );
-
-    #[cfg(feature = "gpu-profiler")]
-    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
-        ts.end_query(encoder, query);
-    }
-
-    result
+    )
 }
 
 /// Renders plain text instances to feedback target buffer.
@@ -187,9 +156,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     target: &wgpu::TextureView,
     range: InstanceRange,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -197,9 +164,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         encoder,
         target,
         "Feedback Text Batch",
-        #[cfg(feature = "gpu-profiler")]
         gpu_timestamps,
-        #[cfg(feature = "gpu-profiler")]
         "feedback_text",
         range,
         viewport,
@@ -218,9 +183,7 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
     target: &wgpu::TextureView,
     range: InstanceRange,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -228,9 +191,7 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
         encoder,
         target,
         "Feedback Color Text Batch",
-        #[cfg(feature = "gpu-profiler")]
         gpu_timestamps,
-        #[cfg(feature = "gpu-profiler")]
         "feedback_color_text",
         range,
         viewport,
@@ -249,9 +210,7 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
     target: &wgpu::TextureView,
     range: InstanceRange,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -259,9 +218,7 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
         encoder,
         target,
         "Feedback SDF Text Batch",
-        #[cfg(feature = "gpu-profiler")]
         gpu_timestamps,
-        #[cfg(feature = "gpu-profiler")]
         "feedback_sdf_text",
         range,
         viewport,
@@ -280,9 +237,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     target: &wgpu::TextureView,
     range: InstanceRange,
     viewport: Viewport,
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -290,9 +245,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         encoder,
         target,
         "Feedback Styled Text Batch",
-        #[cfg(feature = "gpu-profiler")]
         gpu_timestamps,
-        #[cfg(feature = "gpu-profiler")]
         "feedback_styled_text",
         range,
         viewport,
@@ -318,9 +271,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     config: &VibrantTextConfig,
     viewport: Viewport,
     backdrop_scale: [f32; 2],
-    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
-        &crate::compositor::gpu_timestamps::GpuTimestamps,
-    >,
+    gpu_timestamps: Option<&GpuTimestamps>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -328,9 +279,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         encoder,
         target,
         "Feedback Vibrant Text Batch",
-        #[cfg(feature = "gpu-profiler")]
         gpu_timestamps,
-        #[cfg(feature = "gpu-profiler")]
         "feedback_vibrant_text",
         range,
         viewport,

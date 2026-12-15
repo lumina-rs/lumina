@@ -633,82 +633,74 @@ impl Compositor {
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
 
-                #[cfg(feature = "gpu-profiler")]
-                let query = self
-                    .gpu_timestamps
-                    .as_ref()
-                    .map(|ts| ts.begin_pass_query("clipped_quad_batch", encoder));
-                #[cfg(feature = "gpu-profiler")]
-                let timestamp_writes = query
-                    .as_ref()
-                    .and_then(|q| q.render_pass_timestamp_writes());
+                let (batch_draws, batch_instances) =
+                    crate::compositor::gpu_timestamps::with_timestamped_pass(
+                        self.gpu_timestamps.as_ref(),
+                        "clipped_quad_batch",
+                        encoder,
+                        |encoder, timestamp_writes| {
+                            let mut render_pass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("Lumina Clipped Quad Pass"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: target,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: pass_load_op,
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                });
 
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Clipped Quad Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: pass_load_op,
-                            store: wgpu::StoreOp::Store,
+                            if let Some((cx, cy, cw, ch)) = batch_scissor {
+                                render_pass.set_scissor_rect(cx, cy, cw, ch);
+                            }
+
+                            let mut batch_draws = 0u32;
+                            let mut batch_instances = 0u32;
+                            for batch_gr in &group_ranges[run_start..gi] {
+                                if !filter(batch_gr)
+                                    || batch_gr.has_stencil
+                                    || batch_gr.has_alpha_mask
+                                    || batch_gr.filter.is_some()
+                                {
+                                    continue;
+                                }
+
+                                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                                render_pass.set_bind_group(
+                                    1,
+                                    &resources.materials_gradients_bind_group,
+                                    &[],
+                                );
+                                render_pass.set_bind_group(2, frame_bind_group, &[]);
+                                render_pass.set_vertex_buffer(
+                                    0,
+                                    resources.sdf_pipeline.vertex_buffer().slice(..),
+                                );
+
+                                batch_draws +=
+                                    crate::compositor::texture_batching::draw_textured_instances(
+                                        &mut render_pass,
+                                        &resources.background_buffer,
+                                        &self.state.scaled_quad_buffer,
+                                        batch_gr.content_start(),
+                                        batch_gr.content_count(),
+                                        &resources.materials,
+                                        textures,
+                                        None,
+                                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                                    );
+                                batch_instances += batch_gr.content_count();
+                            }
+                            (batch_draws, batch_instances)
                         },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: {
-                        #[cfg(feature = "gpu-profiler")]
-                        {
-                            timestamp_writes
-                        }
-                        #[cfg(not(feature = "gpu-profiler"))]
-                        {
-                            None
-                        }
-                    },
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-
-                if let Some((cx, cy, cw, ch)) = batch_scissor {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                }
-
-                let mut batch_draws = 0u32;
-                let mut batch_instances = 0u32;
-                for batch_gr in &group_ranges[run_start..gi] {
-                    if !filter(batch_gr)
-                        || batch_gr.has_stencil
-                        || batch_gr.has_alpha_mask
-                        || batch_gr.filter.is_some()
-                    {
-                        continue;
-                    }
-
-                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_bind_group(2, frame_bind_group, &[]);
-                    render_pass
-                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-                    batch_draws += crate::compositor::texture_batching::draw_textured_instances(
-                        &mut render_pass,
-                        &resources.background_buffer,
-                        &self.state.scaled_quad_buffer,
-                        batch_gr.content_start(),
-                        batch_gr.content_count(),
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
                     );
-                    batch_instances += batch_gr.content_count();
-                }
-                drop(render_pass);
-
-                #[cfg(feature = "gpu-profiler")]
-                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                    ts.end_query(encoder, query);
-                }
 
                 self.record_capture_phase(
                     "clipped_quad_batch",

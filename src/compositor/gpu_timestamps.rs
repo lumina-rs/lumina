@@ -1,15 +1,11 @@
-//! GPU timestamp profiling via [`wgpu-profiler`].
-//!
-//! Wraps [`wgpu_profiler::GpuProfiler`] to provide per-pass GPU execution
-//! timing with nanosecond precision. Results are returned as [`GpuPassTiming`]
-//! and [`GpuFrameTiming`] — the same public types the profiler overlay and
-//! [`FrameProfile`](super::profiler::FrameProfile) consume.
+//! GPU timestamp profiling (backed by `wgpu-profiler` when the `gpu-profiler`
+//! feature is enabled, and a zero-sized no-op stub otherwise).
 //!
 //! # Lifecycle
 //!
 //! ```text
 //! begin_frame(device, encoder) — poll, process readback, resolve previous frame
-//! begin_pass_query / end_query — bracket each render pass
+//! with_timestamped_pass        — bracket each render pass
 //! queue.submit(encoder)        — render commands (+ previous frame's resolve)
 //! after_submit()               — mark current frame as needing deferred resolve
 //! ```
@@ -24,11 +20,13 @@
 //!
 //! # Graceful Degradation
 //!
-//! When `TIMESTAMP_QUERY` is unavailable (some mobile GPUs, older WebGPU),
-//! the compositor sets `gpu_timestamps` to `None` — all call sites are
-//! guarded by `if let Some(ref ...)`.
+//! When `TIMESTAMP_QUERY` is unavailable (some mobile GPUs, older WebGPU) or
+//! the `gpu-profiler` feature is disabled, the compositor keeps
+//! `gpu_timestamps` as `None` and [`with_timestamped_pass`] runs the pass
+//! directly with `timestamp_writes: None`.
 
 /// Timing result for a single render pass.
+#[cfg(feature = "gpu-profiler")]
 #[derive(Debug, Clone)]
 pub struct GpuPassTiming {
     /// Human-readable pass label (e.g., "sdf_render", "blur").
@@ -38,6 +36,7 @@ pub struct GpuPassTiming {
 }
 
 /// Summary of GPU timing for an entire frame.
+#[cfg(feature = "gpu-profiler")]
 #[derive(Debug, Clone)]
 pub struct GpuFrameTiming {
     /// Per-pass timing results.
@@ -52,6 +51,7 @@ pub struct GpuFrameTiming {
 /// Owns the wgpu-profiler instance and converts its tree-structured
 /// [`GpuTimerQueryResult`](wgpu_profiler::GpuTimerQueryResult) output
 /// into the flat [`GpuPassTiming`] list that Lumina's profiler expects.
+#[cfg(feature = "gpu-profiler")]
 pub struct GpuTimestamps {
     profiler: wgpu_profiler::GpuProfiler,
     timestamp_period_ns: f32,
@@ -64,7 +64,32 @@ pub struct GpuTimestamps {
     needs_resolve: bool,
 }
 
+#[cfg(feature = "gpu-profiler")]
 impl GpuTimestamps {
+    /// Attempts to create a GPU timestamp profiler, logging whether the device
+    /// supports timestamp queries.
+    pub(crate) fn try_new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        context: &str,
+    ) -> Option<Self> {
+        let period = queue.get_timestamp_period();
+        match Self::new(device, period) {
+            Ok(ts) => {
+                tracing::info!(
+                    timestamp_period_ns = period,
+                    context,
+                    "GPU timestamp profiling enabled"
+                );
+                Some(ts)
+            }
+            Err(e) => {
+                tracing::info!(context, "GPU timestamp profiling unavailable: {e}");
+                None
+            }
+        }
+    }
+
     /// Creates a new GPU timestamp profiler.
     ///
     /// The `timestamp_period` should come from `Queue::get_timestamp_period()`.
@@ -264,6 +289,7 @@ impl GpuTimestamps {
 /// passes (common on Apple Silicon TBDR Metal where multiple render passes
 /// pipeline vertex and fragment stages concurrently) are merged so total GPU
 /// time never exceeds the actual busy span.
+#[cfg(feature = "gpu-profiler")]
 fn merged_interval_duration_us(intervals: &[(f64, f64)]) -> f64 {
     if intervals.is_empty() {
         return 0.0;
@@ -289,6 +315,7 @@ fn merged_interval_duration_us(intervals: &[(f64, f64)]) -> f64 {
     total_s * 1_000_000.0
 }
 
+#[cfg(feature = "gpu-profiler")]
 impl std::fmt::Debug for GpuTimestamps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuTimestamps")
@@ -299,7 +326,61 @@ impl std::fmt::Debug for GpuTimestamps {
     }
 }
 
-#[cfg(test)]
+/// Brackets a single render pass with GPU timestamp queries when `ts` is `Some`.
+#[cfg(feature = "gpu-profiler")]
+pub(crate) fn with_timestamped_pass<R>(
+    ts: Option<&GpuTimestamps>,
+    label: &str,
+    encoder: &mut wgpu::CommandEncoder,
+    f: impl FnOnce(&mut wgpu::CommandEncoder, Option<wgpu::RenderPassTimestampWrites<'_>>) -> R,
+) -> R {
+    let query = ts.map(|ts| ts.begin_pass_query(label, encoder));
+    let result = f(
+        encoder,
+        query
+            .as_ref()
+            .and_then(|q| q.render_pass_timestamp_writes()),
+    );
+    if let (Some(ts), Some(query)) = (ts, query) {
+        ts.end_query(encoder, query);
+    }
+    result
+}
+
+/// Zero-sized stub when the `gpu-profiler` feature is disabled, so compositor
+/// render paths pass `Option<&GpuTimestamps>` unconditionally without scattered
+/// `#[cfg(feature = "gpu-profiler")]` blocks.
+#[cfg(not(feature = "gpu-profiler"))]
+#[derive(Debug)]
+pub(crate) struct GpuTimestamps;
+
+#[cfg(not(feature = "gpu-profiler"))]
+impl GpuTimestamps {
+    pub(crate) fn try_new(
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _context: &str,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn begin_frame(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue) {}
+
+    pub(crate) fn after_submit(&mut self) {}
+}
+
+/// No-op pass wrapper when `gpu-profiler` is disabled.
+#[cfg(not(feature = "gpu-profiler"))]
+pub(crate) fn with_timestamped_pass<R>(
+    _ts: Option<&GpuTimestamps>,
+    _label: &str,
+    encoder: &mut wgpu::CommandEncoder,
+    f: impl FnOnce(&mut wgpu::CommandEncoder, Option<wgpu::RenderPassTimestampWrites<'_>>) -> R,
+) -> R {
+    f(encoder, None)
+}
+
+#[cfg(all(test, feature = "gpu-profiler"))]
 mod tests {
     use super::*;
 

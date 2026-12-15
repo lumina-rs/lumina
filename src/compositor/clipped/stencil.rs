@@ -74,69 +74,53 @@ impl Compositor {
                 );
             }
 
-            #[cfg(feature = "gpu-profiler")]
-            let query = if is_scene {
-                self.gpu_timestamps
-                    .as_ref()
-                    .map(|ts| ts.begin_pass_query("clipped_stencil_write", encoder))
-            } else {
-                None
-            };
-            #[cfg(feature = "gpu-profiler")]
-            let timestamp_writes = query
-                .as_ref()
-                .and_then(|q| q.render_pass_timestamp_writes());
+            crate::compositor::gpu_timestamps::with_timestamped_pass(
+                is_scene.then_some(self.gpu_timestamps.as_ref()).flatten(),
+                "clipped_stencil_write",
+                encoder,
+                |encoder, timestamp_writes| {
+                    let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(if is_scene {
+                            "Lumina Stencil Write Pass"
+                        } else {
+                            "Lumina Scroll RTT Stencil Write Pass"
+                        }),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: surface.view(),
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
 
-            let mut stencil_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if is_scene {
-                    "Lumina Stencil Write Pass"
-                } else {
-                    "Lumina Scroll RTT Stencil Write Pass"
-                }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: surface.view(),
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(ds.as_stencil_attachment(true)),
-                timestamp_writes: {
-                    #[cfg(feature = "gpu-profiler")]
-                    {
-                        timestamp_writes
+                    if let Some((cx, cy, cw, ch)) = scissor {
+                        stencil_pass.set_scissor_rect(cx, cy, cw, ch);
                     }
-                    #[cfg(not(feature = "gpu-profiler"))]
-                    {
-                        None
-                    }
+                    stencil_pass.set_pipeline(stencil_write.pipeline());
+                    stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
+                    stencil_pass.set_bind_group(
+                        0,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                        &[],
+                    );
+                    stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    stencil_pass.set_bind_group(2, frame_bind_group, &[]);
+                    stencil_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                    resources.background_buffer.draw(
+                        &mut stencil_pass,
+                        gr.stencil_start..gr.stencil_start + gr.stencil_count,
+                    );
                 },
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            if let Some((cx, cy, cw, ch)) = scissor {
-                stencil_pass.set_scissor_rect(cx, cy, cw, ch);
-            }
-            stencil_pass.set_pipeline(stencil_write.pipeline());
-            stencil_pass.set_stencil_reference(stencil_write.stencil_reference());
-            stencil_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            stencil_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            stencil_pass.set_bind_group(2, frame_bind_group, &[]);
-            stencil_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-            resources.background_buffer.draw(
-                &mut stencil_pass,
-                gr.stencil_start..gr.stencil_start + gr.stencil_count,
             );
-            drop(stencil_pass);
-
-            #[cfg(feature = "gpu-profiler")]
-            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                ts.end_query(encoder, query);
-            }
             self.record_capture_phase("clipped_stencil_write", 1, gr.stencil_count, surface.dims());
         }
 
@@ -284,75 +268,55 @@ impl Compositor {
                 })?,
             };
 
-            #[cfg(feature = "gpu-profiler")]
-            let query = if is_scene {
-                self.gpu_timestamps
-                    .as_ref()
-                    .map(|ts| ts.begin_pass_query("clipped_stencil_test", encoder))
-            } else {
-                None
-            };
-            #[cfg(feature = "gpu-profiler")]
-            let timestamp_writes = query
-                .as_ref()
-                .and_then(|q| q.render_pass_timestamp_writes());
+            let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
+                is_scene.then_some(self.gpu_timestamps.as_ref()).flatten(),
+                "clipped_stencil_test",
+                encoder,
+                |encoder, timestamp_writes| {
+                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(if is_scene {
+                            "Lumina Stencil Test Pass"
+                        } else {
+                            "Lumina Scroll RTT Stencil Content Pass"
+                        }),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: surface.view(),
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
 
-            let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if is_scene {
-                    "Lumina Stencil Test Pass"
-                } else {
-                    "Lumina Scroll RTT Stencil Content Pass"
-                }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: surface.view(),
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
-                timestamp_writes: {
-                    #[cfg(feature = "gpu-profiler")]
-                    {
-                        timestamp_writes
+                    if let Some((cx, cy, cw, ch)) = scissor {
+                        content_pass.set_scissor_rect(cx, cy, cw, ch);
                     }
-                    #[cfg(not(feature = "gpu-profiler"))]
-                    {
-                        None
-                    }
+                    content_pass.set_pipeline(stencil_test.pipeline());
+                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
+                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    content_pass.set_bind_group(2, frame_bind_group, &[]);
+                    content_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                    crate::compositor::texture_batching::draw_textured_instances(
+                        &mut content_pass,
+                        &resources.background_buffer,
+                        &self.state.scaled_quad_buffer,
+                        gr.content_start(),
+                        gr.content_count(),
+                        &resources.materials,
+                        textures,
+                        None,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                    )
                 },
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            if let Some((cx, cy, cw, ch)) = scissor {
-                content_pass.set_scissor_rect(cx, cy, cw, ch);
-            }
-            content_pass.set_pipeline(stencil_test.pipeline());
-            content_pass.set_stencil_reference(stencil_test.stencil_reference());
-            content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            content_pass.set_bind_group(2, frame_bind_group, &[]);
-            content_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-            let draws = crate::compositor::texture_batching::draw_textured_instances(
-                &mut content_pass,
-                &resources.background_buffer,
-                &self.state.scaled_quad_buffer,
-                gr.content_start(),
-                gr.content_count(),
-                &resources.materials,
-                textures,
-                None,
-                resources.sdf_pipeline.dummy_texture_bind_group(),
             );
-            drop(content_pass);
-
-            #[cfg(feature = "gpu-profiler")]
-            if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                ts.end_query(encoder, query);
-            }
             self.record_capture_phase(
                 "clipped_stencil_test",
                 draws,

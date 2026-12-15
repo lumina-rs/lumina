@@ -496,12 +496,7 @@ impl<'window> Renderer<'window> {
         let surface = instance.create_surface(window)?;
         if !adapter.is_surface_supported(&surface) {
             adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: Some(&surface),
-                    force_fallback_adapter: false,
-                    apply_limit_buckets: false,
-                })
+                .request_adapter(&Self::high_perf_adapter_options(Some(&surface)))
                 .await
                 .map_err(|_| RenderError::AdapterRequest)?;
         }
@@ -649,6 +644,17 @@ impl<'window> Renderer<'window> {
         )
     }
 
+    fn high_perf_adapter_options<'a>(
+        compatible_surface: Option<&'a wgpu::Surface<'a>>,
+    ) -> wgpu::RequestAdapterOptions<'a, 'a> {
+        wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }
+    }
+
     /// Creates a [`wgpu::Instance`] and acquires a high-performance adapter,
     /// trying [`wgpu::Backends::PRIMARY`] first (or `WGPU_BACKEND` if set) and
     /// falling back to [`wgpu::Backends::SECONDARY`] only when no primary
@@ -657,12 +663,7 @@ impl<'window> Renderer<'window> {
         secondary_display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
     ) -> Result<(wgpu::Instance, wgpu::Adapter), RenderError> {
         let (instance, allow_fallback) = super::primary_instance();
-        let opts = wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        };
+        let opts = Self::high_perf_adapter_options(None);
         match instance.request_adapter(&opts).await {
             Ok(adapter) => Ok((instance, adapter)),
             Err(_) if allow_fallback => {
@@ -778,15 +779,13 @@ impl<'window> Renderer<'window> {
         // When HDR is enabled, the compositor uses Rgba16Float for all internal
         // rendering. A final blit copies the HDR intermediate to the swapchain.
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
-        #[cfg(feature = "text")]
         let mut compositor = builder.build_with_text_renderer(
             device.clone(),
             queue.clone(),
             compositor_fmt,
+            #[cfg(feature = "text")]
             prebuilt_text_renderer,
         )?;
-        #[cfg(not(feature = "text"))]
-        let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
         let initial_preferences = preference_source
             .as_ref()
             .map(crate::platform::preferences::PreferenceSource::first_reading)
@@ -3205,28 +3204,13 @@ impl Renderer<'static> {
         )
         .entered();
 
-        let (mut instance, allow_fallback) = super::primary_instance();
         let pin = crate::backend::headless::HeadlessAdapter::from_env();
-        let adapter = match crate::backend::headless::select_adapter(&instance, &pin).await {
-            Ok(adapter) => adapter,
-            Err(primary_err) if allow_fallback => {
-                instance = super::secondary_instance(None);
-                crate::backend::headless::select_adapter(&instance, &pin)
-                    .await
-                    .map_err(|fallback_err| {
-                        tracing::warn!(
-                            %primary_err,
-                            %fallback_err,
-                            "headless adapter selection failed on primary and secondary backends"
-                        );
-                        RenderError::AdapterRequest
-                    })?
-            }
-            Err(err) => {
+        let (instance, adapter) = crate::backend::headless::select_instance_and_adapter(&pin)
+            .await
+            .map_err(|err| {
                 tracing::warn!(%err, "headless adapter selection failed");
-                return Err(RenderError::AdapterRequest);
-            }
-        };
+                RenderError::AdapterRequest
+            })?;
         let (device, queue) = Self::request_device(&adapter).await?;
 
         #[cfg(feature = "hdr")]
@@ -3359,13 +3343,10 @@ impl Renderer<'static> {
         // to this window surface, re-select a surface-compatible adapter (and
         // fall back to secondary backends when allowed).
         if !adapter.is_surface_supported(&surface) {
-            let compatible_opts = wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            };
-            adapter = match instance.request_adapter(&compatible_opts).await {
+            adapter = match instance
+                .request_adapter(&Self::high_perf_adapter_options(Some(&surface)))
+                .await
+            {
                 Ok(adapter) => adapter,
                 Err(_) if wgpu::Backends::from_env().is_none() => {
                     instance = super::secondary_instance(Some(Box::new(
@@ -3373,12 +3354,7 @@ impl Renderer<'static> {
                     )));
                     surface = instance.create_surface(Arc::clone(&window))?;
                     instance
-                        .request_adapter(&wgpu::RequestAdapterOptions {
-                            power_preference: wgpu::PowerPreference::HighPerformance,
-                            compatible_surface: Some(&surface),
-                            force_fallback_adapter: false,
-                            apply_limit_buckets: false,
-                        })
+                        .request_adapter(&Self::high_perf_adapter_options(Some(&surface)))
                         .await
                         .map_err(|_| RenderError::AdapterRequest)?
                 }

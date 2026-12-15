@@ -557,7 +557,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 });
 
         // Begin GPU timestamp profiling (resolves previous frame's queries if pending)
-        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
             timestamps.begin_frame(&self.renderer.device, &self.renderer.queue);
         }
@@ -702,7 +701,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 Some(begun.and_then(|readback| self.renderer.finish_screenshot(readback)));
         }
 
-        #[cfg(feature = "gpu-profiler")]
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {
             timestamps.after_submit();
         }

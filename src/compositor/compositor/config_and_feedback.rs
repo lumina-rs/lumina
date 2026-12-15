@@ -29,154 +29,44 @@ impl Compositor {
         self.state.physical_size = (width, height);
         self.state.scene_damage.resize(width, height);
 
-        // Build all resources
-        let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
-        let blit_pipeline = BlitPipeline::new(device, surface_format);
-
-        // Separate instance buffers for each render stage
-        let background_buffer =
-            InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_background");
-        let foreground_buffer =
-            InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_foreground");
-        let solid_region_buffer = InstanceBuffer::new(
+        let mut resources = CompositorResources::new_core(
             device,
+            queue,
+            width,
+            height,
+            surface_format,
+            self.state.buffer_capacity,
             self.state.solid_region_capacity,
-            "lumina_solid_regions",
-        );
-        let rtt_buffer = InstanceBuffer::new(device, self.state.buffer_capacity, "lumina_rtt");
+            #[cfg(feature = "text")]
+            self.state.glyph_contrast,
+        )?;
 
-        let render_targets = RenderTargetManager::new(device, width, height, surface_format)?;
-
-        let materials = MaterialCache::new(device)
-            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
-
-        let gradients = crate::backend::gradients::GradientBuffer::new(device)
-            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
-
-        let polygons = crate::backend::polygon_buffer::PolygonBuffer::new(device)
-            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
-
-        let styles = crate::backend::style_buffer::StyleBuffer::new(device)
-            .map_err(|e| CompositorError::InitializationFailed(e.to_string()))?;
-
-        // Create combined materials + gradients + polygons + styles bind group
-        let materials_gradients_bind_group = sdf_pipeline.create_materials_gradients_bind_group(
+        resources.blur_pipeline = Some(BlurPipeline::new(device, surface_format));
+        resources.kawase_pipeline = Some(KawasePipeline::new(device, surface_format));
+        resources.dual_filter_pipeline = Some(DualFilterPipeline::new(device, surface_format));
+        resources.material_pipeline = Some(MaterialPipeline::new(
             device,
-            materials.gpu_buffer(),
-            gradients.gpu_buffer(),
-            gradients.stops_gpu_buffer(),
-            polygons.gpu_buffer(),
-            styles.gpu_buffer(),
-            materials.shadow_gpu_buffer(),
-        );
+            queue,
+            surface_format,
+            self.state.max_backdrop_regions,
+        ));
+        resources.text_pipeline = Some(TextPipeline::new(device, queue, surface_format));
 
         // Material pipeline is always created here, so the region blur
         // pool must be too — they're paired.
-        let region_blur_pool = {
-            let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
-                (width, height),
-                self.state.backdrop_config.capture_scale,
-            );
-            Some(RegionBlurPool::new(
-                device,
-                self.state.max_backdrop_regions,
-                blur_w,
-                blur_h,
-                surface_format,
-            )?)
-        };
+        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+            (width, height),
+            self.state.backdrop_config.capture_scale,
+        );
+        resources.region_blur_pool = Some(RegionBlurPool::new(
+            device,
+            self.state.max_backdrop_regions,
+            blur_w,
+            blur_h,
+            surface_format,
+        )?);
 
-        self.resources = Some(CompositorResources {
-            sdf_pipeline,
-            blit_pipeline,
-            render_targets,
-            background_buffer,
-            foreground_buffer,
-            solid_region_buffer,
-            rtt_buffer,
-            materials,
-            gradients,
-            polygons,
-            styles,
-            materials_gradients_bind_group,
-            sdf_stencil_write: None,
-            sdf_stencil_test: None,
-            clip_stencil_buffer: None,
-            clipped_scene_target: None,
-            #[cfg(feature = "text")]
-            vibrant_backdrop: None,
-            sdf_mask_write: None,
-            masked_blit: None,
-            alpha_mask_targets: AlphaMaskTargets::new(surface_format),
-            layer_filter_pool: None,
-            isolation_scratch: None,
-            isolation_sums: None,
-            isolation_add: None,
-            layer_filter_composite: None,
-            layer_filter_color: None,
-            layer_filter_shadow: None,
-            layer_filter_pyramid: None,
-            backdrop_pyramid: None,
-            blur_pipeline: Some(BlurPipeline::new(device, surface_format)),
-            kawase_pipeline: Some(KawasePipeline::new(device, surface_format)),
-            dual_filter_pipeline: Some(DualFilterPipeline::new(device, surface_format)),
-            material_pipeline: Some(MaterialPipeline::new(
-                device,
-                queue,
-                surface_format,
-                self.state.max_backdrop_regions,
-            )),
-            text_pipeline: Some(TextPipeline::new(device, queue, surface_format)),
-            color_text_pipeline: None,
-            styled_text_pipeline: None,
-            vibrant_text_pipeline: None,
-            region_blur_pool,
-            // High-level text API not enabled via initialize
-            // Use CompositorBuilder::with_text() for the high-level text API
-            #[cfg(feature = "text")]
-            text_renderer: None,
-            #[cfg(feature = "text")]
-            glyph_contrast: self.state.glyph_contrast,
-            #[cfg(feature = "text")]
-            glyph_atlas: None,
-            #[cfg(feature = "text")]
-            color_glyph_atlas: None,
-            #[cfg(feature = "text")]
-            text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            color_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            styled_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            glyph_styles: None,
-            #[cfg(feature = "text")]
-            vibrant_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            extra_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            rtt_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            rtt_styled_text_instance_buffer: None,
-            // SDF text not enabled via initialize
-            #[cfg(feature = "text-sdf")]
-            sdf_text_pipeline: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_atlas: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_generator: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_text_instance_buffer: None,
-            #[cfg(feature = "text-sdf")]
-            rtt_sdf_text_instance_buffer: None,
-            // Feedback not enabled via initialize
-            feedback_pipeline: None,
-            feedback_texture_a: None,
-            feedback_texture_b: None,
-            feedback_view_a: None,
-            feedback_view_b: None,
-            color_matrix_pipeline: None,
-            view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
-        });
+        self.resources = Some(resources);
 
         Ok(())
     }

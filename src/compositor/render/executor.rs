@@ -504,66 +504,54 @@ impl Compositor {
                     None => None,
                 };
 
-                #[cfg(feature = "gpu-profiler")]
-                let query = self
-                    .gpu_timestamps
-                    .as_ref()
-                    .map(|ts| ts.begin_pass_query("solid_regions", encoder));
-                #[cfg(feature = "gpu-profiler")]
-                let timestamp_writes = query
-                    .as_ref()
-                    .and_then(|q| q.render_pass_timestamp_writes());
-
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Solid Backdrop Regions"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: if clear {
-                                wgpu::LoadOp::Clear(clear_color)
-                            } else {
-                                wgpu::LoadOp::Load
-                            },
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: {
-                        #[cfg(feature = "gpu-profiler")]
-                        {
-                            timestamp_writes
+                crate::compositor::gpu_timestamps::with_timestamped_pass(
+                    self.gpu_timestamps.as_ref(),
+                    "solid_regions",
+                    encoder,
+                    |encoder, timestamp_writes| {
+                        let mut render_pass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Lumina Solid Backdrop Regions"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: target,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: if clear {
+                                            wgpu::LoadOp::Clear(clear_color)
+                                        } else {
+                                            wgpu::LoadOp::Load
+                                        },
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                        if let Some((cx, cy, cw, ch)) = clamped_scissor {
+                            render_pass.set_scissor_rect(cx, cy, cw, ch);
                         }
-                        #[cfg(not(feature = "gpu-profiler"))]
-                        {
-                            None
-                        }
+                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        render_pass.set_bind_group(
+                            0,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                            &[],
+                        );
+                        render_pass.set_bind_group(
+                            1,
+                            &resources.materials_gradients_bind_group,
+                            &[],
+                        );
+                        render_pass.set_bind_group(2, &ctx.frame_bind_group, &[]);
+                        render_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        resources
+                            .solid_region_buffer
+                            .draw(&mut render_pass, *first..*first + *count);
                     },
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                if let Some((cx, cy, cw, ch)) = clamped_scissor {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                }
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(
-                    0,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                    &[],
                 );
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(2, &ctx.frame_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                resources
-                    .solid_region_buffer
-                    .draw(&mut render_pass, *first..*first + *count);
-                drop(render_pass);
-
-                #[cfg(feature = "gpu-profiler")]
-                if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-                    ts.end_query(encoder, query);
-                }
             } else if matches!(load_op, LoadOp::Clear(_)) {
                 // Clear even if no solid regions
                 if let LoadOp::Clear(color) = load_op {
@@ -629,8 +617,6 @@ impl Compositor {
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
-                        #[cfg(feature = "gpu-profiler")]
-                        let ts = self.gpu_timestamps.as_ref();
                         feedback::render_quad_batch_to_feedback_target(
                             resources,
                             encoder,
@@ -641,8 +627,7 @@ impl Compositor {
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
-                            #[cfg(feature = "gpu-profiler")]
-                            ts,
+                            self.gpu_timestamps.as_ref(),
                         )?;
                     } else {
                         // Render to output/scene
@@ -650,8 +635,6 @@ impl Compositor {
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
-                        #[cfg(feature = "gpu-profiler")]
-                        let ts = self.gpu_timestamps.as_ref();
                         simple::render_quad_batch(
                             resources,
                             encoder,
@@ -670,8 +653,7 @@ impl Compositor {
                                 height,
                                 scale,
                             },
-                            #[cfg(feature = "gpu-profiler")]
-                            ts,
+                            self.gpu_timestamps.as_ref(),
                         )?;
                     }
                     is_first = false;
@@ -686,8 +668,6 @@ impl Compositor {
                                     .resources
                                     .as_ref()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                #[cfg(feature = "gpu-profiler")]
-                                let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_text_instance_range_to_feedback_target(
                                     resources,
                                     device,
@@ -699,8 +679,7 @@ impl Compositor {
                                         height,
                                         scale,
                                     },
-                                    #[cfg(feature = "gpu-profiler")]
-                                    ts,
+                                    self.gpu_timestamps.as_ref(),
                                 )?;
                             } else {
                                 self.render_text_instance_range(
@@ -727,8 +706,6 @@ impl Compositor {
                                     .resources
                                     .as_ref()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                #[cfg(feature = "gpu-profiler")]
-                                let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_styled_text_instance_range_to_feedback_target(
                                     resources,
                                     device,
@@ -740,8 +717,7 @@ impl Compositor {
                                         height,
                                         scale,
                                     },
-                                    #[cfg(feature = "gpu-profiler")]
-                                    ts,
+                                    self.gpu_timestamps.as_ref(),
                                 )?;
                             } else {
                                 self.render_styled_text_instance_range(
@@ -768,8 +744,6 @@ impl Compositor {
                                 .resources
                                 .as_ref()
                                 .ok_or(CompositorError::NotInitialized)?;
-                            #[cfg(feature = "gpu-profiler")]
-                            let ts = self.gpu_timestamps.as_ref();
                             feedback::render_sdf_text_instance_range_to_feedback_target(
                                 resources,
                                 device,
@@ -781,8 +755,7 @@ impl Compositor {
                                     height,
                                     scale,
                                 },
-                                #[cfg(feature = "gpu-profiler")]
-                                ts,
+                                self.gpu_timestamps.as_ref(),
                             )?;
                         } else {
                             self.render_sdf_text_instance_range(
@@ -808,8 +781,6 @@ impl Compositor {
                                 .resources
                                 .as_ref()
                                 .ok_or(CompositorError::NotInitialized)?;
-                            #[cfg(feature = "gpu-profiler")]
-                            let ts = self.gpu_timestamps.as_ref();
                             feedback::render_color_text_instance_range_to_feedback_target(
                                 resources,
                                 device,
@@ -821,8 +792,7 @@ impl Compositor {
                                     height,
                                     scale,
                                 },
-                                #[cfg(feature = "gpu-profiler")]
-                                ts,
+                                self.gpu_timestamps.as_ref(),
                             )?;
                         } else {
                             self.render_color_text_instance_range(
@@ -856,8 +826,6 @@ impl Compositor {
                                     .resources
                                     .as_ref()
                                     .ok_or(CompositorError::NotInitialized)?;
-                                #[cfg(feature = "gpu-profiler")]
-                                let ts = self.gpu_timestamps.as_ref();
                                 feedback::render_vibrant_text_instance_range_to_feedback_target(
                                     resources,
                                     device,
@@ -871,8 +839,7 @@ impl Compositor {
                                         scale,
                                     },
                                     backdrop_scale,
-                                    #[cfg(feature = "gpu-profiler")]
-                                    ts,
+                                    self.gpu_timestamps.as_ref(),
                                 )?;
                             } else {
                                 self.render_vibrant_text_instance_range(
@@ -902,8 +869,6 @@ impl Compositor {
                                 .resources
                                 .as_ref()
                                 .ok_or(CompositorError::NotInitialized)?;
-                            #[cfg(feature = "gpu-profiler")]
-                            let ts = self.gpu_timestamps.as_ref();
                             feedback::render_color_text_instance_range_to_feedback_target(
                                 resources,
                                 device,
@@ -915,8 +880,7 @@ impl Compositor {
                                     height,
                                     scale,
                                 },
-                                #[cfg(feature = "gpu-profiler")]
-                                ts,
+                                self.gpu_timestamps.as_ref(),
                             )?;
                         } else {
                             self.render_color_text_instance_range(

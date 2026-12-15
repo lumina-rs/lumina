@@ -674,7 +674,7 @@ mod tests {
         region.corner_radii = [4.0, 6.0, 8.0, 10.0];
 
         let (phys, scissor, radii) =
-            super::backdrop_subpass::region_physical_bounds(&region, 2.0, 400, 300);
+            super::super::backdrop_subpass::region_physical_bounds(&region, 2.0, 400, 300);
         assert_eq!(phys, [20, 40, 100, 60]);
         assert_eq!(scissor, phys);
         assert_eq!(radii, [8.0, 12.0, 16.0, 20.0]);
@@ -687,7 +687,7 @@ mod tests {
         };
         let disp_region = BackdropRegion::new(2.0, 2.0, 40.0, 40.0, disp_cfg);
         let (phys2, scissor2, _) =
-            super::backdrop_subpass::region_physical_bounds(&disp_region, 2.0, 400, 300);
+            super::super::backdrop_subpass::region_physical_bounds(&disp_region, 2.0, 400, 300);
         assert_eq!(phys2, [4, 4, 80, 80]);
         assert!(
             scissor2[2] > phys2[2] || scissor2[3] > phys2[3],
