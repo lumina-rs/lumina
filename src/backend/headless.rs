@@ -598,10 +598,17 @@ impl HeadlessContext {
             height = config.height,
             "Creating headless context"
         );
-        // Create instance - use all backends to maximize compatibility
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-
-        let adapter = select_adapter(&instance, &config.adapter).await?;
+        let (instance, allow_fallback) = super::primary_instance();
+        let adapter = match select_adapter(&instance, &config.adapter).await {
+            Ok(adapter) => adapter,
+            Err(primary_err) if allow_fallback => {
+                let fallback = super::secondary_instance(None);
+                select_adapter(&fallback, &config.adapter)
+                    .await
+                    .map_err(|_| primary_err)?
+            }
+            Err(err) => return Err(err),
+        };
         let adapter_info = adapter.get_info();
         tracing::info!(
             name = %adapter_info.name,

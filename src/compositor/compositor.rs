@@ -321,6 +321,7 @@ impl Compositor {
         color_glyph_atlas_max_size: u32,
         sdf_atlas_max_size: u32,
         enable_feedback: bool,
+        #[cfg(feature = "text")] prebuilt_text_renderer: Option<TextRenderer>,
     ) -> Result<Self, CompositorError> {
         let mut state =
             CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
@@ -334,9 +335,186 @@ impl Compositor {
 
         // Build resources if prewarm set is provided
         let resources = if let Some(set) = prewarm_set {
-            // Required pipelines - SDF and Blit are always needed
-            let sdf_pipeline = SdfPipeline::new(&device, &queue, surface_format);
-            let blit_pipeline = BlitPipeline::new(&device, surface_format);
+            struct StartupBundle {
+                sdf_pipeline: SdfPipeline,
+                blit_pipeline: BlitPipeline,
+                blur_pipeline: Option<BlurPipeline>,
+                kawase_pipeline: Option<KawasePipeline>,
+                dual_filter_pipeline: Option<DualFilterPipeline>,
+                material_pipeline: Option<MaterialPipeline>,
+                text_pipeline: Option<TextPipeline>,
+                color_text_pipeline: Option<ColorTextPipeline>,
+                styled_text_pipeline: Option<StyledTextPipeline>,
+                vibrant_text_pipeline: Option<VibrantTextPipeline>,
+                #[cfg(feature = "text")]
+                text_renderer: Option<TextRenderer>,
+            }
+
+            let need_text_pipeline =
+                (cfg!(feature = "text") && enable_text) || set.contains(Pipeline::Text);
+            let need_styled_text =
+                (cfg!(feature = "text") && enable_text) || set.contains(Pipeline::StyledText);
+            let regions = max_backdrop_regions.unwrap_or(DEFAULT_MAX_REGIONS);
+
+            // Compile startup pipelines (and system font scan when not already
+            // prebuilt) concurrently on native: SdfPipeline dominates both warm
+            // and cold compilation, so overlapping Blit/Text/StyledText/fonts
+            // behind it hides them from startup latency.
+            #[cfg(not(target_arch = "wasm32"))]
+            let startup = {
+                let device_ref = device.as_ref();
+                let queue_ref = queue.as_ref();
+                let set_ref = &set;
+                #[cfg(feature = "text")]
+                let mut prebuilt = prebuilt_text_renderer;
+
+                std::thread::scope(|scope| -> Result<StartupBundle, CompositorError> {
+                    let join_err = |_| {
+                        CompositorError::InitializationFailed(
+                            "startup pipeline thread panicked".into(),
+                        )
+                    };
+
+                    let blit_handle =
+                        scope.spawn(move || BlitPipeline::new(device_ref, surface_format));
+
+                    let text_handle = scope.spawn(move || {
+                        let tp = need_text_pipeline
+                            .then(|| TextPipeline::new(device_ref, queue_ref, surface_format));
+                        let stp = need_styled_text.then(|| {
+                            StyledTextPipeline::new(device_ref, queue_ref, surface_format)
+                        });
+                        let ctp = set_ref
+                            .contains(Pipeline::ColorText)
+                            .then(|| ColorTextPipeline::new(device_ref, queue_ref, surface_format));
+                        let vtp = set_ref.contains(Pipeline::VibrantText).then(|| {
+                            let pipeline = VibrantTextPipeline::new(device_ref, surface_format);
+                            pipeline.init_vertex_buffer(queue_ref);
+                            pipeline
+                        });
+                        (tp, stp, ctp, vtp)
+                    });
+
+                    let effects_handle = scope.spawn(move || {
+                        let blur = set_ref
+                            .contains(Pipeline::Blur)
+                            .then(|| BlurPipeline::new(device_ref, surface_format));
+                        let kawase = set_ref
+                            .contains(Pipeline::Kawase)
+                            .then(|| KawasePipeline::new(device_ref, surface_format));
+                        let dual = set_ref
+                            .contains(Pipeline::DualFilter)
+                            .then(|| DualFilterPipeline::new(device_ref, surface_format));
+                        let mat = set_ref.contains(Pipeline::Material).then(|| {
+                            MaterialPipeline::new(device_ref, queue_ref, surface_format, regions)
+                        });
+                        (blur, kawase, dual, mat)
+                    });
+
+                    #[cfg(feature = "text")]
+                    let font_handle = if enable_text && prebuilt.is_none() {
+                        Some(scope.spawn(move || {
+                            if bundled_fonts_only {
+                                TextRenderer::new_bundled_with_locale(text_locale)
+                            } else {
+                                TextRenderer::new_with_locale(text_locale)
+                            }
+                        }))
+                    } else {
+                        None
+                    };
+
+                    // SdfPipeline is the longest pole; run it on the calling thread.
+                    let sdf_pipeline = SdfPipeline::new(device_ref, queue_ref, surface_format);
+
+                    let blit_pipeline = blit_handle.join().map_err(join_err)?;
+                    let (
+                        text_pipeline,
+                        styled_text_pipeline,
+                        color_text_pipeline,
+                        vibrant_text_pipeline,
+                    ) = text_handle.join().map_err(join_err)?;
+                    let (blur_pipeline, kawase_pipeline, dual_filter_pipeline, material_pipeline) =
+                        effects_handle.join().map_err(join_err)?;
+                    #[cfg(feature = "text")]
+                    let text_renderer = match font_handle {
+                        Some(h) => Some(h.join().map_err(join_err)?),
+                        None => prebuilt.take(),
+                    };
+
+                    Ok(StartupBundle {
+                        sdf_pipeline,
+                        blit_pipeline,
+                        blur_pipeline,
+                        kawase_pipeline,
+                        dual_filter_pipeline,
+                        material_pipeline,
+                        text_pipeline,
+                        color_text_pipeline,
+                        styled_text_pipeline,
+                        vibrant_text_pipeline,
+                        #[cfg(feature = "text")]
+                        text_renderer,
+                    })
+                })?
+            };
+
+            #[cfg(target_arch = "wasm32")]
+            let startup = StartupBundle {
+                sdf_pipeline: SdfPipeline::new(&device, &queue, surface_format),
+                blit_pipeline: BlitPipeline::new(&device, surface_format),
+                blur_pipeline: set
+                    .contains(Pipeline::Blur)
+                    .then(|| BlurPipeline::new(&device, surface_format)),
+                kawase_pipeline: set
+                    .contains(Pipeline::Kawase)
+                    .then(|| KawasePipeline::new(&device, surface_format)),
+                dual_filter_pipeline: set
+                    .contains(Pipeline::DualFilter)
+                    .then(|| DualFilterPipeline::new(&device, surface_format)),
+                material_pipeline: set
+                    .contains(Pipeline::Material)
+                    .then(|| MaterialPipeline::new(&device, &queue, surface_format, regions)),
+                text_pipeline: need_text_pipeline
+                    .then(|| TextPipeline::new(&device, &queue, surface_format)),
+                color_text_pipeline: set
+                    .contains(Pipeline::ColorText)
+                    .then(|| ColorTextPipeline::new(&device, &queue, surface_format)),
+                styled_text_pipeline: need_styled_text
+                    .then(|| StyledTextPipeline::new(&device, &queue, surface_format)),
+                vibrant_text_pipeline: set.contains(Pipeline::VibrantText).then(|| {
+                    let pipeline = VibrantTextPipeline::new(&device, surface_format);
+                    pipeline.init_vertex_buffer(&queue);
+                    pipeline
+                }),
+                #[cfg(feature = "text")]
+                text_renderer: if enable_text {
+                    Some(prebuilt_text_renderer.unwrap_or_else(|| {
+                        if bundled_fonts_only {
+                            TextRenderer::new_bundled_with_locale(text_locale)
+                        } else {
+                            TextRenderer::new_with_locale(text_locale)
+                        }
+                    }))
+                } else {
+                    None
+                },
+            };
+
+            let StartupBundle {
+                sdf_pipeline,
+                blit_pipeline,
+                blur_pipeline,
+                kawase_pipeline,
+                dual_filter_pipeline,
+                material_pipeline,
+                text_pipeline,
+                color_text_pipeline,
+                styled_text_pipeline,
+                vibrant_text_pipeline,
+                #[cfg(feature = "text")]
+                    text_renderer: prewarmed_text_renderer,
+            } = startup;
 
             // Separate instance buffers for each render stage
             // This prevents buffer overwrites between passes (see InstanceBuffer docs)
@@ -350,73 +528,6 @@ impl Compositor {
 
             // Render targets for backdrop blur
             let render_targets = RenderTargetManager::new(&device, width, height, surface_format)?;
-
-            // Optional pipelines based on prewarm set
-            let blur_pipeline = if set.contains(Pipeline::Blur) {
-                Some(BlurPipeline::new(&device, surface_format))
-            } else {
-                None
-            };
-
-            let kawase_pipeline = if set.contains(Pipeline::Kawase) {
-                Some(KawasePipeline::new(&device, surface_format))
-            } else {
-                None
-            };
-
-            let dual_filter_pipeline = if set.contains(Pipeline::DualFilter) {
-                Some(DualFilterPipeline::new(&device, surface_format))
-            } else {
-                None
-            };
-
-            let material_pipeline = if set.contains(Pipeline::Material) {
-                let regions = max_backdrop_regions.unwrap_or(DEFAULT_MAX_REGIONS);
-                Some(MaterialPipeline::new(
-                    &device,
-                    &queue,
-                    surface_format,
-                    regions,
-                ))
-            } else {
-                None
-            };
-
-            // The text API draws plain glyphs as well as styled ones.
-            let text_pipeline =
-                if (cfg!(feature = "text") && enable_text) || set.contains(Pipeline::Text) {
-                    Some(TextPipeline::new(&device, &queue, surface_format))
-                } else {
-                    None
-                };
-
-            let color_text_pipeline = if set.contains(Pipeline::ColorText) {
-                Some(ColorTextPipeline::new(&device, &queue, surface_format))
-            } else {
-                None
-            };
-
-            // Create styled text pipeline when text is enabled (for shadow/outline effects)
-            #[cfg(feature = "text")]
-            let styled_text_pipeline = if enable_text || set.contains(Pipeline::StyledText) {
-                Some(StyledTextPipeline::new(&device, &queue, surface_format))
-            } else {
-                None
-            };
-            #[cfg(not(feature = "text"))]
-            let styled_text_pipeline = if set.contains(Pipeline::StyledText) {
-                Some(StyledTextPipeline::new(&device, &queue, surface_format))
-            } else {
-                None
-            };
-
-            let vibrant_text_pipeline = if set.contains(Pipeline::VibrantText) {
-                let pipeline = VibrantTextPipeline::new(&device, surface_format);
-                pipeline.init_vertex_buffer(&queue);
-                Some(pipeline)
-            } else {
-                None
-            };
 
             // Pre-create region blur pool whenever the material pipeline is
             // present. These two are paired: the material pipeline consumes
@@ -453,12 +564,7 @@ impl Compositor {
                 extra_text_instance_buffer,
                 rtt_text_instance_buffer,
                 rtt_styled_text_instance_buffer,
-            ) = if enable_text {
-                let mut tr = if bundled_fonts_only {
-                    TextRenderer::new_bundled_with_locale(text_locale)
-                } else {
-                    TextRenderer::new_with_locale(text_locale)
-                };
+            ) = if let Some(mut tr) = prewarmed_text_renderer {
                 tr.set_scale_factor(scale_factor);
 
                 let atlas = GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size);

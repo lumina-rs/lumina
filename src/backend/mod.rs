@@ -66,6 +66,48 @@ pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .using_alignment(adapter_limits)
 }
 
+/// Resolves the initial [`wgpu::Backends`] set and whether secondary-backend
+/// fallback is permitted.
+///
+/// An explicit `WGPU_BACKEND` override is honoured verbatim without fallback.
+/// Otherwise only [`wgpu::Backends::PRIMARY`] (Vulkan, Metal, DX12, WebGPU) is
+/// initialized first: [`wgpu::Backends::all`] also brings up secondary
+/// backends such as OpenGL/EGL on Linux, which opens `libEGL`, creates a
+/// surfaceless context, and probes GL extensions only to be discarded when
+/// Vulkan is present (~35–50 ms on Wayland).
+pub(crate) fn initial_backends(env_override: Option<wgpu::Backends>) -> (wgpu::Backends, bool) {
+    match env_override {
+        Some(backends) => (backends, false),
+        None => (wgpu::Backends::PRIMARY, true),
+    }
+}
+
+/// Creates the initial [`wgpu::Instance`] and reports whether a caller may
+/// fall back to [`secondary_instance`] if no primary adapter is available.
+pub(crate) fn primary_instance() -> (wgpu::Instance, bool) {
+    let (backends, allow_fallback) = initial_backends(wgpu::Backends::from_env());
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    (instance, allow_fallback)
+}
+
+/// Creates a fallback [`wgpu::Instance`] restricted to
+/// [`wgpu::Backends::SECONDARY`] (OpenGL / GLES / WebGL).
+///
+/// Passing an owned display handle allows EGL on Wayland/X11 to bind the
+/// native display instead of falling back to surfaceless EGL.
+pub(crate) fn secondary_instance(
+    display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+) -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::SECONDARY,
+        display,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    })
+}
+
 /// The ID a GPU table gives an entry it has no row for, because the table is
 /// already as long as the device binds. A quad whose appearance names it is
 /// not drawn, and the frame reports it as
@@ -190,5 +232,19 @@ mod tests {
         assert_eq!(SyncResult::Reallocated, SyncResult::Reallocated);
         assert_ne!(SyncResult::NoChanges, SyncResult::Updated);
         assert_ne!(SyncResult::Updated, SyncResult::Reallocated);
+    }
+
+    #[test]
+    fn initial_backends_defaults_to_primary_with_fallback() {
+        let (backends, allow_fallback) = initial_backends(None);
+        assert_eq!(backends, wgpu::Backends::PRIMARY);
+        assert!(allow_fallback);
+    }
+
+    #[test]
+    fn initial_backends_honors_env_override_without_fallback() {
+        let (backends, allow_fallback) = initial_backends(Some(wgpu::Backends::GL));
+        assert_eq!(backends, wgpu::Backends::GL);
+        assert!(!allow_fallback);
     }
 }

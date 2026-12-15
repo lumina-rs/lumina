@@ -491,19 +491,20 @@ impl<'window> Renderer<'window> {
         // Started before the device is created, so the Linux portal answers
         // while the GPU starts rather than after it.
         let preference_source = crate::platform::preferences::PreferenceSource::start();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (instance, mut adapter) = Self::acquire_instance_and_adapter(None).await?;
 
         let surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .map_err(|_| RenderError::AdapterRequest)?;
+        if !adapter.is_surface_supported(&surface) {
+            adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                    apply_limit_buckets: false,
+                })
+                .await
+                .map_err(|_| RenderError::AdapterRequest)?;
+        }
 
         // Request GPU features. When gpu-profiler is enabled, request the
         // timestamp features we actually use. We use encoder-level queries
@@ -511,6 +512,38 @@ impl<'window> Renderer<'window> {
         // Requesting TIMESTAMP_QUERY_INSIDE_PASSES can change how Metal
         // configures render pass descriptors, causing visual artifacts.
         let (device, queue) = Self::request_device(&adapter).await?;
+
+        Self::configure_and_assemble(
+            instance,
+            adapter,
+            device,
+            queue,
+            surface,
+            width,
+            height,
+            config,
+            Some(preference_source),
+            #[cfg(feature = "text")]
+            None,
+        )
+    }
+
+    /// Configures a window [`wgpu::Surface`] and constructs the compositor and
+    /// renderer around an already-acquired GPU device.
+    #[allow(clippy::too_many_arguments)]
+    fn configure_and_assemble(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: std::sync::Arc<wgpu::Device>,
+        queue: std::sync::Arc<wgpu::Queue>,
+        surface: wgpu::Surface<'window>,
+        width: u32,
+        height: u32,
+        config: RendererConfig,
+        preference_source: Option<crate::platform::preferences::PreferenceSource>,
+        #[cfg(feature = "text")] prebuilt_text_renderer: Option<crate::text::TextRenderer>,
+    ) -> Result<Self, RenderError> {
+        let presentation_mode = config.presentation_mode;
 
         // Configure the surface
         let surface_caps = surface.get_capabilities(&adapter);
@@ -610,8 +643,38 @@ impl<'window> Renderer<'window> {
             fit,
             (width, height),
             config,
-            Some(preference_source),
+            preference_source,
+            #[cfg(feature = "text")]
+            prebuilt_text_renderer,
         )
+    }
+
+    /// Creates a [`wgpu::Instance`] and acquires a high-performance adapter,
+    /// trying [`wgpu::Backends::PRIMARY`] first (or `WGPU_BACKEND` if set) and
+    /// falling back to [`wgpu::Backends::SECONDARY`] only when no primary
+    /// adapter is available.
+    async fn acquire_instance_and_adapter(
+        secondary_display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
+    ) -> Result<(wgpu::Instance, wgpu::Adapter), RenderError> {
+        let (instance, allow_fallback) = super::primary_instance();
+        let opts = wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        };
+        match instance.request_adapter(&opts).await {
+            Ok(adapter) => Ok((instance, adapter)),
+            Err(_) if allow_fallback => {
+                let fallback = super::secondary_instance(secondary_display);
+                let adapter = fallback
+                    .request_adapter(&opts)
+                    .await
+                    .map_err(|_| RenderError::AdapterRequest)?;
+                Ok((fallback, adapter))
+            }
+            Err(_) => Err(RenderError::AdapterRequest),
+        }
     }
 
     async fn request_device(
@@ -641,6 +704,7 @@ impl<'window> Renderer<'window> {
         Ok((std::sync::Arc::new(device), std::sync::Arc::new(queue)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
@@ -654,12 +718,17 @@ impl<'window> Renderer<'window> {
         window_size: (u32, u32),
         config: RendererConfig,
         preference_source: Option<crate::platform::preferences::PreferenceSource>,
+        #[cfg(feature = "text")] prebuilt_text_renderer: Option<crate::text::TextRenderer>,
     ) -> Result<Self, RenderError> {
         let presentation_mode = config.presentation_mode;
         let enable_feedback = config.enable_feedback;
 
-        // Create Compositor with text support enabled by default (if text feature is available)
+        // Prewarm only the core pipelines (SDF + Text; Blit and StyledText
+        // compile alongside them on native worker threads). Backdrop/glass
+        // pipelines (Kawase, Material, DualFilter) compile lazily on first use
+        // so apps that do not draw glass on frame 1 skip them at startup.
         let mut builder = CompositorBuilder::new()
+            .prewarm(crate::backend::pipelines::PipelineSet::core())
             .size(fit.width, fit.height)
             .scale(fit.factor) // The window's scale joins it in set_scale_factor()
             .buffer_capacity(INITIAL_INSTANCE_CAPACITY);
@@ -709,6 +778,14 @@ impl<'window> Renderer<'window> {
         // When HDR is enabled, the compositor uses Rgba16Float for all internal
         // rendering. A final blit copies the HDR intermediate to the swapchain.
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
+        #[cfg(feature = "text")]
+        let mut compositor = builder.build_with_text_renderer(
+            device.clone(),
+            queue.clone(),
+            compositor_fmt,
+            prebuilt_text_renderer,
+        )?;
+        #[cfg(not(feature = "text"))]
         let mut compositor = builder.build(device.clone(), queue.clone(), compositor_fmt)?;
         let initial_preferences = preference_source
             .as_ref()
@@ -1898,7 +1975,9 @@ impl<'window> Renderer<'window> {
 
         match event {
             winit::event::WindowEvent::Resized(size) => {
-                self.resize(size.width, size.height);
+                if (size.width, size.height) != self.window_size || self.resize_refusal.is_some() {
+                    self.resize(size.width, size.height);
+                }
                 true
             }
             winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -3126,14 +3205,28 @@ impl Renderer<'static> {
         )
         .entered();
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (mut instance, allow_fallback) = super::primary_instance();
         let pin = crate::backend::headless::HeadlessAdapter::from_env();
-        let adapter = crate::backend::headless::select_adapter(&instance, &pin)
-            .await
-            .map_err(|err| {
+        let adapter = match crate::backend::headless::select_adapter(&instance, &pin).await {
+            Ok(adapter) => adapter,
+            Err(primary_err) if allow_fallback => {
+                instance = super::secondary_instance(None);
+                crate::backend::headless::select_adapter(&instance, &pin)
+                    .await
+                    .map_err(|fallback_err| {
+                        tracing::warn!(
+                            %primary_err,
+                            %fallback_err,
+                            "headless adapter selection failed on primary and secondary backends"
+                        );
+                        RenderError::AdapterRequest
+                    })?
+            }
+            Err(err) => {
                 tracing::warn!(%err, "headless adapter selection failed");
-                RenderError::AdapterRequest
-            })?;
+                return Err(RenderError::AdapterRequest);
+            }
+        };
         let (device, queue) = Self::request_device(&adapter).await?;
 
         #[cfg(feature = "hdr")]
@@ -3190,6 +3283,8 @@ impl Renderer<'static> {
             (width, height),
             config,
             None,
+            #[cfg(feature = "text")]
+            None,
         )?;
         renderer.set_scale_factor(scale_factor);
         Ok(renderer)
@@ -3221,6 +3316,30 @@ impl Renderer<'static> {
         event_loop: &winit::event_loop::ActiveEventLoop,
         config: RendererConfig,
     ) -> Result<(Self, Arc<winit::window::Window>), RenderError> {
+        let _span = tracing::info_span!(
+            "Renderer::create_window",
+            presentation_mode = ?config.presentation_mode,
+            enable_feedback = config.enable_feedback,
+        )
+        .entered();
+
+        // Start portal preferences and system font discovery before GPU init so
+        // both finish in parallel with Vulkan/Metal/DX12 device creation.
+        let preference_source = crate::platform::preferences::PreferenceSource::start();
+        #[cfg(all(feature = "text", not(target_arch = "wasm32")))]
+        let font_thread = std::thread::Builder::new()
+            .name("lumina-fonts".into())
+            .spawn(crate::text::TextRenderer::new)
+            .ok();
+
+        // Initialize the GPU device before creating the OS window so the
+        // Wayland xdg_toplevel does not sit unmapped for 100+ ms while the
+        // driver initializes.
+        let (mut instance, mut adapter) =
+            Self::acquire_instance_and_adapter(Some(Box::new(event_loop.owned_display_handle())))
+                .await?;
+        let (mut device, mut queue) = Self::request_device(&adapter).await?;
+
         // The token is unconditional: it identifies this launch rather than
         // this application, and a caller has no way to supply one through
         // `attrs`. Any app id the caller already set is left alone.
@@ -3234,8 +3353,58 @@ impl Renderer<'static> {
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
-        let mut renderer =
-            Self::with_config(window.clone(), size.width, size.height, config).await?;
+        let mut surface = instance.create_surface(Arc::clone(&window))?;
+
+        // Rare multi-GPU fallback: if the device-first adapter cannot present
+        // to this window surface, re-select a surface-compatible adapter (and
+        // fall back to secondary backends when allowed).
+        if !adapter.is_surface_supported(&surface) {
+            let compatible_opts = wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            };
+            adapter = match instance.request_adapter(&compatible_opts).await {
+                Ok(adapter) => adapter,
+                Err(_) if wgpu::Backends::from_env().is_none() => {
+                    instance = super::secondary_instance(Some(Box::new(
+                        event_loop.owned_display_handle(),
+                    )));
+                    surface = instance.create_surface(Arc::clone(&window))?;
+                    instance
+                        .request_adapter(&wgpu::RequestAdapterOptions {
+                            power_preference: wgpu::PowerPreference::HighPerformance,
+                            compatible_surface: Some(&surface),
+                            force_fallback_adapter: false,
+                            apply_limit_buckets: false,
+                        })
+                        .await
+                        .map_err(|_| RenderError::AdapterRequest)?
+                }
+                Err(_) => return Err(RenderError::AdapterRequest),
+            };
+            (device, queue) = Self::request_device(&adapter).await?;
+        }
+
+        #[cfg(all(feature = "text", not(target_arch = "wasm32")))]
+        let prebuilt_text_renderer = font_thread.and_then(|h| h.join().ok());
+        #[cfg(all(feature = "text", target_arch = "wasm32"))]
+        let prebuilt_text_renderer = None;
+
+        let mut renderer = Self::configure_and_assemble(
+            instance,
+            adapter,
+            device,
+            queue,
+            surface,
+            size.width,
+            size.height,
+            config,
+            Some(preference_source),
+            #[cfg(feature = "text")]
+            prebuilt_text_renderer,
+        )?;
         renderer.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -3249,12 +3418,16 @@ impl Renderer<'static> {
 
         if visible {
             window.set_visible(true);
-            // Reconfigure the surface now that the window is visible.
             // On macOS, configuring a surface on an invisible window sets
-            // drawableSize on the CAMetalLayer, but the layer may not apply
-            // it until the view has a backing store (i.e., is visible).
+            // drawableSize on the CAMetalLayer, which may not apply until the
+            // view has a backing store. Elsewhere, skip the redundant
+            // swapchain teardown when the size did not change.
             let visible_size = window.inner_size();
-            renderer.resize(visible_size.width, visible_size.height);
+            if cfg!(target_os = "macos")
+                || (visible_size.width, visible_size.height) != (size.width, size.height)
+            {
+                renderer.resize(visible_size.width, visible_size.height);
+            }
         }
         renderer.set_window(Arc::clone(&window));
         Ok((renderer, window))
@@ -3304,7 +3477,11 @@ impl Renderer<'static> {
         if visible {
             window.set_visible(true);
             let visible_size = window.inner_size();
-            self.resize(visible_size.width, visible_size.height);
+            if cfg!(target_os = "macos")
+                || (visible_size.width, visible_size.height) != (size.width, size.height)
+            {
+                self.resize(visible_size.width, visible_size.height);
+            }
         }
         self.set_window(Arc::clone(&window));
         Ok(window)

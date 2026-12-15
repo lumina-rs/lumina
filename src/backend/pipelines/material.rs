@@ -402,9 +402,9 @@ pub struct StencilCompositeParams<'a> {
 /// This avoids the uniform race condition that occurs when encoding multiple
 /// render passes that all write to the same uniform buffer.
 pub struct MaterialPipeline {
-    material_pipeline: wgpu::RenderPipeline,
-    copy_pipeline: wgpu::RenderPipeline,
-    temporal_pipeline: wgpu::RenderPipeline,
+    material_pipeline: OnceCell<wgpu::RenderPipeline>,
+    copy_pipeline: OnceCell<wgpu::RenderPipeline>,
+    temporal_pipeline: OnceCell<wgpu::RenderPipeline>,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
@@ -435,10 +435,10 @@ pub struct MaterialPipeline {
     dynamic_uniform_bind_group: wgpu::BindGroup,
     /// Maximum number of regions this pipeline supports.
     max_regions: usize,
-    /// Pipelines using dynamic uniform layout.
-    dynamic_material_pipeline: wgpu::RenderPipeline,
-    dynamic_copy_pipeline: wgpu::RenderPipeline,
-    dynamic_temporal_pipeline: wgpu::RenderPipeline,
+    /// Pipelines using dynamic uniform layout (created lazily on first use).
+    dynamic_material_pipeline: OnceCell<wgpu::RenderPipeline>,
+    dynamic_copy_pipeline: OnceCell<wgpu::RenderPipeline>,
+    dynamic_temporal_pipeline: OnceCell<wgpu::RenderPipeline>,
     /// Allocator for validated region indices.
     region_allocator: RefCell<RegionIndexAllocator>,
 
@@ -449,11 +449,12 @@ pub struct MaterialPipeline {
     /// Stencil-test variant of the dynamic copy composite pipeline.
     /// Created lazily on first use via `ensure_stencil_variants`.
     dynamic_copy_pipeline_stencil: OnceCell<wgpu::RenderPipeline>,
-    /// Stored for lazy pipeline creation (stencil variants).
+    /// Layouts, shader, and target format retained for lazy pipeline creation.
+    pipeline_layout: wgpu::PipelineLayout,
+    temporal_pipeline_layout: wgpu::PipelineLayout,
     dynamic_pipeline_layout: wgpu::PipelineLayout,
-    /// Stored for lazy pipeline creation (stencil variants).
+    dynamic_temporal_pipeline_layout: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
-    /// Stored for lazy pipeline creation (stencil variants).
     target_format: wgpu::TextureFormat,
 }
 
@@ -693,225 +694,6 @@ impl MaterialPipeline {
                 immediate_size: 0,
             });
 
-        // Material composite pipeline (with vibrancy, brightness, noise)
-        let material_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Material Composite Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_material"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    // Use REPLACE blend mode (no alpha blending) for backdrop composite
-                    // This ensures the blur composite fully replaces sharp background content
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Simple copy pipeline (for performance when no material effects needed)
-        let copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Material Copy Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_copy"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    // Use REPLACE blend mode (no alpha blending) for backdrop composite
-                    // This ensures the blur composite fully replaces sharp background content
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Temporal pipeline (with adaptive vibrancy and temporal blending)
-        let temporal_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Material Temporal Pipeline"),
-            layout: Some(&temporal_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_material_temporal"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // === Dynamic pipelines for multi-region rendering ===
-
-        // Dynamic material composite pipeline
-        let dynamic_material_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Material Dynamic Composite Pipeline"),
-                layout: Some(&dynamic_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_material"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
-        // Dynamic copy pipeline
-        let dynamic_copy_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Material Dynamic Copy Pipeline"),
-                layout: Some(&dynamic_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_copy"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
-        // Dynamic temporal pipeline
-        let dynamic_temporal_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Material Dynamic Temporal Pipeline"),
-                layout: Some(&dynamic_temporal_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_material_temporal"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-
         // Create uniform buffer (single-region mode)
         let uniform_buffer = allocate::buffer_for::<MaterialUniforms>(
             device,
@@ -951,9 +733,9 @@ impl MaterialPipeline {
         );
 
         Self {
-            material_pipeline,
-            copy_pipeline,
-            temporal_pipeline,
+            material_pipeline: OnceCell::new(),
+            copy_pipeline: OnceCell::new(),
+            temporal_pipeline: OnceCell::new(),
             uniform_buffer,
             uniform_bind_group,
             texture_bind_group_layout,
@@ -970,17 +752,135 @@ impl MaterialPipeline {
             dynamic_uniform_buffer,
             dynamic_uniform_bind_group,
             max_regions,
-            dynamic_material_pipeline,
-            dynamic_copy_pipeline,
-            dynamic_temporal_pipeline,
+            dynamic_material_pipeline: OnceCell::new(),
+            dynamic_copy_pipeline: OnceCell::new(),
+            dynamic_temporal_pipeline: OnceCell::new(),
             region_allocator: RefCell::new(RegionIndexAllocator::new(max_regions)),
             // Stencil variants (lazy)
             dynamic_material_pipeline_stencil: OnceCell::new(),
             dynamic_copy_pipeline_stencil: OnceCell::new(),
+            pipeline_layout,
+            temporal_pipeline_layout,
             dynamic_pipeline_layout,
+            dynamic_temporal_pipeline_layout,
             shader,
             target_format,
         }
+    }
+
+    fn build_pipeline(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        layout: &wgpu::PipelineLayout,
+        entry_point: &str,
+        depth_stencil: Option<wgpu::DepthStencilState>,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some(entry_point),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn material_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.material_pipeline.get_or_init(|| {
+            self.build_pipeline(
+                device,
+                "Material Composite Pipeline",
+                &self.pipeline_layout,
+                "fs_material",
+                None,
+            )
+        })
+    }
+
+    fn copy_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.copy_pipeline.get_or_init(|| {
+            self.build_pipeline(
+                device,
+                "Material Copy Pipeline",
+                &self.pipeline_layout,
+                "fs_copy",
+                None,
+            )
+        })
+    }
+
+    fn temporal_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.temporal_pipeline.get_or_init(|| {
+            self.build_pipeline(
+                device,
+                "Material Temporal Pipeline",
+                &self.temporal_pipeline_layout,
+                "fs_material_temporal",
+                None,
+            )
+        })
+    }
+
+    fn dynamic_material_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.dynamic_material_pipeline.get_or_init(|| {
+            self.build_pipeline(
+                device,
+                "Material Dynamic Composite Pipeline",
+                &self.dynamic_pipeline_layout,
+                "fs_material",
+                None,
+            )
+        })
+    }
+
+    fn dynamic_copy_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.dynamic_copy_pipeline.get_or_init(|| {
+            self.build_pipeline(
+                device,
+                "Material Dynamic Copy Pipeline",
+                &self.dynamic_pipeline_layout,
+                "fs_copy",
+                None,
+            )
+        })
+    }
+
+    fn dynamic_temporal_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.dynamic_temporal_pipeline.get_or_init(|| {
+            self.build_pipeline(
+                device,
+                "Material Dynamic Temporal Pipeline",
+                &self.dynamic_temporal_pipeline_layout,
+                "fs_material_temporal",
+                None,
+            )
+        })
     }
 
     /// Gets or creates a cached bind group for the texture view.
@@ -1192,9 +1092,9 @@ impl MaterialPipeline {
         }
 
         let pipeline = if Self::needs_material_effects(params) {
-            &self.material_pipeline
+            self.material_pipeline(device)
         } else {
-            &self.copy_pipeline
+            self.copy_pipeline(device)
         };
 
         render_pass.set_pipeline(pipeline);
@@ -1288,9 +1188,9 @@ impl MaterialPipeline {
         }
 
         let pipeline = if Self::needs_material_effects(params) {
-            &self.material_pipeline
+            self.material_pipeline(device)
         } else {
-            &self.copy_pipeline
+            self.copy_pipeline(device)
         };
 
         render_pass.set_pipeline(pipeline);
@@ -1403,7 +1303,7 @@ impl MaterialPipeline {
             }
         }
 
-        render_pass.set_pipeline(&self.temporal_pipeline);
+        render_pass.set_pipeline(self.temporal_pipeline(device));
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
         render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
@@ -1508,7 +1408,7 @@ impl MaterialPipeline {
             }
         }
 
-        render_pass.set_pipeline(&self.temporal_pipeline);
+        render_pass.set_pipeline(self.temporal_pipeline(device));
         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
         render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
@@ -1721,9 +1621,9 @@ impl MaterialPipeline {
         }
 
         let pipeline = if Self::needs_material_effects(params) {
-            &self.dynamic_material_pipeline
+            self.dynamic_material_pipeline(device)
         } else {
-            &self.dynamic_copy_pipeline
+            self.dynamic_copy_pipeline(device)
         };
 
         // Calculate dynamic offset for this region (using validated index)
@@ -2030,7 +1930,7 @@ impl MaterialPipeline {
         // Calculate dynamic offset for this region (using validated index)
         let dynamic_offset = (index as u64 * ALIGNED_UNIFORM_SIZE) as u32;
 
-        render_pass.set_pipeline(&self.dynamic_temporal_pipeline);
+        render_pass.set_pipeline(self.dynamic_temporal_pipeline(device));
         render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[dynamic_offset]);
         render_pass.set_bind_group(1, &*source_bind_group, &[]);
         render_pass.set_bind_group(2, &self.auxiliary_bind_group, &[]);
