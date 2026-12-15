@@ -928,9 +928,11 @@ impl<'window> Renderer<'window> {
     /// Window regions obscured by platform UI, in logical pixels.
     ///
     /// On web this tracks the on-screen keyboard through `visualViewport`
-    /// (see [`web::viewport`](crate::web::viewport)); runners use it to
-    /// scroll focused content out of the obscured region. Zero on desktop
-    /// targets — nothing overlays the window there.
+    /// (see [`web::viewport`](crate::web::viewport)); on Android this derives
+    /// system-bar and cutout insets from the activity's `content_rect()`;
+    /// runners use it to keep content clear of status/gesture bars and scroll
+    /// focused fields out of keyboard occlusion. Zero on desktop targets —
+    /// nothing overlays the window there.
     pub fn safe_area_insets(&self) -> crate::api::SafeAreaInsets {
         #[cfg(target_arch = "wasm32")]
         {
@@ -939,7 +941,26 @@ impl<'window> Renderer<'window> {
                 .map(|w| w.insets())
                 .unwrap_or(crate::api::SafeAreaInsets::ZERO)
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "android")]
+        {
+            use winit::platform::android::WindowExtAndroid;
+            let Some(window) = self.window.as_ref() else {
+                return crate::api::SafeAreaInsets::ZERO;
+            };
+            let size = window.inner_size();
+            let scale = window.scale_factor() as f32;
+            let rect = window.content_rect();
+            android_content_rect_insets(
+                size.width,
+                size.height,
+                scale,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+            )
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         {
             crate::api::SafeAreaInsets::ZERO
         }
@@ -3396,5 +3417,59 @@ mod surface_lifecycle_tests {
                 expected: wgpu::TextureFormat::Bgra8UnormSrgb
             }
         ));
+    }
+
+    #[test]
+    fn android_content_rect_insets_converts_physical_margins_to_logical() {
+        // Pixel 9 Pro portrait: 960x2142 @ 3.0x, status bar 153px, gesture bar 54px.
+        let insets = android_content_rect_insets(960, 2142, 3.0, 0, 153, 960, 2088);
+        assert_eq!(insets.top, 51.0);
+        assert_eq!(insets.bottom, 18.0);
+        assert_eq!(insets.left, 0.0);
+        assert_eq!(insets.right, 0.0);
+    }
+
+    #[test]
+    fn android_content_rect_insets_ignores_empty_or_invalid_bounds() {
+        assert_eq!(
+            android_content_rect_insets(960, 2142, 3.0, 0, 0, 0, 0),
+            crate::api::SafeAreaInsets::ZERO
+        );
+        assert_eq!(
+            android_content_rect_insets(0, 2142, 3.0, 0, 153, 960, 2088),
+            crate::api::SafeAreaInsets::ZERO
+        );
+        assert_eq!(
+            android_content_rect_insets(960, 2142, 0.0, 0, 153, 960, 2088),
+            crate::api::SafeAreaInsets::ZERO
+        );
+    }
+}
+
+/// Converts Android's physical `content_rect` (the unobstructed region of the
+/// activity window) into logical [`SafeAreaInsets`](crate::api::SafeAreaInsets).
+#[cfg(any(target_os = "android", test))]
+fn android_content_rect_insets(
+    width: u32,
+    height: u32,
+    scale: f32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) -> crate::api::SafeAreaInsets {
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return crate::api::SafeAreaInsets::ZERO;
+    }
+    // An uninitialized NativeActivity content_rect is (0, 0, 0, 0); treat an
+    // empty rect as unknown rather than claiming the entire screen is inset.
+    if right <= left || bottom <= top {
+        return crate::api::SafeAreaInsets::ZERO;
+    }
+    crate::api::SafeAreaInsets {
+        top: top.max(0) as f32 / scale,
+        right: (width as i32 - right).max(0) as f32 / scale,
+        bottom: (height as i32 - bottom).max(0) as f32 / scale,
+        left: left.max(0) as f32 / scale,
     }
 }
