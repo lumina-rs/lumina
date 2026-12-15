@@ -6,8 +6,6 @@ use std::sync::Arc;
 use crate::api::Color;
 #[cfg(feature = "text")]
 use crate::backend::buffers::RenderLayer;
-#[cfg(feature = "text")]
-use crate::backend::pipelines::TextUniforms;
 use crate::compositor::Compositor;
 #[cfg(feature = "text")]
 use crate::compositor::compositor::GlyphSource;
@@ -659,55 +657,32 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let color_pipeline = resources
-            .color_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let color_atlas = resources
-            .color_glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let Some(atlas_view) = color_atlas.texture_view() else {
-            return Ok(());
-        };
-        let rtt_text_instance_buffer = resources
-            .rtt_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space());
-        let uniform_bind_group = color_pipeline.create_uniform_bind_group(&device, &uniforms);
-        let atlas_bind_group = color_pipeline.atlas_bind_group(&device, atlas_view);
-
         let load_op = if is_first {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         } else {
             wgpu::LoadOp::Load
         };
         let target_view = &resources.view_tree_targets.get(target_index).view;
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("RTT Color Text Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
+        crate::compositor::render::glyph_draw::draw_glyph_pass(
+            resources,
+            &device,
+            encoder,
+            crate::compositor::render::glyph_draw::GlyphPassSpec {
+                label: "RTT Color Text Pass",
+                target: target_view,
+                load_op,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect: None,
+                instances: rtt_instances,
+                kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Color {
+                    source: GlyphSource::TransformedTree,
                 },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        render_pass.set_pipeline(color_pipeline.pipeline());
-        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, color_pipeline.vertex_buffer().slice(..));
-        rtt_text_instance_buffer.draw(&mut render_pass, rtt_instances);
-        Ok(())
+            },
+            None,
+        )
     }
 
     /// Appends a transformed tree's `glyphs` to the RTT text buffer `buffer`
@@ -930,65 +905,32 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            let text_pipeline = resources
-                .text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let glyph_atlas = resources
-                .glyph_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let rtt_text_instance_buffer = resources
-                .rtt_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-
-            // Each transformed tree renders at its own content size.
-            let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-                .with_blend_space(self.blend_space())
-                .with_glyph_contrast(resources.glyph_contrast);
-            let text_uniform_bind_group =
-                text_pipeline.create_uniform_bind_group(&device, &uniforms);
-
-            let atlas_bind_group =
-                text_pipeline.atlas_bind_group(&device, glyph_atlas.texture_view());
-
             let load_op = if first {
-                wgpu::LoadOp::Clear(wgpu::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                })
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
             } else {
                 wgpu::LoadOp::Load
             };
-
-            // Get target view from resources
             let target_view = &resources.view_tree_targets.get(target_index).view;
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("RTT Text Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
+            crate::compositor::render::glyph_draw::draw_glyph_pass(
+                resources,
+                &device,
+                encoder,
+                crate::compositor::render::glyph_draw::GlyphPassSpec {
+                    label: "RTT Text Pass",
+                    target: target_view,
+                    load_op,
+                    width,
+                    height,
+                    viewport_offset: [0.0, 0.0],
+                    explicit_viewport: false,
+                    scissor_rect: None,
+                    instances: rtt_instances,
+                    kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
+                        source: crate::compositor::render::glyph_draw::PlainGlyphSource::TransformedTree,
                     },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            rtt_text_instance_buffer.draw(&mut render_pass, rtt_instances);
+                },
+                None,
+            )?;
             first = false;
         }
         self.render_rtt_color_glyphs(
@@ -1019,8 +961,6 @@ impl Compositor {
         is_first: bool,
         max_z: f32,
     ) -> Result<(), CompositorError> {
-        use crate::backend::pipelines::SdfTextUniforms;
-
         if texts.is_empty() {
             return Ok(());
         }
@@ -1081,78 +1021,32 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            let sdf_text_pipeline = resources
-                .sdf_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let sdf_atlas = resources
-                .sdf_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let rtt_sdf_instance_buffer = resources
-                .rtt_sdf_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-
-            // Each transformed tree renders at its own size.
-            let sdf_uniforms = SdfTextUniforms::new(
-                [width as f32, height as f32],
-                [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-                4.0, // SDF range - should match generator config
-            )
-            .with_blend_space(crate::backend::BlendSpace::of_format(
-                resources.sdf_pipeline.surface_format(),
-            ))
-            .with_glyph_contrast(resources.glyph_contrast);
-            let sdf_text_uniform_bind_group =
-                sdf_text_pipeline.create_uniform_bind_group(&device, &sdf_uniforms);
-
-            let atlas_bind_group =
-                sdf_text_pipeline.atlas_bind_group(&device, sdf_atlas.texture_view());
-            let style_bind_group = sdf_text_pipeline.create_style_bind_group(
-                &device,
-                resources
-                    .glyph_styles
-                    .as_ref()
-                    .ok_or(CompositorError::TextNotEnabled)?
-                    .gpu_buffer(),
-            );
-
             let load_op = if first {
-                wgpu::LoadOp::Clear(wgpu::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                })
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
             } else {
                 wgpu::LoadOp::Load
             };
-
             let target_view = &resources.view_tree_targets.get(target_index).view;
-
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("RTT SDF Text Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
+            crate::compositor::render::glyph_draw::draw_glyph_pass(
+                resources,
+                &device,
+                encoder,
+                crate::compositor::render::glyph_draw::GlyphPassSpec {
+                    label: "RTT SDF Text Pass",
+                    target: target_view,
+                    load_op,
+                    width,
+                    height,
+                    viewport_offset: [0.0, 0.0],
+                    explicit_viewport: false,
+                    scissor_rect: None,
+                    instances: rtt_instances,
+                    kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Scalable {
+                        source: GlyphSource::TransformedTree,
                     },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &sdf_text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_bind_group(2, &style_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            rtt_sdf_instance_buffer.draw(&mut render_pass, rtt_instances);
+                },
+                None,
+            )?;
             first = false;
         }
         self.render_rtt_color_glyphs(

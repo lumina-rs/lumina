@@ -8,10 +8,12 @@
 #[cfg(feature = "text")]
 use crate::api::text_content::VibrantTextConfig;
 #[cfg(feature = "text")]
-use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
+use crate::compositor::compositor::GlyphSource;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 
+#[cfg(feature = "text")]
+use super::glyph_draw::{GlyphDrawKind, GlyphPassSpec, PlainGlyphSource, draw_glyph_pass};
 #[cfg(feature = "text")]
 use super::{InstanceRange, Viewport};
 
@@ -122,6 +124,60 @@ pub(super) fn render_quad_batch_to_feedback_target(
     Ok(())
 }
 
+#[cfg(feature = "text")]
+fn draw_feedback_glyphs(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    label: &'static str,
+    #[cfg(feature = "gpu-profiler")] gpu_timestamps: Option<
+        &crate::compositor::gpu_timestamps::GpuTimestamps,
+    >,
+    #[cfg(feature = "gpu-profiler")] profiler_label: &'static str,
+    range: InstanceRange,
+    viewport: Viewport,
+    kind: GlyphDrawKind<'_>,
+) -> Result<(), CompositorError> {
+    if range.count == 0 {
+        return Ok(());
+    }
+    #[cfg(feature = "gpu-profiler")]
+    let query = gpu_timestamps.map(|ts| ts.begin_pass_query(profiler_label, encoder));
+    #[cfg(feature = "gpu-profiler")]
+    let timestamp_writes = query
+        .as_ref()
+        .and_then(|q| q.render_pass_timestamp_writes());
+    #[cfg(not(feature = "gpu-profiler"))]
+    let timestamp_writes = None;
+
+    let result = draw_glyph_pass(
+        resources,
+        device,
+        encoder,
+        GlyphPassSpec {
+            label,
+            target,
+            load_op: wgpu::LoadOp::Load,
+            width: viewport.width,
+            height: viewport.height,
+            viewport_offset: [0.0, 0.0],
+            explicit_viewport: false,
+            scissor_rect: None,
+            instances: range.start..range.start + range.count,
+            kind,
+        },
+        timestamp_writes,
+    );
+
+    #[cfg(feature = "gpu-profiler")]
+    if let (Some(ts), Some(query)) = (gpu_timestamps, query) {
+        ts.end_query(encoder, query);
+    }
+
+    result
+}
+
 /// Renders plain text instances to feedback target buffer.
 #[cfg(feature = "text")]
 pub(super) fn render_text_instance_range_to_feedback_target(
@@ -135,36 +191,9 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count;
-
-    if count == 0 {
-        return Ok(());
-    }
-
-    let text_pipeline = resources
-        .text_pipeline
-        .as_ref()
-        .ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let glyph_atlas = resources
-        .glyph_atlas
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let text_instance_buffer = resources
-        .text_instance_buffer
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-
-    let text_uniforms =
-        TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
-            .with_blend_space(crate::backend::BlendSpace::of_format(
-                resources.sdf_pipeline.surface_format(),
-            ))
-            .with_glyph_contrast(resources.glyph_contrast);
-    let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-    let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-    draw_to_feedback_target(
+    draw_feedback_glyphs(
+        resources,
+        device,
         encoder,
         target,
         "Feedback Text Batch",
@@ -172,16 +201,12 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         gpu_timestamps,
         #[cfg(feature = "gpu-profiler")]
         "feedback_text",
-        |render_pass| {
-            render_pass.set_pipeline(text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-            text_instance_buffer.draw(render_pass, range.start..range.start + count);
+        range,
+        viewport,
+        GlyphDrawKind::Plain {
+            source: PlainGlyphSource::Frame,
         },
-    );
-
-    Ok(())
+    )
 }
 
 /// Renders RGBA color glyph instances to a feedback target buffer.
@@ -197,36 +222,9 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count;
-    if count == 0 {
-        return Ok(());
-    }
-
-    let color_pipeline = resources
-        .color_text_pipeline
-        .as_ref()
-        .ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let color_atlas = resources
-        .color_glyph_atlas
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let Some(atlas_view) = color_atlas.texture_view() else {
-        return Ok(());
-    };
-    let color_instance_buffer = resources
-        .color_text_instance_buffer
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-
-    let text_uniforms =
-        TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
-            .with_blend_space(crate::backend::BlendSpace::of_format(
-                resources.sdf_pipeline.surface_format(),
-            ));
-    let text_uniform_bind_group = color_pipeline.create_uniform_bind_group(device, &text_uniforms);
-    let atlas_bind_group = color_pipeline.atlas_bind_group(device, atlas_view);
-
-    draw_to_feedback_target(
+    draw_feedback_glyphs(
+        resources,
+        device,
         encoder,
         target,
         "Feedback Color Text Batch",
@@ -234,16 +232,12 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
         gpu_timestamps,
         #[cfg(feature = "gpu-profiler")]
         "feedback_color_text",
-        |render_pass| {
-            render_pass.set_pipeline(color_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, color_pipeline.vertex_buffer().slice(..));
-            color_instance_buffer.draw(render_pass, range.start..range.start + count);
+        range,
+        viewport,
+        GlyphDrawKind::Color {
+            source: GlyphSource::Frame,
         },
-    );
-
-    Ok(())
+    )
 }
 
 /// Renders scalable (SDF) text instances to feedback target buffer.
@@ -259,50 +253,9 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count;
-
-    if count == 0 {
-        return Ok(());
-    }
-
-    let sdf_text_pipeline = resources
-        .sdf_text_pipeline
-        .as_ref()
-        .ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let sdf_atlas = resources
-        .sdf_atlas
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let sdf_generator = resources
-        .sdf_generator
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let sdf_instance_buffer = resources
-        .sdf_text_instance_buffer
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-
-    let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
-        [viewport.width as f32, viewport.height as f32],
-        [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-        sdf_generator.range(),
-    )
-    .with_blend_space(crate::backend::BlendSpace::of_format(
-        resources.sdf_pipeline.surface_format(),
-    ))
-    .with_glyph_contrast(resources.glyph_contrast);
-    let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
-    let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
-    let style_bind_group = sdf_text_pipeline.create_style_bind_group(
+    draw_feedback_glyphs(
+        resources,
         device,
-        resources
-            .glyph_styles
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?
-            .gpu_buffer(),
-    );
-
-    draw_to_feedback_target(
         encoder,
         target,
         "Feedback SDF Text Batch",
@@ -310,17 +263,12 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
         gpu_timestamps,
         #[cfg(feature = "gpu-profiler")]
         "feedback_sdf_text",
-        |render_pass| {
-            render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-            render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_bind_group(2, &style_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-            sdf_instance_buffer.draw(render_pass, range.start..range.start + count);
+        range,
+        viewport,
+        GlyphDrawKind::Scalable {
+            source: GlyphSource::Frame,
         },
-    );
-
-    Ok(())
+    )
 }
 
 /// Renders styled text instances to feedback target buffer.
@@ -336,44 +284,9 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count;
-
-    if count == 0 {
-        return Ok(());
-    }
-
-    let styled_pipeline = resources
-        .styled_text_pipeline
-        .as_ref()
-        .ok_or(CompositorError::TextPipelineNotInitialized)?;
-    let glyph_atlas = resources
-        .glyph_atlas
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let styled_buffer = resources
-        .styled_text_instance_buffer
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-
-    let text_uniforms =
-        TextUniforms::new([viewport.width as f32, viewport.height as f32], [0.0, 0.0])
-            .with_blend_space(crate::backend::BlendSpace::of_format(
-                resources.sdf_pipeline.surface_format(),
-            ))
-            .with_glyph_contrast(resources.glyph_contrast);
-    let text_uniform_bind_group = styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-    let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-    let style_bind_group = styled_pipeline.create_style_bind_group(
+    draw_feedback_glyphs(
+        resources,
         device,
-        resources
-            .glyph_styles
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?
-            .gpu_buffer(),
-    );
-
-    draw_to_feedback_target(
         encoder,
         target,
         "Feedback Styled Text Batch",
@@ -381,17 +294,12 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         gpu_timestamps,
         #[cfg(feature = "gpu-profiler")]
         "feedback_styled_text",
-        |render_pass| {
-            render_pass.set_pipeline(styled_pipeline.pipeline());
-            render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_bind_group(2, &style_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-            styled_buffer.draw(render_pass, range.start..range.start + count);
+        range,
+        viewport,
+        GlyphDrawKind::Styled {
+            source: GlyphSource::Frame,
         },
-    );
-
-    Ok(())
+    )
 }
 
 /// Renders vibrant text instances to feedback target buffer.
@@ -414,48 +322,9 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         &crate::compositor::gpu_timestamps::GpuTimestamps,
     >,
 ) -> Result<(), CompositorError> {
-    let count = range.count;
-
-    if count == 0 {
-        return Ok(());
-    }
-
-    let vibrant_pipeline = resources
-        .vibrant_text_pipeline
-        .as_ref()
-        .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
-    let glyph_atlas = resources
-        .glyph_atlas
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let vibrant_instance_buffer = resources
-        .vibrant_text_instance_buffer
-        .as_ref()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let backdrop_view = &resources
-        .vibrant_backdrop
-        .as_ref()
-        .ok_or(CompositorError::NotInitialized)?
-        .view;
-
-    // Update uniforms
-    let uniforms = VibrantTextUniforms {
-        viewport_size: [viewport.width as f32, viewport.height as f32],
-        backdrop_scale,
-        primary_color: config.primary_color,
-        secondary_color: config.secondary_color,
-        vibrancy_params: [config.lum_min, config.lum_max, config.contrast_boost, 0.0],
-        viewport_offset: [0.0, 0.0],
-        _padding: [0.0, 0.0],
-    };
-    let vibrant_uniform_bind_group = vibrant_pipeline.create_uniform_bind_group(device, &uniforms);
-
-    // Create bind groups
-    let atlas_bind_group = vibrant_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-    let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, backdrop_view);
-
-    draw_to_feedback_target(
+    draw_feedback_glyphs(
+        resources,
+        device,
         encoder,
         target,
         "Feedback Vibrant Text Batch",
@@ -463,15 +332,12 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         gpu_timestamps,
         #[cfg(feature = "gpu-profiler")]
         "feedback_vibrant_text",
-        |render_pass| {
-            render_pass.set_pipeline(vibrant_pipeline.pipeline());
-            render_pass.set_bind_group(0, &vibrant_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-            render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-            vibrant_instance_buffer.draw(render_pass, range.start..range.start + count);
+        range,
+        viewport,
+        GlyphDrawKind::Vibrant {
+            source: GlyphSource::Frame,
+            config,
+            backdrop_scale,
         },
-    );
-
-    Ok(())
+    )
 }

@@ -1,7 +1,5 @@
 //! Clipped-path text accumulation and per-phase glyph drawing.
 
-#[cfg(feature = "text")]
-use crate::backend::pipelines::TextUniforms;
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::*;
 #[cfg(feature = "text")]
@@ -855,211 +853,42 @@ fn draw_glyph_run(
     scissor_rect: Option<[u32; 4]>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> Result<(), CompositorError> {
-    let clamped_scissor = match scissor_rect {
-        Some([x, y, sw, sh]) => {
-            match crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height) {
-                Some(sc) => Some(sc),
-                None => return Ok(()),
-            }
-        }
-        None => None,
+    use crate::compositor::render::glyph_draw::{
+        GlyphDrawKind, GlyphPassSpec, PlainGlyphSource, draw_glyph_pass,
     };
-    let viewport = [width as f32, height as f32];
-    let blend_space =
-        crate::backend::BlendSpace::of_format(resources.sdf_pipeline.surface_format());
-    let instances = run.start..run.start + run.count;
-    let label = run.lane.label();
-    match run.lane {
-        GlyphLane::Plain => {
-            let pipeline = resources
-                .text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let atlas = resources
-                .glyph_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let buffer = resources
-                .text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let uniforms = TextUniforms::new(viewport, viewport_offset)
-                .with_blend_space(blend_space)
-                .with_glyph_contrast(resources.glyph_contrast);
-            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
-            let mut pass = glyph_pass(
-                encoder,
-                target,
-                label,
-                viewport,
-                clamped_scissor,
-                timestamp_writes,
-            );
-            pass.set_pipeline(pipeline.pipeline());
-            pass.set_bind_group(0, &uniform_bind_group, &[]);
-            pass.set_bind_group(1, &atlas_bind_group, &[]);
-            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
-            buffer.draw(&mut pass, instances);
-        }
-        GlyphLane::Color => {
-            let pipeline = resources
-                .color_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let atlas = resources
-                .color_glyph_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let Some(atlas_view) = atlas.texture_view() else {
-                return Ok(());
-            };
-            let buffer = resources
-                .color_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let uniforms =
-                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
-            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas_view);
-            let mut pass = glyph_pass(
-                encoder,
-                target,
-                label,
-                viewport,
-                clamped_scissor,
-                timestamp_writes,
-            );
-            pass.set_pipeline(pipeline.pipeline());
-            pass.set_bind_group(0, &uniform_bind_group, &[]);
-            pass.set_bind_group(1, &atlas_bind_group, &[]);
-            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
-            buffer.draw(&mut pass, instances);
-        }
-        GlyphLane::Styled => {
-            let pipeline = resources
-                .styled_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let atlas = resources
-                .glyph_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let buffer = resources
-                .styled_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let uniforms = TextUniforms::new(viewport, viewport_offset)
-                .with_blend_space(blend_space)
-                .with_glyph_contrast(resources.glyph_contrast);
-            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
-            let style_bind_group = pipeline.create_style_bind_group(
-                device,
-                resources
-                    .glyph_styles
-                    .as_ref()
-                    .ok_or(CompositorError::TextNotEnabled)?
-                    .gpu_buffer(),
-            );
-            let mut pass = glyph_pass(
-                encoder,
-                target,
-                label,
-                viewport,
-                clamped_scissor,
-                timestamp_writes,
-            );
-            pass.set_pipeline(pipeline.pipeline());
-            pass.set_bind_group(0, &uniform_bind_group, &[]);
-            pass.set_bind_group(1, &atlas_bind_group, &[]);
-            pass.set_bind_group(2, &style_bind_group, &[]);
-            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
-            buffer.draw(&mut pass, instances);
-        }
+    let kind = match run.lane {
+        GlyphLane::Plain => GlyphDrawKind::Plain {
+            source: PlainGlyphSource::Frame,
+        },
+        GlyphLane::Color => GlyphDrawKind::Color {
+            source: GlyphSource::Frame,
+        },
+        GlyphLane::Styled => GlyphDrawKind::Styled {
+            source: GlyphSource::Frame,
+        },
         #[cfg(feature = "text-sdf")]
-        GlyphLane::Scalable => {
-            let pipeline = resources
-                .sdf_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::TextPipelineNotInitialized)?;
-            let atlas = resources
-                .sdf_atlas
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let buffer = resources
-                .sdf_text_instance_buffer
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let uniforms = crate::backend::pipelines::SdfTextUniforms::new(
-                viewport,
-                [atlas.size() as f32, atlas.size() as f32],
-                4.0, // SDF range - should match generator config
-            )
-            .with_blend_space(blend_space)
-            .with_glyph_contrast(resources.glyph_contrast)
-            .with_viewport_offset(viewport_offset);
-            let uniform_bind_group = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bind_group = pipeline.atlas_bind_group(device, atlas.texture_view());
-            let style_bind_group = pipeline.create_style_bind_group(
-                device,
-                resources
-                    .glyph_styles
-                    .as_ref()
-                    .ok_or(CompositorError::TextNotEnabled)?
-                    .gpu_buffer(),
-            );
-            let mut pass = glyph_pass(
-                encoder,
-                target,
-                label,
-                viewport,
-                clamped_scissor,
-                timestamp_writes,
-            );
-            pass.set_pipeline(pipeline.pipeline());
-            pass.set_bind_group(0, &uniform_bind_group, &[]);
-            pass.set_bind_group(1, &atlas_bind_group, &[]);
-            pass.set_bind_group(2, &style_bind_group, &[]);
-            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
-            buffer.draw(&mut pass, instances);
-        }
-    }
-    Ok(())
-}
-
-/// A pass over `target`, loading what it holds, whose viewport is the
-/// `viewport` (width, height) at its top-left.
-#[cfg(feature = "text")]
-fn glyph_pass<'e>(
-    encoder: &'e mut wgpu::CommandEncoder,
-    target: &wgpu::TextureView,
-    label: &'static str,
-    viewport: [f32; 2],
-    clamped_scissor: Option<(u32, u32, u32, u32)>,
-    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-) -> wgpu::RenderPass<'e> {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
+        GlyphLane::Scalable => GlyphDrawKind::Scalable {
+            source: GlyphSource::Frame,
+        },
+    };
+    draw_glyph_pass(
+        resources,
+        device,
+        encoder,
+        GlyphPassSpec {
+            label: run.lane.label(),
+            target,
+            load_op: wgpu::LoadOp::Load,
+            width,
+            height,
+            viewport_offset,
+            explicit_viewport: true,
+            scissor_rect,
+            instances: run.start..run.start + run.count,
+            kind,
+        },
         timestamp_writes,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_viewport(0.0, 0.0, viewport[0], viewport[1], 0.0, 1.0);
-    if let Some((cx, cy, cw, ch)) = clamped_scissor {
-        pass.set_scissor_rect(cx, cy, cw, ch);
-    }
-    pass
+    )
 }
 
 /// Draws glyph runs, in order, into an offscreen layer in its local space,

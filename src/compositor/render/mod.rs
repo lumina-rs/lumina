@@ -5,6 +5,8 @@
 //! `render_with_backdrop_regions`).
 
 #[cfg(feature = "text")]
+pub(crate) mod glyph_draw;
+#[cfg(feature = "text")]
 pub(crate) mod text_helpers;
 
 pub(crate) mod backdrop_subpass;
@@ -1108,11 +1110,9 @@ impl Compositor {
         let expanded_rects: Vec<_> = regions
             .iter()
             .map(|region| {
-                // Use the AABB of the rotated rect so the blit covers the full rotated shape
                 let aabb = region.aabb();
-                let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
                 ExpandedRect::for_backdrop(
-                    aabb_rect,
+                    [aabb.0, aabb.1, aabb.2, aabb.3],
                     &region.config,
                     (logical_width, logical_height),
                 )
@@ -1132,6 +1132,7 @@ impl Compositor {
             .zip(regions)
             .map(|(expanded, region)| placement.place(expanded, region.config.capture_scale))
             .collect();
+        let blend_space = self.blend_space();
 
         {
             let resources = self
@@ -1139,114 +1140,19 @@ impl Compositor {
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
             if let Some(ref material_pipeline) = resources.material_pipeline {
-                use crate::backend::pipelines::MaterialUniforms;
-
                 let uniforms: Vec<_> = regions
                     .iter()
-                    .enumerate()
-                    .map(|(i, region)| {
-                        let config = &region.config;
-                        let placed = &placed_rects[i];
-                        let (rx, ry, rw, rh) = region.aabb();
-                        let physical_reg = crate::engine::DamageRegion::from_f32_bounds(
-                            rx * scale,
-                            ry * scale,
-                            (rx + rw) * scale,
-                            (ry + rh) * scale,
-                        );
-                        let physical_rect = [
-                            physical_reg.x,
-                            physical_reg.y,
-                            physical_reg.width,
-                            physical_reg.height,
-                        ];
-
-                        let scissor_rect = if let Some(displacement_padding) =
-                            config.displacement_padding(rw, rh)
-                        {
-                            let padding = displacement_padding * scale;
-                            let sc = crate::engine::DamageRegion::from_f32_bounds(
-                                rx * scale - padding,
-                                ry * scale - padding,
-                                (rx + rw) * scale + padding,
-                                (ry + rh) * scale + padding,
-                            )
-                            .clamp(width, height);
-                            [sc.x, sc.y, sc.width, sc.height]
-                        } else {
-                            physical_rect
-                        };
-
-                        let scissor_rect_f = [
-                            scissor_rect[0] as f32,
-                            scissor_rect[1] as f32,
-                            scissor_rect[2] as f32,
-                            scissor_rect[3] as f32,
-                        ];
-                        let adjusted_source_rect = placed.adjusted_source_rect_for_scissor(
-                            scissor_rect_f,
-                            (width as f32, height as f32),
-                        );
-                        let physical_corner_radii = [
-                            region.corner_radii[0] * scale,
-                            region.corner_radii[1] * scale,
-                            region.corner_radii[2] * scale,
-                            region.corner_radii[3] * scale,
-                        ];
-                        let composite_uv = placed.composite_uv_rect();
-
-                        let uniform = MaterialUniforms::from_config(
-                            config.effect_strength,
-                            config.vibrancy,
-                            config.brightness,
-                            config.noise_intensity,
-                            config.filter_space,
-                            config.noise_stable,
-                            config.blue_noise,
+                    .zip(&placed_rects)
+                    .map(|(region, placed)| {
+                        backdrop_subpass::build_material_uniforms_for_placed(
+                            region,
+                            scale,
+                            (width, height),
                             time,
-                        );
-                        let mut uniform = uniform.with_blend_space(self.blend_space());
-                        uniform.source_rect = adjusted_source_rect;
-                        // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
-                        // centered at the region center (same for rotated and un-rotated).
-                        let (urx, ury, urw, urh) = region.bounds();
-                        let clip_rect_f = [urx * scale, ury * scale, urw * scale, urh * scale];
-                        uniform.clip_rect = clip_rect_f;
-                        uniform.corner_radii = physical_corner_radii;
-                        uniform.corner_smoothing = [
-                            config.corner_smoothing,
-                            config.displacement_edge_strength,
-                            0.0,
-                            0.0,
-                        ];
-                        uniform.displacement = [
-                            config.displacement_shape as f32,
-                            config.displacement_strength,
-                            config.displacement_ior,
-                            crate::backend::pipelines::shader_time(time),
-                        ];
-                        uniform.edge_band = [
-                            config.displacement_edge_width * scale,
-                            config.displacement_edge_pull * scale,
-                            0.0,
-                            0.0,
-                        ];
-                        uniform.composite_uv_scale = [
-                            composite_uv[0],
-                            composite_uv[1],
-                            composite_uv[2],
-                            composite_uv[3],
-                        ];
-                        let (st, pid, vc) = region.shape.lower();
-                        uniform.shape_type = st as f32;
-                        uniform.polygon_id = pid as f32;
-                        uniform.rotation = region.rotation;
-                        uniform.vertex_count = vc as f32;
-                        uniform.glass_fill_color = config.glass_fill_color.into();
-                        uniform.tint = config.tint.into();
-                        uniform.rim_fill_color = config.rim_fill_color.into();
-                        uniform.rim = [config.rim_width * scale, config.rim_brightness, 0.0, 0.0];
-                        uniform
+                            None,
+                            placed,
+                            blend_space,
+                        )
                     })
                     .collect();
 

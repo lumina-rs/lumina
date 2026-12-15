@@ -242,7 +242,8 @@ impl Compositor {
                         placed,
                     )
                 });
-                let (_, comp_scissor, _) = region_physical_geometry(region, scale, width, height);
+                let (_, comp_scissor, _) =
+                    super::backdrop_subpass::region_physical_bounds(region, scale, width, height);
 
                 let hit = self.state.blur_cache.get(&i).and_then(|entry| {
                     let params_match = !entry.source_is_scene
@@ -353,7 +354,7 @@ impl Compositor {
                 )
             });
             let (phys_rect, comp_scissor, corner_radii) =
-                region_physical_geometry(region, scale, width, height);
+                super::backdrop_subpass::region_physical_bounds(region, scale, width, height);
 
             let hit = self.state.blur_cache.get(&i).and_then(|entry| {
                 let params_match = !entry.source_is_scene
@@ -644,38 +645,6 @@ fn uv_rect_to_physical_damage(uv: [f32; 4], width: u32, height: u32) -> DamageRe
     .clamp(width, height)
 }
 
-fn region_physical_geometry(
-    region: &BackdropRegion,
-    scale: f32,
-    width: u32,
-    height: u32,
-) -> ([u32; 4], [u32; 4], [f32; 4]) {
-    let (rx, ry, rw, rh) = region.aabb();
-    let phys_reg =
-        DamageRegion::from_f32_bounds(rx * scale, ry * scale, (rx + rw) * scale, (ry + rh) * scale);
-    let phys_rect = [phys_reg.x, phys_reg.y, phys_reg.width, phys_reg.height];
-    let scissor_rect = if let Some(pad_logical) = region.config.displacement_padding(rw, rh) {
-        let pad = pad_logical * scale;
-        let sc = DamageRegion::from_f32_bounds(
-            rx * scale - pad,
-            ry * scale - pad,
-            (rx + rw) * scale + pad,
-            (ry + rh) * scale + pad,
-        )
-        .clamp(width, height);
-        [sc.x, sc.y, sc.width, sc.height]
-    } else {
-        phys_rect
-    };
-    let radii = [
-        region.corner_radii[0] * scale,
-        region.corner_radii[1] * scale,
-        region.corner_radii[2] * scale,
-        region.corner_radii[3] * scale,
-    ];
-    (phys_rect, scissor_rect, radii)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,7 +673,8 @@ mod tests {
         let mut region = BackdropRegion::new(10.0, 20.0, 50.0, 30.0, cfg);
         region.corner_radii = [4.0, 6.0, 8.0, 10.0];
 
-        let (phys, scissor, radii) = region_physical_geometry(&region, 2.0, 400, 300);
+        let (phys, scissor, radii) =
+            super::backdrop_subpass::region_physical_bounds(&region, 2.0, 400, 300);
         assert_eq!(phys, [20, 40, 100, 60]);
         assert_eq!(scissor, phys);
         assert_eq!(radii, [8.0, 12.0, 16.0, 20.0]);
@@ -716,7 +686,8 @@ mod tests {
             ..Default::default()
         };
         let disp_region = BackdropRegion::new(2.0, 2.0, 40.0, 40.0, disp_cfg);
-        let (phys2, scissor2, _) = region_physical_geometry(&disp_region, 2.0, 400, 300);
+        let (phys2, scissor2, _) =
+            super::backdrop_subpass::region_physical_bounds(&disp_region, 2.0, 400, 300);
         assert_eq!(phys2, [4, 4, 80, 80]);
         assert!(
             scissor2[2] > phys2[2] || scissor2[3] > phys2[3],

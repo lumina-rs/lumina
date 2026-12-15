@@ -440,7 +440,30 @@ pub(crate) fn build_material_uniforms(
     let expanded =
         ExpandedRect::for_backdrop([aabb.0, aabb.1, aabb.2, aabb.3], config, logical_size);
     let placed = placement.place(&expanded, config.capture_scale);
-    let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, &placed);
+    build_material_uniforms_for_placed(
+        region,
+        scale,
+        source_dims_physical,
+        time,
+        rtt_transform,
+        &placed,
+        blend_space,
+    )
+}
+
+/// Builds [`MaterialUniforms`] from an already-computed [`PlacedRegion`].
+pub(crate) fn build_material_uniforms_for_placed(
+    region: &BackdropRegion,
+    scale: f32,
+    source_dims_physical: (u32, u32),
+    time: f64,
+    rtt_transform: Option<&RttCoordinateTransform>,
+    placed: &PlacedRegion,
+    blend_space: crate::backend::BlendSpace,
+) -> MaterialUniforms {
+    let config = &region.config;
+    let (source_w, source_h) = source_dims_physical;
+    let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, placed);
 
     // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
     // centered at the region center. The shader counter-rotates frag_pos
@@ -449,7 +472,7 @@ pub(crate) fn build_material_uniforms(
     let mut clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
 
     if let Some(xform) = rtt_transform {
-        geometry = xform.apply(geometry, &placed);
+        geometry = xform.apply(geometry, placed);
         clip_rect = xform.rect_to_target(clip_rect);
     }
 
@@ -1055,14 +1078,59 @@ fn kawase_region(
         p.filter_space,
     )
 }
+/// Computes `(physical_rect, scissor_rect, physical_corner_radii)` for a
+/// backdrop region in screen-space physical pixels.
+///
+/// Uses the AABB of the rotated rect so rotated shapes aren't clipped, and
+/// expands `scissor_rect` by `displacement_padding * scale` (clamped to the
+/// source bounds) when lens displacement is active.
+pub(crate) fn region_physical_bounds(
+    region: &BackdropRegion,
+    scale: f32,
+    source_w_phys: u32,
+    source_h_phys: u32,
+) -> ([u32; 4], [u32; 4], [f32; 4]) {
+    let config = &region.config;
+    let (rx, ry, rw, rh) = region.aabb();
+
+    let phys_reg = crate::engine::DamageRegion::from_f32_bounds(
+        rx * scale,
+        ry * scale,
+        (rx + rw) * scale,
+        (ry + rh) * scale,
+    );
+    let physical_rect = [phys_reg.x, phys_reg.y, phys_reg.width, phys_reg.height];
+
+    // When displacement is enabled, the lens may pull in pixels from outside
+    // the original region rect — expand the scissor to match the maximum
+    // possible UV displacement so we don't clip the lens edge.
+    let scissor_rect = if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
+        let padding = displacement_padding * scale;
+        let sc = crate::engine::DamageRegion::from_f32_bounds(
+            rx * scale - padding,
+            ry * scale - padding,
+            (rx + rw) * scale + padding,
+            (ry + rh) * scale + padding,
+        )
+        .clamp(source_w_phys, source_h_phys);
+        [sc.x, sc.y, sc.width, sc.height]
+    } else {
+        physical_rect
+    };
+
+    let physical_corner_radii = [
+        region.corner_radii[0] * scale,
+        region.corner_radii[1] * scale,
+        region.corner_radii[2] * scale,
+        region.corner_radii[3] * scale,
+    ];
+
+    (physical_rect, scissor_rect, physical_corner_radii)
+}
+
 /// Builds the composite geometry for a region in *screen-space* (no target
 /// translation yet). The output is fed through [`translate_for_target`] which
 /// adjusts for RTT-local coordinates when needed.
-///
-/// Mirrors the auto-path's `prepare_region_uniforms` math in
-/// `compositor/render/mod.rs:1470-1531`. Worth keeping in sync with that
-/// site if the auto-path's geometry rules change — both paths must produce
-/// the same composite output for the SSIM > 0.97 parity test in Slice 11.
 pub(crate) fn compute_composite_geometry(
     region: &BackdropRegion,
     scale: f32,
@@ -1070,37 +1138,8 @@ pub(crate) fn compute_composite_geometry(
     source_h_phys: u32,
     placed: &PlacedRegion,
 ) -> CompositeGeometry {
-    let config = &region.config;
-    // AABB for physical/scissor rect — must contain the entire rotated shape.
-    let (rx, ry, rw, rh) = region.aabb();
-
-    let physical_rect_f = [rx * scale, ry * scale, rw * scale, rh * scale];
-    let physical_rect = [
-        physical_rect_f[0] as u32,
-        physical_rect_f[1] as u32,
-        physical_rect_f[2].ceil() as u32,
-        physical_rect_f[3].ceil() as u32,
-    ];
-
-    // When displacement is enabled, the lens may pull in pixels from outside
-    // the original region rect — expand the scissor to match the maximum
-    // possible UV displacement so we don't clip the lens edge.
-    let scissor_rect = if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
-        let padding = displacement_padding * scale;
-
-        let sx = (physical_rect_f[0] - padding).max(0.0);
-        let sy = (physical_rect_f[1] - padding).max(0.0);
-        let sr = (physical_rect_f[0] + physical_rect_f[2] + padding).min(source_w_phys as f32);
-        let sb = (physical_rect_f[1] + physical_rect_f[3] + padding).min(source_h_phys as f32);
-        [
-            sx as u32,
-            sy as u32,
-            (sr - sx).ceil() as u32,
-            (sb - sy).ceil() as u32,
-        ]
-    } else {
-        physical_rect
-    };
+    let (physical_rect, scissor_rect, physical_corner_radii) =
+        region_physical_bounds(region, scale, source_w_phys, source_h_phys);
 
     let scissor_rect_f = [
         scissor_rect[0] as f32,
@@ -1112,13 +1151,6 @@ pub(crate) fn compute_composite_geometry(
         scissor_rect_f,
         (source_w_phys as f32, source_h_phys as f32),
     );
-
-    let physical_corner_radii = [
-        region.corner_radii[0] * scale,
-        region.corner_radii[1] * scale,
-        region.corner_radii[2] * scale,
-        region.corner_radii[3] * scale,
-    ];
 
     CompositeGeometry {
         source_rect: adjusted_source_rect,

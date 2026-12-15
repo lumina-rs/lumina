@@ -532,6 +532,47 @@ impl Compositor {
     /// * `device` - The GPU device
     /// * `encoder` - Command encoder for GPU commands
     /// * `target` - Target texture view to render to
+    #[cfg(feature = "text")]
+    fn draw_glyph_range(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        #[cfg_attr(not(feature = "gpu-profiler"), allow(unused_variables))]
+        timestamp_label: &'static str,
+        spec: crate::compositor::render::glyph_draw::GlyphPassSpec<'_>,
+    ) -> Result<(), CompositorError> {
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        #[cfg(feature = "gpu-profiler")]
+        let query = self
+            .gpu_timestamps
+            .as_ref()
+            .map(|ts| ts.begin_pass_query(timestamp_label, encoder));
+        #[cfg(feature = "gpu-profiler")]
+        let timestamp_writes = query
+            .as_ref()
+            .and_then(|q| q.render_pass_timestamp_writes());
+        #[cfg(not(feature = "gpu-profiler"))]
+        let timestamp_writes = None;
+
+        let result = crate::compositor::render::glyph_draw::draw_glyph_pass(
+            resources,
+            device,
+            encoder,
+            spec,
+            timestamp_writes,
+        );
+
+        #[cfg(feature = "gpu-profiler")]
+        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
+            ts.end_query(encoder, query);
+        }
+
+        result
+    }
+
     /// * `start` - Starting instance index in the text instance buffer
     /// * `count` - Number of instances to render
     /// * `clear_color` - Background clear color (used if is_first)
@@ -553,112 +594,39 @@ impl Compositor {
         height: u32,
         scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
-        use crate::TextUniforms;
-
-        if count == 0 {
-            return Ok(());
-        }
-        let clamped_scissor = match scissor_rect {
-            Some([x, y, w, h]) => {
-                match crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
-                    Some(sc) => Some(sc),
-                    None => return Ok(()),
-                }
-            }
-            None => None,
+        use crate::compositor::render::glyph_draw::{
+            GlyphDrawKind, GlyphPassSpec, PlainGlyphSource,
         };
-
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let text_pipeline = resources
-            .text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let text_instance_buffer = resources
-            .text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        // Update uniforms
-        let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space())
-            .with_glyph_contrast(resources.glyph_contrast);
-        let text_uniform_bind_group =
-            text_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        // Create render pass
         let load_op = if is_first {
             wgpu::LoadOp::Clear(clear_color)
         } else {
             wgpu::LoadOp::Load
         };
-
-        #[cfg(feature = "gpu-profiler")]
-        let query = self
-            .gpu_timestamps
-            .as_ref()
-            .map(|ts| ts.begin_pass_query("text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiler")]
-        let timestamp_writes = query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Text Instance Range Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
+        self.draw_glyph_range(
+            device,
+            encoder,
+            "text_instance_range",
+            GlyphPassSpec {
+                label: "Lumina Text Instance Range Pass",
+                target,
+                load_op,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect,
+                instances: start..start + count,
+                kind: GlyphDrawKind::Plain {
+                    source: PlainGlyphSource::Frame,
                 },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: {
-                #[cfg(feature = "gpu-profiler")]
-                {
-                    timestamp_writes
-                }
-                #[cfg(not(feature = "gpu-profiler"))]
-                {
-                    None
-                }
             },
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some((cx, cy, cw, ch)) = clamped_scissor {
-            render_pass.set_scissor_rect(cx, cy, cw, ch);
-        }
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        text_instance_buffer.draw(&mut render_pass, start..start + count);
-
-        drop(render_pass);
-
-        #[cfg(feature = "gpu-profiler")]
-        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-            ts.end_query(encoder, query);
-        }
-
-        Ok(())
+        )
     }
 
     /// Renders a pre-uploaded range of RGBA color glyph instances from
     /// `color_text_instance_buffer`.
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_color_text_instance_range(
         &self,
         device: &wgpu::Device,
@@ -672,104 +640,31 @@ impl Compositor {
         height: u32,
         scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
-        if count == 0 {
-            return Ok(());
-        }
-        let clamped_scissor = match scissor_rect {
-            Some([x, y, w, h]) => {
-                match crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
-                    Some(sc) => Some(sc),
-                    None => return Ok(()),
-                }
-            }
-            None => None,
-        };
-
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let color_pipeline = resources
-            .color_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let color_atlas = resources
-            .color_glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let Some(atlas_view) = color_atlas.texture_view() else {
-            return Ok(());
-        };
-        let color_instance_buffer = resources
-            .color_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space());
-        let text_uniform_bind_group =
-            color_pipeline.create_uniform_bind_group(device, &text_uniforms);
-        let atlas_bind_group = color_pipeline.atlas_bind_group(device, atlas_view);
-
+        use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
         let load_op = if is_first {
             wgpu::LoadOp::Clear(clear_color)
         } else {
             wgpu::LoadOp::Load
         };
-
-        #[cfg(feature = "gpu-profiler")]
-        let query = self
-            .gpu_timestamps
-            .as_ref()
-            .map(|ts| ts.begin_pass_query("color_text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiler")]
-        let timestamp_writes = query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Color Text Instance Range Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
+        self.draw_glyph_range(
+            device,
+            encoder,
+            "color_text_instance_range",
+            GlyphPassSpec {
+                label: "Lumina Color Text Instance Range Pass",
+                target,
+                load_op,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect,
+                instances: start..start + count,
+                kind: GlyphDrawKind::Color {
+                    source: GlyphSource::Frame,
                 },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: {
-                #[cfg(feature = "gpu-profiler")]
-                {
-                    timestamp_writes
-                }
-                #[cfg(not(feature = "gpu-profiler"))]
-                {
-                    None
-                }
             },
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some((cx, cy, cw, ch)) = clamped_scissor {
-            render_pass.set_scissor_rect(cx, cy, cw, ch);
-        }
-        render_pass.set_pipeline(color_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, color_pipeline.vertex_buffer().slice(..));
-        color_instance_buffer.draw(&mut render_pass, start..start + count);
-
-        drop(render_pass);
-
-        #[cfg(feature = "gpu-profiler")]
-        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-            ts.end_query(encoder, query);
-        }
-
-        Ok(())
+        )
     }
 
     /// Renders a range of the frame's pre-uploaded scalable (SDF) text
@@ -790,120 +685,31 @@ impl Compositor {
         height: u32,
         scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
-        if count == 0 {
-            return Ok(());
-        }
-        let clamped_scissor = match scissor_rect {
-            Some([x, y, w, h]) => {
-                match crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
-                    Some(sc) => Some(sc),
-                    None => return Ok(()),
-                }
-            }
-            None => None,
-        };
-
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let sdf_text_pipeline = resources
-            .sdf_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let sdf_atlas = resources
-            .sdf_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let sdf_generator = resources
-            .sdf_generator
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let sdf_instance_buffer = resources
-            .sdf_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-
-        let sdf_uniforms = crate::backend::pipelines::SdfTextUniforms::new(
-            [width as f32, height as f32],
-            [sdf_atlas.size() as f32, sdf_atlas.size() as f32],
-            sdf_generator.range(),
-        )
-        .with_blend_space(crate::backend::BlendSpace::of_format(
-            resources.sdf_pipeline.surface_format(),
-        ))
-        .with_glyph_contrast(resources.glyph_contrast);
-        let uniform_bind_group = sdf_text_pipeline.create_uniform_bind_group(device, &sdf_uniforms);
-        let atlas_bind_group = sdf_text_pipeline.atlas_bind_group(device, sdf_atlas.texture_view());
-        let style_bind_group = sdf_text_pipeline.create_style_bind_group(
-            device,
-            resources
-                .glyph_styles
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?
-                .gpu_buffer(),
-        );
-
+        use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
         let load_op = if is_first {
             wgpu::LoadOp::Clear(clear_color)
         } else {
             wgpu::LoadOp::Load
         };
-
-        #[cfg(feature = "gpu-profiler")]
-        let query = self
-            .gpu_timestamps
-            .as_ref()
-            .map(|ts| ts.begin_pass_query("sdf_text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiler")]
-        let timestamp_writes = query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina SDF Text Instance Range Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
+        self.draw_glyph_range(
+            device,
+            encoder,
+            "sdf_text_instance_range",
+            GlyphPassSpec {
+                label: "Lumina SDF Text Instance Range Pass",
+                target,
+                load_op,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect,
+                instances: start..start + count,
+                kind: GlyphDrawKind::Scalable {
+                    source: GlyphSource::Frame,
                 },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: {
-                #[cfg(feature = "gpu-profiler")]
-                {
-                    timestamp_writes
-                }
-                #[cfg(not(feature = "gpu-profiler"))]
-                {
-                    None
-                }
             },
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some((cx, cy, cw, ch)) = clamped_scissor {
-            render_pass.set_scissor_rect(cx, cy, cw, ch);
-        }
-        render_pass.set_pipeline(sdf_text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_bind_group(2, &style_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, sdf_text_pipeline.vertex_buffer().slice(..));
-        sdf_instance_buffer.draw(&mut render_pass, start..start + count);
-
-        drop(render_pass);
-
-        #[cfg(feature = "gpu-profiler")]
-        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-            ts.end_query(encoder, query);
-        }
-
-        Ok(())
+        )
     }
 
     /// Renders a range of pre-uploaded styled text instances.
@@ -927,120 +733,29 @@ impl Compositor {
         height: u32,
         scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
-        use crate::TextUniforms;
-
-        if count == 0 {
-            return Ok(());
-        }
-        let clamped_scissor = match scissor_rect {
-            Some([x, y, w, h]) => {
-                match crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
-                    Some(sc) => Some(sc),
-                    None => return Ok(()),
-                }
-            }
-            None => None,
-        };
-
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let styled_pipeline =
-            resources
-                .styled_text_pipeline
-                .as_ref()
-                .ok_or(CompositorError::RenderFailed(
-                    "StyledTextPipeline not initialized".to_string(),
-                ))?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let styled_instance_buffer = match glyphs {
-            GlyphSource::Frame => resources.styled_text_instance_buffer.as_ref(),
-            GlyphSource::TransformedTree => resources.rtt_styled_text_instance_buffer.as_ref(),
-        }
-        .ok_or(CompositorError::TextNotEnabled)?;
-
-        // Update uniforms
-        let text_uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space())
-            .with_glyph_contrast(resources.glyph_contrast);
-        let text_uniform_bind_group =
-            styled_pipeline.create_uniform_bind_group(device, &text_uniforms);
-
-        let atlas_bind_group = styled_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-        let style_bind_group = styled_pipeline.create_style_bind_group(
-            device,
-            resources
-                .glyph_styles
-                .as_ref()
-                .ok_or(CompositorError::TextNotEnabled)?
-                .gpu_buffer(),
-        );
-
-        // Create render pass
+        use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
         let load_op = if is_first {
             wgpu::LoadOp::Clear(clear_color)
         } else {
             wgpu::LoadOp::Load
         };
-
-        #[cfg(feature = "gpu-profiler")]
-        let query = self
-            .gpu_timestamps
-            .as_ref()
-            .map(|ts| ts.begin_pass_query("styled_text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiler")]
-        let timestamp_writes = query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Styled Text Instance Range Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: {
-                #[cfg(feature = "gpu-profiler")]
-                {
-                    timestamp_writes
-                }
-                #[cfg(not(feature = "gpu-profiler"))]
-                {
-                    None
-                }
+        self.draw_glyph_range(
+            device,
+            encoder,
+            "styled_text_instance_range",
+            GlyphPassSpec {
+                label: "Lumina Styled Text Instance Range Pass",
+                target,
+                load_op,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect,
+                instances: start..start + count,
+                kind: GlyphDrawKind::Styled { source: glyphs },
             },
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some((cx, cy, cw, ch)) = clamped_scissor {
-            render_pass.set_scissor_rect(cx, cy, cw, ch);
-        }
-        render_pass.set_pipeline(styled_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_bind_group(2, &style_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, styled_pipeline.vertex_buffer().slice(..));
-        styled_instance_buffer.draw(&mut render_pass, start..start + count);
-
-        drop(render_pass);
-
-        #[cfg(feature = "gpu-profiler")]
-        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-            ts.end_query(encoder, query);
-        }
-
-        Ok(())
+        )
     }
 
     /// Readies a vibrant draw into `output`, `width × height`: the vibrant
@@ -1152,127 +867,43 @@ impl Compositor {
         viewport_offset: [f32; 2],
         scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
-        use crate::backend::pipelines::VibrantTextUniforms;
+        use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
 
         if count == 0 {
             return Ok(());
         }
-        let clamped_scissor = match scissor_rect {
-            Some([x, y, w, h]) => {
-                match crate::compositor::clamp_scissor_rect(x, y, w, h, width, height) {
-                    Some(sc) => Some(sc),
-                    None => return Ok(()),
-                }
-            }
-            None => None,
-        };
+        if let Some([x, y, w, h]) = scissor_rect
+            && crate::compositor::clamp_scissor_rect(x, y, w, h, width, height).is_none()
+        {
+            return Ok(());
+        }
         if let Some(color) = clear {
             self.clear_target(encoder, target, color)?;
         }
         let backdrop_scale =
             self.ready_vibrant_draw(device, queue, encoder, target, width, height)?;
 
-        let resources = self
-            .resources
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let vibrant_pipeline = resources
-            .vibrant_text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let vibrant_instance_buffer = match glyphs {
-            GlyphSource::Frame => resources.vibrant_text_instance_buffer.as_ref(),
-            GlyphSource::TransformedTree => resources.rtt_text_instance_buffer.as_ref(),
-        }
-        .ok_or(CompositorError::TextNotEnabled)?;
-        let backdrop_view = &resources
-            .vibrant_backdrop
-            .as_ref()
-            .ok_or(CompositorError::NotInitialized)?
-            .view;
-
-        // Update uniforms with this config
-        let uniforms = VibrantTextUniforms {
-            viewport_size: [width as f32, height as f32],
-            backdrop_scale,
-            primary_color: config.primary_color,
-            secondary_color: config.secondary_color,
-            vibrancy_params: [
-                config.lum_min,
-                config.lum_max,
-                config.contrast_boost,
-                0.0, // reserved
-            ],
-            viewport_offset,
-            _padding: [0.0, 0.0],
-        };
-        let vibrant_uniform_bind_group =
-            vibrant_pipeline.create_uniform_bind_group(device, &uniforms);
-
-        // Create bind groups for atlas and backdrop
-        let atlas_bind_group =
-            vibrant_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        let backdrop_bind_group = vibrant_pipeline.backdrop_bind_group(device, backdrop_view);
-
-        #[cfg(feature = "gpu-profiler")]
-        let query = self
-            .gpu_timestamps
-            .as_ref()
-            .map(|ts| ts.begin_pass_query("vibrant_text_instance_range", encoder));
-        #[cfg(feature = "gpu-profiler")]
-        let timestamp_writes = query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes());
-
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Vibrant Text Instance Range Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
+        self.draw_glyph_range(
+            device,
+            encoder,
+            "vibrant_text_instance_range",
+            GlyphPassSpec {
+                label: "Lumina Vibrant Text Instance Range Pass",
+                target,
+                load_op: wgpu::LoadOp::Load,
+                width,
+                height,
+                viewport_offset,
+                explicit_viewport: false,
+                scissor_rect,
+                instances: start..start + count,
+                kind: GlyphDrawKind::Vibrant {
+                    source: glyphs,
+                    config,
+                    backdrop_scale,
                 },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: {
-                #[cfg(feature = "gpu-profiler")]
-                {
-                    timestamp_writes
-                }
-                #[cfg(not(feature = "gpu-profiler"))]
-                {
-                    None
-                }
             },
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if let Some((cx, cy, cw, ch)) = clamped_scissor {
-            render_pass.set_scissor_rect(cx, cy, cw, ch);
-        }
-        render_pass.set_pipeline(vibrant_pipeline.pipeline());
-        render_pass.set_bind_group(0, &vibrant_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_bind_group(2, &backdrop_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vibrant_pipeline.vertex_buffer_slice());
-        vibrant_instance_buffer.draw(&mut render_pass, start..start + count);
-
-        drop(render_pass);
-
-        #[cfg(feature = "gpu-profiler")]
-        if let (Some(ts), Some(query)) = (self.gpu_timestamps.as_ref(), query) {
-            ts.end_query(encoder, query);
-        }
-
-        Ok(())
+        )
     }
 
     /// Returns the set of scroll container keys with valid content layer caches.

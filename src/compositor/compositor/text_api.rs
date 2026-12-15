@@ -432,11 +432,10 @@ impl Compositor {
         let _span =
             tracing::trace_span!("Compositor::render_text", instances = instances.len()).entered();
         self.ensure_pipeline(device, queue, Pipeline::Text)?;
-        let resources = self
+        let _ = self
             .resources
             .as_ref()
-            .ok_or(CompositorError::NotInitialized)?;
-        let text_pipeline = resources
+            .ok_or(CompositorError::NotInitialized)?
             .text_pipeline
             .as_ref()
             .ok_or(CompositorError::TextPipelineNotInitialized)?;
@@ -448,12 +447,6 @@ impl Compositor {
         let width = self.state.width();
         let height = self.state.height();
         let scale = self.state.scale_factor;
-
-        // Update text uniforms (always use physical size)
-        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space())
-            .with_glyph_contrast(resources.glyph_contrast);
-        let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
 
         // The caller's buffer holds what fits; the rest is reported.
         let fits = (instance_buffer.size() / std::mem::size_of::<TextInstance>() as u64) as usize;
@@ -467,49 +460,43 @@ impl Compositor {
             );
         }
 
-        // Ensure atlas bind group is cached (returns key for lookup)
-        let atlas_bind_group = text_pipeline.atlas_bind_group(device, atlas_view);
-
-        // Render pass
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Text Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load, // Don't clear, blend on top
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
+        let scissor_rect = damage.and_then(|dmg| {
+            let physical_damage = dmg.to_physical(scale);
+            if physical_damage.is_full_viewport(width, height) {
+                None
+            } else {
+                let (x, y, w, h) = physical_damage.as_scissor_rect();
+                Some([x, y, w, h])
+            }
         });
 
-        // Apply damage-aware scissor rect if provided
-        if let Some(dmg) = damage {
-            let physical_damage = dmg.to_physical(scale);
-            if !physical_damage.is_full_viewport(width, height) {
-                let (x, y, w, h) = physical_damage.as_scissor_rect();
-                if let Some((cx, cy, cw, ch)) =
-                    crate::compositor::clamp_scissor_rect(x, y, w, h, width, height)
-                {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                }
-            }
-        }
-
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        // Borrow cache for reading during render pass
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
-        render_pass.draw(0..6, 0..count as u32);
-
-        Ok(())
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or(CompositorError::NotInitialized)?;
+        crate::compositor::render::glyph_draw::draw_glyph_pass(
+            resources,
+            device,
+            encoder,
+            crate::compositor::render::glyph_draw::GlyphPassSpec {
+                label: "Text Render Pass",
+                target: output_view,
+                load_op: wgpu::LoadOp::Load,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect,
+                instances: 0..count as u32,
+                kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
+                    source: crate::compositor::render::glyph_draw::PlainGlyphSource::External {
+                        atlas_view,
+                        buffer: instance_buffer,
+                    },
+                },
+            },
+            None,
+        )
     }
 
     /// Renders additional text instances using internal resources.
@@ -535,9 +522,6 @@ impl Compositor {
 
         let width = self.state.width();
         let height = self.state.height();
-        let uniforms = TextUniforms::new([width as f32, height as f32], [0.0, 0.0])
-            .with_blend_space(self.blend_space())
-            .with_glyph_contrast(self.state.glyph_contrast);
 
         let scaled = self.state.scaled_text(instances);
         let count = scaled.len() as u32;
@@ -552,48 +536,26 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let text_pipeline = resources
-            .text_pipeline
-            .as_ref()
-            .ok_or(CompositorError::TextPipelineNotInitialized)?;
-        let glyph_atlas = resources
-            .glyph_atlas
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let instance_buffer = resources
-            .extra_text_instance_buffer
-            .as_ref()
-            .ok_or(CompositorError::TextNotEnabled)?;
-        let text_uniform_bind_group = text_pipeline.create_uniform_bind_group(device, &uniforms);
-
-        // Ensure atlas bind group is cached
-        let atlas_bind_group = text_pipeline.atlas_bind_group(device, glyph_atlas.texture_view());
-
-        // Render pass
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Extra Text Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
+        crate::compositor::render::glyph_draw::draw_glyph_pass(
+            resources,
+            device,
+            encoder,
+            crate::compositor::render::glyph_draw::GlyphPassSpec {
+                label: "Extra Text Render Pass",
+                target: output_view,
+                load_op: wgpu::LoadOp::Load,
+                width,
+                height,
+                viewport_offset: [0.0, 0.0],
+                explicit_viewport: false,
+                scissor_rect: None,
+                instances: 0..count,
+                kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
+                    source: crate::compositor::render::glyph_draw::PlainGlyphSource::Extra,
                 },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(text_pipeline.pipeline());
-        render_pass.set_bind_group(0, &text_uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &atlas_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, text_pipeline.vertex_buffer().slice(..));
-        instance_buffer.draw(&mut render_pass, 0..count);
-
-        Ok(())
+            },
+            None,
+        )
     }
 
     /// Ends a render call once it has recorded its draws: the glyphs it drew,

@@ -296,54 +296,9 @@ impl Compositor {
                 load_op: LoadOp::Load,
             });
 
-            // Calculate physical rect and scissor for composite (use AABB for rotated regions)
-            let (rx, ry, rw, rh) = region.aabb();
-            let physical_reg = crate::engine::DamageRegion::from_f32_bounds(
-                rx * scale,
-                ry * scale,
-                (rx + rw) * scale,
-                (ry + rh) * scale,
+            let geometry = super::backdrop_subpass::compute_composite_geometry(
+                region, scale, width, height, &placed,
             );
-            let physical_rect = [
-                physical_reg.x,
-                physical_reg.y,
-                physical_reg.width,
-                physical_reg.height,
-            ];
-
-            // Calculate scissor rect - expanded when displacement is enabled
-            let scissor_rect =
-                if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
-                    let padding = displacement_padding * scale;
-                    let sc = crate::engine::DamageRegion::from_f32_bounds(
-                        rx * scale - padding,
-                        ry * scale - padding,
-                        (rx + rw) * scale + padding,
-                        (ry + rh) * scale + padding,
-                    )
-                    .clamp(width, height);
-                    [sc.x, sc.y, sc.width, sc.height]
-                } else {
-                    physical_rect
-                };
-
-            // Calculate adjusted source_rect for proper UV mapping
-            let scissor_rect_f = [
-                scissor_rect[0] as f32,
-                scissor_rect[1] as f32,
-                scissor_rect[2] as f32,
-                scissor_rect[3] as f32,
-            ];
-            let adjusted_source_rect = placed
-                .adjusted_source_rect_for_scissor(scissor_rect_f, (width as f32, height as f32));
-
-            // Physical corner radii
-            let physical_corner_radii = [
-                region.corner_radii[0] * scale,
-                region.corner_radii[1] * scale,
-                region.corner_radii[2] * scale,
-                region.corner_radii[3] * scale,
-            ];
 
             // Composite to output with material effects
             steps.push(RenderStep {
@@ -353,10 +308,10 @@ impl Compositor {
                 effect: Some(Effect::MaterialComposite {
                     region_index: i,
                     config: *config,
-                    physical_rect,
-                    corner_radii: physical_corner_radii,
-                    source_rect: adjusted_source_rect,
-                    scissor_rect,
+                    physical_rect: geometry.physical_rect,
+                    corner_radii: geometry.corner_radii,
+                    source_rect: geometry.source_rect,
+                    scissor_rect: geometry.scissor_rect,
                     adaptive: config.adaptive.is_some(),
                 }),
                 load_op: LoadOp::Load,

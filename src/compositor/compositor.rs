@@ -23,8 +23,6 @@ use crate::backend::buffers::TextInstance;
 use crate::backend::materials::MaterialCache;
 #[cfg(feature = "text-sdf")]
 use crate::backend::pipelines::SdfTextPipeline;
-#[cfg(feature = "text")]
-use crate::backend::pipelines::TextUniforms;
 use crate::backend::pipelines::{
     BlitPipeline, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline, ColorTextPipeline,
     DualFilterPipeline, FeedbackPipeline, KawasePipeline, MaterialPipeline, Pipeline, PipelineSet,
