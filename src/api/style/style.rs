@@ -80,7 +80,7 @@ pub struct Style {
     /// row container and height in a column container. `Auto` (default)
     /// falls back to the item's main-axis size.
     pub flex_basis: Dimension,
-    /// Gap between children; [`Space::Md`] unless set.
+    /// Gap between children; [`Space::None`] unless set.
     gap: Resolved<Space>,
     /// Row gap override; `None` falls back to [`gap`](Self::gap).
     row_gap: Option<Resolved<Space>>,
@@ -620,7 +620,7 @@ impl Style {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Dimension::Auto,
-            gap: Resolved::<Space>::neutral(Space::Md),
+            gap: Resolved::<Space>::neutral(Space::None),
             row_gap: None,
             column_gap: None,
             grid_template_columns: Vec::new(),
@@ -651,7 +651,7 @@ impl Style {
             box_shadows: Vec::new(),
             filter: FilterChain::empty(),
             opacity: 1.0,
-            padding: neutral_spaces([Space::Px(0.0); 4]),
+            padding: neutral_spaces([Space::None; 4]),
             overflow: Overflow::Visible,
             cache_scroll_content: false,
             backdrop: false,
@@ -1073,9 +1073,9 @@ impl Style {
 
     /// Sets the gap between children.
     ///
-    /// Unset, the gap is [`Space::Md`]: siblings in a group are separated by
-    /// the scale's middle step, and children meant to touch say
-    /// `Space::Px(0.0)`.
+    /// Unset, the gap is [`Space::None`] (0 px, matching CSS flex/grid) so raw
+    /// structural containers stay flush; high-level stack layouts supply their
+    /// own scale default.
     #[inline]
     pub const fn gap(mut self, gap: Space) -> Self {
         self.gap = Resolved::<Space>::neutral(gap);

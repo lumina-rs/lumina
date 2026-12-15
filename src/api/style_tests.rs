@@ -416,6 +416,15 @@ fn style_flex_shorthand_sets_grow_shrink_and_zero_basis() {
 }
 
 #[test]
+fn style_default_gap_and_padding_are_none() {
+    let style = Style::new();
+    assert_eq!(style.gap_step(), Space::None);
+    assert_eq!(style.gap_px(), 0.0);
+    assert_eq!(style.padding_steps(), [Space::None; 4]);
+    assert_eq!(style.padding_px(), [0.0; 4]);
+}
+
+#[test]
 fn style_gap() {
     let style = Style::new().gap(Space::Px(8.0));
     assert_eq!(style.gap_px(), 8.0);

@@ -43,9 +43,9 @@ impl Default for SpacingScale {
 
 /// A step on the spacing scale, named rather than measured.
 ///
-/// Every variant but [`Space::Px`] resolves through a [`SpacingScale`], so a
-/// layout written in steps re-scales with the scale instead of pinning itself
-/// to one design's pixels.
+/// Every variant but [`Space::None`] and [`Space::Px`] resolves through a
+/// [`SpacingScale`], so a layout written in steps re-scales with the scale
+/// instead of pinning itself to one design's pixels.
 ///
 /// There is deliberately no `From<f32>`: a measured value is spelled
 /// `Space::Px(3.0)`, so it is longer than the step it declines to use and it
@@ -54,6 +54,8 @@ impl Default for SpacingScale {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Space {
+    /// Zero spacing: children or edges touch flush.
+    None,
     /// The `xs` step: separation inside a single control.
     Xs,
     /// The `sm` step: a label and the thing it labels.
@@ -82,6 +84,7 @@ impl Space {
     /// exactly that many pixels, which is the whole point of the escape hatch.
     pub const fn resolve(self, scale: &SpacingScale, density: &Density) -> f32 {
         let step = match self {
+            Space::None => return 0.0,
             Space::Px(px) => return px,
             Space::Xs => scale.xs,
             Space::Sm => scale.sm,
@@ -121,5 +124,16 @@ mod tests {
             Space::Px(6.0).resolve(&SpacingScale::default(), &compact),
             6.0
         );
+    }
+
+    #[test]
+    fn none_resolves_to_zero_at_any_density() {
+        let scale = SpacingScale::default();
+        let roomy = Density {
+            scale: 2.0,
+            ..Density::default()
+        };
+        assert_eq!(Space::None.resolve(&scale, &Density::STANDARD), 0.0);
+        assert_eq!(Space::None.resolve(&scale, &roomy), 0.0);
     }
 }

@@ -971,16 +971,23 @@ mod design_tokens {
     }
 
     #[test]
-    fn an_unset_gap_is_the_md_step() {
+    fn an_unset_gap_is_none() {
         let tree = padded_pair(Style::new());
         assert_eq!(bounds_of(&tree, "a").y, 0.0);
-        assert_eq!(bounds_of(&tree, "b").y, 58.0, "50px box + the 8px Md gap");
+        assert_eq!(
+            bounds_of(&tree, "b").y,
+            50.0,
+            "unset Style gap defaults to Space::None (0px)"
+        );
     }
 
     #[test]
-    fn a_zero_gap_is_said_explicitly() {
-        let tree = padded_pair(Style::new().gap(Space::Px(0.0)));
-        assert_eq!(bounds_of(&tree, "b").y, 50.0);
+    fn explicit_space_steps_separate_siblings() {
+        let md = padded_pair(Style::new().gap(Space::Md));
+        assert_eq!(bounds_of(&md, "b").y, 58.0, "50px box + the 8px Md gap");
+
+        let none = padded_pair(Style::new().gap(Space::None));
+        assert_eq!(bounds_of(&none, "b").y, 50.0);
     }
 
     #[test]

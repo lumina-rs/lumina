@@ -793,8 +793,8 @@ fn parse_hex_color(hex: &str) -> Color {
 pub enum ScaleValue {
     /// An exact measure in logical pixels.
     Px(f32),
-    /// A step name: `xs`, `sm`, `md`, `lg`, `xl`, `xxl` for spacing; `none`,
-    /// `sm`, `md`, `lg`, `xl`, `full` for radii.
+    /// A step name: `none`, `xs`, `sm`, `md`, `lg`, `xl`, `xxl` for spacing;
+    /// `none`, `sm`, `md`, `lg`, `xl`, `full` for radii.
     Step(String),
 }
 
@@ -805,6 +805,7 @@ impl ScaleValue {
         match self {
             ScaleValue::Px(px) => Some(Space::Px(*px)),
             ScaleValue::Step(name) => match name.trim().to_lowercase().as_str() {
+                "none" => Some(Space::None),
                 "xs" => Some(Space::Xs),
                 "sm" => Some(Space::Sm),
                 "md" => Some(Space::Md),
@@ -815,7 +816,7 @@ impl ScaleValue {
                     tracing::warn!(
                         field,
                         step = name.as_str(),
-                        "not a spacing step (xs, sm, md, lg, xl, xxl); ignored"
+                        "not a spacing step (none, xs, sm, md, lg, xl, xxl); ignored"
                     );
                     None
                 }
