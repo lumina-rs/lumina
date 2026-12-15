@@ -38,14 +38,9 @@ struct VertexOutput {
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     var out: VertexOutput;
-
-    // Generate full-screen triangle vertices
-    let x = f32(i32(vertex_index) / 2) * 4.0 - 1.0;
-    let y = f32(i32(vertex_index) % 2) * 4.0 - 1.0;
-
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
-    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-
+    let tri = fullscreen_triangle_pos_uv(vertex_index);
+    out.position = vec4<f32>(tri.xy, 0.0, 1.0);
+    out.uv = tri.zw;
     return out;
 }
 
@@ -101,23 +96,17 @@ fn fs_upsample(in: VertexOutput) -> @location(0) vec4<f32> {
 // result (the render target's sRGB view re-encodes on write). Alpha stays
 // linear — it is coverage, never gamma-encoded.
 
-// Encodes a tap's rgb to gamma sRGB for encoded-space averaging.
-fn encode_tap(c: vec4<f32>) -> vec4<f32> {
-    return vec4(linear_to_srgb(c.rgb), c.a);
-}
-
 @fragment
 fn fs_downsample_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
     let halfpixel = uniforms.texel_size * uniforms.offset;
 
-    var sum = encode_tap(textureSample(input_texture, input_sampler, in.uv)) * 4.0;
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)));
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x, -halfpixel.y)));
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x,  halfpixel.y)));
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x,  halfpixel.y)));
+    var sum = encode_premultiplied(textureSample(input_texture, input_sampler, in.uv)) * 4.0;
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)));
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x, -halfpixel.y)));
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x,  halfpixel.y)));
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x,  halfpixel.y)));
 
-    let blurred = sum / 8.0;
-    return vec4(srgb_to_linear(blurred.rgb), blurred.a);
+    return decode_premultiplied(sum / 8.0);
 }
 
 @fragment
@@ -126,32 +115,15 @@ fn fs_upsample_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Same tent kernel as fs_upsample: axial taps weight 1, diagonal taps
     // weight 3 (1 + 2), total 16 — only the averaging space differs.
-    var sum = encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0)));
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0)));
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0)));
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0)));
+    var sum = encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0)));
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0)));
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0)));
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0)));
 
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y))) * 3.0;
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y))) * 3.0;
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y))) * 3.0;
-    sum += encode_tap(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y))) * 3.0;
 
-    let blurred = sum / 16.0;
-    return vec4(srgb_to_linear(blurred.rgb), blurred.a);
-}
-
-// sRGB to linear color space conversion
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.04045);
-    let linear_low = c / 12.92;
-    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(linear_high, linear_low, c <= cutoff);
-}
-
-// Linear to sRGB color space conversion
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.0031308);
-    let srgb_low = c * 12.92;
-    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(srgb_high, srgb_low, c <= cutoff);
+    return decode_premultiplied(sum / 16.0);
 }

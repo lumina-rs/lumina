@@ -22,11 +22,6 @@
 // selects gamma-encoded application instead. The identity alpha row carries
 // alpha through unchanged in either space.
 
-// Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
-// blow up. Any residual error at tiny alpha is re-suppressed by the multiply-back
-// by output alpha, so the exact value is not load-bearing.
-const EPSILON: f32 = 1e-5;
-
 struct FilterUniforms {
     // Each row is dotted with the input RGBA to produce one output channel, so
     // `row0 = (Rr, Rg, Rb, Ra)` weights the inputs into the output red, etc.
@@ -62,10 +57,9 @@ struct VertexOutput {
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     var out: VertexOutput;
-    let x = f32(i32(vertex_index) / 2) * 4.0 - 1.0;
-    let y = f32(i32(vertex_index) % 2) * 4.0 - 1.0;
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
-    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+    let tri = fullscreen_triangle_pos_uv(vertex_index);
+    out.position = vec4<f32>(tri.xy, 0.0, 1.0);
+    out.uv = tri.zw;
     return out;
 }
 
@@ -80,21 +74,6 @@ fn apply_matrix(color: vec4<f32>) -> vec4<f32> {
         dot(color_filter.row2, color),
         dot(color_filter.row3, color),
     ) + color_filter.offset;
-}
-
-// sRGB transfer functions (IEC 61966-2-1) for gamma-space matrix application.
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.04045);
-    let linear_low = c / 12.92;
-    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(linear_high, linear_low, c <= cutoff);
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.0031308);
-    let srgb_low = c * 12.92;
-    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(srgb_high, srgb_low, c <= cutoff);
 }
 
 // Matrix + clamp on straight colour, in the configured space. Alpha is never

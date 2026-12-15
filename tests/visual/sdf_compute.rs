@@ -161,14 +161,21 @@ fn run_compute<T: bytemuck::Pod>(
     results
 }
 
-/// Extract a named function from WGSL source by brace-matching.
+/// Extract a named function from WGSL source (falling back to the shared
+/// prelude `common.wgsl`) by brace-matching.
 fn extract_fn(wgsl_source: &str, fn_name: &str) -> String {
     let needle = format!("fn {fn_name}(");
-    let fn_start = wgsl_source
-        .find(&needle)
-        .unwrap_or_else(|| panic!("{fn_name} not found in sdf.wgsl"));
+    let (source, fn_start) = if let Some(pos) = wgsl_source.find(&needle) {
+        (wgsl_source, pos)
+    } else {
+        let prelude = lumina::backend::shaders::PRELUDE;
+        let pos = prelude
+            .find(&needle)
+            .unwrap_or_else(|| panic!("{fn_name} not found in shader or common.wgsl"));
+        (prelude, pos)
+    };
 
-    let from_fn = &wgsl_source[fn_start..];
+    let from_fn = &source[fn_start..];
     let mut depth = 0;
     let mut fn_end = 0;
     for (i, ch) in from_fn.char_indices() {

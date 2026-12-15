@@ -328,35 +328,7 @@ var<storage, read> gradient_stops: array<GradientStop>;
 // Polygon vertex and radius data for arbitrary shapes (288 bytes).
 // Matches Rust PolygonData struct layout exactly.
 //
-// For Polygon shapes: stores up to 24 vertices and per-vertex corner radii
-// For Line shapes: verts_01 = [start.x, start.y, end.x, end.y]
-//                  verts_23 = [cap_style, dash, gap, offset]
-//                  verts_45 = [thickness, 0, 0, 0]  (thickness in logical pixels)
-struct PolygonData {
-    // Vertices 0-23 as 12 vec4s (pairs of x,y coords)
-    verts_01: vec4<f32>,  // [v0.x, v0.y, v1.x, v1.y]
-    verts_23: vec4<f32>,  // [v2.x, v2.y, v3.x, v3.y] (or line params for Line shape)
-    verts_45: vec4<f32>,  // [v4.x, v4.y, v5.x, v5.y]
-    verts_67: vec4<f32>,  // [v6.x, v6.y, v7.x, v7.y]
-    verts_89: vec4<f32>,  // [v8.x, v8.y, v9.x, v9.y]
-    verts_ab: vec4<f32>,  // [v10.x, v10.y, v11.x, v11.y]
-    verts_cd: vec4<f32>,  // [v12.x, v12.y, v13.x, v13.y]
-    verts_ef: vec4<f32>,  // [v14.x, v14.y, v15.x, v15.y]
-    verts_gh: vec4<f32>,  // [v16.x, v16.y, v17.x, v17.y]
-    verts_ij: vec4<f32>,  // [v18.x, v18.y, v19.x, v19.y]
-    verts_kl: vec4<f32>,  // [v20.x, v20.y, v21.x, v21.y]
-    verts_mn: vec4<f32>,  // [v22.x, v22.y, v23.x, v23.y]
-
-    // Per-vertex corner radii as 6 vec4s
-    radii_0: vec4<f32>,   // [r0, r1, r2, r3]
-    radii_1: vec4<f32>,   // [r4, r5, r6, r7]
-    radii_2: vec4<f32>,   // [r8, r9, r10, r11]
-    radii_3: vec4<f32>,   // [r12, r13, r14, r15]
-    radii_4: vec4<f32>,   // [r16, r17, r18, r19]
-    radii_5: vec4<f32>,   // [r20, r21, r22, r23]
-}
-
-// Polygon storage buffer - indexed by polygon_id from instance flags
+// Polygon storage buffer (PolygonData lives in common.wgsl) - indexed by polygon_id
 @group(1) @binding(2)
 var<storage, read> polygons: array<PolygonData>;
 
@@ -693,8 +665,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let world_pos = origin_world + rotated_vertex;
 
     // Convert to NDC; z position is used for depth ordering
-    let ndc = ((world_pos - frame.viewport_offset) / frame.viewport_size) * 2.0 - 1.0;
-    var clip = vec4<f32>(ndc.x, -ndc.y, instance.quad_pos.z, 1.0);
+    let ndc = pixel_to_ndc(world_pos - frame.viewport_offset, frame.viewport_size);
+    var clip = vec4<f32>(ndc, instance.quad_pos.z, 1.0);
 
     // Perspective: emit the true projective w instead of dividing here, so
     // the rasterizer interpolates local_pos/uv perspective-correctly and
@@ -706,9 +678,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // maps, so this is valid for any render target (RTT layers included).
     if (style.perspective_distance > 0.0) {
         let w = max(1.0 - z_view / style.perspective_distance, MIN_PERSPECTIVE_W);
-        let vp_ndc = ((vec2<f32>(style.vanishing_x, style.vanishing_y)
-            - frame.viewport_offset) / frame.viewport_size) * 2.0 - 1.0;
-        let v = vec2<f32>(vp_ndc.x, -vp_ndc.y);
+        let v = pixel_to_ndc(
+            vec2<f32>(style.vanishing_x, style.vanishing_y) - frame.viewport_offset,
+            frame.viewport_size,
+        );
         clip = vec4<f32>(clip.xy + v * (w - 1.0), clip.z * w, w);
     }
     out.clip_position = clip;
@@ -811,189 +784,6 @@ fn normalize_corner_radii(radii: vec4<f32>, size: vec2<f32>) -> vec4<f32> {
     let factors = min(vec4<f32>(1.0), edges / max(sums, vec4<f32>(1e-6)));
     let factor = min(min(factors.x, factors.y), min(factors.z, factors.w));
     return r * factor;
-}
-
-// Signed distance to one unbounded rounded-corner region: the intersection
-// of a corner's two edge half-planes, with the corner cut to its circle.
-// corner_sign is the corner's outward direction (top-left = (-1, -1)).
-// Folding p by the corner's own signs — rather than abs(p) — keeps the
-// formula exact past the box midlines, where an over-half arc reaches.
-fn sd_rounded_corner(p: vec2<f32>, b: vec2<f32>, corner_sign: vec2<f32>, r: f32) -> f32 {
-    let q = corner_sign * p - b + vec2<f32>(r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
-}
-
-// Signed distance function for a rounded rectangle
-// p: point relative to rectangle center
-// b: half-size of rectangle
-// r: corner radii [top-left, top-right, bottom-right, bottom-left]
-//
-// Radii are expected CSS-normalized (adjacent radii never oversubscribe an
-// edge — math::normalize_corner_radii). A single radius may still legally
-// reach the full box dimension, so arcs can cross the midlines.
-fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
-    let max_radius = max(max(r.x, r.y), max(r.z, r.w));
-    if max_radius <= min(b.x, b.y) {
-        // Every arc stays inside its own quadrant, so the quadrant picks the
-        // governing radius. Select corner radius based on quadrant.
-        // r = [top-left, top-right, bottom-right, bottom-left]
-        var radii = r;
-        if p.x > 0.0 {
-            radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z); // swap left/right
-        }
-        if p.y > 0.0 {
-            radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x); // swap top/bottom
-        }
-        let radius = radii.x;
-
-        let q = abs(p) - b + vec2<f32>(radius);
-        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
-    }
-
-    // An arc crosses a midline, so no per-quadrant (or any single-corner)
-    // selection can be exact: two over-half arcs on opposite corners have
-    // overlapping governing regions. Instead use that the shape is exactly
-    // the intersection of the four rounded-corner regions, and the SDF of an
-    // intersection of convex regions is the max of their SDFs. This is exact
-    // for every interior point and near the exterior boundary — all that
-    // fill AA, borders, and mask clips read; only the far exterior field
-    // underestimates the true distance.
-    let d_tl = sd_rounded_corner(p, b, vec2<f32>(-1.0, -1.0), r.x);
-    let d_tr = sd_rounded_corner(p, b, vec2<f32>(1.0, -1.0), r.y);
-    let d_br = sd_rounded_corner(p, b, vec2<f32>(1.0, 1.0), r.z);
-    let d_bl = sd_rounded_corner(p, b, vec2<f32>(-1.0, 1.0), r.w);
-    return max(max(d_tl, d_tr), max(d_br, d_bl));
-}
-
-// Iñigo Quilez's cubic smooth-corner SDF in normalized rotated UV space.
-// The corner curve is the cubic polynomial c(t) = (t³ − 3t² + 2) / 3, t ∈ [0, 1],
-// which is C² at both endpoints (curvature → 0), giving the G2 continuity that
-// plain Lp squircles lack at the tangent points. Distance is found by bisection
-// for the parameter t* whose tangent is perpendicular to (uv − curve(t*)), then
-// refined as distance to the chord between the two final bracket samples.
-// Reference: https://iquilezles.org/articles/roundedboxes/
-fn sdf_corner_cubic(uv: vec2<f32>) -> f32 {
-    var ta: f32 = 0.0;
-    var tb: f32 = 1.0;
-    for (var i: i32 = 0; i < 12; i = i + 1) {
-        let t = 0.5 * (ta + tb);
-        let c = (t * t * (t - 3.0) + 2.0) / 3.0;
-        let dc = t * (t - 2.0);
-        let y = (uv.x - t) + (uv.y - c) * dc;
-        if y > 0.0 { ta = t; } else { tb = t; }
-    }
-    let ca = (ta * ta * (ta - 3.0) + 2.0) / 3.0;
-    let cb = (tb * tb * (tb - 3.0) + 2.0) / 3.0;
-    let qa = vec2<f32>(ta, ca);
-    let qb = vec2<f32>(tb, cb);
-    let pa = uv - qa;
-    let di = qb - qa;
-    let denom = max(dot(di, di), 1e-20);
-    let h = clamp(dot(pa, di) / denom, 0.0, 1.0);
-    return length(pa - di * h) * sign(pa.y * di.x - pa.x * di.y);
-}
-
-// Signed distance function for a smoothed rounded rectangle (squircle).
-// p: point relative to rectangle center
-// b: half-size of rectangle
-// r: corner radii [top-left, top-right, bottom-right, bottom-left]
-// smoothing: 0.0 = circular arc, 0.6 = continuous squircle, 1.0 = max smoothness.
-//
-// Uses Iñigo Quilez's cubic smooth-corner SDF (G2-continuous) with an edge
-// extension factor K(s) = 1 + 0.88·s that moves the tangent points further
-// along the edges as smoothing grows. K(0.6) = 1.528 gives continuous G2+
-// empirical iOS squircle. This gives the "uses more edge length" behavior
-// that the plain Lp-norm superellipse lacks — that substitution kept the
-// tangent points fixed and compressed the curve inward, so higher smoothing
-// made corners *less* deep rather than softer.
-//
-// At s=0 the circular fast path is used; otherwise the cubic curve has zero
-// curvature at both tangent points, so the second derivative of the SDF is
-// continuous across the flat-to-corner junction. This is the property
-// `sdf_to_normal` relies on to avoid diagonal pinch artifacts in the liquid
-// glass displacement effect.
-fn sd_rounded_box_smooth(
-    p: vec2<f32>,
-    b: vec2<f32>,
-    r: vec4<f32>,
-    smoothing: f32
-) -> f32 {
-    if smoothing <= 0.0 {
-        return sd_rounded_box(p, b, r);
-    }
-
-    // Select per-corner radius (same logic as sd_rounded_box)
-    var radii = r;
-    if p.x > 0.0 {
-        radii = vec4<f32>(radii.y, radii.x, radii.w, radii.z);
-    }
-    if p.y > 0.0 {
-        radii = vec4<f32>(radii.w, radii.z, radii.y, radii.x);
-    }
-    let radius = radii.x;
-
-    // Degenerate case: no rounding requested → sharp box, skip curve evaluation.
-    if radius <= 0.0 {
-        return sd_rounded_box(p, b, r);
-    }
-
-    // Edge extension factor. K=1 at s=0+ places tangents at ±r (same as the
-    // circular case). K=1.528 at s=0.6 gives continuous G2+ squircle curvature.
-    let edge_extension = 1.0 + smoothing * 0.88;
-    let half_min = min(b.x, b.y);
-    let R = min(radius * edge_extension, max(half_min, 1e-4));
-
-    let q = abs(p) - b + vec2<f32>(R);
-
-    // Outside the corner box: the standard rounded-box SDF (parameterized by R)
-    // already covers the flat-edge region. Keeping this branch preserves the
-    // correct Euclidean distance for the lens-effect normal map.
-    if min(q.x, q.y) < 0.0 {
-        return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - R;
-    }
-
-    // Inside the corner box. The transform rotates (q.x, q.y) by 45° and
-    // normalizes by R so the cubic curve from (0, 2/3) to (1, 0) fits the
-    // unit UV rectangle. Scale factor from q-space → uv-space is sqrt(2)/R,
-    // so we multiply the uv-space distance by R/sqrt(2) to recover Euclidean
-    // distance in q-space.
-    let uv = vec2<f32>(abs(q.x - q.y), q.x + q.y - R) / R;
-    let d_uv = sdf_corner_cubic(uv);
-    return d_uv * R * 0.70710677;
-}
-
-// Signed distance function for an ellipse
-// p: point relative to ellipse center
-// ab: half-axes [a, b] where a is horizontal, b is vertical
-fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
-    if ab.x <= 0.0 || ab.y <= 0.0 {
-        return length(p);
-    }
-    if ab.x == ab.y {
-        return length(p) - ab.x;
-    }
-
-    // Exact, so an outline ring or shadow spread grown from it keeps its width
-    // all the way round. The nearest boundary point is found by Newton steps on
-    // its angle, kept as a unit vector `cs` that each step rotates (Inigo
-    // Quilez's iterative ellipse distance), starting at the end of the axis the
-    // point is nearer.
-    let q = abs(p);
-    let start = ab * (q - ab);
-    var cs = normalize(select(vec2<f32>(1.0, 0.01), vec2<f32>(0.01, 1.0), start.x < start.y));
-    // Eight steps hold the error under 1e-4 px from aspect 1 to 300 (the
-    // `ellipse_distance_is_exact` test of math::sdf); six still leave 0.03 px
-    // at 40:1.
-    for (var i = 0; i < 8; i = i + 1) {
-        let u = ab * cs;
-        let v = ab * vec2<f32>(-cs.y, cs.x);
-        let along = dot(q - u, v);
-        let reach = dot(q - u, u) + dot(v, v);
-        let across = sqrt(max(reach * reach - along * along, 0.0));
-        cs = vec2<f32>(cs.x * across - cs.y * along, cs.y * across + cs.x * along) / reach;
-    }
-    let distance = length(q - ab * cs);
-    return select(-distance, distance, dot(q / ab, q / ab) > 1.0);
 }
 
 // Signed distance function for a 2D box (line square caps, and the rect that
@@ -1323,194 +1113,12 @@ fn apply_dash_pattern(
     return pos_in_pattern < dash;
 }
 
-// General polygon SDF (based on Inigo Quilez)
-// Works for any convex or concave simple polygon
-// p: point to test
-// v: array of vertices (up to 24)
-// n: number of vertices
-fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 24>, n: i32) -> f32 {
-    if n < 3 {
-        return 1e10;
-    }
-
-    // Distance to closest edge
-    var d = dot(p - v[0], p - v[0]);
-
-    // Winding number sign
-    var s = 1.0;
-
-    var j = n - 1;
-    for (var i = 0; i < n; i++) {
-        // Edge from v[j] to v[i]
-        let e = v[j] - v[i];
-        let w = p - v[i];
-
-        // Distance to edge segment
-        let b = w - e * clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
-        d = min(d, dot(b, b));
-
-        // Winding number contribution
-        let c = vec3<bool>(
-            (p.y >= v[i].y),
-            (p.y < v[j].y),
-            (e.x * w.y > e.y * w.x)
-        );
-        if all(c) || all(!c) {
-            s = -s;
-        }
-
-        j = i;
-    }
-
-    return s * sqrt(d);
-}
-
-// Polygon SDF with per-vertex corner rounding.
-// Each vertex with r[i] > 0 gets its sharp corner replaced by a circular arc.
-// The arc center is at the intersection of the two adjacent edges inset by r[i],
-// producing tangent-continuous transitions between straight edges and arcs.
-fn sd_polygon_rounded(
-    p: vec2<f32>,
-    v: array<vec2<f32>, 24>,
-    r: array<f32, 24>,
-    n: i32
-) -> f32 {
-    var base_dist = sd_polygon_general(p, v, n);
-
-    for (var i = 0; i < n; i++) {
-        if r[i] <= 0.0 {
-            continue;
-        }
-
-        let prev_idx = (i + n - 1) % n;
-        let next_idx = (i + 1) % n;
-
-        // Directions from vertex i toward its neighbors
-        let dp = v[prev_idx] - v[i];
-        let dn = v[next_idx] - v[i];
-        let lp = length(dp);
-        let ln = length(dn);
-        if lp < 1e-6 || ln < 1e-6 {
-            continue;
-        }
-        let dp_n = dp / lp;
-        let dn_n = dn / ln;
-
-        // Interior angle at this vertex
-        let cos_theta = dot(dp_n, dn_n);
-        let sin_half = sqrt(max((1.0 - cos_theta) * 0.5, 0.0));
-        if sin_half < 1e-4 {
-            continue;
-        }
-        let cos_half = sqrt(max((1.0 + cos_theta) * 0.5, 1e-12));
-
-        // Clamp the radius so the tangent points stay on the vertex's share
-        // of each adjacent edge: the edge split between its two endpoints
-        // in proportion to their radii, so two equal corners take half each
-        // and a sharp neighbour (a callout's pointer base) leaves the whole
-        // edge to this one.
-        let rp = max(r[prev_idx], 0.0);
-        let rn = max(r[next_idx], 0.0);
-        let share_p = select(lp * 0.5, lp * r[i] / (r[i] + rp), r[i] + rp > 0.0);
-        let share_n = select(ln * 0.5, ln * r[i] / (r[i] + rn), r[i] + rn > 0.0);
-        let max_tangent = min(share_p, share_n);
-        let ri = min(r[i], max_tangent * sin_half / cos_half);
-
-        // Arc center: vertex offset inward along the angle bisector
-        let bis = dp_n + dn_n;
-        let bis_len = length(bis);
-        if bis_len < 1e-6 {
-            continue;
-        }
-        let offset = ri / sin_half;
-        let center = v[i] + (bis / bis_len) * offset;
-
-        // Corner region test: p must be closer to the vertex than
-        // the tangent point on both adjacent edges.
-        let tangent_offset = ri * cos_half / sin_half;
-
-        let w = p - v[i];
-        let proj_prev = dot(w, dp_n);
-        let proj_next = dot(w, dn_n);
-
-        if proj_prev < tangent_offset && proj_next < tangent_offset {
-            let arc_dist = length(p - center) - ri;
-            base_dist = max(base_dist, arc_dist);
-        }
-    }
-
-    return base_dist;
-}
-
-// ============================================================================
-// Polygon Data Accessors
-// ============================================================================
-
-// Extract vertices from PolygonData, transforming from normalized (0-1) to element-local coords
 fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 24> {
-    let poly = polygons[polygon_id];
-    var v: array<vec2<f32>, 24>;
-
-    // Transform from normalized (0-1) coords to element-local coords centered at origin
-    v[0] = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
-    v[1] = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
-    v[2] = vec2<f32>(poly.verts_23.x, poly.verts_23.y) * size - half_size;
-    v[3] = vec2<f32>(poly.verts_23.z, poly.verts_23.w) * size - half_size;
-    v[4] = vec2<f32>(poly.verts_45.x, poly.verts_45.y) * size - half_size;
-    v[5] = vec2<f32>(poly.verts_45.z, poly.verts_45.w) * size - half_size;
-    v[6] = vec2<f32>(poly.verts_67.x, poly.verts_67.y) * size - half_size;
-    v[7] = vec2<f32>(poly.verts_67.z, poly.verts_67.w) * size - half_size;
-    v[8] = vec2<f32>(poly.verts_89.x, poly.verts_89.y) * size - half_size;
-    v[9] = vec2<f32>(poly.verts_89.z, poly.verts_89.w) * size - half_size;
-    v[10] = vec2<f32>(poly.verts_ab.x, poly.verts_ab.y) * size - half_size;
-    v[11] = vec2<f32>(poly.verts_ab.z, poly.verts_ab.w) * size - half_size;
-    v[12] = vec2<f32>(poly.verts_cd.x, poly.verts_cd.y) * size - half_size;
-    v[13] = vec2<f32>(poly.verts_cd.z, poly.verts_cd.w) * size - half_size;
-    v[14] = vec2<f32>(poly.verts_ef.x, poly.verts_ef.y) * size - half_size;
-    v[15] = vec2<f32>(poly.verts_ef.z, poly.verts_ef.w) * size - half_size;
-    v[16] = vec2<f32>(poly.verts_gh.x, poly.verts_gh.y) * size - half_size;
-    v[17] = vec2<f32>(poly.verts_gh.z, poly.verts_gh.w) * size - half_size;
-    v[18] = vec2<f32>(poly.verts_ij.x, poly.verts_ij.y) * size - half_size;
-    v[19] = vec2<f32>(poly.verts_ij.z, poly.verts_ij.w) * size - half_size;
-    v[20] = vec2<f32>(poly.verts_kl.x, poly.verts_kl.y) * size - half_size;
-    v[21] = vec2<f32>(poly.verts_kl.z, poly.verts_kl.w) * size - half_size;
-    v[22] = vec2<f32>(poly.verts_mn.x, poly.verts_mn.y) * size - half_size;
-    v[23] = vec2<f32>(poly.verts_mn.z, poly.verts_mn.w) * size - half_size;
-
-    return v;
+    return unpack_polygon_vertices(polygons[polygon_id], size, half_size);
 }
 
-// Extract per-vertex radii, scaled by element size
 fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 24> {
-    let poly = polygons[polygon_id];
-    var r: array<f32, 24>;
-
-    r[0] = poly.radii_0.x * scale;
-    r[1] = poly.radii_0.y * scale;
-    r[2] = poly.radii_0.z * scale;
-    r[3] = poly.radii_0.w * scale;
-    r[4] = poly.radii_1.x * scale;
-    r[5] = poly.radii_1.y * scale;
-    r[6] = poly.radii_1.z * scale;
-    r[7] = poly.radii_1.w * scale;
-    r[8] = poly.radii_2.x * scale;
-    r[9] = poly.radii_2.y * scale;
-    r[10] = poly.radii_2.z * scale;
-    r[11] = poly.radii_2.w * scale;
-    r[12] = poly.radii_3.x * scale;
-    r[13] = poly.radii_3.y * scale;
-    r[14] = poly.radii_3.z * scale;
-    r[15] = poly.radii_3.w * scale;
-    r[16] = poly.radii_4.x * scale;
-    r[17] = poly.radii_4.y * scale;
-    r[18] = poly.radii_4.z * scale;
-    r[19] = poly.radii_4.w * scale;
-    r[20] = poly.radii_5.x * scale;
-    r[21] = poly.radii_5.y * scale;
-    r[22] = poly.radii_5.z * scale;
-    r[23] = poly.radii_5.w * scale;
-
-    return r;
+    return unpack_polygon_radii(polygons[polygon_id], scale);
 }
 
 // ============================================================================
@@ -1956,22 +1564,6 @@ fn oklab_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
     );
 }
 
-// sRGB transfer functions (IEC 61966-2-1), used by COLORSPACE_SRGB to
-// interpolate on gamma-encoded values like browser-default CSS gradients.
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.04045);
-    let linear_low = c / 12.92;
-    let linear_high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(linear_high, linear_low, c <= cutoff);
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.0031308);
-    let srgb_low = c * 12.92;
-    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(srgb_high, srgb_low, c <= cutoff);
-}
-
 // CSS gradient line in physical pixels: direction (cos, sin) through the box
 // center (t = 0.5) with length |W*cos| + |H*sin| so opposite corners sit at
 // t = 0 and t = 1 at every angle.
@@ -2392,9 +1984,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // lets the same screen-space clip rects apply unchanged.
     // discard does not break uniform control flow (WGSL spec: invocation
     // becomes a helper but continues executing for derivative purposes).
-    let frag = in.clip_position.xy + frame.viewport_offset;
-    let cr = in.clip_rect;
-    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+    if outside_clip_rect(in.clip_position.xy + frame.viewport_offset, in.clip_rect) {
         discard;
     }
 

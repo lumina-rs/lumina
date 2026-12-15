@@ -78,85 +78,25 @@ struct VertexOutput {
     @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
 }
 
-// Build 2D affine transform matrix: scale -> shear -> rotate
-fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
-    let cos_r = cos(rotation);
-    let sin_r = sin(rotation);
-
-    // Scale matrix
-    let scale_mat = mat2x2<f32>(
-        vec2<f32>(scale.x, 0.0),
-        vec2<f32>(0.0, scale.y)
-    );
-
-    // Rotation matrix
-    let rot = mat2x2<f32>(
-        vec2<f32>(cos_r, sin_r),
-        vec2<f32>(-sin_r, cos_r)
-    );
-
-    // Shear/skew matrix (horizontal shear)
-    let shear = mat2x2<f32>(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(skew_x, 1.0)
-    );
-
-    // Combined: scale -> shear -> rotate
-    return rot * shear * scale_mat;
-}
-
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    // Unpack transform parameters
-    let skew_x = instance.inst_transform.x;
-    let rotation = instance.inst_transform.y;
-    // Default scale to 1.0 if zero (for backwards compatibility)
-    let scale = vec2<f32>(
-        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
-        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
-    );
-
-    // Transform origin (offset from position)
-    let origin = instance.inst_origin.xy;
-
-    // Check if any transform is applied (branchless fast path detection)
-    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
-                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
-
+    let has_transform = glyph_has_transform(instance.inst_transform);
     let texels = instance.inst_uv.zw - instance.inst_uv.xy;
     let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
     let corner = glyph_quad_corner(vertex.uv, texels, resampled);
 
-    var pixel_pos: vec2<f32>;
-
-    if has_transform {
-        // Build transform matrix
-        let transform = build_transform(skew_x, rotation, scale);
-
-        // Local position relative to origin
-        let local = corner * instance.inst_size - origin;
-
-        // Apply transform around origin
-        let transformed = transform * local + origin;
-
-        // Final position
-        pixel_pos = instance.inst_position + transformed;
-    } else {
-        // Fast path: no transform
-        pixel_pos = instance.inst_position + corner * instance.inst_size;
-    }
-
-    // Convert to NDC (normalized device coordinates)
-    // Flip Y axis (GPU has Y pointing down in framebuffer)
-    let view_pos = pixel_pos - uniforms.viewport_offset;
-    let ndc = vec2<f32>(
-        (view_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (view_pos.y / uniforms.viewport_size.y) * 2.0
+    let pixel_pos = glyph_transform_pos(
+        instance.inst_position,
+        instance.inst_size,
+        corner,
+        instance.inst_transform,
+        instance.inst_origin.xy,
     );
 
-    // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
+    let view_pos = pixel_pos - uniforms.viewport_offset;
+    let ndc = pixel_to_ndc(view_pos, uniforms.viewport_size);
     out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
     // Instance UVs are atlas texels, which survive the atlas growing
@@ -174,11 +114,6 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.screen_pos = view_pos / uniforms.viewport_size;
 
     return out;
-}
-
-// Calculate luminance (Rec. 709)
-fn luminance(c: vec3<f32>) -> f32 {
-    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
 fn glyph_alpha_at(in: VertexOutput) -> f32 {

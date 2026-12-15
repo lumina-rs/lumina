@@ -49,59 +49,24 @@ struct VertexOutput {
     @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
 }
 
-fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
-    let cos_r = cos(rotation);
-    let sin_r = sin(rotation);
-    let scale_mat = mat2x2<f32>(
-        vec2<f32>(scale.x, 0.0),
-        vec2<f32>(0.0, scale.y)
-    );
-    let rot = mat2x2<f32>(
-        vec2<f32>(cos_r, sin_r),
-        vec2<f32>(-sin_r, cos_r)
-    );
-    let shear = mat2x2<f32>(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(skew_x, 1.0)
-    );
-    return rot * shear * scale_mat;
-}
-
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    let skew_x = instance.inst_transform.x;
-    let rotation = instance.inst_transform.y;
-    let scale = vec2<f32>(
-        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
-        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
-    );
-    let origin = instance.inst_origin.xy;
-
-    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
-                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
-
+    let has_transform = glyph_has_transform(instance.inst_transform);
     let texels = instance.inst_uv.zw - instance.inst_uv.xy;
     let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
     let corner = glyph_quad_corner(vertex.uv, texels, resampled);
 
-    var pixel_pos: vec2<f32>;
-    if has_transform {
-        let transform = build_transform(skew_x, rotation, scale);
-        let local = corner * instance.inst_size - origin;
-        let transformed = transform * local + origin;
-        pixel_pos = instance.inst_position + transformed;
-    } else {
-        pixel_pos = instance.inst_position + corner * instance.inst_size;
-    }
-
-    let view_pos = pixel_pos - uniforms.viewport_offset;
-    let ndc = vec2<f32>(
-        (view_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (view_pos.y / uniforms.viewport_size.y) * 2.0
+    let pixel_pos = glyph_transform_pos(
+        instance.inst_position,
+        instance.inst_size,
+        corner,
+        instance.inst_transform,
+        instance.inst_origin.xy,
     );
 
+    let ndc = pixel_to_ndc(pixel_pos - uniforms.viewport_offset, uniforms.viewport_size);
     out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
     let atlas_texels = vec2<f32>(textureDimensions(color_atlas));
@@ -121,24 +86,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // validator accepts the implicit-derivative textureSample unconditionally.
     let filtered = textureSample(color_atlas, color_sampler, in.uv);
 
-    let frag = in.clip_position.xy + uniforms.viewport_offset;
-    let cr = in.clip_rect;
-    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+    if outside_clip_rect(in.clip_position.xy + uniforms.viewport_offset, in.clip_rect) {
         discard;
     }
 
     // Exact texel-center read when drawn 1:1 on the pixel grid (matches
     // glyph_coverage in common.wgsl so backends agree across GPUs).
-    let centred = all(abs(fract(in.texel_pos) - 0.5) <= vec2<f32>(TEXEL_CENTRE_TOLERANCE));
-    let inside = all(in.texel_pos >= vec2<f32>(0.0)) &&
-                 all(in.texel_pos < in.glyph_rect.zw - in.glyph_rect.xy);
-    let texel = clamp(
-        in.glyph_rect.xy + floor(in.texel_pos),
-        in.glyph_rect.xy,
-        in.glyph_rect.zw - 1.0
-    );
-    let exact = select(vec4<f32>(0.0), textureLoad(color_atlas, vec2<i32>(texel), 0), inside);
-    let tex = select(filtered, exact, centred);
+    let exact = textureLoad(color_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0);
+    let tex = glyph_coverage_rgba(in.glyph_rect, in.texel_pos, exact, filtered);
 
     // Atlas texels are linear premultiplied; scale all four channels by opacity.
     var out_color = tex * in.opacity;
@@ -146,9 +101,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if uniforms.blend_space == 1u {
         // Raw (non-sRGB) render target: encode straight linear RGB to sRGB and
         // re-premultiply so PREMULTIPLIED_ALPHA_BLENDING blends in sRGB space.
-        let straight = out_color.rgb / max(out_color.a, 1e-5);
-        let encoded = srgb_encode(max(straight, vec3<f32>(0.0)));
-        out_color = vec4<f32>(encoded * out_color.a, out_color.a);
+        out_color = encode_premultiplied(out_color);
     }
 
     return out_color;

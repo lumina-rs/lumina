@@ -57,16 +57,9 @@ struct VertexOutput {
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     var out: VertexOutput;
-
-    // Generate full-screen triangle vertices
-    let x = f32(i32(vertex_index) / 2) * 4.0 - 1.0;
-    let y = f32(i32(vertex_index) % 2) * 4.0 - 1.0;
-
-    out.position = vec4<f32>(x, y, 0.0, 1.0);
-
-    // Base UV coordinates (0,0 at top-left, 1,1 at bottom-right)
-    out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-
+    let tri = fullscreen_triangle_pos_uv(vertex_index);
+    out.position = vec4<f32>(tri.xy, 0.0, 1.0);
+    out.uv = tri.zw;
     return out;
 }
 

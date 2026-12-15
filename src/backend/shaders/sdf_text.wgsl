@@ -24,14 +24,6 @@ struct Uniforms {
     viewport_offset: vec4<f32>,
 }
 
-// sRGB encode (IEC 61966-2-1) for raw UNORM targets.
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let cutoff = vec3<f32>(0.0031308);
-    let srgb_low = c * 12.92;
-    let srgb_high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(srgb_high, srgb_low, c <= cutoff);
-}
-
 @group(0) @binding(0)
 var<uniform> uniforms: Uniforms;
 
@@ -268,73 +260,20 @@ fn shadow_coverage(
     return sum / 32.0;
 }
 
-// Build 2D affine transform matrix: scale -> shear -> rotate
-fn build_transform(skew_x: f32, rotation: f32, scale: vec2<f32>) -> mat2x2<f32> {
-    let cos_r = cos(rotation);
-    let sin_r = sin(rotation);
-
-    // Scale matrix
-    let scale_mat = mat2x2<f32>(
-        vec2<f32>(scale.x, 0.0),
-        vec2<f32>(0.0, scale.y)
-    );
-
-    // Rotation matrix
-    let rot = mat2x2<f32>(
-        vec2<f32>(cos_r, sin_r),
-        vec2<f32>(-sin_r, cos_r)
-    );
-
-    // Shear/skew matrix (horizontal shear)
-    let shear = mat2x2<f32>(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(skew_x, 1.0)
-    );
-
-    // Combined: scale -> shear -> rotate
-    return rot * shear * scale_mat;
-}
-
 @vertex
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    // Unpack transform parameters
-    let skew_x = instance.inst_transform.x;
-    let rotation = instance.inst_transform.y;
-    let scale = vec2<f32>(
-        select(instance.inst_transform.z, 1.0, instance.inst_transform.z == 0.0),
-        select(instance.inst_transform.w, 1.0, instance.inst_transform.w == 0.0)
-    );
-
-    // Transform origin and screen_px_range packed together
-    let origin = instance.inst_origin.xy;
     let screen_px_range = instance.inst_origin.z;
-
-    // Check if any transform is applied
-    let has_transform = abs(skew_x) > 0.001 || abs(rotation) > 0.001 ||
-                        abs(scale.x - 1.0) > 0.001 || abs(scale.y - 1.0) > 0.001;
-
-    var pixel_pos: vec2<f32>;
-
-    if has_transform {
-        let transform = build_transform(skew_x, rotation, scale);
-        let local = vertex.position * instance.inst_rect.zw - origin;
-        let transformed = transform * local + origin;
-        pixel_pos = instance.inst_rect.xy + transformed;
-    } else {
-        pixel_pos = instance.inst_rect.xy + vertex.position * instance.inst_rect.zw;
-    }
-
-    // Convert to NDC. viewport_offset shifts content-space positions into
-    // the render target's local space (zero for the main pass).
-    let view_pos = pixel_pos - uniforms.viewport_offset.xy;
-    let ndc = vec2<f32>(
-        (view_pos.x / uniforms.viewport_atlas.xy.x) * 2.0 - 1.0,
-        1.0 - (view_pos.y / uniforms.viewport_atlas.xy.y) * 2.0
+    let pixel_pos = glyph_transform_pos(
+        instance.inst_rect.xy,
+        instance.inst_rect.zw,
+        vertex.position,
+        instance.inst_transform,
+        instance.inst_origin.xy,
     );
 
-    // Use z_index for depth ordering (already normalized to [0,1] range by compositor)
+    let ndc = pixel_to_ndc(pixel_pos - uniforms.viewport_offset.xy, uniforms.viewport_atlas.xy);
     out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
 
     // Instance UVs are atlas texels, which survive the atlas growing
@@ -374,9 +313,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // clip_position.xy is in render-target pixels; adding viewport_offset
     // maps it back to content space, where instance clip rects live.
     // Mirrors the same mapping in text.wgsl.
-    let frag = in.clip_position.xy + uniforms.viewport_offset.xy;
-    let cr = in.clip_rect;
-    if frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w {
+    if outside_clip_rect(in.clip_position.xy + uniforms.viewport_offset.xy, in.clip_rect) {
         discard;
     }
 
