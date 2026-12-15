@@ -920,7 +920,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `MAX_RASTER_PX_PER_EM`, drawn stretched and counted as `Degraded::Glyph`. Scalable text places
   its glyphs in `f32` and has no such limit
 - **Tested by:** `a_pen_past_its_reach_is_held_at_it`,
-  `a_glyph_is_put_on_the_grid_as_cosmic_text_puts_it`,
+  `a_glyph_is_put_on_the_grid_with_rounded_baseline`,
   `text_placed_past_its_pens_reach_leaves_the_frame_whole`,
   `text_at_a_size_past_any_surface_draws_a_frame`
 

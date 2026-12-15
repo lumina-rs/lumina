@@ -390,6 +390,7 @@ mod tests {
         let set = PipelineSet::all();
         assert!(set.contains(Pipeline::Sdf));
         assert!(set.contains(Pipeline::Text));
+        assert!(set.contains(Pipeline::ColorText));
         assert!(set.contains(Pipeline::StyledText));
         assert!(set.contains(Pipeline::Blur));
         assert!(set.contains(Pipeline::Kawase));
@@ -401,7 +402,9 @@ mod tests {
         assert!(set.contains(Pipeline::ColorMatrix));
         assert!(set.contains(Pipeline::MipPyramid));
         #[cfg(not(feature = "text-sdf"))]
-        assert_eq!(set.len(), 12);
+        assert_eq!(set.len(), 13);
+        #[cfg(feature = "text-sdf")]
+        assert_eq!(set.len(), 14);
     }
 
     #[test]

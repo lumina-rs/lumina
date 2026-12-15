@@ -97,9 +97,9 @@ fn a_letter_past_the_largest_raster_is_that_raster_enlarged() {
     // zoomed letters' at the limit, enlarged with them, and the large
     // letters' at their own size. The large letters' corner is placed so the
     // two baselines are one row.
-    let zoomed_pen = (ZOOMED_TOP + baseline(&mut ctx, MAX_RASTER_PX_PER_EM)).trunc();
+    let zoomed_pen = (ZOOMED_TOP + baseline(&mut ctx, MAX_RASTER_PX_PER_EM)).round();
     let zoomed_baseline = ZOOMED_TOP + (zoomed_pen - ZOOMED_TOP) * STRETCH;
-    let large_top = zoomed_baseline - baseline(&mut ctx, large).floor();
+    let large_top = zoomed_baseline - baseline(&mut ctx, large).round();
 
     let (zoomed, zoomed_stretched) = draw(
         &mut ctx,

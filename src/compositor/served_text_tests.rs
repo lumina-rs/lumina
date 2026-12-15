@@ -93,27 +93,27 @@ fn draw(
 
 /// What the frame recorded of the field's text: its hit-test origin, its
 /// caret, its selection endpoints, and its layout for assistive technology.
-fn records(
-    harness: &CompositorTestHarness,
-) -> (
-    Option<[f32; 2]>,
-    Option<Rect>,
-    Option<(Rect, Rect)>,
-    Option<(Rect, Rect)>,
-    Option<crate::a11y::text_layout::EditTextLayout>,
-) {
+struct TextRecords {
+    hit_origin: Option<[f32; 2]>,
+    caret: Option<Rect>,
+    ime_selection: Option<(Rect, Rect)>,
+    keyed_selection: Option<(Rect, Rect)>,
+    layout: Option<crate::a11y::text_layout::EditTextLayout>,
+}
+
+fn records(harness: &CompositorTestHarness) -> TextRecords {
     let compositor = harness.compositor();
     let id = crate::a11y::PublishedNodeId::for_key(None, "field-text");
-    (
-        compositor
+    TextRecords {
+        hit_origin: compositor
             .text_hit_caches()
             .get("field-text")
             .map(|cache| cache.text_origin),
-        compositor.ime_caret_rect(),
-        compositor.ime_selection_rects(),
-        compositor.text_selection_endpoints("field-text"),
-        compositor.edit_text_layouts().get(&id).cloned(),
-    )
+        caret: compositor.ime_caret_rect(),
+        ime_selection: compositor.ime_selection_rects(),
+        keyed_selection: compositor.text_selection_endpoints("field-text"),
+        layout: compositor.edit_text_layouts().get(&id).cloned(),
+    }
 }
 
 #[test]
@@ -127,13 +127,13 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
     draw(&mut served, &mut served_tree, &empty);
     let at_rest = records(&served);
     assert!(
-        at_rest.0.is_some()
-            && at_rest.1.is_some()
-            && at_rest.2.is_some()
-            && at_rest.3.is_some()
-            && at_rest.4.is_some()
+        at_rest.hit_origin.is_some()
+            && at_rest.caret.is_some()
+            && at_rest.ime_selection.is_some()
+            && at_rest.keyed_selection.is_some()
+            && at_rest.layout.is_some()
     );
-    let (rest_start, rest_end) = at_rest.2.expect("selection endpoints at rest");
+    let (rest_start, rest_end) = at_rest.ime_selection.expect("selection endpoints at rest");
     assert!(
         rest_start.x < rest_end.x,
         "start handle must sit left of end handle"
@@ -160,24 +160,33 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
     fresh_tree.set_scroll_offset_by_key("scroller", 0.0, -20.0);
     draw(&mut fresh, &mut fresh_tree, &empty);
 
-    let (served_hit, served_caret, served_sel, served_key_sel, served_layout) = records(&served);
-    let (fresh_hit, fresh_caret, fresh_sel, fresh_key_sel, fresh_layout) = records(&fresh);
-    assert_eq!(served_hit, fresh_hit, "click-to-position rows");
-    assert_eq!(served_caret, fresh_caret, "the IME anchor");
-    assert_eq!(served_sel, fresh_sel, "IME selection endpoints");
-    assert_eq!(served_key_sel, fresh_key_sel, "keyed selection endpoints");
-    assert_eq!(served_sel, served_key_sel);
+    let served_rec = records(&served);
+    let fresh_rec = records(&fresh);
     assert_eq!(
-        served_layout, fresh_layout,
+        served_rec.hit_origin, fresh_rec.hit_origin,
+        "click-to-position rows"
+    );
+    assert_eq!(served_rec.caret, fresh_rec.caret, "the IME anchor");
+    assert_eq!(
+        served_rec.ime_selection, fresh_rec.ime_selection,
+        "IME selection endpoints"
+    );
+    assert_eq!(
+        served_rec.keyed_selection, fresh_rec.keyed_selection,
+        "keyed selection endpoints"
+    );
+    assert_eq!(served_rec.ime_selection, served_rec.keyed_selection);
+    assert_eq!(
+        served_rec.layout, fresh_rec.layout,
         "the layout a screen reader reads"
     );
     assert_eq!(
-        served_hit.map(|origin| origin[1]),
-        at_rest.0.map(|origin| origin[1] - 20.0),
+        served_rec.hit_origin.map(|origin| origin[1]),
+        at_rest.hit_origin.map(|origin| origin[1] - 20.0),
         "moved with the scroll"
     );
     assert_eq!(
-        served_sel.map(|(s, e)| (s.y, e.y)),
+        served_rec.ime_selection.map(|(s, e)| (s.y, e.y)),
         Some((rest_start.y - 20.0, rest_end.y - 20.0)),
         "selection endpoints moved with the scroll"
     );

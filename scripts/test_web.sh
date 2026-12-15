@@ -11,4 +11,9 @@ set -eu
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
 export WASM_BINDGEN_USE_BROWSER=1
+if [ -z "${CHROMEDRIVER:-}" ] && [ -z "${GECKODRIVER:-}" ] && [ -z "${SAFARIDRIVER:-}" ]; then
+    if chromedriver_path="$(command -v chromedriver 2>/dev/null)"; then
+        export CHROMEDRIVER="$chromedriver_path"
+    fi
+fi
 exec cargo test --lib --target wasm32-unknown-unknown --no-default-features --features text,webgpu "$@"

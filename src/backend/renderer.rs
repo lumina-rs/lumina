@@ -3359,6 +3359,34 @@ impl Renderer<'static> {
     }
 }
 
+/// Converts Android's physical `content_rect` (the unobstructed region of the
+/// activity window) into logical [`SafeAreaInsets`](crate::api::SafeAreaInsets).
+#[cfg(any(target_os = "android", test))]
+fn android_content_rect_insets(
+    width: u32,
+    height: u32,
+    scale: f32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) -> crate::api::SafeAreaInsets {
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return crate::api::SafeAreaInsets::ZERO;
+    }
+    // An uninitialized NativeActivity content_rect is (0, 0, 0, 0); treat an
+    // empty rect as unknown rather than claiming the entire screen is inset.
+    if right <= left || bottom <= top {
+        return crate::api::SafeAreaInsets::ZERO;
+    }
+    crate::api::SafeAreaInsets {
+        top: top.max(0) as f32 / scale,
+        right: (width as i32 - right).max(0) as f32 / scale,
+        bottom: (height as i32 - bottom).max(0) as f32 / scale,
+        left: left.max(0) as f32 / scale,
+    }
+}
+
 #[cfg(test)]
 mod surface_lifecycle_tests {
     use super::*;
@@ -3443,33 +3471,5 @@ mod surface_lifecycle_tests {
             android_content_rect_insets(960, 2142, 0.0, 0, 153, 960, 2088),
             crate::api::SafeAreaInsets::ZERO
         );
-    }
-}
-
-/// Converts Android's physical `content_rect` (the unobstructed region of the
-/// activity window) into logical [`SafeAreaInsets`](crate::api::SafeAreaInsets).
-#[cfg(any(target_os = "android", test))]
-fn android_content_rect_insets(
-    width: u32,
-    height: u32,
-    scale: f32,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-) -> crate::api::SafeAreaInsets {
-    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
-        return crate::api::SafeAreaInsets::ZERO;
-    }
-    // An uninitialized NativeActivity content_rect is (0, 0, 0, 0); treat an
-    // empty rect as unknown rather than claiming the entire screen is inset.
-    if right <= left || bottom <= top {
-        return crate::api::SafeAreaInsets::ZERO;
-    }
-    crate::api::SafeAreaInsets {
-        top: top.max(0) as f32 / scale,
-        right: (width as i32 - right).max(0) as f32 / scale,
-        bottom: (height as i32 - bottom).max(0) as f32 / scale,
-        left: left.max(0) as f32 / scale,
     }
 }

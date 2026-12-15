@@ -76,7 +76,7 @@ impl Stem {
     }
 }
 
-fn stem(coverage: &[Vec<f32>]) -> Stem {
+fn stem(coverage: &[Vec<f32>], lane: Lane) -> Stem {
     let rows: Vec<f32> = coverage.iter().map(|row| row.iter().sum()).collect();
     let widest = rows.iter().copied().fold(0.0, f32::max);
     // The rows the stem crosses whole: its ends cover part of a row.
@@ -100,17 +100,32 @@ fn stem(coverage: &[Vec<f32>]) -> Stem {
         first as f32 + 1.0 - across[first],
         last as f32 + across[last],
     );
-    // Its ends are read from the ink of the rows past the whole ones, as
-    // rows of the stem's width: a corner cut off an end reads as an end
-    // that much nearer.
-    let width: f32 = across.iter().sum();
-    let ends = |rows: &[f32]| rows.iter().sum::<f32>() / width;
     let (top, bottom) = (whole[0], whole[whole.len() - 1]);
+    // For the raster lane, ends are read from the full row ink so corner
+    // bevels show up as a nearer end. For the MSDF lane, a sharp square corner
+    // evaluates `min(cov_x, cov_y)` rather than `cov_x * cov_y`, which adds
+    // up to 0.25 px per partial corner column depending on subpixel phase;
+    // reading across the solid interior columns `(first + 1)..last` measures
+    // the actual top/bottom edge without that corner-shaping bias.
+    let ends = |slice: std::ops::Range<usize>| match lane {
+        Lane::Raster => {
+            let width: f32 = across.iter().sum();
+            rows[slice].iter().sum::<f32>() / width
+        }
+        Lane::Scalable => {
+            let cols = (first + 1)..last;
+            assert!(!cols.is_empty(), "scalable stem needs interior columns");
+            let sum: f32 = slice
+                .map(|r| cols.clone().map(|x| coverage[r][x]).sum::<f32>())
+                .sum();
+            sum / cols.len() as f32
+        }
+    };
     Stem {
         left,
         right,
-        top: top as f32 - ends(&rows[..top]),
-        bottom: bottom as f32 + 1.0 + ends(&rows[bottom + 1..]),
+        top: top as f32 - ends(0..top),
+        bottom: bottom as f32 + 1.0 + ends((bottom + 1)..rows.len()),
     }
 }
 
@@ -147,7 +162,7 @@ fn capital_i(
         })
         .render()
         .expect("frame renders");
-    stem(&coverage(&pixels, SIDE, greys))
+    stem(&coverage(&pixels, SIDE, greys), lane)
 }
 
 const SHEET: (u32, u32) = (360, 200);

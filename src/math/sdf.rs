@@ -1740,7 +1740,7 @@ mod tests {
 
 /// Build a 7-vertex callout polygon (Edge::Bottom) in element-local coords
 /// centered at origin, matching the shader's coordinate system.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn callout_bottom(width: f32, height: f32, corner_radius_frac: f32) -> (Vec<[f32; 2]>, Vec<f32>) {
     let ph = 0.1_f32;
     let pw = 0.12_f32;
