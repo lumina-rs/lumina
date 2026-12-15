@@ -1113,3 +1113,59 @@ fn overlay_size_transition_does_not_fire_on_viewport_resize() {
         .width;
     assert!((w - 600.0).abs() <= 0.5);
 }
+
+#[test]
+fn collect_animating_size_keys_includes_main_and_overlay_trees() {
+    use crate::layout::overlay::OverlayLayer;
+    use std::collections::HashSet;
+
+    let build_box = |key: &'static str, h: f32| {
+        View::new()
+            .style(Style::new().column().width(300.0).height(300.0))
+            .child(
+                View::new()
+                    .key(key)
+                    .style(Style::new().width(200.0).height(h))
+                    .height_transition(Transition::spring(
+                        std::time::Duration::from_millis(250),
+                        0.0,
+                    )),
+            )
+    };
+
+    let mut ctx = InteractionContext::new();
+    let mut tree = ViewTree::new(build_box("main-drawer", 0.0)).expect("main tree");
+    let overlay_tree = ViewTree::new(build_box("overlay-drawer", 0.0)).expect("overlay tree");
+    tree.set_overlay(OverlayLayer::new("panel", overlay_tree));
+
+    ctx.layout_frame(&mut tree, 300.0, 300.0, DT, &mut NoText)
+        .expect("initial");
+    let mut keys = HashSet::new();
+    tree.collect_animating_size_keys(&mut keys);
+    assert!(keys.is_empty());
+
+    tree.set_root(build_box("main-drawer", 100.0))
+        .expect("expand main");
+    tree.overlay_mut("panel")
+        .expect("overlay")
+        .set_root(build_box("overlay-drawer", 80.0))
+        .expect("expand overlay");
+    ctx.layout_frame(&mut tree, 300.0, 300.0, DT, &mut NoText)
+        .expect("animate");
+
+    keys.clear();
+    tree.collect_animating_size_keys(&mut keys);
+    assert!(keys.contains("main-drawer"));
+    assert!(keys.contains("overlay-drawer"));
+
+    for _ in 0..600 {
+        ctx.layout_frame(&mut tree, 300.0, 300.0, DT, &mut NoText)
+            .expect("settle");
+        if !tree.has_animating_sizes() {
+            break;
+        }
+    }
+    keys.clear();
+    tree.collect_animating_size_keys(&mut keys);
+    assert!(keys.is_empty());
+}

@@ -340,6 +340,19 @@ impl ViewTree {
         self.sizes_in_motion || self.overlays().any(|o| o.tree.has_animating_sizes())
     }
 
+    /// Inserts the key of every view whose size spring is currently animating
+    /// (in this tree and all its overlay trees) into `out`.
+    pub fn collect_animating_size_keys(&self, out: &mut std::collections::HashSet<String>) {
+        for (key, spring) in &self.size_springs {
+            if spring.is_animating() {
+                out.insert(key.as_ref().to_owned());
+            }
+        }
+        for overlay in self.overlays() {
+            overlay.tree.collect_animating_size_keys(out);
+        }
+    }
+
     /// Aims the size springs at the natural pass, and while any is in flight
     /// runs the held and animated passes. Returns the held bounds of the
     /// children that FLIP, when the held pass ran.
