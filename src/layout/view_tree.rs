@@ -472,18 +472,18 @@ pub struct ViewTree {
 
     // === Presence Animation ===
     /// Exit ghosts: frozen subtrees of presence-managed children whose keys
-    /// left the tree, still animating out. Captured by `set_root` from the
-    /// scene cache, ticked by `update_presence_ghosts`, rendered by the ghost
-    /// pass. They live here (not on [`InteractionContext`]) because they have
-    /// no key in the live tree for the prune to see.
+    /// left the tree, still animating out. Captured by `set_root` /
+    /// `patch_subtree` from the scene cache, ticked by `update_presence_ghosts`,
+    /// rendered by the ghost pass. They live here (not on [`InteractionContext`])
+    /// because they have no key in the live tree for the prune to see.
     pub(super) presence_ghosts: Vec<super::presence::Ghost>,
 
     /// Presence keys whose views left this tree in a rebuild, not yet released
     /// from the [`InteractionContext`]. Exit detection runs where the context
-    /// isn't reachable (`set_root`, `set_overlay`, overlay removal), so the
-    /// keys are recorded here and drained by the context's next presence tick.
-    /// Without the release, a key removed mid-enter would hold its frozen
-    /// spring — and the redraw loop — open forever.
+    /// isn't reachable (`set_root`, `patch_subtree`, `set_overlay`, overlay
+    /// removal), so the keys are recorded here and drained by the context's
+    /// next presence tick. Without the release, a key removed mid-enter would
+    /// hold its frozen spring — and the redraw loop — open forever.
     pub(super) presence_exited_keys: Vec<Cow<'static, str>>,
 
     /// The user's motion preference, honored by presence animation (under
@@ -1094,6 +1094,7 @@ impl ViewTree {
         let old_key = old_view.key.clone();
         let old_subtree_live_content = LiveContent::of(old_view);
         let old_subtree_has_user_data = subtree_has_user_data(old_view);
+        let mut old_presence_candidates = super::presence::collect_presence_children(old_view);
         let mut old_subtree_keys_vec = Vec::new();
         Self::collect_keys_recursive(old_view, &mut old_subtree_keys_vec);
         let old_subtree_key_set: HashSet<Cow<'static, str>> = old_subtree_keys_vec
@@ -1116,8 +1117,14 @@ impl ViewTree {
             }
             Some(node.id())
         };
-        let parent_overflow = parent_id
-            .and_then(|pid| view_at_in(&self.root, &self.view_paths, pid))
+        let parent_view = parent_id.and_then(|pid| view_at_in(&self.root, &self.view_paths, pid));
+        if let Some(parent) = parent_view
+            && let Some(spec) = parent.child_animation()
+            && let Some(resolved) = super::presence::resolve_presence_child(spec, old_view, 0)
+        {
+            old_presence_candidates.push(resolved);
+        }
+        let parent_overflow = parent_view
             .map(|v| v.style.overflow)
             .unwrap_or(Overflow::Visible);
 
@@ -1190,11 +1197,19 @@ impl ViewTree {
         //    repopulated in the next step so the invariant holds from this
         //    point forward.
         let mut stale_text_leaves = Vec::new();
+        let mut old_node_transforms = Vec::new();
+        let mut old_scroll_offsets = Vec::new();
         for (k, id) in &old_subtree_keys_vec {
             self.key_to_id.remove(k);
             self.view_to_node.remove(id);
             self.view_paths.remove(id);
             stale_text_leaves.extend(self.view_to_text_node.remove(id));
+            if let Some(nt) = self.node_transforms.remove(id) {
+                old_node_transforms.push((k.clone(), nt));
+            }
+            if let Some(offset) = self.scroll_offsets.remove(id) {
+                old_scroll_offsets.push((k.clone(), offset));
+            }
         }
 
         // 7. Detect layout change, repopulate `view_paths` for the new
@@ -1347,6 +1362,21 @@ impl ViewTree {
                 self.pan_interaction = Some(pan);
             }
         }
+
+        for (k, offset) in old_scroll_offsets {
+            if let Some(&new_id) = self.key_to_id.get(&k) {
+                self.scroll_offsets.insert(new_id, offset);
+            }
+        }
+        for (k, nt) in &old_node_transforms {
+            if let Some(&new_id) = self.key_to_id.get(k) {
+                self.node_transforms.insert(new_id, *nt);
+            }
+        }
+
+        // Capture exit ghosts before scene_cache evicts the vanished keys'
+        // fragments. `key_to_id` already holds the patched tree's live keys.
+        self.capture_patched_presence_exits(old_presence_candidates, &old_node_transforms);
 
         // 12. Update scene cache for the patched subtree
         let stale_keys: Vec<Cow<'static, str>> = old_subtree_key_set

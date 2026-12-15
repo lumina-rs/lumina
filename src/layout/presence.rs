@@ -74,26 +74,34 @@ pub(super) fn collect_presence_children(root: &View) -> Vec<ResolvedChildSpec> {
     out
 }
 
+pub(super) fn resolve_presence_child(
+    spec: &crate::api::ChildAnimation,
+    child: &View,
+    index: usize,
+) -> Option<ResolvedChildSpec> {
+    let key = child.get_key().filter(|k| !k.starts_with("__"))?;
+    Some(ResolvedChildSpec {
+        key: Cow::Owned(key.to_owned()),
+        enter_away: child
+            .transition_in_override()
+            .cloned()
+            .unwrap_or_else(|| spec.enter.clone()),
+        exit_away: child
+            .transition_out_override()
+            .cloned()
+            .unwrap_or_else(|| spec.resolved_exit()),
+        spring: spec.spring,
+        layout: child.animate_layout_override().unwrap_or(spec.layout),
+        enter_delay: index as f32 * spec.stagger.max(0.0),
+    })
+}
+
 fn collect_recursive(view: &View, out: &mut Vec<ResolvedChildSpec>) {
     if let Some(spec) = view.child_animation() {
-        let stagger = spec.stagger.max(0.0);
         let mut index = 0usize;
         for child in &view.children {
-            if let Some(key) = child.get_key().filter(|k| !k.starts_with("__")) {
-                out.push(ResolvedChildSpec {
-                    key: Cow::Owned(key.to_owned()),
-                    enter_away: child
-                        .transition_in_override()
-                        .cloned()
-                        .unwrap_or_else(|| spec.enter.clone()),
-                    exit_away: child
-                        .transition_out_override()
-                        .cloned()
-                        .unwrap_or_else(|| spec.resolved_exit()),
-                    spring: spec.spring,
-                    layout: child.animate_layout_override().unwrap_or(spec.layout),
-                    enter_delay: index as f32 * stagger,
-                });
+            if let Some(resolved) = resolve_presence_child(spec, child, index) {
+                out.push(resolved);
                 index += 1;
             }
         }
@@ -413,8 +421,8 @@ impl InteractionContext {
     /// reconciles enters / moves / re-enters, advances the live springs into
     /// [`NodeTransform`]s, then ticks the exit ghosts. Call once per frame,
     /// after layout (bounds must be final) and before rendering — exit capture
-    /// itself already ran inside the rebuild ([`ViewTree::set_root`] /
-    /// [`ViewTree::set_overlay`]).
+    /// itself already ran inside the rebuild ([`ViewTree::set_root`],
+    /// [`ViewTree::patch_subtree`], or [`ViewTree::set_overlay`]).
     ///
     /// Returns `true` while any presence animation owes frames; OR it into the
     /// same redraw decision as [`update_animations`](Self::update_animations)
@@ -590,6 +598,36 @@ impl ViewTree {
             .into_iter()
             .filter(|spec| !new_keys.contains(spec.key.as_ref()))
             .collect();
+        self.freeze_presence_exits(exits, old_transforms);
+    }
+
+    /// Captures exit ghosts for presence-managed children that vanished across
+    /// [`ViewTree::patch_subtree`].
+    ///
+    /// Called after `self.key_to_id` reflects the patched subtree and **before**
+    /// `self.scene_cache.remove_stale_keys` evicts the vanished keys' cached
+    /// fragments, so liveness checks stay O(1) per candidate without scanning
+    /// the whole tree.
+    pub(super) fn capture_patched_presence_exits(
+        &mut self,
+        candidates: Vec<ResolvedChildSpec>,
+        old_transforms: &[(Cow<'static, str>, NodeTransform)],
+    ) {
+        if candidates.is_empty() {
+            return;
+        }
+        let exits: Vec<ResolvedChildSpec> = candidates
+            .into_iter()
+            .filter(|spec| !self.key_to_id.contains_key(spec.key.as_ref()))
+            .collect();
+        self.freeze_presence_exits(exits, old_transforms);
+    }
+
+    fn freeze_presence_exits(
+        &mut self,
+        exits: Vec<ResolvedChildSpec>,
+        old_transforms: &[(Cow<'static, str>, NodeTransform)],
+    ) {
         for spec in exits {
             self.presence_exited_keys.push(spec.key.clone());
             if self.motion_preference.prefers_reduced() {

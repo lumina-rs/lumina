@@ -1665,3 +1665,152 @@ fn presence_flip_ignores_ancestor_scroll_and_ancestor_reflow() {
         nt.offset.1
     );
 }
+
+#[test]
+fn patch_subtree_captures_presence_exit_ghost() {
+    let wrap = |keys: &[&str]| {
+        View::new()
+            .key("panel")
+            .style(Style::new().width(600.0).height(100.0))
+            .child(presence_list(keys))
+    };
+
+    let mut tree = ViewTree::new(
+        View::new()
+            .key("root")
+            .style(Style::new().width(800.0).height(600.0))
+            .child(wrap(&["a", "b"])),
+    )
+    .unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    tree.patch_subtree("panel", wrap(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    assert!(
+        tree.has_presence_ghost("b"),
+        "patch_subtree must capture exit ghost for removed presence child"
+    );
+    assert!(tree.has_active_presence(&state));
+
+    let mut frames = 0;
+    while state.update_presence_animations(&mut tree, PRESENCE_DT) {
+        frames += 1;
+        assert!(frames < 600, "exit ghost did not settle in 10s");
+    }
+    assert!(frames >= 1);
+    assert!(!tree.has_presence_ghost("b"));
+    assert!(!tree.has_active_presence(&state));
+    assert!(
+        !state.presence.contains_key("b"),
+        "exited key must be released from InteractionContext::presence"
+    );
+    assert!(state.presence.contains_key("a"));
+}
+
+#[test]
+fn patch_subtree_exit_mid_enter_preserves_captured_opacity() {
+    let wrap = |keys: &[&str]| {
+        View::new()
+            .key("panel")
+            .style(Style::new().width(600.0).height(100.0))
+            .child(presence_list(keys))
+    };
+
+    let mut tree = ViewTree::new(
+        View::new()
+            .key("root")
+            .style(Style::new().width(800.0).height(600.0))
+            .child(wrap(&["a"])),
+    )
+    .unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    settle_presence(&mut state, &mut tree);
+    let _ = gen_scene(&mut tree);
+
+    // Enter "b" via patch_subtree and advance partway through its fade-in.
+    tree.patch_subtree("panel", wrap(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let _ = gen_scene(&mut tree);
+
+    let id_b = tree.find_view_by_key("b").unwrap();
+    let mid_opacity = tree.get_node_transform(id_b).unwrap().opacity;
+    assert!(
+        mid_opacity > 0.05 && mid_opacity < 0.95,
+        "expected mid-enter opacity, got {mid_opacity}"
+    );
+
+    // Remove "b" mid-enter via patch_subtree: ghost starts from mid_opacity,
+    // not a pop back to 1.0.
+    tree.patch_subtree("panel", wrap(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    let ghost = tree
+        .presence_ghosts
+        .iter()
+        .find(|g| g.key == "b")
+        .expect("mid-enter removal should capture ghost");
+    let initial_ghost_opacity = ghost.layer_transform().opacity;
+    assert!(
+        (initial_ghost_opacity - mid_opacity).abs() < 0.02,
+        "ghost opacity {initial_ghost_opacity} should start from mid-enter opacity {mid_opacity}"
+    );
+
+    while state.update_presence_animations(&mut tree, PRESENCE_DT) {}
+    assert!(!tree.has_active_presence(&state));
+    assert!(!state.presence.contains_key("b"));
+}
+
+#[test]
+fn patch_subtree_reduced_motion_snaps_and_survivor_keeps_transform() {
+    let wrap = |keys: &[&str]| {
+        View::new()
+            .key("panel")
+            .style(Style::new().width(600.0).height(100.0))
+            .child(presence_list(keys))
+    };
+
+    // Part 1: surviving child's NodeTransform survives patch_subtree by key.
+    let mut tree = ViewTree::new(
+        View::new()
+            .key("root")
+            .style(Style::new().width(800.0).height(600.0))
+            .child(wrap(&["a"])),
+    )
+    .unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    let mut state = InteractionContext::new();
+    state.reconcile_presence(&tree, MotionPreference::NoPreference);
+    state.update_presence(&mut tree, PRESENCE_DT);
+    let before = *tree
+        .get_node_transform(tree.find_view_by_key("a").unwrap())
+        .expect("a is mid-enter");
+
+    tree.patch_subtree("panel", wrap(&["a"])).unwrap();
+    let after = tree
+        .get_node_transform(tree.find_view_by_key("a").unwrap())
+        .expect("a must retain NodeTransform immediately after patch_subtree");
+    assert_eq!(after.opacity, before.opacity);
+
+    // Part 2: under reduced motion, patch_subtree exit snaps without a ghost
+    // and releases the exited key's presence state.
+    tree.set_motion_preference(MotionPreference::Reduce);
+    tree.patch_subtree("panel", wrap(&["a", "b"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let _ = gen_scene(&mut tree);
+
+    tree.patch_subtree("panel", wrap(&["a"])).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+    assert!(!tree.has_presence_ghost("b"));
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    assert!(!state.presence.contains_key("b"));
+}
