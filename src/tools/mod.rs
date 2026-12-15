@@ -124,7 +124,10 @@ pub use inspector::{
     A11yInspectorData, Inspector, InspectorConfig, InspectorData, InspectorOverlay,
     TextInspectorData,
 };
-pub use inspector_protocol::{InspectorCommand, WidgetSnapshot};
+pub use inspector_protocol::{
+    InspectorCommand, KeyStability, LiveProperty, LivePropertyField, LiveStyleSnapshot,
+    WidgetSnapshot,
+};
 pub use physics_recorder::{
     MAX_SPRINGS, PhysicsFrame, PhysicsRecorder, RecorderConfig, RecordingExport, SpringInfo,
     SpringSnapshot,

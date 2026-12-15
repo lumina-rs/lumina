@@ -20,7 +20,7 @@ impl ViewTree {
             .invalidate_if_viewport_changed(width, height);
         if self.layout_styles_stale {
             self.snapshot_keyed_nodes_from_current();
-            self.build_layout_tree()?;
+            self.rebuild_layout_tree_in_place()?;
         }
         if let Some(root) = self.root_node {
             self.layout.compute(

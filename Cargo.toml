@@ -327,7 +327,7 @@ profiler = ["gpu-profiler"]
 
 # Developer tooling features (hot-reload, inspector, physics recorder)
 # Enables runtime style editing and debugging tools
-devtools = ["dep:serde", "dep:serde_json", "dep:toml", "dep:notify"]
+devtools = ["serde", "dep:serde_json", "dep:toml", "dep:notify"]
 
 # DevTools support — enables devtools + debug-overlay for downstream crates
 # (e.g. lumina-ui) that embed DevToolsServer. lumina itself does NOT depend on

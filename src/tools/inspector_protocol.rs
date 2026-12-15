@@ -39,7 +39,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::ViewId;
+use crate::api::{AlignItems, Dimension, FlexDirection, JustifyContent, ViewId};
 use crate::layout::{PaintFrame, Rect, ViewTree, rendered_placement};
 
 /// A serializable snapshot of a single widget and its children.
@@ -47,7 +47,8 @@ use crate::layout::{PaintFrame, Rect, ViewTree, rendered_placement};
 /// This is the wire format for the widget tree. It mirrors the information
 /// available from [`super::InspectorData`] but is structured as a tree
 /// and derives `Serialize`/`Deserialize` for transport.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct WidgetSnapshot {
     /// Unique identifier for this widget (matches `ViewId.0`).
     pub id: u64,
@@ -93,11 +94,228 @@ pub struct WidgetSnapshot {
     pub checked: Option<bool>,
 }
 
+/// Indicates how a view's live overrides are anchored across reactive rebuilds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum KeyStability {
+    /// View has an explicit `.key(...)` set by the author; overrides follow it
+    /// reliably across structural changes.
+    Explicit,
+    /// View relies on a positional auto-key (`__...`); overrides persist across
+    /// identical-structure rebuilds, but sibling insertion/removal can shift them.
+    #[default]
+    Positional,
+}
+
+/// Identifies which live-editable property is targeted for clearing or diff reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum LivePropertyField {
+    /// Padding `[top, right, bottom, left]` in logical pixels.
+    Padding,
+    /// Margin `[top, right, bottom, left]` in logical pixels.
+    Margin,
+    /// Gap between children in logical pixels.
+    Gap,
+    /// Authored width (`Auto`, `Px`, or `Percent`).
+    Width,
+    /// Authored height (`Auto`, `Px`, or `Percent`).
+    Height,
+    /// Authored minimum width.
+    MinWidth,
+    /// Authored minimum height.
+    MinHeight,
+    /// Authored maximum width.
+    MaxWidth,
+    /// Authored maximum height.
+    MaxHeight,
+    /// Flex layout direction.
+    FlexDirection,
+    /// Main-axis justification.
+    JustifyContent,
+    /// Cross-axis alignment.
+    AlignItems,
+    /// Flex grow factor.
+    FlexGrow,
+    /// Flex shrink factor.
+    FlexShrink,
+    /// Background color.
+    Background,
+    /// Uniform border width.
+    BorderWidth,
+    /// Border color.
+    BorderColor,
+    /// Corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    CornerRadius,
+    /// Box opacity.
+    Opacity,
+    /// Rendered text string.
+    Text,
+    /// Text font size.
+    FontSize,
+    /// Text color.
+    TextColor,
+}
+
+/// A typed live-editing property patch applied to a running `View` without restart.
+///
+/// Colors are encoded as sRGBA `[r, g, b, a]` in `0.0..=1.0` (matching CSS/hex
+/// tooling) and converted to linear [`Color`](crate::api::Color) on application.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "field", content = "value", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum LiveProperty {
+    /// Padding `[top, right, bottom, left]` in logical pixels.
+    Padding([f32; 4]),
+    /// Margin `[top, right, bottom, left]` in logical pixels.
+    Margin([f32; 4]),
+    /// Gap between children in logical pixels.
+    Gap(f32),
+    /// Authored width (`Auto`, `Px`, or `Percent`).
+    Width(Dimension),
+    /// Authored height (`Auto`, `Px`, or `Percent`).
+    Height(Dimension),
+    /// Authored minimum width.
+    MinWidth(Dimension),
+    /// Authored minimum height.
+    MinHeight(Dimension),
+    /// Authored maximum width.
+    MaxWidth(Dimension),
+    /// Authored maximum height.
+    MaxHeight(Dimension),
+    /// Flex layout direction.
+    FlexDirection(FlexDirection),
+    /// Main-axis justification.
+    JustifyContent(JustifyContent),
+    /// Cross-axis alignment.
+    AlignItems(AlignItems),
+    /// Flex grow factor (`>= 0.0`).
+    FlexGrow(f32),
+    /// Flex shrink factor (`>= 0.0`).
+    FlexShrink(f32),
+    /// Background color in sRGBA `[r, g, b, a]`.
+    Background([f32; 4]),
+    /// Uniform border width in logical pixels (`>= 0.0`; `0.0` clears borders).
+    BorderWidth(f32),
+    /// Border color in sRGBA `[r, g, b, a]`.
+    BorderColor([f32; 4]),
+    /// Corner radii `[top_left, top_right, bottom_right, bottom_left]` in logical pixels.
+    CornerRadius([f32; 4]),
+    /// Box opacity (`0.0..=1.0`).
+    Opacity(f32),
+    /// Rendered text string (only applies to views with text content).
+    Text(String),
+    /// Font size in logical pixels (only applies to views with text content).
+    FontSize(f32),
+    /// Text color in sRGBA `[r, g, b, a]`.
+    TextColor([f32; 4]),
+}
+
+impl LiveProperty {
+    /// Returns the discriminant identifying which property field this patch targets.
+    #[must_use]
+    pub const fn field(&self) -> LivePropertyField {
+        match self {
+            Self::Padding(_) => LivePropertyField::Padding,
+            Self::Margin(_) => LivePropertyField::Margin,
+            Self::Gap(_) => LivePropertyField::Gap,
+            Self::Width(_) => LivePropertyField::Width,
+            Self::Height(_) => LivePropertyField::Height,
+            Self::MinWidth(_) => LivePropertyField::MinWidth,
+            Self::MinHeight(_) => LivePropertyField::MinHeight,
+            Self::MaxWidth(_) => LivePropertyField::MaxWidth,
+            Self::MaxHeight(_) => LivePropertyField::MaxHeight,
+            Self::FlexDirection(_) => LivePropertyField::FlexDirection,
+            Self::JustifyContent(_) => LivePropertyField::JustifyContent,
+            Self::AlignItems(_) => LivePropertyField::AlignItems,
+            Self::FlexGrow(_) => LivePropertyField::FlexGrow,
+            Self::FlexShrink(_) => LivePropertyField::FlexShrink,
+            Self::Background(_) => LivePropertyField::Background,
+            Self::BorderWidth(_) => LivePropertyField::BorderWidth,
+            Self::BorderColor(_) => LivePropertyField::BorderColor,
+            Self::CornerRadius(_) => LivePropertyField::CornerRadius,
+            Self::Opacity(_) => LivePropertyField::Opacity,
+            Self::Text(_) => LivePropertyField::Text,
+            Self::FontSize(_) => LivePropertyField::FontSize,
+            Self::TextColor(_) => LivePropertyField::TextColor,
+        }
+    }
+}
+
+/// Authored editable style and text properties for a single inspected view,
+/// together with its active live-override state.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveStyleSnapshot {
+    /// Widget ID (`ViewId.0`).
+    pub id: u64,
+    /// How live overrides on this view survive reactive rebuilds.
+    pub key_stability: KeyStability,
+    /// Padding `[top, right, bottom, left]` in logical pixels.
+    pub padding: [f32; 4],
+    /// Margin `[top, right, bottom, left]` in logical pixels.
+    pub margin: [f32; 4],
+    /// Gap between children in logical pixels.
+    pub gap: f32,
+    /// Authored width.
+    pub width: Dimension,
+    /// Authored height.
+    pub height: Dimension,
+    /// Authored minimum width.
+    pub min_width: Dimension,
+    /// Authored minimum height.
+    pub min_height: Dimension,
+    /// Authored maximum width.
+    pub max_width: Dimension,
+    /// Authored maximum height.
+    pub max_height: Dimension,
+    /// Flex layout direction.
+    pub flex_direction: FlexDirection,
+    /// Main-axis justification.
+    pub justify_content: JustifyContent,
+    /// Cross-axis alignment.
+    pub align_items: AlignItems,
+    /// Flex grow factor.
+    pub flex_grow: f32,
+    /// Flex shrink factor.
+    pub flex_shrink: f32,
+    /// Background color in sRGBA `[r, g, b, a]`.
+    pub background: [f32; 4],
+    /// Representative border width in logical pixels (`0.0` when no border).
+    pub border_width: f32,
+    /// Representative border color in sRGBA `[r, g, b, a]`.
+    pub border_color: [f32; 4],
+    /// Corner radii `[top_left, top_right, bottom_right, bottom_left]` in logical pixels.
+    pub corner_radius: [f32; 4],
+    /// Box opacity (`0.0..=1.0`).
+    pub opacity: f32,
+    /// Rendered text string if this view carries text content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Font size in logical pixels if this view carries text content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    /// Effective text color in sRGBA `[r, g, b, a]` (explicit text color or
+    /// style's inherited `text_color`, if set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[f32; 4]>,
+    /// Fields currently overridden by active live edits on this view.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overridden_fields: Vec<LivePropertyField>,
+    /// Total number of active overridden properties across the entire app
+    /// (for toolbar "Reset All (N)" indicators).
+    #[serde(default)]
+    pub total_override_count: usize,
+}
+
 /// Commands sent from external tools to the running application.
 ///
 /// The application processes these to provide live editing and
 /// inspection feedback.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum InspectorCommand {
     /// Highlight a specific widget in the running app's overlay.
     Highlight {
@@ -111,15 +329,27 @@ pub enum InspectorCommand {
     },
     /// Clear the current highlight/selection.
     ClearSelection,
-    /// Set a property on a widget (live editing).
+    /// Request the editable style snapshot for a single inspected widget.
+    RequestNodeStyle {
+        /// Widget ID to inspect.
+        id: u64,
+    },
+    /// Apply a typed live-editing property override on a widget.
     SetProperty {
         /// Widget ID.
         id: u64,
-        /// Property name.
-        key: String,
-        /// New value as a string.
-        value: String,
+        /// Typed property patch to apply.
+        property: LiveProperty,
     },
+    /// Clear one live-editing property override on a widget, restoring its base value.
+    ClearProperty {
+        /// Widget ID.
+        id: u64,
+        /// Property field to restore.
+        field: LivePropertyField,
+    },
+    /// Clear every active live-editing property override across the app.
+    ClearAllProperties,
     /// Request a full tree snapshot.
     RequestSnapshot,
     /// Request window position and size info.
@@ -582,11 +812,24 @@ mod tests {
             InspectorCommand::Highlight { id: 1 },
             InspectorCommand::Select { id: 2 },
             InspectorCommand::ClearSelection,
+            InspectorCommand::RequestNodeStyle { id: 3 },
             InspectorCommand::SetProperty {
                 id: 3,
-                key: "width".to_string(),
-                value: "100.0".to_string(),
+                property: LiveProperty::Width(Dimension::Px(100.0)),
             },
+            InspectorCommand::SetProperty {
+                id: 3,
+                property: LiveProperty::Background([0.2, 0.4, 0.8, 1.0]),
+            },
+            InspectorCommand::SetProperty {
+                id: 3,
+                property: LiveProperty::FlexDirection(FlexDirection::Column),
+            },
+            InspectorCommand::ClearProperty {
+                id: 3,
+                field: LivePropertyField::Width,
+            },
+            InspectorCommand::ClearAllProperties,
             InspectorCommand::RequestSnapshot,
             InspectorCommand::Resize {
                 width: 600.0,

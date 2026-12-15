@@ -218,6 +218,74 @@ impl Style {
         self.border_left = edges[3];
     }
 
+    /// Raw resolved padding slots `[top, right, bottom, left]`.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn padding_resolved(&self) -> [Resolved<Space>; 4] {
+        self.padding
+    }
+
+    /// Overwrites the raw resolved padding slots `[top, right, bottom, left]`.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn set_padding_resolved(&mut self, padding: [Resolved<Space>; 4]) {
+        self.padding = padding;
+    }
+
+    /// Sets padding edges directly in logical pixels `[top, right, bottom, left]`.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn set_padding_px(&mut self, px: [f32; 4]) {
+        self.padding = neutral_spaces([
+            Space::Px(px[0]),
+            Space::Px(px[1]),
+            Space::Px(px[2]),
+            Space::Px(px[3]),
+        ]);
+    }
+
+    /// Sets margin edges directly in logical pixels `[top, right, bottom, left]`.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn set_margin_px(&mut self, px: [f32; 4]) {
+        self.margin = px;
+    }
+
+    /// Raw resolved gap slot.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn gap_resolved(&self) -> Resolved<Space> {
+        self.gap
+    }
+
+    /// Overwrites the raw resolved gap slot.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn set_gap_resolved(&mut self, gap: Resolved<Space>) {
+        self.gap = gap;
+    }
+
+    /// Sets the gap directly in logical pixels.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn set_gap_px(&mut self, px: f32) {
+        self.gap = Resolved::<Space>::neutral(Space::Px(px));
+    }
+
+    /// Raw resolved corner radii slots `[top_left, top_right, bottom_right, bottom_left]`.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn corner_radii_resolved(&self) -> [Resolved<Radius>; 4] {
+        self.corner_radii
+    }
+
+    /// Overwrites the raw resolved corner radii slots.
+    #[cfg(feature = "devtools")]
+    #[inline]
+    pub(crate) const fn set_corner_radii_resolved(&mut self, radii: [Resolved<Radius>; 4]) {
+        self.corner_radii = radii;
+    }
+
     /// Returns the layout border widths `[top, right, bottom, left]` in logical
     /// pixels (clamped non-negative).
     ///

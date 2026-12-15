@@ -20,6 +20,8 @@ pub use enums::{
     JustifyContent, Overflow, Position, TextureId,
 };
 pub use grid::{GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound};
+#[cfg(feature = "devtools")]
+pub(crate) use resolved::Resolved;
 pub use style::Style;
 pub(crate) use style::{Adjustments, VisualStyleSnapshot};
 pub use style_override::StyleOverride;

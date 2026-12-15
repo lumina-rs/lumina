@@ -42,6 +42,8 @@ mod shape;
 pub mod shortcuts;
 mod state;
 mod style;
+#[cfg(feature = "devtools")]
+pub(crate) use style::Resolved;
 pub mod text_content;
 pub mod text_decoration;
 pub mod text_edit;

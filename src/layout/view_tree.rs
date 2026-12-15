@@ -371,7 +371,7 @@ pub struct ViewTree {
     /// Monotonically increasing counter, incremented on each `set_root()`.
     /// Used by content layer caching to detect when scroll container content
     /// has changed (any Signal-driven rebuild increments this).
-    rebuild_counter: u64,
+    pub(super) rebuild_counter: u64,
     /// The key of a view assistive technology asked to have brought into
     /// view, until the frame loop takes it (see
     /// [`take_reveal_request`](Self::take_reveal_request)).
@@ -422,11 +422,11 @@ pub struct ViewTree {
 
     /// The design tokens text tiers resolve against. Views are resolved as
     /// they enter the tree, and all of them again when the tokens change.
-    design_tokens: crate::api::design::DesignTokens,
+    pub(super) design_tokens: crate::api::design::DesignTokens,
 
-    /// Set when a token change re-resolved spacing the layout tree's node
-    /// styles were built from; the next layout rebuilds them.
-    layout_styles_stale: bool,
+    /// Set when a token change or devtools live override mutated styles in
+    /// place; the next layout rebuilds the node styles.
+    pub(super) layout_styles_stale: bool,
 
     // === Scene Fragment Cache ===
     /// Caches the scene output (quads + text) of keyed subtrees across frames.
@@ -462,6 +462,13 @@ pub struct ViewTree {
     /// [`ViewTree::record_content_change_after_rebuild`] — see it for why a
     /// cached content layer cannot see these changes on its own.
     pub(super) content_changed_after_rebuild: bool,
+
+    // === DevTools Live Overrides ===
+    /// Keyed runtime style/text overrides applied by DevTools live editing.
+    /// Persists across `set_root` and `patch_subtree` rebuilds; zero-cost fast
+    /// path when empty.
+    #[cfg(feature = "devtools")]
+    pub(super) live_overrides: super::live_override::LiveOverrideMap,
 
     // === Presence Animation ===
     /// Exit ghosts: frozen subtrees of presence-managed children whose keys
@@ -631,6 +638,8 @@ impl ViewTree {
             live_content: initial_live_content,
             scroll_offsets_changed: false,
             content_changed_after_rebuild: false,
+            #[cfg(feature = "devtools")]
+            live_overrides: super::live_override::LiveOverrideMap::default(),
             presence_ghosts: Vec::new(),
             presence_exited_keys: Vec::new(),
             motion_preference: MotionPreference::default(),
@@ -656,6 +665,14 @@ impl ViewTree {
     /// existing Taffy layout nodes instead of creating new ones. This avoids
     /// allocation churn and preserves Taffy's internal layout cache.
     fn build_layout_tree(&mut self) -> Result<(), LayoutError> {
+        self.build_layout_tree_inner(true)
+    }
+
+    pub(super) fn rebuild_layout_tree_in_place(&mut self) -> Result<(), LayoutError> {
+        self.build_layout_tree_inner(false)
+    }
+
+    fn build_layout_tree_inner(&mut self, refresh_live_overrides: bool) -> Result<(), LayoutError> {
         let _span = tracing::debug_span!("view_tree_diff").entered();
         self.layout_styles_stale = false;
 
@@ -667,6 +684,12 @@ impl ViewTree {
 
         // Phase 2: Auto-key assignment
         Self::assign_auto_keys(&mut self.root, &mut String::new());
+        #[cfg(feature = "devtools")]
+        if refresh_live_overrides {
+            self.reapply_live_overrides();
+        }
+        #[cfg(not(feature = "devtools"))]
+        let _ = refresh_live_overrides;
 
         // Phase 3: Build with reuse + incremental layout
         let old_persistent = std::mem::take(&mut self.persistent_nodes);
@@ -1138,6 +1161,8 @@ impl ViewTree {
                 Self::assign_auto_keys(child, &mut path);
             }
         }
+        #[cfg(feature = "devtools")]
+        self.reapply_live_overrides_in_subtree(&mut replacement);
 
         // 5. Install the replacement into the tree slot via `target_path`.
         //    One mutable descent; no tree-wide scan.
@@ -1643,6 +1668,22 @@ pub(super) fn view_at_in<'a>(
 ) -> Option<&'a View> {
     let path = view_paths.get(&target_id)?;
     view_at_path(root, path)
+}
+
+/// Mutable counterpart of [`view_at_in`] for in-place O(depth) updates while
+/// other `ViewTree` fields are borrowed separately.
+#[cfg(feature = "devtools")]
+pub(super) fn view_at_mut_in<'a>(
+    root: &'a mut View,
+    view_paths: &HashMap<ViewId, Vec<usize>>,
+    target_id: ViewId,
+) -> Option<&'a mut View> {
+    let path = view_paths.get(&target_id)?;
+    let mut node = root;
+    for &i in path {
+        node = node.children.get_mut(i)?;
+    }
+    Some(node)
 }
 
 /// Descends `root` by the given child indices and returns the resulting view.

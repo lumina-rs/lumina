@@ -161,6 +161,8 @@ pub enum Display {
 
 /// Flex direction for layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum FlexDirection {
     /// Items are placed in a row (left to right).
     #[default]
