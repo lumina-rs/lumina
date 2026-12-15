@@ -106,9 +106,10 @@ pub mod input;
 #[cfg(all(target_os = "linux", feature = "platform-logind"))]
 pub mod session;
 
-// Desktop integration module (non-WASM; clipboard alone also lives here)
+// Desktop integration module (desktop only — not wasm32 or Android;
+// clipboard alone also lives here)
 #[cfg(all(
-    not(target_arch = "wasm32"),
+    not(any(target_arch = "wasm32", target_os = "android")),
     any(feature = "desktop", feature = "clipboard")
 ))]
 pub mod desktop;
@@ -133,9 +134,15 @@ pub use session::{
 };
 
 // Re-export desktop types for convenience
-#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
+#[cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "clipboard"
+))]
 pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "desktop"
+))]
 pub use desktop::{
     FileDialog, FileDialogConfig, FileFilter, RevealError, SystemTray, TrayConfig, TrayError,
     TrayMenuEntry, TrayMenuItem, reveal_in_file_manager,

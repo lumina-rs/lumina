@@ -396,10 +396,16 @@ pub use platform::{
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use platform::GbmBuffer;
 
-// Desktop integration re-exports (non-WASM with desktop feature)
-#[cfg(all(not(target_arch = "wasm32"), feature = "clipboard"))]
+// Desktop integration re-exports (desktop only — not wasm32 or Android)
+#[cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "clipboard"
+))]
 pub use platform::{Clipboard, ClipboardError, ClipboardImage};
-#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+#[cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "desktop"
+))]
 pub use platform::{
     FileDialog, FileDialogConfig, FileFilter, RevealError, SystemTray, TrayConfig, TrayError,
     TrayMenuEntry, TrayMenuItem, reveal_in_file_manager,

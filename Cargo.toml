@@ -258,10 +258,18 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = ["Foundation", "UI", "UI_ViewManagement"] }
 
-# Desktop integration dependencies (cross-platform, feature-gated)
+# Android activity glue — gradle-free NativeActivity path (paired with
+# `android-text-input` for IME). Zero cost on non-Android targets.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30.13", features = ["android-native-activity"] }
+
+# Native non-web runtime dependency (synchronous GPU init on desktop and Android)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Synchronous GPU init for the native AppLoop runner (block on async adapter/device)
 pollster = "1.0.1"
+
+# Desktop integration dependencies (not available on wasm32 or Android)
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 # Native file dialogs (open/save/message)
 rfd = { version = "0.16.0", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 # System tray icon with context menu. Default features off: `libxdo` links an

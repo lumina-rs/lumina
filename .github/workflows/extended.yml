@@ -183,3 +183,31 @@ jobs:
       - name: Trunk-build the browser demo (runs wasm-bindgen)
         run: trunk build
         working-directory: lumina/examples/web_demo
+
+  # Android target check: prevents `#[cfg(target_os = "android")]` and desktop
+  # gate rot (arboard/rfd/tray-icon must stay excluded on Android).
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lumina
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lumina
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/fontdf
+          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
+          path: fontdf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: lumina
+      - run: cargo check --target aarch64-linux-android --features vulkan
+        env: { RUSTFLAGS: "-D warnings" }
+      - run: cargo check --target aarch64-linux-android --no-default-features --features text,default-fonts,svg,vulkan
+        env: { RUSTFLAGS: "-D warnings" }
