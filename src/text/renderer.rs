@@ -365,6 +365,134 @@ pub struct BufferCacheStats {
     pub evictions: u64,
 }
 
+/// Specification for shaping a text run via [`TextRenderer::shape_buffer`].
+///
+/// Covers optional wrapping width, font family, weight, style, overflow
+/// ellipsizing, OpenType features, and per-range styled spans in a single
+/// builder without combinatorial method explosion.
+#[derive(Debug, Clone, Copy)]
+pub struct TextRun<'a> {
+    text: &'a str,
+    font_size: f32,
+    line_height: f32,
+    max_width: Option<f32>,
+    font_family: Option<&'a str>,
+    font_weight: Option<u16>,
+    font_style: Option<crate::api::FontStyle>,
+    overflow: Option<crate::api::TextOverflow>,
+    font_features: Option<&'a crate::api::FontFeatures>,
+    spans: &'a [crate::api::StyledSpan],
+}
+
+impl<'a> TextRun<'a> {
+    /// Creates a new text run specification with required text and metrics
+    /// (in logical pixels).
+    #[inline]
+    pub const fn new(text: &'a str, font_size: f32, line_height: f32) -> Self {
+        Self {
+            text,
+            font_size,
+            line_height,
+            max_width: None,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            overflow: None,
+            font_features: None,
+            spans: &[],
+        }
+    }
+
+    /// Constrains layout to a maximum width in logical pixels (enables wrapping
+    /// or ellipsizing depending on [`overflow`](Self::overflow)).
+    #[inline]
+    pub const fn max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    /// Sets an optional maximum layout width in logical pixels.
+    #[inline]
+    pub const fn max_width_opt(mut self, width: Option<f32>) -> Self {
+        self.max_width = width;
+        self
+    }
+
+    /// Requests a named font family from `fontdb` (falls back to sans-serif if
+    /// unavailable).
+    #[inline]
+    pub const fn font_family(mut self, family: &'a str) -> Self {
+        self.font_family = Some(family);
+        self
+    }
+
+    /// Sets an optional font family name.
+    #[inline]
+    pub const fn font_family_opt(mut self, family: Option<&'a str>) -> Self {
+        self.font_family = family;
+        self
+    }
+
+    /// Sets a numeric font weight (100–900).
+    #[inline]
+    pub const fn font_weight(mut self, weight: u16) -> Self {
+        self.font_weight = Some(weight);
+        self
+    }
+
+    /// Sets an optional numeric font weight (100–900).
+    #[inline]
+    pub const fn font_weight_opt(mut self, weight: Option<u16>) -> Self {
+        self.font_weight = weight;
+        self
+    }
+
+    /// Sets the font style (normal, italic, oblique).
+    #[inline]
+    pub const fn font_style(mut self, style: crate::api::FontStyle) -> Self {
+        self.font_style = Some(style);
+        self
+    }
+
+    /// Sets an optional font style.
+    #[inline]
+    pub const fn font_style_opt(mut self, style: Option<crate::api::FontStyle>) -> Self {
+        self.font_style = style;
+        self
+    }
+
+    /// Configures overflow behavior (end/middle ellipsis, max-lines wrap).
+    #[inline]
+    pub const fn overflow(mut self, overflow: crate::api::TextOverflow) -> Self {
+        self.overflow = Some(overflow);
+        self
+    }
+
+    /// Applies OpenType font features during shaping.
+    #[inline]
+    pub const fn font_features(mut self, features: &'a crate::api::FontFeatures) -> Self {
+        self.font_features = Some(features);
+        self
+    }
+
+    /// Sets optional OpenType font features.
+    #[inline]
+    pub const fn font_features_opt(
+        mut self,
+        features: Option<&'a crate::api::FontFeatures>,
+    ) -> Self {
+        self.font_features = features;
+        self
+    }
+
+    /// Attaches per-range styled spans over byte ranges of `text`.
+    #[inline]
+    pub const fn spans(mut self, spans: &'a [crate::api::StyledSpan]) -> Self {
+        self.spans = spans;
+        self
+    }
+}
+
 /// A run to shape: the inputs that pick a cache entry, minus width.
 struct RunSpec<'a> {
     text: &'a str,
@@ -959,57 +1087,6 @@ impl TextRenderer {
         self.cache_stats = BufferCacheStats::default();
     }
 
-    /// Internal: Get or create a cached buffer.
-    fn get_or_create_buffer(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        max_width: Option<f32>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            max_width,
-            None,
-            None,
-            None,
-            Ellipsize::NONE,
-            None,
-        )
-    }
-
-    /// Internal: the cached buffer for a run, laid out at `max_width`
-    /// (logical pixels; `None` = unbounded), as an owned clone.
-    ///
-    /// `ellipsize`: 0 = none, 1 = end, 2 = middle, 3 = start
-    fn get_or_create_buffer_with_family(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        max_width: Option<f32>,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-        font_style: Option<crate::api::FontStyle>,
-        ellipsize: Ellipsize,
-        font_features: Option<&crate::api::FontFeatures>,
-    ) -> Buffer {
-        self.create_buffer_for_run(
-            text,
-            &[],
-            font_size,
-            line_height,
-            max_width,
-            font_family,
-            font_weight,
-            font_style,
-            ellipsize,
-            font_features,
-        )
-    }
-
     /// Cached shaped buffer for a run (plain or styled spans), laid out at
     /// `max_width` (logical pixels; `None` = unbounded).
     pub(crate) fn create_buffer_for_run(
@@ -1043,7 +1120,7 @@ impl TextRenderer {
         let Some(entry) = self.buffer_cache.get_mut(&key) else {
             // `shape_if_absent` just inserted it; an absent entry can only
             // mean the map was emptied underneath us. Shape uncached.
-            return self.shape_buffer(&run, width);
+            return self.shape_uncached(&run, width);
         };
         entry.last_access_frame = frame;
         if entry.lay_out_at(width, &mut self.font_system) {
@@ -1060,7 +1137,7 @@ impl TextRenderer {
             return;
         }
         self.cache_stats.misses += 1;
-        let buffer = self.shape_buffer(run, width);
+        let buffer = self.shape_uncached(run, width);
         self.buffer_cache.insert(
             key.clone(),
             BufferCacheEntry {
@@ -1075,7 +1152,7 @@ impl TextRenderer {
 
     /// Shapes a run from scratch and lays it out at `width` (physical bits).
     /// The one place shaping happens for cached runs.
-    fn shape_buffer(&mut self, run: &RunSpec<'_>, width: LaidOutWidth) -> Buffer {
+    fn shape_uncached(&mut self, run: &RunSpec<'_>, width: LaidOutWidth) -> Buffer {
         let metrics = shaping_metrics(run.font_size, run.line_height, self.scale_factor);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         // Words never break inside (CSS `overflow-wrap: normal`): a run's
@@ -1304,6 +1381,28 @@ impl TextRenderer {
         }
     }
 
+    /// Shapes and lays out a [`TextRun`] using the internal shaping cache.
+    ///
+    /// All dimensions on `run` are in **logical pixels** and are scaled
+    /// internally by [`scale_factor`](Self::scale_factor).
+    pub fn shape_buffer(&mut self, run: &TextRun<'_>) -> Buffer {
+        let ellipsize = run
+            .overflow
+            .map_or(Ellipsize::NONE, Ellipsize::for_overflow);
+        self.create_buffer_for_run(
+            run.text,
+            run.spans,
+            run.font_size,
+            run.line_height,
+            run.max_width,
+            run.font_family,
+            run.font_weight,
+            run.font_style,
+            ellipsize,
+            run.font_features,
+        )
+    }
+
     /// Creates a new text buffer for rendering.
     ///
     /// Font size and line height are in **logical pixels**. They will be
@@ -1348,188 +1447,7 @@ impl TextRenderer {
     /// );
     /// ```
     pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
-        self.get_or_create_buffer(text, font_size, line_height, None)
-    }
-
-    /// Creates a text buffer with a specific font family.
-    ///
-    /// If the font is not found in fontdb, cosmic-text falls back to the default font.
-    pub fn create_buffer_family(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        font_family: Option<&str>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            None,
-            font_family,
-            None,
-            None,
-            Ellipsize::NONE,
-            None,
-        )
-    }
-
-    /// Creates a text buffer with a specific font family and weight.
-    ///
-    /// Font weight is specified as a numeric value (100-900). If `None`, the
-    /// default weight (400/Normal) is used.
-    pub fn create_buffer_family_weight(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            None,
-            font_family,
-            font_weight,
-            None,
-            Ellipsize::NONE,
-            None,
-        )
-    }
-
-    /// Creates a text buffer with a specific font family, weight, style, and OpenType features.
-    ///
-    /// Font weight is specified as a numeric value (100-900).
-    /// Font style selects the italic/oblique typeface variant via cosmic-text.
-    /// Font features control OpenType shaping (ligatures, small caps, etc.).
-    pub fn create_buffer_family_weight_style(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-        font_style: Option<crate::api::FontStyle>,
-        font_features: Option<&crate::api::FontFeatures>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            None,
-            font_family,
-            font_weight,
-            font_style,
-            Ellipsize::NONE,
-            font_features,
-        )
-    }
-
-    /// Creates a text buffer with a specific font family and width for wrapping.
-    pub fn create_buffer_with_width_family(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        width: f32,
-        font_family: Option<&str>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            Some(width),
-            font_family,
-            None,
-            None,
-            Ellipsize::NONE,
-            None,
-        )
-    }
-
-    /// Creates a text buffer with a specific font family, weight, and width for wrapping.
-    pub fn create_buffer_with_width_family_weight(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        width: f32,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            Some(width),
-            font_family,
-            font_weight,
-            None,
-            Ellipsize::NONE,
-            None,
-        )
-    }
-
-    /// Creates a text buffer with a specific font family, weight, style, features, and width for wrapping.
-    pub fn create_buffer_with_width_family_weight_style(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        width: f32,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-        font_style: Option<crate::api::FontStyle>,
-        font_features: Option<&crate::api::FontFeatures>,
-    ) -> Buffer {
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            Some(width),
-            font_family,
-            font_weight,
-            font_style,
-            Ellipsize::NONE,
-            font_features,
-        )
-    }
-
-    /// Creates an ellipsized text buffer with the full set of font options.
-    ///
-    /// Uses cosmic-text's native ellipsizing which correctly handles shaping,
-    /// ligatures, and complex scripts. `overflow` selects the mode:
-    /// - `Ellipsis` → end ellipsizing ("Hello wo…")
-    /// - `MiddleEllipsis` → middle ellipsizing ("He…rld")
-    /// - `Wrap { max_lines: Some(n) }` → wraps `n` lines and end-ellipsizes the last
-    ///
-    /// A `width` constraint is required for ellipsizing to take effect.
-    pub fn create_buffer_ellipsized(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        line_height: f32,
-        width: f32,
-        font_family: Option<&str>,
-        font_weight: Option<u16>,
-        font_style: Option<crate::api::FontStyle>,
-        overflow: crate::api::TextOverflow,
-        font_features: Option<&crate::api::FontFeatures>,
-    ) -> Buffer {
-        let ellipsize = Ellipsize::for_overflow(overflow);
-        self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            Some(width),
-            font_family,
-            font_weight,
-            font_style,
-            ellipsize,
-            font_features,
-        )
+        self.shape_buffer(&TextRun::new(text, font_size, line_height))
     }
 
     /// Creates a text buffer with rich text (multiple styled spans).
@@ -1614,7 +1532,7 @@ impl TextRenderer {
         line_height: f32,
         width: f32,
     ) -> Buffer {
-        self.get_or_create_buffer(text, font_size, line_height, Some(width))
+        self.shape_buffer(&TextRun::new(text, font_size, line_height).max_width(width))
     }
 
     /// Update the text content of an existing buffer.
@@ -1663,16 +1581,10 @@ impl TextRenderer {
         line_height: f32,
         max_width: f32,
     ) -> (Buffer, String) {
-        let buffer = self.get_or_create_buffer_with_family(
-            text,
-            font_size,
-            line_height,
-            Some(max_width),
-            None,
-            None,
-            None,
-            Ellipsize::for_overflow(crate::api::TextOverflow::MiddleEllipsis),
-            None,
+        let buffer = self.shape_buffer(
+            &TextRun::new(text, font_size, line_height)
+                .max_width(max_width)
+                .overflow(crate::api::TextOverflow::MiddleEllipsis),
         );
         // Return the original text — the buffer handles visual truncation via layout
         (buffer, text.to_string())
@@ -1740,7 +1652,7 @@ impl TextMeasurer for TextRenderer {
         self.shape_if_absent(&key, width, &run);
         let frame = self.current_frame;
         let Some(entry) = self.buffer_cache.get_mut(&key) else {
-            let buffer = self.shape_buffer(&run, width);
+            let buffer = self.shape_uncached(&run, width);
             return measure_buffer(&buffer, scale);
         };
         entry.last_access_frame = frame;

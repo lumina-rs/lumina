@@ -81,12 +81,12 @@ pub const DEFAULT_MAX_HISTORY: usize = 100;
 /// - [`check_timeout()`](Self::check_timeout) is called with elapsed time > threshold
 pub struct UndoManager {
     /// Stack of inverse commands for undoing actions.
-    undo_stack: Vec<Box<dyn EditCommand>>,
+    undo_stack: Vec<EditCommand>,
     /// Stack of inverse commands for redoing actions.
-    redo_stack: Vec<Box<dyn EditCommand>>,
+    redo_stack: Vec<EditCommand>,
     /// Current accumulating action for merging (not yet on undo stack).
     /// This is the ORIGINAL command that we're building up through merges.
-    pending_action: Option<Box<dyn EditCommand>>,
+    pending_action: Option<EditCommand>,
     /// Maximum number of undo steps to keep.
     max_history: usize,
     /// Whether the current group should be closed on next edit.
@@ -163,12 +163,14 @@ impl UndoManager {
     /// undo.execute(InsertText::new(5, "!"), &mut text, &mut cursor);
     /// assert_eq!(text, "Hello!");
     /// ```
-    pub fn execute<C: EditCommand + 'static>(
+    pub fn execute(
         &mut self,
-        command: C,
+        command: impl Into<EditCommand>,
         text: &mut String,
         cursor: &mut usize,
     ) {
+        let command = command.into();
+
         // Clear redo stack on new edit
         self.redo_stack.clear();
 
@@ -185,15 +187,14 @@ impl UndoManager {
             && let Some(ref mut pending) = self.pending_action
             && pending.can_merge(&command)
         {
-            // Merge the new command into the pending action
-            pending.merge(Box::new(command));
+            pending.merge(command);
             return;
         }
 
         // Can't merge - flush any pending action to the undo stack
         self.flush_pending();
 
-        self.pending_action = Some(Box::new(command));
+        self.pending_action = Some(command);
         self.group_closed = false;
 
         // Ensure total (stack + pending) doesn't exceed max_history
@@ -246,9 +247,9 @@ impl UndoManager {
     /// // Pause, then continue at 700ms - new group
     /// undo.execute_at(InsertText::new(3, "d"), &mut text, &mut cursor, 700.0);
     /// ```
-    pub fn execute_at<C: EditCommand + 'static>(
+    pub fn execute_at(
         &mut self,
-        command: C,
+        command: impl Into<EditCommand>,
         text: &mut String,
         cursor: &mut usize,
         now_ms: f64,
@@ -465,7 +466,7 @@ impl UndoManager {
     }
 
     /// Push a command to the undo stack, trimming if needed.
-    fn push_undo(&mut self, command: Box<dyn EditCommand>) {
+    fn push_undo(&mut self, command: EditCommand) {
         self.undo_stack.push(command);
 
         // Trim oldest entries if over limit

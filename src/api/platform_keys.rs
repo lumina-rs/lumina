@@ -11,7 +11,7 @@
 //! use winit::keyboard::KeyCode;
 //! use winit::event::ModifiersState;
 //!
-//! let key: Key = KeyCode::KeyA.into();
+//! let key: Option<Key> = Key::from_winit(KeyCode::KeyA);
 //! let mods: Modifiers = modifiers_state.into();
 //! ```
 //!
@@ -35,117 +35,11 @@ use super::shortcuts::Key;
 // Desktop (winit) conversions
 // =============================================================================
 
-#[cfg(not(target_arch = "wasm32"))]
-impl From<winit::keyboard::KeyCode> for Key {
-    fn from(keycode: winit::keyboard::KeyCode) -> Self {
-        use winit::keyboard::KeyCode;
-        match keycode {
-            // Letters
-            KeyCode::KeyA => Key::A,
-            KeyCode::KeyB => Key::B,
-            KeyCode::KeyC => Key::C,
-            KeyCode::KeyD => Key::D,
-            KeyCode::KeyE => Key::E,
-            KeyCode::KeyF => Key::F,
-            KeyCode::KeyG => Key::G,
-            KeyCode::KeyH => Key::H,
-            KeyCode::KeyI => Key::I,
-            KeyCode::KeyJ => Key::J,
-            KeyCode::KeyK => Key::K,
-            KeyCode::KeyL => Key::L,
-            KeyCode::KeyM => Key::M,
-            KeyCode::KeyN => Key::N,
-            KeyCode::KeyO => Key::O,
-            KeyCode::KeyP => Key::P,
-            KeyCode::KeyQ => Key::Q,
-            KeyCode::KeyR => Key::R,
-            KeyCode::KeyS => Key::S,
-            KeyCode::KeyT => Key::T,
-            KeyCode::KeyU => Key::U,
-            KeyCode::KeyV => Key::V,
-            KeyCode::KeyW => Key::W,
-            KeyCode::KeyX => Key::X,
-            KeyCode::KeyY => Key::Y,
-            KeyCode::KeyZ => Key::Z,
+impl TryFrom<winit::keyboard::KeyCode> for Key {
+    type Error = ();
 
-            // Numbers
-            KeyCode::Digit0 => Key::Num0,
-            KeyCode::Digit1 => Key::Num1,
-            KeyCode::Digit2 => Key::Num2,
-            KeyCode::Digit3 => Key::Num3,
-            KeyCode::Digit4 => Key::Num4,
-            KeyCode::Digit5 => Key::Num5,
-            KeyCode::Digit6 => Key::Num6,
-            KeyCode::Digit7 => Key::Num7,
-            KeyCode::Digit8 => Key::Num8,
-            KeyCode::Digit9 => Key::Num9,
-
-            // Function keys
-            KeyCode::F1 => Key::F1,
-            KeyCode::F2 => Key::F2,
-            KeyCode::F3 => Key::F3,
-            KeyCode::F4 => Key::F4,
-            KeyCode::F5 => Key::F5,
-            KeyCode::F6 => Key::F6,
-            KeyCode::F7 => Key::F7,
-            KeyCode::F8 => Key::F8,
-            KeyCode::F9 => Key::F9,
-            KeyCode::F10 => Key::F10,
-            KeyCode::F11 => Key::F11,
-            KeyCode::F12 => Key::F12,
-
-            // Special keys
-            KeyCode::Escape => Key::Escape,
-            KeyCode::Tab => Key::Tab,
-            KeyCode::Space => Key::Space,
-            KeyCode::Enter => Key::Enter,
-            KeyCode::Backspace => Key::Backspace,
-            KeyCode::Delete => Key::Delete,
-
-            // Arrow keys
-            KeyCode::ArrowUp => Key::Up,
-            KeyCode::ArrowDown => Key::Down,
-            KeyCode::ArrowLeft => Key::Left,
-            KeyCode::ArrowRight => Key::Right,
-
-            // Navigation
-            KeyCode::Home => Key::Home,
-            KeyCode::End => Key::End,
-            KeyCode::PageUp => Key::PageUp,
-            KeyCode::PageDown => Key::PageDown,
-
-            // Punctuation
-            KeyCode::Equal => Key::Equal,
-            KeyCode::Minus => Key::Minus,
-            KeyCode::BracketLeft => Key::BracketLeft,
-            KeyCode::BracketRight => Key::BracketRight,
-            KeyCode::Backslash => Key::Backslash,
-            KeyCode::Semicolon => Key::Semicolon,
-            KeyCode::Quote => Key::Quote,
-            KeyCode::Backquote => Key::Backtick,
-            KeyCode::Comma => Key::Comma,
-            KeyCode::Period => Key::Period,
-            KeyCode::Slash => Key::Slash,
-
-            // Numpad (map to regular numbers/symbols)
-            KeyCode::Numpad0 => Key::Num0,
-            KeyCode::Numpad1 => Key::Num1,
-            KeyCode::Numpad2 => Key::Num2,
-            KeyCode::Numpad3 => Key::Num3,
-            KeyCode::Numpad4 => Key::Num4,
-            KeyCode::Numpad5 => Key::Num5,
-            KeyCode::Numpad6 => Key::Num6,
-            KeyCode::Numpad7 => Key::Num7,
-            KeyCode::Numpad8 => Key::Num8,
-            KeyCode::Numpad9 => Key::Num9,
-            KeyCode::NumpadAdd => Key::Plus,
-            KeyCode::NumpadSubtract => Key::Minus,
-            KeyCode::NumpadEnter => Key::Enter,
-
-            // Unrecognized keys map to Escape as a safe fallback
-            // (this won't match any shortcuts since they require specific keys)
-            _ => Key::Escape,
-        }
+    fn try_from(keycode: winit::keyboard::KeyCode) -> Result<Self, Self::Error> {
+        Key::from_winit(keycode).ok_or(())
     }
 }
 
@@ -377,21 +271,40 @@ mod tests {
     // ==========================================================================
 
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn winit_keycode_letters() {
         use winit::keyboard::KeyCode;
-        assert_eq!(Key::from(KeyCode::KeyA), Key::A);
-        assert_eq!(Key::from(KeyCode::KeyZ), Key::Z);
+        assert_eq!(Key::from_winit(KeyCode::KeyA), Some(Key::A));
+        assert_eq!(Key::from_winit(KeyCode::KeyZ), Some(Key::Z));
+        assert_eq!(Key::try_from(KeyCode::KeyA), Ok(Key::A));
     }
 
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn winit_keycode_arrows() {
         use winit::keyboard::KeyCode;
-        assert_eq!(Key::from(KeyCode::ArrowUp), Key::Up);
-        assert_eq!(Key::from(KeyCode::ArrowDown), Key::Down);
-        assert_eq!(Key::from(KeyCode::ArrowLeft), Key::Left);
-        assert_eq!(Key::from(KeyCode::ArrowRight), Key::Right);
+        assert_eq!(Key::from_winit(KeyCode::ArrowUp), Some(Key::Up));
+        assert_eq!(Key::from_winit(KeyCode::ArrowDown), Some(Key::Down));
+        assert_eq!(Key::from_winit(KeyCode::ArrowLeft), Some(Key::Left));
+        assert_eq!(Key::from_winit(KeyCode::ArrowRight), Some(Key::Right));
+    }
+
+    #[test]
+    fn winit_keycode_numpad_and_equal() {
+        use winit::keyboard::KeyCode;
+        assert_eq!(Key::from_winit(KeyCode::Numpad0), Some(Key::Num0));
+        assert_eq!(Key::from_winit(KeyCode::Numpad5), Some(Key::Num5));
+        assert_eq!(Key::from_winit(KeyCode::Numpad9), Some(Key::Num9));
+        assert_eq!(Key::from_winit(KeyCode::NumpadEnter), Some(Key::Enter));
+        assert_eq!(Key::from_winit(KeyCode::NumpadAdd), Some(Key::Plus));
+        assert_eq!(Key::from_winit(KeyCode::NumpadSubtract), Some(Key::Minus));
+        assert_eq!(Key::from_winit(KeyCode::Equal), Some(Key::Equal));
+    }
+
+    #[test]
+    fn winit_keycode_unrecognized_returns_none() {
+        use winit::keyboard::KeyCode;
+        assert_eq!(Key::from_winit(KeyCode::MediaPlayPause), None);
+        assert_eq!(Key::try_from(KeyCode::MediaPlayPause), Err(()));
+        assert_eq!(Key::from_winit(KeyCode::AudioVolumeUp), None);
     }
 
     #[test]

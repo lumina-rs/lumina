@@ -613,16 +613,10 @@ fn relayout_from_cached_shaping_matches_a_fresh_buffer() {
 fn max_lines_wraps_then_ellipsizes_the_last_line() {
     let mut renderer = TextRenderer::new();
     let text = "one two three four five six seven eight nine ten eleven twelve";
-    let capped = renderer.create_buffer_ellipsized(
-        text,
-        16.0,
-        20.0,
-        120.0,
-        None,
-        None,
-        None,
-        crate::api::TextOverflow::Wrap { max_lines: Some(2) },
-        None,
+    let capped = renderer.shape_buffer(
+        &TextRun::new(text, 16.0, 20.0)
+            .max_width(120.0)
+            .overflow(crate::api::TextOverflow::Wrap { max_lines: Some(2) }),
     );
     let runs: Vec<Vec<(usize, usize)>> = capped
         .layout_runs()
@@ -646,16 +640,10 @@ fn max_lines_wraps_then_ellipsizes_the_last_line() {
 fn ellipsize_modes_do_not_share_an_entry() {
     let mut renderer = TextRenderer::new();
     let _ = renderer.create_buffer_with_width("Hello World, hello again", 16.0, 20.0, 60.0);
-    let _ = renderer.create_buffer_ellipsized(
-        "Hello World, hello again",
-        16.0,
-        20.0,
-        60.0,
-        None,
-        None,
-        None,
-        crate::api::TextOverflow::Ellipsis,
-        None,
+    let _ = renderer.shape_buffer(
+        &TextRun::new("Hello World, hello again", 16.0, 20.0)
+            .max_width(60.0)
+            .overflow(crate::api::TextOverflow::Ellipsis),
     );
     assert_eq!(renderer.buffer_cache_stats().entries, 2);
 }
@@ -1820,15 +1808,7 @@ fn shape_with_features(
     text: &str,
     features: &crate::api::FontFeatures,
 ) -> Vec<u16> {
-    let buffer = renderer.create_buffer_family_weight_style(
-        text,
-        16.0,
-        20.0,
-        None,
-        None,
-        None,
-        Some(features),
-    );
+    let buffer = renderer.shape_buffer(&TextRun::new(text, 16.0, 20.0).font_features(features));
     glyph_ids(&buffer)
 }
 
@@ -2108,14 +2088,10 @@ fn unknown_family_with_bold_still_produces_buffer() {
     let mut renderer = TextRenderer::new();
     // Request a bogus family with bold weight — should not panic and
     // should fall back to SansSerif rather than picking a random font.
-    let buffer = renderer.create_buffer_family_weight_style(
-        "Hello",
-        16.0,
-        20.0,
-        Some(".NonexistentFontFamily"),
-        Some(700), // Bold
-        None,
-        None,
+    let buffer = renderer.shape_buffer(
+        &TextRun::new("Hello", 16.0, 20.0)
+            .font_family(".NonexistentFontFamily")
+            .font_weight(700),
     );
     assert!((buffer.metrics().font_size - 16.0).abs() < 0.001);
 }
@@ -2126,23 +2102,12 @@ fn unknown_family_bold_matches_unknown_family_normal_font() {
     // the same base font (SansSerif fallback) rather than bold picking an
     // unrelated family.
     let mut renderer = TextRenderer::new();
-    let buf_normal = renderer.create_buffer_family_weight_style(
-        "Test",
-        14.0,
-        16.8,
-        Some(".FakeVirtualFont"),
-        None, // Normal
-        None,
-        None,
-    );
-    let buf_bold = renderer.create_buffer_family_weight_style(
-        "Test",
-        14.0,
-        16.8,
-        Some(".FakeVirtualFont"),
-        Some(700), // Bold
-        None,
-        None,
+    let buf_normal =
+        renderer.shape_buffer(&TextRun::new("Test", 14.0, 16.8).font_family(".FakeVirtualFont"));
+    let buf_bold = renderer.shape_buffer(
+        &TextRun::new("Test", 14.0, 16.8)
+            .font_family(".FakeVirtualFont")
+            .font_weight(700),
     );
     let (w_normal, h_normal) = renderer.measure(&buf_normal);
     let (w_bold, h_bold) = renderer.measure(&buf_bold);
@@ -2298,4 +2263,63 @@ fn buffer_cache_distinguishes_different_spans() {
         wb > wa && hb > ha,
         "different spans on the same text must not collide in buffer cache: ({wa},{ha}) vs ({wb},{hb})"
     );
+}
+
+#[test]
+fn cursor_and_selection_handle_crlf_line_endings() {
+    let mut renderer = TextRenderer::new();
+    // Byte offsets:
+    // Line 0: "abc"  -> 0..3, "\r\n" -> 3..5
+    // Line 1: "def"  -> 5..8, "\r\n" -> 8..10
+    // Line 2: "ghi"  -> 10..13
+    let text = "abc\r\ndef\r\nghi";
+    let buffer = renderer.create_buffer(text, 16.0, 20.0);
+
+    // Cursor at start of each line lands at x == 0 on distinct lines.
+    let (x0, y0, _) = renderer.get_cursor_pos(&buffer, 0).expect("line 0 start");
+    let (x1, y1, _) = renderer.get_cursor_pos(&buffer, 5).expect("line 1 start");
+    let (x2, y2, _) = renderer.get_cursor_pos(&buffer, 10).expect("line 2 start");
+    assert!(x0.abs() < 0.01 && x1.abs() < 0.01 && x2.abs() < 0.01);
+    assert!(y1 > y0, "line 1 ({y1}) must sit below line 0 ({y0})");
+    assert!(y2 > y1, "line 2 ({y2}) must sit below line 1 ({y1})");
+
+    // Cursor after 'd' on line 1 (byte 6) must have positive x on line 1's y.
+    let (x1_mid, y1_mid, _) = renderer.get_cursor_pos(&buffer, 6).expect("line 1 mid");
+    assert!(x1_mid > 0.0);
+    assert!((y1_mid - y1).abs() < 0.01);
+
+    // Moving down from line 0 col 1 (byte 1) lands on line 1 at byte 6 (not 5!).
+    let (x_col1, _, _) = renderer.get_cursor_pos(&buffer, 1).expect("col 1");
+    let down1 = renderer
+        .cursor_down(&buffer, 1, x_col1)
+        .expect("down to line 1");
+    assert_eq!(
+        down1, 6,
+        "CRLF must advance line 1 start to byte 5, col 1 = 6"
+    );
+
+    let down2 = renderer
+        .cursor_down(&buffer, down1, x_col1)
+        .expect("down to line 2");
+    assert_eq!(
+        down2, 11,
+        "CRLF must advance line 2 start to byte 10, col 1 = 11"
+    );
+
+    // Moving down from the last line clamps to the exact UTF-8 byte length (13).
+    assert_eq!(
+        renderer.cursor_down(&buffer, down2, x_col1),
+        Some(text.len())
+    );
+
+    // Moving back up returns to line 1 col 1 (byte 6), then line 0 col 1 (byte 1).
+    assert_eq!(renderer.cursor_up(&buffer, down2, x_col1), Some(6));
+    assert_eq!(renderer.cursor_up(&buffer, 6, x_col1), Some(1));
+    assert_eq!(renderer.cursor_up(&buffer, 1, x_col1), Some(0));
+
+    // Selection covering "def" (bytes 5..8) produces a single rect on line 1.
+    let rects = renderer.get_selection_rects(&buffer, 5, 8);
+    assert_eq!(rects.len(), 1);
+    assert!((rects[0].1 - y1).abs() < 0.01);
+    assert!(rects[0].2 > 0.0);
 }

@@ -316,8 +316,10 @@ impl Key {
 
     /// Converts a winit `KeyCode` to a lumina `Key`.
     ///
-    /// Returns `None` if the key code doesn't have a lumina equivalent
-    /// (e.g., media keys, numpad keys, etc.).
+    /// Maps main keyboard keys, function keys, navigation keys, punctuation,
+    /// and numpad keys (`Numpad0..=Numpad9`, `NumpadEnter`, `NumpadAdd`,
+    /// `NumpadSubtract`). Returns `None` for unrecognized key codes (such as
+    /// media keys) rather than substituting a fallback key.
     ///
     /// # Example
     ///
@@ -359,17 +361,17 @@ impl Key {
             KeyCode::KeyY => Key::Y,
             KeyCode::KeyZ => Key::Z,
 
-            // Numbers
-            KeyCode::Digit0 => Key::Num0,
-            KeyCode::Digit1 => Key::Num1,
-            KeyCode::Digit2 => Key::Num2,
-            KeyCode::Digit3 => Key::Num3,
-            KeyCode::Digit4 => Key::Num4,
-            KeyCode::Digit5 => Key::Num5,
-            KeyCode::Digit6 => Key::Num6,
-            KeyCode::Digit7 => Key::Num7,
-            KeyCode::Digit8 => Key::Num8,
-            KeyCode::Digit9 => Key::Num9,
+            // Numbers (main keyboard + numpad)
+            KeyCode::Digit0 | KeyCode::Numpad0 => Key::Num0,
+            KeyCode::Digit1 | KeyCode::Numpad1 => Key::Num1,
+            KeyCode::Digit2 | KeyCode::Numpad2 => Key::Num2,
+            KeyCode::Digit3 | KeyCode::Numpad3 => Key::Num3,
+            KeyCode::Digit4 | KeyCode::Numpad4 => Key::Num4,
+            KeyCode::Digit5 | KeyCode::Numpad5 => Key::Num5,
+            KeyCode::Digit6 | KeyCode::Numpad6 => Key::Num6,
+            KeyCode::Digit7 | KeyCode::Numpad7 => Key::Num7,
+            KeyCode::Digit8 | KeyCode::Numpad8 => Key::Num8,
+            KeyCode::Digit9 | KeyCode::Numpad9 => Key::Num9,
 
             // Function keys
             KeyCode::F1 => Key::F1,
@@ -389,7 +391,7 @@ impl Key {
             KeyCode::Escape => Key::Escape,
             KeyCode::Tab => Key::Tab,
             KeyCode::Space => Key::Space,
-            KeyCode::Enter => Key::Enter,
+            KeyCode::Enter | KeyCode::NumpadEnter => Key::Enter,
             KeyCode::Backspace => Key::Backspace,
             KeyCode::Delete => Key::Delete,
 
@@ -406,7 +408,8 @@ impl Key {
             KeyCode::PageDown => Key::PageDown,
 
             // Punctuation
-            KeyCode::NumpadAdd | KeyCode::Equal => Key::Plus, // Equal with Shift typically
+            KeyCode::Equal => Key::Equal,
+            KeyCode::NumpadAdd => Key::Plus,
             KeyCode::Minus | KeyCode::NumpadSubtract => Key::Minus,
             KeyCode::Comma => Key::Comma,
             KeyCode::Period => Key::Period,

@@ -119,7 +119,9 @@ pub use hinting::GlyphHinting;
 pub use instance_cache::TextInstanceCacheStats;
 pub use raster_placement::{MAX_PEN_PX, MAX_RASTER_PX_PER_EM};
 pub(crate) use renderer::Ellipsize;
-pub use renderer::{BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextSelection};
+pub use renderer::{
+    BufferCacheStats, CursorAffinity, TextCursor, TextRenderer, TextRun, TextSelection,
+};
 pub use selection::{
     SelectionGranularity, expand_selection, find_line_boundaries, find_paragraph_boundaries,
     find_word_boundaries, grapheme_at, line_end, line_start, next_grapheme, next_word,

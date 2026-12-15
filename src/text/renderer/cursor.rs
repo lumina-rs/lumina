@@ -114,6 +114,19 @@ impl TextSelection {
     }
 }
 
+/// Computes the absolute UTF-8 byte offset of the start of each logical line
+/// in `buffer` plus the total byte length of the source text, accounting for
+/// each line's actual ending (`\n`, `\r\n`, `\r`, or none).
+fn line_byte_offsets(buffer: &Buffer) -> (Vec<usize>, usize) {
+    let mut offsets = Vec::with_capacity(buffer.lines.len());
+    let mut cumulative = 0usize;
+    for line in &buffer.lines {
+        offsets.push(cumulative);
+        cumulative += line.text().len() + line.ending().as_str().len();
+    }
+    (offsets, cumulative)
+}
+
 impl TextRenderer {
     // =========================================================================
     // Hit Testing & Cursor Positioning
@@ -152,14 +165,8 @@ impl TextRenderer {
         // NOTE: hit.index is line-relative, we need to convert to absolute
         let hit = buffer.hit(phys_x, phys_y)?;
 
-        // Calculate absolute byte offset by summing lengths of previous lines
-        let mut absolute_offset = 0usize;
-        for (i, line) in buffer.lines.iter().enumerate() {
-            if i == hit.line {
-                break;
-            }
-            absolute_offset += line.text().len() + 1; // +1 for newline
-        }
+        let (offsets, _) = line_byte_offsets(buffer);
+        let absolute_offset = offsets.get(hit.line).copied().unwrap_or(0);
         let absolute_index = absolute_offset + hit.index;
 
         let affinity = match hit.affinity {
@@ -195,14 +202,7 @@ impl TextRenderer {
     /// ```
     pub fn get_cursor_pos(&self, buffer: &Buffer, index: usize) -> Option<(f32, f32, f32)> {
         let inv_scale = 1.0 / self.scale_factor;
-
-        // Build line byte offset map (glyph indices are line-relative)
-        let mut line_byte_offsets: Vec<usize> = Vec::new();
-        let mut cumulative_offset = 0usize;
-        for line in buffer.lines.iter() {
-            line_byte_offsets.push(cumulative_offset);
-            cumulative_offset += line.text().len() + 1; // +1 for newline
-        }
+        let (line_byte_offsets, _) = line_byte_offsets(buffer);
 
         for run in buffer.layout_runs() {
             let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
@@ -297,25 +297,25 @@ impl TextRenderer {
     /// state.cursor = new_index;
     /// ```
     pub fn cursor_up(&self, buffer: &Buffer, index: usize, preferred_x: f32) -> Option<usize> {
+        self.move_cursor_vertical(buffer, index, preferred_x, -1)
+    }
+
+    /// Moves the cursor up (`delta < 0`) or down (`delta > 0`) by one visual
+    /// line, preserving `preferred_x`.
+    fn move_cursor_vertical(
+        &self,
+        buffer: &Buffer,
+        index: usize,
+        preferred_x: f32,
+        delta: isize,
+    ) -> Option<usize> {
         let inv_scale = 1.0 / self.scale_factor;
+        let (line_byte_offsets, total_text_len) = line_byte_offsets(buffer);
 
-        // Build logical line byte offset map
-        let mut line_byte_offsets: Vec<usize> = Vec::new();
-        let mut cumulative_offset = 0usize;
-        for line in buffer.lines.iter() {
-            line_byte_offsets.push(cumulative_offset);
-            cumulative_offset += line.text().len() + 1;
-        }
-
-        // Build visual line info from layout runs
-        // Each layout run IS a visual line (handles wrapping correctly)
-        // Store: (line_top, line_height, first_byte, last_byte)
+        // Each layout run is one visual line (handles soft wrapping).
         let mut visual_lines: Vec<(f32, f32, usize, usize)> = Vec::new();
-
         for run in buffer.layout_runs() {
             let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-
-            // Calculate byte range for this visual line from its glyphs
             let (first_byte, last_byte) = if run.glyphs.is_empty() {
                 (line_offset, line_offset)
             } else {
@@ -323,23 +323,19 @@ impl TextRenderer {
                 let last = line_offset + run.glyphs.last().map(|g| g.end).unwrap_or(0);
                 (first, last)
             };
-
             visual_lines.push((run.line_top, run.line_height, first_byte, last_byte));
         }
 
         if visual_lines.is_empty() {
-            return Some(0);
+            return Some(if delta < 0 { 0 } else { total_text_len });
         }
 
-        // Find current visual line based on cursor index
         let mut current_visual_line = 0;
         for (i, (_, _, first_byte, last_byte)) in visual_lines.iter().enumerate() {
-            // Cursor is on this line if it's within or at the boundaries
             if index >= *first_byte && index <= *last_byte {
                 current_visual_line = i;
                 break;
             }
-            // Also handle cursor at start of next line (between lines)
             if let Some((_, _, next_first, _)) = visual_lines.get(i + 1)
                 && index > *last_byte
                 && index < *next_first
@@ -347,22 +343,24 @@ impl TextRenderer {
                 current_visual_line = i;
                 break;
             }
-            // Fallback: cursor is past this line
             if index >= *first_byte {
                 current_visual_line = i;
             }
         }
 
-        // If on first line, move to document start
-        if current_visual_line == 0 {
-            return Some(0);
-        }
+        let target_visual_line = if delta < 0 {
+            if current_visual_line == 0 {
+                return Some(0);
+            }
+            current_visual_line - 1
+        } else {
+            if current_visual_line >= visual_lines.len() - 1 {
+                return Some(total_text_len);
+            }
+            current_visual_line + 1
+        };
 
-        // Get target line (one above)
-        let target_visual_line = current_visual_line - 1;
         let (target_y, target_height, _, _) = visual_lines[target_visual_line];
-
-        // Hit test at preferred_x on the target line's vertical center
         let target_y_center = (target_y + target_height / 2.0) * inv_scale;
         self.hit_test(buffer, preferred_x, target_y_center)
             .map(|cursor| cursor.index)
@@ -464,77 +462,7 @@ impl TextRenderer {
     /// state.cursor = new_index;
     /// ```
     pub fn cursor_down(&self, buffer: &Buffer, index: usize, preferred_x: f32) -> Option<usize> {
-        let inv_scale = 1.0 / self.scale_factor;
-
-        // Build logical line byte offset map
-        let mut line_byte_offsets: Vec<usize> = Vec::new();
-        let mut cumulative_offset = 0usize;
-        for line in buffer.lines.iter() {
-            line_byte_offsets.push(cumulative_offset);
-            cumulative_offset += line.text().len() + 1;
-        }
-
-        let total_text_len = cumulative_offset.saturating_sub(1); // Subtract final newline
-
-        // Build visual line info from layout runs
-        // Each layout run IS a visual line (handles wrapping correctly)
-        // Store: (line_top, line_height, first_byte, last_byte)
-        let mut visual_lines: Vec<(f32, f32, usize, usize)> = Vec::new();
-
-        for run in buffer.layout_runs() {
-            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-
-            // Calculate byte range for this visual line from its glyphs
-            let (first_byte, last_byte) = if run.glyphs.is_empty() {
-                (line_offset, line_offset)
-            } else {
-                let first = line_offset + run.glyphs.first().map(|g| g.start).unwrap_or(0);
-                let last = line_offset + run.glyphs.last().map(|g| g.end).unwrap_or(0);
-                (first, last)
-            };
-
-            visual_lines.push((run.line_top, run.line_height, first_byte, last_byte));
-        }
-
-        if visual_lines.is_empty() {
-            return Some(total_text_len);
-        }
-
-        // Find current visual line based on cursor index
-        let mut current_visual_line = 0;
-        for (i, (_, _, first_byte, last_byte)) in visual_lines.iter().enumerate() {
-            // Cursor is on this line if it's within or at the boundaries
-            if index >= *first_byte && index <= *last_byte {
-                current_visual_line = i;
-                break;
-            }
-            // Also handle cursor at start of next line (between lines)
-            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1)
-                && index > *last_byte
-                && index < *next_first
-            {
-                current_visual_line = i;
-                break;
-            }
-            // Fallback: cursor is past this line
-            if index >= *first_byte {
-                current_visual_line = i;
-            }
-        }
-
-        // If on last line, move to document end
-        if current_visual_line >= visual_lines.len() - 1 {
-            return Some(total_text_len);
-        }
-
-        // Get target line (one below)
-        let target_visual_line = current_visual_line + 1;
-        let (target_y, target_height, _, _) = visual_lines[target_visual_line];
-
-        // Hit test at preferred_x on the target line's vertical center
-        let target_y_center = (target_y + target_height / 2.0) * inv_scale;
-        self.hit_test(buffer, preferred_x, target_y_center)
-            .map(|cursor| cursor.index)
+        self.move_cursor_vertical(buffer, index, preferred_x, 1)
     }
 
     /// Gets the visual bounds of a text selection for highlight rendering.
@@ -573,15 +501,7 @@ impl TextRenderer {
             (end, start)
         };
 
-        // Build a map of line index -> byte offset in the source text.
-        // cosmic_text glyph.start/end are relative to the line, not absolute.
-        let mut line_byte_offsets: Vec<usize> = Vec::new();
-        let mut cumulative_offset = 0usize;
-        for line in buffer.lines.iter() {
-            line_byte_offsets.push(cumulative_offset);
-            // Add line text length + 1 for the newline character
-            cumulative_offset += line.text().len() + 1;
-        }
+        let (line_byte_offsets, _) = line_byte_offsets(buffer);
 
         for run in buffer.layout_runs() {
             // Get the byte offset for this run's source line

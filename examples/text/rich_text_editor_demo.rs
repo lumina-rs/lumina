@@ -1582,10 +1582,9 @@ impl App for RichTextEditorApp {
                 }
 
                 // Convert winit key event to Lumina key and handle text editing shortcuts
-                if let PhysicalKey::Code(keycode) = event.physical_key {
-                    // Use Lumina's platform key conversion (From<KeyCode> for Key)
-                    let key: Key = keycode.into();
-                    // Use Lumina's platform modifier conversion (From<ModifiersState> for Modifiers)
+                if let PhysicalKey::Code(keycode) = event.physical_key
+                    && let Some(key) = Key::from_winit(keycode)
+                {
                     let mods: Modifiers = self.state.modifiers.into();
 
                     // Use platform-aware shortcut matching

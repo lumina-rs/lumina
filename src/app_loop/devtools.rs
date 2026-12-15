@@ -90,8 +90,8 @@ pub(super) fn apply(
 pub(super) fn decode(event: &WindowEvent, renderer: &Renderer) -> Option<Input> {
     match event {
         WindowEvent::KeyboardInput { event, .. } => match event.physical_key {
-            PhysicalKey::Code(code) => Some(Input::Key {
-                key: code.into(),
+            PhysicalKey::Code(code) => crate::Key::from_winit(code).map(|key| Input::Key {
+                key,
                 pressed: event.state.is_pressed(),
             }),
             PhysicalKey::Unidentified(_) => None,
