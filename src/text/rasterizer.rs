@@ -197,9 +197,7 @@ impl GlyphRasterizer {
             && font_system
                 .db()
                 .with_face_data(font_id, |data, face_index| {
-                    ttf_parser::Face::parse(data, face_index)
-                        .ok()
-                        .is_some_and(|f| f.is_color_glyph(ttf_parser::GlyphId(glyph_id)))
+                    super::colr::is_color_glyph(data, face_index, glyph_id)
                 })
                 .unwrap_or(false)
         {

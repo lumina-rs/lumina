@@ -74,8 +74,8 @@ fontdf = { version = "0.1", path = "../fontdf", optional = true, features = ["sw
 # Swash, which cosmic-text shapes with: rasterizes glyph outlines, and reads
 # them for fontdf's SDF generation
 swash = { version = "0.2", optional = true }
-# OpenType table parser (already transitive via fontdb; direct for COLR inspection)
-ttf-parser = { version = "0.25", optional = true }
+# OpenType COLR/CPAL/outline reader for COLRv1 color-font paint graphs
+skrifa = { version = "0.44", optional = true }
 # Pure-Rust 2D CPU vector rasterizer for COLRv1 color-font paint graphs
 # (already compiled into `svg` builds via resvg)
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"], optional = true }
@@ -292,7 +292,7 @@ a11y = ["accesskit", "accesskit_winit"]
 
 # Text rendering via cosmic-text
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash", "dep:ttf-parser"]
+text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash"]
 
 # Bundled Inter font — provides a guaranteed default on all platforms.
 # Adds ~1.6MB to the binary. Disable if you load your own fonts.
@@ -377,7 +377,7 @@ desktop = ["rfd", "tray-icon", "clipboard"]
 # Enables headlines, animated text, accessibility zoom without blur
 text-sdf = ["text", "dep:fontdf"]
 # COLRv1 vector color font rasterization (Google Noto Color Emoji, Twemoji COLRv1)
-color-fonts = ["text", "dep:tiny-skia"]
+color-fonts = ["text", "dep:skrifa", "dep:tiny-skia"]
 
 # === Convenience Profiles ===
 
