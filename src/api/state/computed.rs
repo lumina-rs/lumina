@@ -6,7 +6,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use super::node::{
-    NodeState, ReactiveNode, SourceEdge, any_source_changed, retrack, run_tracked, track_read,
+    NodeState, ReactiveNode, SourceEdge, any_source_changed, resolve_stale_sources, retrack,
+    run_tracked, track_read,
 };
 
 /// A lazy, change-only derived signal (a memo).
@@ -166,6 +167,7 @@ impl<T: Clone + PartialEq + 'static> ComputedInner<T> {
             &old_sources,
             &self.sources.borrow(),
         );
+        resolve_stale_sources(&self.sources);
 
         let changed = {
             let current = self.value.borrow();

@@ -163,15 +163,17 @@ impl LayerTransform {
 
     /// Applies the transform to a single positioned text run in place.
     ///
-    /// Scales the position, font size, and line height around the anchor;
-    /// translates; multiplies the text alpha; offsets the z-index; and keeps any
-    /// `clip_bounds` glued to the text by transforming them the same way.
+    /// Scales the position and `text_scale` around the anchor (keeping layout
+    /// `font_size` and `line_height` fixed so shaped buffers and glyph rasters
+    /// stay cached across scale animations); translates; multiplies the text
+    /// alpha; offsets the z-index; and keeps any `clip_bounds` glued to the
+    /// text by transforming them the same way.
     ///
     /// Under an anisotropic scale, glyph *positions* map per-axis but glyphs
-    /// themselves are not stretched: font size and line height scale by the
-    /// vertical factor. Anisotropic consumers (shared-element morphs)
-    /// cross-fade their fragments, so a fragment is only strongly visible near
-    /// its own endpoint — where its rect-map is near-identity.
+    /// themselves are not stretched: `text_scale` scales by the vertical
+    /// factor. Anisotropic consumers (shared-element morphs) cross-fade their
+    /// fragments, so a fragment is only strongly visible near its own endpoint
+    /// — where its rect-map is near-identity.
     pub fn apply_text(&self, text: &mut PositionedText) {
         let has_scale = self.has_scale();
         if has_scale {
@@ -179,8 +181,7 @@ impl LayerTransform {
             let dy = text.y - self.anchor[1];
             text.x = self.anchor[0] + dx * self.scale[0];
             text.y = self.anchor[1] + dy * self.scale[1];
-            text.font_size *= self.scale[1];
-            text.line_height *= self.scale[1];
+            text.text_scale *= self.scale[1];
         }
 
         text.x += self.offset[0];
@@ -194,13 +195,9 @@ impl LayerTransform {
         } else {
             1.0
         };
-        let span_scale = if has_scale { self.scale[1] } else { 1.0 };
-        if !text.spans.is_empty()
-            && ((span_scale - 1.0).abs() > f32::EPSILON
-                || (span_opacity - 1.0).abs() > f32::EPSILON)
-        {
+        if !text.spans.is_empty() && (span_opacity - 1.0).abs() > f32::EPSILON {
             for span in &mut text.spans {
-                span.style = span.style.scaled_and_faded(span_scale, span_opacity);
+                span.style = span.style.scaled_and_faded(1.0, span_opacity);
             }
         }
         text.z_index += self.z_offset;
@@ -525,12 +522,39 @@ mod tests {
         // pos: (4*2)+10 = 18, (6*2)+5 = 17
         assert_eq!(text.x, 18.0);
         assert_eq!(text.y, 17.0);
-        assert_eq!(text.font_size, 32.0);
-        assert_eq!(text.line_height, 40.0);
+        // Layout font_size/line_height stay fixed so glyph/shaping caches hit;
+        // scale travels via text_scale.
+        assert_eq!(text.font_size, 16.0);
+        assert_eq!(text.line_height, 20.0);
+        assert_eq!(text.text_scale, 2.0);
         assert_eq!(text.color[3], 0.5);
         assert_eq!(text.z_index, 1003.0);
         let cb = text.clip_bounds.unwrap();
         assert_eq!(cb, [18.0, 17.0, 100.0, 40.0]);
+    }
+
+    #[test]
+    fn apply_text_composes_text_scale_without_double_scaling_spans() {
+        let t = LayerTransform {
+            scale: [0.97, 0.97],
+            anchor: [50.0, 50.0],
+            offset: [0.0, 0.0],
+            opacity: 0.5,
+            z_offset: 0.0,
+        };
+        let mut text = sample_text();
+        text.text_scale = 1.5;
+        text.spans = vec![crate::api::StyledSpan::new(
+            0..2,
+            crate::api::SpanStyle::new()
+                .font_size(20.0)
+                .color(Color::WHITE),
+        )];
+        t.apply_text(&mut text);
+        assert!((text.text_scale - 1.5 * 0.97).abs() < 1e-6);
+        assert_eq!(text.font_size, 16.0);
+        assert_eq!(text.spans[0].style.font_size, Some(20.0));
+        assert!((text.spans[0].style.color.unwrap().a - 0.5).abs() < 1e-6);
     }
 
     #[test]

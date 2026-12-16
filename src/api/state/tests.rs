@@ -1285,3 +1285,86 @@ fn mark_phase_touches_each_edge_at_most_once() {
     a.set(1);
     assert_eq!(take_mark_visits(), 3);
 }
+
+#[test]
+fn effect_writing_computed_dependency_keeps_receiving_future_updates() {
+    // Regression: reading a `Computed` and then writing one of its upstream
+    // `Signal`s inside the same `Effect` run (e.g. `virtual_list` reading its
+    // window `Computed` before `scroll_view` seeds `content_height` on the
+    // scroll signal) used to leave the `Computed` stuck in `Dirty` after
+    // `retrack`, silently dropping every subsequent write to any upstream input.
+    let scroll = Signal::new((0_i32, 0_i32)); // (offset, content_height)
+    let viewport = Signal::new(100_i32);
+    let runs = Rc::new(Cell::new(0));
+    let observed = Rc::new(Cell::new((0_i32, 0_i32)));
+
+    let _e = Effect::new({
+        let scroll = scroll.clone();
+        let viewport = viewport.clone();
+        let runs = runs.clone();
+        let observed = observed.clone();
+        move || {
+            let window = Computed::new({
+                let scroll = scroll.clone();
+                let viewport = viewport.clone();
+                move || (scroll.get().0 / 10, viewport.get() / 10)
+            });
+            let w = window.get();
+            observed.set(w);
+            runs.set(runs.get() + 1);
+
+            // Seed content height on first run (and again on a later run),
+            // leaving `offset` unchanged.
+            let (off, h) = scroll.get_untracked();
+            if h < 1000 {
+                scroll.set((off, 1000));
+            }
+        }
+    });
+
+    assert_eq!(runs.get(), 1);
+    assert_eq!(observed.get(), (0, 10));
+
+    // A write to the secondary dependency must still notify the effect.
+    viewport.set(200);
+    assert_eq!(runs.get(), 2);
+    assert_eq!(observed.get(), (0, 20));
+
+    // A write to the primary dependency must still notify the effect.
+    scroll.set((50, 1000));
+    assert_eq!(runs.get(), 3);
+    assert_eq!(observed.get(), (5, 20));
+
+    // Also verify a 2-hop Computed chain when an already-subscribed effect
+    // writes an upstream signal during a re-run.
+    let s = Signal::new(0_i32);
+    let c1 = Computed::new({
+        let s = s.clone();
+        move || s.get() / 10
+    });
+    let c2 = Computed::new({
+        let c1 = c1.clone();
+        move || c1.get() + 1
+    });
+    let chain_runs = Rc::new(Cell::new(0));
+    let _e2 = Effect::new({
+        let s = s.clone();
+        let c2 = c2.clone();
+        let chain_runs = chain_runs.clone();
+        move || {
+            let _ = c2.get();
+            chain_runs.set(chain_runs.get() + 1);
+            // Self-write inside the same decade on re-run.
+            let v = s.get_untracked();
+            if v % 10 == 0 && v > 0 {
+                s.set(v + 1);
+            }
+        }
+    });
+    assert_eq!(chain_runs.get(), 1);
+    s.set(10); // triggers re-run, which writes s = 11 while Computing
+    assert_eq!(chain_runs.get(), 2);
+    assert_eq!(s.get_untracked(), 11);
+    s.set(20); // must NOT be stranded!
+    assert_eq!(chain_runs.get(), 3);
+}

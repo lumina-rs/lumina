@@ -1821,6 +1821,87 @@ fn resolver_overlays_exit_independently() {
     assert_eq!(keys, vec!["modal".to_string()]);
 }
 
+#[test]
+fn resolved_overlay_keep_preserves_existing_tree_and_still_exits_when_undeclared() {
+    use crate::layout::ResolvedOverlay;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct KeepingResolver {
+        open: Rc<Cell<bool>>,
+        builds: Rc<Cell<usize>>,
+        built_once: Cell<bool>,
+    }
+
+    impl OverlayResolver for KeepingResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _measurer: &mut dyn TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            Vec::new()
+        }
+
+        fn resolve_entries(
+            &self,
+            tree: &ViewTree,
+            _measurer: &mut dyn TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<ResolvedOverlay> {
+            if !self.open.get() {
+                self.built_once.set(false);
+                return Vec::new();
+            }
+            if self.built_once.get() && tree.overlay("modal").is_some_and(|o| !o.is_closing) {
+                return vec![ResolvedOverlay::Keep("modal".to_string())];
+            }
+            self.builds.set(self.builds.get() + 1);
+            self.built_once.set(true);
+            let mut ov = ViewTree::new(
+                View::new()
+                    .key("modal-root")
+                    .style(Style::new().width(200.0).height(100.0)),
+            )
+            .unwrap();
+            ov.compute_layout(200.0, 100.0).unwrap();
+            vec![ResolvedOverlay::replace(OverlayLayer::new("modal", ov))]
+        }
+    }
+
+    let open = Rc::new(Cell::new(true));
+    let builds = Rc::new(Cell::new(0));
+    let mut tree =
+        ViewTree::new(View::new().style(Style::new().width(800.0).height(600.0))).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(KeepingResolver {
+        open: Rc::clone(&open),
+        builds: Rc::clone(&builds),
+        built_once: Cell::new(false),
+    })));
+    let mut measurer = MockMeasurer;
+    let mut ctx = crate::layout::InteractionContext::new();
+
+    ctx.layout_frame(&mut tree, 800.0, 600.0, 0.016, &mut measurer)
+        .unwrap();
+    assert_eq!(builds.get(), 1);
+    let root_id_first = tree.overlay("modal").unwrap().tree.root().id();
+
+    // Subsequent frames keep the exact same overlay tree without rebuilding.
+    ctx.layout_frame(&mut tree, 800.0, 600.0, 0.016, &mut measurer)
+        .unwrap();
+    assert_eq!(builds.get(), 1);
+    assert_eq!(
+        tree.overlay("modal").unwrap().tree.root().id(),
+        root_id_first
+    );
+
+    // Undeclaring transitions the kept overlay into exit animation.
+    open.set(false);
+    ctx.layout_frame(&mut tree, 800.0, 600.0, 0.016, &mut measurer)
+        .unwrap();
+    assert!(tree.overlay("modal").is_some_and(|o| o.is_closing));
+}
+
 // === Alpha Mask Tests ===
 
 #[test]

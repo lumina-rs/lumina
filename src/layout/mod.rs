@@ -81,7 +81,7 @@ pub use interaction_state::InteractionContext;
 pub use layer_transform::LayerTransform;
 pub use overlay::{
     Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayFocus, OverlayLayer, OverlayResolver,
-    overlay_poses,
+    ResolvedOverlay, overlay_poses,
 };
 #[cfg(feature = "devtools")]
 pub use painted::{Carrier, Local, PaintedRegion};

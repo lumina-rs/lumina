@@ -5,7 +5,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use super::node::{
-    NodeState, ReactiveNode, SourceEdge, any_source_changed, enqueue_effect, retrack, run_tracked,
+    NodeState, ReactiveNode, SourceEdge, any_source_changed, enqueue_effect, resolve_stale_sources,
+    retrack, run_tracked,
 };
 
 /// A side effect that automatically re-runs when its dependencies change.
@@ -94,6 +95,7 @@ impl EffectInner {
             &old_sources,
             &self.sources.borrow(),
         );
+        resolve_stale_sources(&self.sources);
 
         self.state.set(NodeState::Clean);
     }

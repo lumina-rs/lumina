@@ -1,6 +1,7 @@
 //! Layout computation, render transforms, scroll offsets, and per-node transforms on [`ViewTree`](super::ViewTree).
 
 use super::*;
+use crate::layout::ResolvedOverlay;
 
 impl ViewTree {
     // ==========================================================================
@@ -78,7 +79,7 @@ impl ViewTree {
     ) {
         if let Some(resolver) = self.overlay_resolver.take() {
             // Call resolver with shared reference to self
-            let layers = resolver.resolve(self, text_measurer, (width, height));
+            let entries = resolver.resolve_entries(self, text_measurer, (width, height));
 
             // Discover/advance a screen transition through the same shared
             // reference, before any slot mutation so it sees the live state.
@@ -106,7 +107,13 @@ impl ViewTree {
             }
 
             // Track which overlays the resolver still declares this frame.
-            let active_keys: HashSet<String> = layers.iter().map(|l| l.key.clone()).collect();
+            let active_keys: HashSet<String> = entries
+                .iter()
+                .map(|entry| match entry {
+                    ResolvedOverlay::Replace(l) => l.key.clone(),
+                    ResolvedOverlay::Keep(k) => k.clone(),
+                })
+                .collect();
 
             // Reconcile the closing set. A resolver-owned overlay that just went
             // undeclared begins its exit animation — kept, with its last-built
@@ -150,10 +157,21 @@ impl ViewTree {
             // Update the set of resolver-managed keys.
             self.resolver_overlay_keys = active_keys;
 
-            // Add/update active overlays (set_overlay migrates spring / progress /
-            // is_closing across the rebuild).
-            for layer in layers {
-                self.set_overlay(layer);
+            // Add/update replaced overlays (set_overlay migrates spring /
+            // progress / is_closing across the rebuild); kept overlays stay in
+            // place with their cached layout and scene fragments intact.
+            for entry in entries {
+                match entry {
+                    ResolvedOverlay::Replace(layer) => self.set_overlay(*layer),
+                    ResolvedOverlay::Keep(key) => {
+                        let tokens = self.design_tokens;
+                        let scale = self.scale_factor;
+                        if let Some(existing) = self.overlays.iter_mut().find(|o| o.key == key) {
+                            existing.tree.set_design_tokens(tokens);
+                            existing.tree.set_scale_factor(scale);
+                        }
+                    }
+                }
             }
         }
     }

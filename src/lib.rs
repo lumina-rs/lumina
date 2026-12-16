@@ -358,7 +358,7 @@ pub use layout::{
     FocusDirection, FocusState, GpuCanvasRequest, INPUT_GRACE_PERIOD, InteractionContext,
     InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
     NodeTransform, OverlayFocus, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
-    RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
+    RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, ResolvedOverlay, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
     ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
     VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,

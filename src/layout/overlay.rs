@@ -605,6 +605,24 @@ pub fn overlay_poses(tree: &ViewTree, viewport: (f32, f32), z_step: f32) -> Vec<
     poses
 }
 
+/// One entry produced by [`OverlayResolver::resolve_entries`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ResolvedOverlay {
+    /// Install or replace the overlay with a freshly built [`OverlayLayer`].
+    Replace(Box<OverlayLayer>),
+    /// Keep the existing live overlay with this key in place, preserving its
+    /// laid-out [`ViewTree`], scene cache, and text measurements.
+    Keep(String),
+}
+
+impl ResolvedOverlay {
+    /// Wraps a freshly built [`OverlayLayer`] in [`Self::Replace`].
+    pub fn replace(layer: OverlayLayer) -> Self {
+        Self::Replace(Box::new(layer))
+    }
+}
+
 /// Discovers overlay registrations and creates overlay layers.
 ///
 /// This trait is defined by Lumina and implemented by lumina-ui. It's called
@@ -670,6 +688,23 @@ pub trait OverlayResolver {
         text_measurer: &mut dyn TextMeasurer,
         viewport: (f32, f32),
     ) -> Vec<OverlayLayer>;
+
+    /// Discovers overlay layers while allowing unchanged live layers to be
+    /// kept in place via [`ResolvedOverlay::Keep`].
+    ///
+    /// The default implementation calls [`resolve`](Self::resolve) and wraps
+    /// every returned layer in [`ResolvedOverlay::Replace`].
+    fn resolve_entries(
+        &self,
+        tree: &ViewTree,
+        text_measurer: &mut dyn TextMeasurer,
+        viewport: (f32, f32),
+    ) -> Vec<ResolvedOverlay> {
+        self.resolve(tree, text_measurer, viewport)
+            .into_iter()
+            .map(ResolvedOverlay::replace)
+            .collect()
+    }
 
     /// Called when a pointer event hits a blocking overlay's backdrop.
     ///

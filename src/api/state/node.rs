@@ -204,6 +204,35 @@ pub(super) fn any_source_changed(sources: &RefCell<Vec<SourceEdge>>) -> bool {
     })
 }
 
+/// Resolves any derived source left non-`Clean` when a running node wrote to
+/// an upstream signal of its own source (for example, a widget effect reading
+/// a `Computed` and then seeding bounds on the underlying `Signal`).
+///
+/// The mark phase stops at already-`Dirty`/`Check` nodes under the invariant
+/// that every live observer of a non-`Clean` node is already marked. A write
+/// during `Computing` (or before `retrack` attaches the observer edge) breaks
+/// that invariant if the source stays `Dirty`/`Check` once this node returns
+/// to `Clean`, stranding all future writes to the source. Resolving here
+/// restores `Clean` along the upstream chain without re-queueing this node.
+pub(super) fn resolve_stale_sources(sources: &RefCell<Vec<SourceEdge>>) {
+    let has_stale = sources
+        .borrow()
+        .iter()
+        .any(|edge| edge.node.state() != NodeState::Clean);
+    if !has_stale {
+        return;
+    }
+    let stale: Vec<Rc<dyn ReactiveNode>> = sources
+        .borrow()
+        .iter()
+        .filter(|edge| edge.node.state() != NodeState::Clean)
+        .map(|edge| Rc::clone(&edge.node))
+        .collect();
+    for node in stale {
+        node.resolve();
+    }
+}
+
 /// Mark-phase entry for a node whose direct dependency changed value.
 ///
 /// State transitions happen *before* recursing into observers, so a cyclic

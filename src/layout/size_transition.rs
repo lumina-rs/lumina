@@ -297,8 +297,17 @@ impl InteractionContext {
             self.init_animations_from_tree(tree, ambient);
             tree.animations_synced_at = Some(anim_stamp);
         }
-        for overlay in tree.overlays() {
-            self.init_animations_from_tree(&overlay.tree, ambient);
+        for overlay in tree.overlays_mut() {
+            let ov_stamp = (
+                overlay.tree.rebuild_counter(),
+                self.instance_epoch,
+                ambient,
+                motion,
+            );
+            if overlay.tree.animations_synced_at != Some(ov_stamp) {
+                self.init_animations_from_tree(&overlay.tree, ambient);
+                overlay.tree.animations_synced_at = Some(ov_stamp);
+            }
         }
 
         // Seeding presence here rather than in its per-frame tick makes
@@ -328,8 +337,27 @@ impl InteractionContext {
                 None
             };
         }
-        for (overlay, overlay_flip) in tree.overlays().zip(overlay_flips.iter()) {
-            self.reconcile_presence_against(&overlay.tree, motion, overlay_flip.as_ref());
+        for (overlay, overlay_flip) in tree.overlays_mut().zip(overlay_flips.iter()) {
+            let ov_presence_stamp = overlay
+                .tree
+                .layout_computed_at
+                .map(|l| (l, self.instance_epoch, motion));
+            let ov_can_skip = overlay_flip.is_none()
+                && !overlay.tree.sizes_in_motion
+                && overlay.tree.presence_ghosts.is_empty()
+                && ov_presence_stamp.is_some()
+                && overlay.tree.presence_synced_at == ov_presence_stamp;
+            if !ov_can_skip {
+                self.reconcile_presence_against(&overlay.tree, motion, overlay_flip.as_ref());
+                overlay.tree.presence_synced_at = if overlay_flip.is_none()
+                    && !overlay.tree.sizes_in_motion
+                    && overlay.tree.presence_ghosts.is_empty()
+                {
+                    ov_presence_stamp
+                } else {
+                    None
+                };
+            }
         }
         Ok(())
     }

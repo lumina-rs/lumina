@@ -54,15 +54,41 @@ pub(crate) fn accumulate_text_instances(
         )
     };
     let paper = text.blend_paper(state.text.text_blend_space);
-    let snapped = snap_origin(text.position, scale_factor);
+    let z = text.z_index;
+    let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    // Scaled text is bilinearly resampled regardless of subpixel bin, so pin
+    // its cache lookup to phase 0 (whole physical pixels) to avoid churning
+    // four quarter-pixel cache variants per run during modal/zoom animations.
+    let (cache_origin, x_phase, origin) = if has_ts {
+        let whole_x = (text.position[0] * scale_factor).round() / scale_factor;
+        let whole_y = (text.position[1] * scale_factor).round() / scale_factor;
+        ([whole_x, whole_y], 0u8, text.position)
+    } else {
+        let snapped = snap_origin(text.position, scale_factor);
+        (snapped.position, snapped.x_phase, snapped.position)
+    };
+    // Plain uniform-color text caches at alpha = 1.0 and applies alpha in
+    // `append_plain_instances` so opacity animations never bust the cache.
+    let raw_color: [f32; 4] = text.color.into();
+    let plain_alpha_decoupled = text.spans.is_empty() && text.style.is_none();
+    let (cache_color, post_opacity) = if plain_alpha_decoupled {
+        (
+            [raw_color[0], raw_color[1], raw_color[2], 1.0],
+            raw_color[3],
+        )
+    } else {
+        (raw_color, 1.0)
+    };
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
         spans: &text.spans,
-        x_phase: snapped.x_phase,
+        x_phase,
         font_size: text.font_size,
         line_height: text.line_height,
         max_width: text.max_width,
-        color: text.color.into(),
+        color: cache_color,
         font_family: text.font_family.as_deref(),
         font_weight: text.font_weight,
         font_style: text.font_style,
@@ -75,11 +101,6 @@ pub(crate) fn accumulate_text_instances(
         style: text.style.as_ref(),
     });
 
-    let z = text.z_index;
-    let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
-    let ts = text.text_scale;
-    let has_ts = (ts - 1.0).abs() >= 0.001;
-    let origin = snapped.position;
     let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
     let per_glyph_assumed_paper =
         text.paper.is_none() && !state.text.text_blend_space.is_linear() && !resolved.is_empty();
@@ -140,6 +161,7 @@ pub(crate) fn accumulate_text_instances(
             origin,
             rotation: text.rotation,
             compositor_scale: scale,
+            opacity: post_opacity,
         };
 
         match run.instances {
@@ -190,6 +212,10 @@ pub(crate) fn accumulate_text_instances(
 
     let buffer = create_text_buffer(text_renderer, text);
 
+    let miss_delta = {
+        let d = [origin[0] - cache_origin[0], origin[1] - cache_origin[1]];
+        (d[0].abs() > f32::EPSILON || d[1].abs() > f32::EPSILON).then_some(d)
+    };
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
     if let Some(mut style) = text.style {
@@ -200,7 +226,7 @@ pub(crate) fn accumulate_text_instances(
             glyph_atlas,
             color_atlas,
             queue,
-            origin,
+            cache_origin,
             style,
             &resolved,
         );
@@ -210,7 +236,7 @@ pub(crate) fn accumulate_text_instances(
                 content_hash,
                 CachedInstances::Styled(prepared.styled.clone()),
                 prepared.color.clone(),
-                origin,
+                cache_origin,
                 glyph_atlas.generation(),
                 color_gen,
                 font_gen,
@@ -219,7 +245,7 @@ pub(crate) fn accumulate_text_instances(
         }
 
         let params = TextTransformParams {
-            delta: None,
+            delta: miss_delta,
             z_index: z,
             clip_rect,
             paper,
@@ -230,6 +256,7 @@ pub(crate) fn accumulate_text_instances(
             origin,
             rotation: text.rotation,
             compositor_scale: scale,
+            opacity: post_opacity,
         };
         append_styled_instances(
             &mut state.text.scaled_styled_text_buffer,
@@ -250,8 +277,8 @@ pub(crate) fn accumulate_text_instances(
             glyph_atlas,
             color_atlas,
             queue,
-            origin,
-            text.color.into(),
+            cache_origin,
+            cache_color,
             crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
             &resolved,
         );
@@ -261,7 +288,7 @@ pub(crate) fn accumulate_text_instances(
                 content_hash,
                 CachedInstances::Plain(prepared.mask.clone()),
                 prepared.color.clone(),
-                origin,
+                cache_origin,
                 glyph_atlas.generation(),
                 color_gen,
                 font_gen,
@@ -270,7 +297,7 @@ pub(crate) fn accumulate_text_instances(
         }
 
         let params = TextTransformParams {
-            delta: None,
+            delta: miss_delta,
             z_index: z,
             clip_rect,
             paper,
@@ -281,6 +308,7 @@ pub(crate) fn accumulate_text_instances(
             origin,
             rotation: text.rotation,
             compositor_scale: scale,
+            opacity: post_opacity,
         };
         append_plain_instances(&mut state.text.scaled_text_buffer, &prepared.mask, &params);
         if !prepared.color.is_empty() {
@@ -321,15 +349,35 @@ pub(crate) fn accumulate_vibrant_text_instances(
 
     let scale_factor = text_renderer.scale_factor();
     let font_gen = text_renderer.font_generation();
-    let snapped = snap_origin(text.position, scale_factor);
+    let z = text.z_index;
+    let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
+    let ts = text.text_scale;
+    let has_ts = (ts - 1.0).abs() >= 0.001;
+    let (cache_origin, x_phase, origin) = if has_ts {
+        let whole_x = (text.position[0] * scale_factor).round() / scale_factor;
+        let whole_y = (text.position[1] * scale_factor).round() / scale_factor;
+        ([whole_x, whole_y], 0u8, text.position)
+    } else {
+        let snapped = snap_origin(text.position, scale_factor);
+        (snapped.position, snapped.x_phase, snapped.position)
+    };
+    let raw_color: [f32; 4] = text.color.into();
+    let (cache_color, post_opacity) = if text.spans.is_empty() {
+        (
+            [raw_color[0], raw_color[1], raw_color[2], 1.0],
+            raw_color[3],
+        )
+    } else {
+        (raw_color, 1.0)
+    };
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
         spans: &text.spans,
-        x_phase: snapped.x_phase,
+        x_phase,
         font_size: text.font_size,
         line_height: text.line_height,
         max_width: text.max_width,
-        color: text.color.into(),
+        color: cache_color,
         font_family: text.font_family.as_deref(),
         font_weight: text.font_weight,
         font_style: text.font_style,
@@ -342,11 +390,6 @@ pub(crate) fn accumulate_vibrant_text_instances(
         style: text.style.as_ref(),
     });
 
-    let z = text.z_index;
-    let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
-    let ts = text.text_scale;
-    let has_ts = (ts - 1.0).abs() >= 0.001;
-    let origin = snapped.position;
     let no_styles = [0u32];
 
     let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
@@ -382,6 +425,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
                 origin,
                 rotation: text.rotation,
                 compositor_scale: scale,
+                opacity: post_opacity,
             };
             append_plain_instances(
                 &mut state.text.scaled_vibrant_text_buffer,
@@ -408,6 +452,10 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
     let buffer = create_text_buffer(text_renderer, text);
 
+    let miss_delta = {
+        let d = [origin[0] - cache_origin[0], origin[1] - cache_origin[1]];
+        (d[0].abs() > f32::EPSILON || d[1].abs() > f32::EPSILON).then_some(d)
+    };
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
     let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
@@ -416,8 +464,8 @@ pub(crate) fn accumulate_vibrant_text_instances(
         glyph_atlas,
         color_atlas,
         queue,
-        origin,
-        text.color.into(),
+        cache_origin,
+        cache_color,
         crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
         &resolved,
     );
@@ -427,7 +475,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
             content_hash,
             CachedInstances::Plain(prepared.mask.clone()),
             prepared.color.clone(),
-            origin,
+            cache_origin,
             glyph_atlas.generation(),
             color_gen,
             font_gen,
@@ -436,7 +484,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     }
 
     let params = TextTransformParams {
-        delta: None,
+        delta: miss_delta,
         z_index: z,
         clip_rect,
         paper: [0.0; 4],
@@ -447,6 +495,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         origin,
         rotation: text.rotation,
         compositor_scale: scale,
+        opacity: post_opacity,
     };
     append_plain_instances(
         &mut state.text.scaled_vibrant_text_buffer,
@@ -576,10 +625,13 @@ struct TextTransformParams<'a> {
     origin: [f32; 2],
     rotation: f32,
     compositor_scale: f32,
+    /// Post-cache alpha multiplier for plain uniform-color text (`1.0` when
+    /// alpha is already baked into the cached instances).
+    opacity: f32,
 }
 
 /// Appends plain text instances to a buffer with optional position delta,
-/// text scale, compositor scale, and rigid planar rotation applied.
+/// text scale, compositor scale, rigid planar rotation, and opacity applied.
 #[cfg(feature = "text")]
 fn append_plain_instances(
     buffer: &mut Vec<crate::backend::buffers::TextInstance>,
@@ -588,6 +640,7 @@ fn append_plain_instances(
 ) {
     let needs_scale = (params.compositor_scale - 1.0).abs() >= 0.001;
     let has_rot = params.rotation.abs() > 1e-6;
+    let has_opacity = (params.opacity - 1.0).abs() > f32::EPSILON;
     let rot_pivot = [
         params.origin[0] * params.compositor_scale,
         params.origin[1] * params.compositor_scale,
@@ -606,6 +659,9 @@ fn append_plain_instances(
         }
         if has_rot {
             super::text::rotate_plain_glyph(&mut i, params.rotation, rot_pivot);
+        }
+        if has_opacity {
+            i.color[3] *= params.opacity;
         }
         i.z_index[0] = params.z_index;
         i.clip_rect = params.clip_rect;
@@ -1771,5 +1827,72 @@ mod sdf_placement_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "text", feature = "webgpu"))]
+mod cache_animation_tests {
+    use super::accumulate_text_instances;
+    use crate::api::Color;
+    use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+    use crate::compositor::Compositor;
+
+    /// Modal open/close animations vary scale (0.97..1.0), subpixel position,
+    /// and opacity every frame. Plain uniform-color text must reuse its cached
+    /// glyph instances across the whole sweep instead of reshaping and
+    /// rebuilding instances each frame.
+    #[test]
+    fn scale_and_opacity_sweep_reuses_cached_plain_instances() {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for glyph atlas");
+        let mut compositor = Compositor::builder()
+            .size(400, 200)
+            .scale(1.0)
+            .with_text()
+            .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
+            .expect("compositor");
+
+        for step in 0..10 {
+            let t = step as f32 / 9.0;
+            let scale = 0.97 + 0.028 * t;
+            let opacity = 0.4 + 0.55 * t;
+            let x = 40.0 + step as f32 * 0.37;
+            let y = 24.0 + step as f32 * 0.21;
+
+            compositor.state.text.queued_text.clear();
+            compositor.state.text.scaled_text_buffer.clear();
+            compositor
+                .text("fn main() { println!(\"hello\"); }")
+                .at(x, y)
+                .size(12.0)
+                .line_height(16.0)
+                .color(Color::linear(0.9, 0.9, 0.9, opacity))
+                .queue();
+            let mut text = compositor.state.text.queued_text.pop().unwrap();
+            text.text_scale = scale;
+
+            let resources = compositor.resources.as_mut().expect("compositor resources");
+            accumulate_text_instances(&mut compositor.state, resources, ctx.queue(), &text, 1.0)
+                .expect("accumulate plain text");
+
+            assert!(
+                !compositor.state.text.scaled_text_buffer.is_empty(),
+                "step {step} emitted glyphs"
+            );
+            for inst in &compositor.state.text.scaled_text_buffer {
+                assert!(
+                    (inst.color[3] - opacity).abs() < 1e-5,
+                    "step {step}: expected alpha {opacity}, got {}",
+                    inst.color[3]
+                );
+            }
+        }
+
+        let stats = compositor.state.text.text_instance_cache.frame_stats();
+        assert_eq!(
+            stats.misses, 1,
+            "10 scaled+fading frames should miss only once, got {stats:?}"
+        );
+        assert_eq!(stats.hits, 9, "9 subsequent frames should hit cache");
     }
 }
