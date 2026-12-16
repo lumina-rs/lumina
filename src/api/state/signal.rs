@@ -82,6 +82,17 @@ impl<T: Clone + 'static> Signal<T> {
         self.inner.value.borrow().clone()
     }
 
+    /// Borrows the current value without cloning, tracking this access for
+    /// reactive updates.
+    ///
+    /// Prefer this over [`get`](Self::get) when reading large values (such as
+    /// document or project trees) inside reactive builds or computed signals.
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        track_read(Rc::clone(&self.inner) as Rc<dyn ReactiveNode>);
+        let value = self.inner.value.borrow();
+        f(&value)
+    }
+
     /// Borrows the current value without cloning or tracking dependencies.
     ///
     /// Prefer this over [`get_untracked`](Self::get_untracked) when reading
