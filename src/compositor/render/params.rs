@@ -30,7 +30,7 @@ pub(crate) struct Viewport {
 pub(crate) struct CompositeGeometry {
     /// UV source rect for sampling the blurred region texture.
     pub source_rect: [f32; 4],
-    /// Scissor rect in physical pixels (may include displacement padding).
+    /// Scissor rect in physical pixels, clamped to the target bounds.
     pub scissor_rect: [u32; 4],
     /// Physical rect for the region bounds.
     pub physical_rect: [u32; 4],

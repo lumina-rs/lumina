@@ -23,7 +23,7 @@ use super::CompositeGeometry;
 ///
 /// # Arguments
 ///
-/// * `scissor_rect` - The scissor rect for rendering (may be expanded for displacement)
+/// * `scissor_rect` - The scissor rect for rendering (region bounds, clamped to target)
 /// * `physical_rect` - The original region bounds (used for simple blit path)
 pub(super) fn composite_region_standard(
     resources: &CompositorResources,
@@ -189,7 +189,7 @@ pub(super) fn composite_region_standard_stencil(
 ///
 /// # Arguments
 ///
-/// * `scissor_rect` - The scissor rect for rendering (may be expanded for displacement)
+/// * `scissor_rect` - The scissor rect for rendering (region bounds, clamped to target)
 /// * `physical_rect` - The original region bounds (used for clip_rect in uniforms)
 pub(super) fn composite_region_adaptive(
     resources: &mut CompositorResources,

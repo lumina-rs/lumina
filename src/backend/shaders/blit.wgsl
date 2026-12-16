@@ -112,14 +112,8 @@ fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
         return 1.0; // No masking
     }
 
-    // Check if any corner radius is non-zero
-    let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
-                         max(uniforms.corner_radii.z, uniforms.corner_radii.w));
-    if max_radius <= 0.0 {
-        return 1.0; // No rounded corners, scissor rect handles clipping
-    }
-
-    // Calculate position relative to clip rect center
+    // Evaluate SDF coverage even when corner_radii are all zero so a non-zero
+    // `clip_rect` always clips regardless of the hardware scissor rect.
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     let p = frag_pos - clip_center;
 

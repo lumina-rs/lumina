@@ -265,18 +265,22 @@ impl RttCoordinateTransform {
         [x - ox, y - oy, w, h]
     }
 
-    /// Maps a whole-pixel screen rect into target pixels, its origin clamped
-    /// to the target's edge — the mapping the alpha-mask arm applies to its
-    /// content scissors, so a composite and the quads it sits under cover the
-    /// same pixels.
+    /// Maps a whole-pixel screen rect into target pixels, clipping any part
+    /// outside `[0..target_dims.0, 0..target_dims.1]` so left/top overhang
+    /// shortens width/height rather than shifting the far edge.
     pub fn pixel_rect_to_target(&self, rect: [u32; 4]) -> [u32; 4] {
         let (ox, oy) = self.origin;
-        [
-            (rect[0] as f32 - ox).max(0.0) as u32,
-            (rect[1] as f32 - oy).max(0.0) as u32,
-            rect[2],
-            rect[3],
-        ]
+        let (tw, th) = self.target_dims;
+        let axis = |start: u32, len: u32, origin: f32, limit: u32| {
+            let s = start as f32 - origin;
+            let e = (start as f32 + len as f32) - origin;
+            let lo = s.floor().clamp(0.0, limit as f32) as u32;
+            let hi = e.ceil().clamp(lo as f32, limit as f32) as u32;
+            (lo, hi - lo)
+        };
+        let (x, w) = axis(rect[0], rect[2], ox, tw);
+        let (y, h) = axis(rect[1], rect[3], oy, th);
+        [x, y, w, h]
     }
 
     /// Re-expresses screen-space composite geometry in target pixels. The draw
@@ -1082,15 +1086,15 @@ fn kawase_region(
 /// backdrop region in screen-space physical pixels.
 ///
 /// Uses the AABB of the rotated rect so rotated shapes aren't clipped, and
-/// expands `scissor_rect` by `displacement_padding * scale` (clamped to the
-/// source bounds) when lens displacement is active.
+/// clamps `scissor_rect` to the source bounds. Displacement only shifts source
+/// UVs inside the region (captured by [`ExpandedRect::for_backdrop`]) and never
+/// paints outside `physical_rect`.
 pub(crate) fn region_physical_bounds(
     region: &BackdropRegion,
     scale: f32,
     source_w_phys: u32,
     source_h_phys: u32,
 ) -> ([u32; 4], [u32; 4], [f32; 4]) {
-    let config = &region.config;
     let (rx, ry, rw, rh) = region.aabb();
 
     let phys_reg = crate::engine::DamageRegion::from_f32_bounds(
@@ -1101,22 +1105,8 @@ pub(crate) fn region_physical_bounds(
     );
     let physical_rect = [phys_reg.x, phys_reg.y, phys_reg.width, phys_reg.height];
 
-    // When displacement is enabled, the lens may pull in pixels from outside
-    // the original region rect — expand the scissor to match the maximum
-    // possible UV displacement so we don't clip the lens edge.
-    let scissor_rect = if let Some(displacement_padding) = config.displacement_padding(rw, rh) {
-        let padding = displacement_padding * scale;
-        let sc = crate::engine::DamageRegion::from_f32_bounds(
-            rx * scale - padding,
-            ry * scale - padding,
-            (rx + rw) * scale + padding,
-            (ry + rh) * scale + padding,
-        )
-        .clamp(source_w_phys, source_h_phys);
-        [sc.x, sc.y, sc.width, sc.height]
-    } else {
-        physical_rect
-    };
+    let clamped = phys_reg.clamp(source_w_phys, source_h_phys);
+    let scissor_rect = [clamped.x, clamped.y, clamped.width, clamped.height];
 
     let physical_corner_radii = [
         region.corner_radii[0] * scale,
@@ -1165,7 +1155,7 @@ pub(crate) fn compute_composite_geometry(
 ///
 /// [`BackdropCompositeTarget::Scene`] and [`BackdropCompositeTarget::ScrollRtt`]
 /// are screen-addressed, so the geometry passes through — the Scene case only
-/// intersects the displacement-expanded scissor with the group's `clip_rect`
+/// intersects the region scissor with the group's `clip_rect`
 /// (if any), so a backdrop quad inside a scissor-clipped group doesn't bleed
 /// past its parent's clip. [`BackdropCompositeTarget::Rtt`] applies its
 /// [`RttCoordinateTransform`].
@@ -1613,10 +1603,10 @@ mod tests {
         assert_eq!(xform.target_dims.0, 1000);
     }
 
-    /// Pixel rects shift by the origin, so a composite covers the pixels its
-    /// content stratum drew.
+    /// Pixel rects shift by the origin and clip against the target's bounds so
+    /// left/top overhang shrinks width/height instead of shifting the far edge.
     #[test]
-    fn pixel_rect_to_target_shifts_by_the_origin() {
+    fn pixel_rect_to_target_shifts_and_clips_to_target() {
         let xform = RttCoordinateTransform {
             origin: (10.0, 10.0),
             target_dims: (64, 64),
@@ -1624,8 +1614,40 @@ mod tests {
         assert_eq!(xform.pixel_rect_to_target([13, 13, 10, 10]), [3, 3, 10, 10]);
         assert_eq!(
             xform.pixel_rect_to_target([2, 2, 10, 10]),
-            [0, 0, 10, 10],
-            "a rect starting left of the target clamps to its edge"
+            [0, 0, 2, 2],
+            "left/top overhang must trim width/height rather than pushing the far edge right/down"
+        );
+        assert_eq!(
+            xform.pixel_rect_to_target([0, 0, 5, 5]),
+            [0, 0, 0, 0],
+            "a rect wholly before the origin clips to empty"
+        );
+        assert_eq!(
+            xform.pixel_rect_to_target([60, 60, 20, 20]),
+            [50, 50, 14, 14],
+            "right/bottom overhang clamps to target_dims"
+        );
+
+        let neg_origin = RttCoordinateTransform {
+            origin: (-5.0, -4.0),
+            target_dims: (64, 64),
+        };
+        assert_eq!(
+            neg_origin.pixel_rect_to_target([2, 3, 10, 10]),
+            [7, 7, 10, 10],
+            "negative layer-space origin shifts right/down cleanly"
+        );
+    }
+
+    #[test]
+    fn edge_band_displacement_does_not_expand_composite_scissor() {
+        let cfg = BackdropConfig::default().edge_band(51.5, 5.8);
+        let region = BackdropRegion::new(0.0, 0.0, 164.0, 620.0, cfg);
+        let (phys, scissor, _) = region_physical_bounds(&region, 2.0, 1760, 1240);
+        assert_eq!(phys, [0, 0, 328, 1240]);
+        assert_eq!(
+            scissor, phys,
+            "edge-band displacement must expand capture only, never the composite scissor"
         );
     }
 

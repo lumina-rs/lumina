@@ -997,8 +997,10 @@ impl BackdropConfig {
     }
 
     /// Logical px the backdrop may be pulled in from beyond the region by
-    /// its displacement, or `None` when nothing is displaced. Composite
-    /// scissors expand by this so the pulled-in pixels are captured.
+    /// its displacement, or `None` when nothing is displaced. Capture rects
+    /// ([`ExpandedRect::for_backdrop`](crate::compositor::region_blur_pool::ExpandedRect::for_backdrop))
+    /// expand by this so the pulled-in pixels are present in the blur slot;
+    /// composite scissors stay bounded by the region itself.
     pub fn displacement_padding(&self, region_w: f32, region_h: f32) -> Option<f32> {
         use crate::backend::materials::DisplacementShape;
         if self.displacement_shape == DisplacementShape::EdgeBand as u32 {

@@ -983,19 +983,10 @@ fn clip_mask_alpha(frag_pos: vec2<f32>, width: f32) -> f32 {
     let shape_type = u32(uniforms.shape_type);
     let has_rotation = abs(uniforms.rotation) > 0.001;
 
-    // Ellipse and polygon shapes always need SDF masking regardless of uniforms.corner_radii.
-    // Ellipses define shape purely from half_size; polygons store per-vertex radii in the
-    // polygon storage buffer — neither uses the corner_radii uniform field.
-    // Rotated regions always need SDF masking (scissor rect is AABB, not rotated).
-    if shape_type != 1u && shape_type != 2u && !has_rotation {
-        let max_radius = max(max(uniforms.corner_radii.x, uniforms.corner_radii.y),
-                             max(uniforms.corner_radii.z, uniforms.corner_radii.w));
-        if max_radius <= 0.0 {
-            return 1.0; // No rounded corners and no rotation, scissor rect handles clipping
-        }
-    }
-
-    // Calculate position relative to clip rect center
+    // Evaluate SDF coverage for every shape, including unrotated sharp-cornered
+    // rects: callers must not rely on the hardware scissor matching `clip_rect`
+    // (e.g. feathered borders or wider scissors). Away from edges `clip_coverage`
+    // takes its single-sample fast path, and integer-aligned edges saturate.
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     var p = frag_pos - clip_center;
 

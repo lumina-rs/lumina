@@ -182,8 +182,7 @@ pub struct PremultCompositeParams<'a> {
     /// Inherited ancestor clip rect in physical pixels (x, y, width, height) for
     /// rounded-corner SDF masking. `[0.0; 4]` disables SDF masking.
     pub clip_rect: [f32; 4],
-    /// Ancestor clip corner radii in physical pixels. `[0.0; 4]` = sharp corners
-    /// (a sharp rectangular clip is the `scissor_rect`, not the SDF).
+    /// Ancestor clip corner radii in physical pixels. `[0.0; 4]` = sharp corners.
     pub clip_corner_radii: [f32; 4],
     /// Optional inherited ancestor scissor rect in physical pixels (x, y, width,
     /// height) — the sharp rectangular clip. `None` renders the full `dest_rect`.

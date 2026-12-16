@@ -1127,3 +1127,108 @@ fn lifted_quad_covers_a_cached_container_in_a_scene_without_text() {
         }
     }
 }
+
+/// A sharp-cornered (`corner_radius == 0`) `Material::glass` panel flush with
+/// the left edge of a rounded alpha-masked parent (e.g. a shell sidebar inside
+/// a rounded artboard) must stay strictly within its own bounds.
+///
+/// Previously two bugs compounded here: `region_physical_bounds` expanded the
+/// composite scissor by `displacement_padding` (59.5px for `EdgeBand`) while
+/// `material.wgsl::clip_mask_alpha` skipped SDF clipping when `max_radius == 0`,
+/// and `RttCoordinateTransform::pixel_rect_to_target` clamped negative x to 0
+/// without trimming width — leaking the sidebar ~119px past its right edge.
+#[test]
+#[ignore = "requires GPU backend"]
+fn sharp_corner_glass_panel_inside_rounded_alpha_mask_does_not_overreach() {
+    use crate::api::{Color, ColorScheme, Quad, Radius, Shape, Style};
+    use crate::backend::materials::{GlassVariant, Material};
+    use crate::layout::{AlphaMaskRegion, ClippedQuadGroup};
+    use crate::testing::CompositorTestHarness;
+
+    const W: u32 = 360;
+    const H: u32 = 160;
+    const ART_X: f32 = 40.0;
+    const ART_Y: f32 = 20.0;
+    const ART_W: f32 = 280.0;
+    const ART_H: f32 = 120.0;
+    const SIDEBAR_W: f32 = 80.0;
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
+    let bg_color = Color::hex(0x0E0E13);
+
+    let artboard_mask = AlphaMaskRegion {
+        shape: Shape::RoundedRect,
+        bounds: [ART_X, ART_Y, ART_W, ART_H],
+        corner_radii: [12.0; 4],
+        feather: 0.0,
+    };
+
+    let groups = [
+        // Outer pasteboard
+        ClippedQuadGroup {
+            quads: vec![Quad {
+                position: [0.0, 0.0, 0.0],
+                size: [W as f32, H as f32],
+                style: Style::new().background(Color::hex(0x09090D)),
+                render_layer: Default::default(),
+                camera: None,
+            }],
+            ..Default::default()
+        },
+        // Artboard content: background + sharp-cornered glass sidebar at x = ART_X..ART_X+SIDEBAR_W
+        ClippedQuadGroup {
+            clip_rect: Some([ART_X, ART_Y, ART_W, ART_H]),
+            alpha_mask: Some(artboard_mask),
+            quads: vec![
+                Quad {
+                    position: [ART_X, ART_Y, 1.0],
+                    size: [ART_W, ART_H],
+                    style: Style::new().background(bg_color),
+                    render_layer: Default::default(),
+                    camera: None,
+                },
+                Quad {
+                    position: [ART_X, ART_Y, 2.0],
+                    size: [SIDEBAR_W, ART_H],
+                    style: Style::new()
+                        .corner_radius(Radius::Px(0.0))
+                        .background(Color::TRANSPARENT)
+                        .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Dark)),
+                    render_layer: Default::default(),
+                    camera: None,
+                },
+            ],
+            ..Default::default()
+        },
+    ];
+
+    let pixels = harness
+        .render_clipped_groups(&groups, wgpu::Color::BLACK)
+        .expect("render sharp glass inside alpha mask");
+
+    let px = |x: u32, y: u32| {
+        let o = ((y * W + x) * 4) as usize;
+        (pixels[o], pixels[o + 1], pixels[o + 2])
+    };
+
+    let mid_y = (ART_Y + ART_H * 0.5) as u32;
+    let inside = px((ART_X + SIDEBAR_W * 0.5) as u32, mid_y);
+    let far_bg = px((ART_X + ART_W - 12.0) as u32, mid_y);
+    assert!(
+        (inside.0 as i32 - far_bg.0 as i32).abs() > 8,
+        "glass sidebar should visibly render inside its bounds: inside={inside:?}, bg={far_bg:?}"
+    );
+
+    // Every pixel past the sidebar's right edge (ART_X + SIDEBAR_W = 120) must
+    // match the plain artboard background, not leaked glass.
+    for x in ((ART_X + SIDEBAR_W) as u32 + 2)..((ART_X + ART_W) as u32 - 4) {
+        let got = px(x, mid_y);
+        assert!(
+            (got.0 as i32 - far_bg.0 as i32).abs() <= 2
+                && (got.1 as i32 - far_bg.1 as i32).abs() <= 2
+                && (got.2 as i32 - far_bg.2 as i32).abs() <= 2,
+            "glass sidebar overreached past x={} at ({x}, {mid_y}): got {got:?}, expected bg {far_bg:?}",
+            (ART_X + SIDEBAR_W) as u32
+        );
+    }
+}

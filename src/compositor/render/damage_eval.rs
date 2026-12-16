@@ -691,7 +691,9 @@ mod tests {
         assert_eq!(scissor, phys);
         assert_eq!(radii, [8.0, 12.0, 16.0, 20.0]);
 
-        // With active displacement, scissor expands by displacement_padding * scale and clamps.
+        // Displacement pulls source UVs inside the region (handled by capture
+        // padding in `ExpandedRect::for_backdrop`), so the composite scissor
+        // stays bounded by `phys_rect`, clamped to the source dimensions.
         let disp_cfg = BackdropConfig {
             displacement_shape: 1,
             displacement_strength: 12.0,
@@ -701,12 +703,16 @@ mod tests {
         let (phys2, scissor2, _) =
             super::super::backdrop_subpass::region_physical_bounds(&disp_region, 2.0, 400, 300);
         assert_eq!(phys2, [4, 4, 80, 80]);
-        assert!(
-            scissor2[2] > phys2[2] || scissor2[3] > phys2[3],
-            "displacement must expand scissor rect beyond phys_rect"
+        assert_eq!(
+            scissor2, phys2,
+            "displacement must not expand composite scissor beyond phys_rect"
         );
-        assert!(scissor2[0] + scissor2[2] <= 400);
-        assert!(scissor2[1] + scissor2[3] <= 300);
+
+        let overhanging = BackdropRegion::new(180.0, 130.0, 40.0, 40.0, disp_cfg);
+        let (phys3, scissor3, _) =
+            super::super::backdrop_subpass::region_physical_bounds(&overhanging, 2.0, 400, 300);
+        assert_eq!(phys3, [360, 260, 80, 80]);
+        assert_eq!(scissor3, [360, 260, 40, 40]);
     }
 
     #[test]
