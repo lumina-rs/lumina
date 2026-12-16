@@ -450,6 +450,8 @@ impl ViewTree {
     fn mark_live_override_dirty(&mut self) {
         self.layout_styles_stale = true;
         self.rebuild_counter += 1;
+        self.global_content_epoch = self.rebuild_counter;
+        self.key_content_epochs.clear();
         self.content_changed_after_rebuild = true;
     }
 

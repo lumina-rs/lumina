@@ -352,6 +352,18 @@ impl ViewTree {
         self.rebuild_counter
     }
 
+    /// Returns the content epoch for a keyed subtree (such as a cached scroll
+    /// container): advances on whole-tree rebuilds or when `patch_subtree`
+    /// touches this key, an ancestor, or a descendant, while staying unchanged
+    /// when unrelated sibling components patch.
+    pub fn content_epoch_for_key(&self, key: &str) -> u64 {
+        self.key_content_epochs
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+            .max(self.global_content_epoch)
+    }
+
     /// Returns true if any view in the current tree has a [`ContinuousAnimation`].
     ///
     /// Used by the renderer to bypass content layer caches when time-dependent

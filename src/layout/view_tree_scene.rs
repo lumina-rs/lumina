@@ -88,11 +88,18 @@ pub fn generate_clipped_scene(
 
     let quad_groups = premultiply_split_fades(merge_clip_groups(groups), &mut text_items);
 
+    let scroll_container_epochs = walked
+        .scroll_containers
+        .iter()
+        .map(|sc| (sc.key.clone(), tree.content_epoch_for_key(&sc.key)))
+        .collect();
+
     SceneOutput {
         quad_groups,
         text: text_items,
         scroll_containers: walked.scroll_containers,
         rebuild_counter: tree.rebuild_counter(),
+        scroll_container_epochs,
         drops: walked.drops,
     }
 }

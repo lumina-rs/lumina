@@ -372,6 +372,14 @@ pub struct ViewTree {
     /// Used by content layer caching to detect when scroll container content
     /// has changed (any Signal-driven rebuild increments this).
     pub(super) rebuild_counter: u64,
+    /// Rebuild counter of the most recent whole-tree invalidation (`set_root`,
+    /// token update, or live override). `patch_subtree` leaves this unchanged
+    /// and stamps only affected keys in `key_content_epochs` so untouched
+    /// sibling scroll containers keep their cached content layers.
+    pub(super) global_content_epoch: u64,
+    /// Per-key content epochs stamped by `patch_subtree` for ancestors and
+    /// descendants of the patched subtree.
+    pub(super) key_content_epochs: HashMap<Cow<'static, str>, u64>,
     /// The key of a view assistive technology asked to have brought into
     /// view, until the frame loop takes it (see
     /// [`take_reveal_request`](Self::take_reveal_request)).
@@ -619,6 +627,8 @@ impl ViewTree {
             last_scroll_phase: ScrollPhase::Unknown,
             last_scroll_at: now,
             rebuild_counter: 0,
+            global_content_epoch: 0,
+            key_content_epochs: HashMap::new(),
             reveal_request: None,
             layout_synced_at: None,
             layout_computed_at: None,
@@ -920,6 +930,8 @@ impl ViewTree {
         // generation makes the next text layout re-measure.
         self.layout_styles_stale = true;
         self.rebuild_counter += 1;
+        self.global_content_epoch = self.rebuild_counter;
+        self.key_content_epochs.clear();
     }
 
     /// Re-records every view's visual hash against the previous frame's,
@@ -945,6 +957,8 @@ impl ViewTree {
     /// Returns [`LayoutError`] if the layout tree cannot be rebuilt.
     pub fn set_root(&mut self, root: View) -> Result<(), LayoutError> {
         self.rebuild_counter += 1;
+        self.global_content_epoch = self.rebuild_counter;
+        self.key_content_epochs.clear();
 
         // Snapshot keyed nodes for reuse BEFORE clearing key_to_id
         self.snapshot_keyed_nodes();
@@ -1408,6 +1422,34 @@ impl ViewTree {
             .live_content
             .patched(old_subtree_live_content, new_subtree_live_content);
         self.rebuild_counter += 1;
+        let epoch = self.rebuild_counter;
+        // Stamp ancestors along `target_path` (including the patched target)
+        // plus all old and new descendant keys so untouched sibling scroll
+        // containers keep their cached content-layer textures.
+        {
+            let mut cursor = &self.root;
+            if let Some(ref k) = cursor.key {
+                self.key_content_epochs.insert(k.clone(), epoch);
+            }
+            for &idx in &target_path {
+                if let Some(child) = cursor.children.get(idx) {
+                    cursor = child;
+                    if let Some(ref k) = cursor.key {
+                        self.key_content_epochs.insert(k.clone(), epoch);
+                    }
+                } else {
+                    break;
+                }
+            }
+            let mut new_subtree_keys = Vec::new();
+            Self::collect_keys_recursive(cursor, &mut new_subtree_keys);
+            for (k, _) in new_subtree_keys {
+                self.key_content_epochs.insert(k, epoch);
+            }
+        }
+        for k in old_subtree_key_set {
+            self.key_content_epochs.insert(k, epoch);
+        }
 
         #[cfg(debug_assertions)]
         {

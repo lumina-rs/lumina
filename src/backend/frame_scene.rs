@@ -73,6 +73,7 @@ struct ClippedScene {
     /// Each screen of an in-flight transition, and where its image lands.
     screen_composites: Vec<ScreenComposite>,
     rebuild_counter: u64,
+    scroll_container_epochs: std::collections::HashMap<String, u64>,
     /// No content-cache bypass was active when the scene was generated, so
     /// content layers rendered this frame hold settled values and may be
     /// reused. False wherever it is not computed, so no path can validate an
@@ -337,6 +338,7 @@ impl<'r> FrameScene<'r> {
             scroll_containers: scene.scroll_containers,
             screen_composites: Vec::new(),
             rebuild_counter: scene.rebuild_counter,
+            scroll_container_epochs: scene.scroll_container_epochs,
             content_quiescent,
         };
 
@@ -524,6 +526,9 @@ impl<'r> FrameScene<'r> {
                 clear_color.b as f32,
                 clear_color.a as f32,
             );
+            compositor
+                .content_layer_cache
+                .set_frame_epochs(clipped.scroll_container_epochs);
             let drawn = compositor.render_clipped_quads(
                 encoder,
                 output,

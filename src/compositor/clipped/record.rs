@@ -271,6 +271,7 @@ impl Compositor {
             quiescent,
             cursor,
         );
+        self.content_layer_cache.clear_frame_epochs();
         self.end_render_call();
         recorded
     }
@@ -543,7 +544,10 @@ impl Compositor {
         for sc in &prepared.fitted_scroll_infos {
             keys.insert(sc.key.clone());
         }
-        keys.extend(self.content_layer_cache.valid_keys(rebuild_counter));
+        keys.extend(
+            self.content_layer_cache
+                .valid_keys_for_render(rebuild_counter),
+        );
         let mut scroll_keys: Vec<String> = keys.into_iter().collect();
         scroll_keys.sort_by(|a, b| {
             // The bounds as laid out: fitting can cut an outer container
@@ -786,19 +790,28 @@ impl Compositor {
                 }
             }
 
+            let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
             let entry = self.content_layer_cache.get_or_create(key);
             entry.target = Some(Arc::clone(target));
-            let (rendered_offset, bounds_origin, coverage) = prepared
+            let (rendered_offset, bounds_origin, bounds_size, coverage) = prepared
                 .fitted_scroll_infos
                 .iter()
                 .find(|sc| sc.key == *key)
-                .map(|sc| (sc.offset, (sc.bounds[0], sc.bounds[1]), sc.overscan))
-                .unwrap_or(((0.0, 0.0), (0.0, 0.0), [0.0; 4]));
+                .map(|sc| {
+                    (
+                        sc.offset,
+                        (sc.bounds[0], sc.bounds[1]),
+                        (sc.bounds[2], sc.bounds[3]),
+                        sc.overscan,
+                    )
+                })
+                .unwrap_or(((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), [0.0; 4]));
+            entry.rendered_bounds_size = bounds_size;
             entry.mark_rendered(
                 rendered_offset,
                 bounds_origin,
                 coverage,
-                rebuild_counter,
+                container_epoch,
                 quiescent && !prepared.single_use_scroll.contains(key.as_str()),
             );
             #[cfg(feature = "text")]

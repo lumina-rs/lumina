@@ -272,6 +272,8 @@ pub struct SceneOutput {
     /// The compositor compares this against cached values to determine
     /// whether content layer caches are still valid.
     pub rebuild_counter: u64,
+    /// Per-container content epochs matching [`ViewTree::content_epoch_for_key`].
+    pub(crate) scroll_container_epochs: std::collections::HashMap<String, u64>,
     /// What the walk could not express. A subtree replayed from the scene
     /// cache is not walked, so it is counted only on the frame that cached it.
     pub(crate) drops: SceneDrops,

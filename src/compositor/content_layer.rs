@@ -62,6 +62,10 @@ pub struct ContentLayerEntry {
     /// content layer was last rendered. An outer container's scroll moves it,
     /// and the blit moves the texture with it.
     pub rendered_bounds_origin: (f32, f32),
+    /// The container's bounds size (w, h) in logical pixels when the content
+    /// layer was last rendered, so a sibling patch that resizes this container
+    /// invalidates the cached texture even when its own epoch did not advance.
+    pub(crate) rendered_bounds_size: (f32, f32),
     /// ViewTree rebuild counter when the content layer was last rendered.
     /// If the current rebuild counter is higher, the cache is invalid.
     pub rendered_at_rebuild: u64,
@@ -221,6 +225,7 @@ impl ContentLayerEntry {
             target: None,
             rendered_offset: (0.0, 0.0),
             rendered_bounds_origin: (0.0, 0.0),
+            rendered_bounds_size: (0.0, 0.0),
             rendered_at_rebuild: 0,
             quiescent: false,
             coverage: [0.0; 4],
@@ -365,12 +370,50 @@ impl ContentLayerEntry {
 #[derive(Debug, Default)]
 pub struct ContentLayerCache {
     entries: std::collections::HashMap<String, ContentLayerEntry>,
+    /// Per-container epochs supplied by the current frame's `ViewTree`, falling
+    /// back to the global `rebuild_counter` for callers that don't set them.
+    frame_epochs: std::collections::HashMap<String, u64>,
 }
 
 impl ContentLayerCache {
     /// Creates a new empty cache.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the per-container content epochs for the upcoming render call.
+    pub(crate) fn set_frame_epochs(&mut self, epochs: std::collections::HashMap<String, u64>) {
+        self.frame_epochs = epochs;
+    }
+
+    /// Clears transient per-frame epochs after a render call completes.
+    pub(crate) fn clear_frame_epochs(&mut self) {
+        self.frame_epochs.clear();
+    }
+
+    /// Returns the content epoch for `key` on the current frame, falling back
+    /// to `fallback_rebuild` when no per-container epoch was recorded.
+    pub(crate) fn epoch_for(&self, key: &str, fallback_rebuild: u64) -> u64 {
+        self.frame_epochs
+            .get(key)
+            .copied()
+            .unwrap_or(fallback_rebuild)
+    }
+
+    /// Like [`valid_keys`](Self::valid_keys), using per-container frame epochs
+    /// when supplied for the current render call.
+    pub(crate) fn valid_keys_for_render(
+        &self,
+        fallback_rebuild: u64,
+    ) -> std::collections::HashSet<String> {
+        self.entries
+            .iter()
+            .filter(|(key, entry)| {
+                let epoch = self.epoch_for(key, fallback_rebuild);
+                entry.target.is_some() && entry.rendered_at_rebuild == epoch && entry.quiescent
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// Gets or creates a content layer entry for the given scroll container key.
@@ -447,7 +490,21 @@ impl ContentLayerCache {
                 let blit_is_exact =
                     (dx_px - dx_px.round()).abs() < 1e-3 && (dy_px - dy_px.round()).abs() < 1e-3;
                 let resting_inexact = tree.scroll_offset_at_rest(id) && !blit_is_exact;
-                entry.is_valid(offset, rebuild_counter)
+                let container_epoch = if rebuild_counter == tree.rebuild_counter() {
+                    tree.content_epoch_for_key(key)
+                } else {
+                    rebuild_counter
+                };
+                let size_matches = entry.rendered_bounds_size == (0.0, 0.0)
+                    || tree
+                        .get_node_for_view(id)
+                        .and_then(|node| tree.get_layout(node).ok())
+                        .is_some_and(|l| {
+                            (l.size.width - entry.rendered_bounds_size.0).abs() < 0.5
+                                && (l.size.height - entry.rendered_bounds_size.1).abs() < 0.5
+                        });
+                entry.is_valid(offset, container_epoch)
+                    && size_matches
                     && !resting_inexact
                     && !stale_scrolled
                         .iter()
