@@ -640,6 +640,24 @@ impl Compositor {
             }
         }
 
+        // Re-check any remaining `KeepMask` rounded-rect groups after
+        // `RenderLayer::Overlay` lifting and z-band splitting: pieces that
+        // landed in their own `(phase, z_band)` never coalesce with other bands
+        // anyway, so a piece with <= 1 corner-touching quad per corner and no
+        // backdrop promotes cleanly to `PlainRect` or `Analytical` with
+        // bit-identical output and zero RTT passes.
+        if let Some(resources_ref) = self.resources.as_ref() {
+            promote_post_split_rounded_masks(
+                &mut converted_groups,
+                &phases.phase_cuts,
+                |id| resources_ref.materials.get(id),
+                |id| resources_ref.materials.outer_shadow_reach_logical(id),
+                self.state.backdrop_config,
+                self.state.preferences,
+                scale,
+            );
+        }
+
         // Build clip shape quads and convert them too (so materials/polygons are
         // registered). Walk `converted_groups`, not `groups`: the range-building
         // loop consumes these instances with a per-group cursor, and a z-band
@@ -1723,6 +1741,192 @@ fn plan_analytical_rounded_clips<'a>(
     }
 
     promotions
+}
+
+/// Post-split rounded-clip promotion over `(mask, phase, z_band)` buckets.
+///
+/// Groups split across z-band cuts or lifted to `RenderLayer::Overlay` are
+/// composited in separate render passes regardless, so a standalone piece
+/// whose own `(phase, z_band)` bucket has no backdrop and at most one
+/// corner-touching quad per corner produces identical output via analytical
+/// rounded-rect clipping without allocating an alpha-mask RTT pair.
+#[allow(clippy::too_many_arguments)]
+fn promote_post_split_rounded_masks<'a>(
+    converted_groups: &mut [ConvertedGroup],
+    phase_cuts: &PhaseCuts,
+    material: impl Fn(u32) -> Option<&'a crate::backend::materials::QuadMaterial>,
+    outer_shadow_reach: impl Fn(u32) -> f32,
+    backdrop_config: crate::compositor::BackdropConfig,
+    preferences: crate::api::SystemPreferences,
+    scale: f32,
+) {
+    type SplitClusterKey = (
+        [u32; 4],
+        [u32; 4],
+        Option<usize>,
+        Option<u8>,
+        bool,
+        Option<String>,
+        u32,
+    );
+
+    let mut clusters: HashMap<SplitClusterKey, Vec<usize>> = HashMap::new();
+    for (gi, cg) in converted_groups.iter().enumerate() {
+        if cg.filter.is_some()
+            || cg.isolated_layer.is_some()
+            || !cg.clip_shapes.is_empty()
+            || cg.instances.is_empty()
+        {
+            continue;
+        }
+        let Some(mask) = cg.alpha_mask.as_ref() else {
+            continue;
+        };
+        if !matches!(mask.shape, crate::api::Shape::RoundedRect)
+            || mask.feather > 0.0
+            || mask.bounds[2] <= 0.0
+            || mask.bounds[3] <= 0.0
+        {
+            continue;
+        }
+        let cuts = phase_cuts.for_group(
+            cg.overlay_index,
+            cg.screen_layer,
+            cg.shared_element,
+            cg.scroll_container_key.as_deref(),
+        );
+        let z_band = crate::compositor::z_band::band_of(cuts, cg.instances[0].position[2]);
+        let key: SplitClusterKey = (
+            mask.bounds.map(f32::to_bits),
+            mask.corner_radii.map(f32::to_bits),
+            cg.overlay_index,
+            cg.screen_layer,
+            cg.shared_element,
+            cg.scroll_container_key.clone(),
+            z_band,
+        );
+        clusters.entry(key).or_default().push(gi);
+    }
+
+    const CORNER_AA_PAD: f32 = 2.0;
+
+    for member_indices in clusters.values() {
+        let Some(&first_gi) = member_indices.first() else {
+            continue;
+        };
+        let Some(mask) = converted_groups[first_gi].alpha_mask.clone() else {
+            continue;
+        };
+        let [mx, my, mw, mh] = mask.bounds;
+        let norm_r = normalize_rounded_clip_radii(mask.corner_radii, [mw, mh]);
+        let corners: [Option<[f32; 4]>; 4] = [
+            (norm_r[0] > 0.0).then_some([
+                mx - CORNER_AA_PAD,
+                my - CORNER_AA_PAD,
+                mx + norm_r[0] + CORNER_AA_PAD,
+                my + norm_r[0] + CORNER_AA_PAD,
+            ]),
+            (norm_r[1] > 0.0).then_some([
+                mx + mw - norm_r[1] - CORNER_AA_PAD,
+                my - CORNER_AA_PAD,
+                mx + mw + CORNER_AA_PAD,
+                my + norm_r[1] + CORNER_AA_PAD,
+            ]),
+            (norm_r[2] > 0.0).then_some([
+                mx + mw - norm_r[2] - CORNER_AA_PAD,
+                my + mh - norm_r[2] - CORNER_AA_PAD,
+                mx + mw + CORNER_AA_PAD,
+                my + mh + CORNER_AA_PAD,
+            ]),
+            (norm_r[3] > 0.0).then_some([
+                mx - CORNER_AA_PAD,
+                my + mh - norm_r[3] - CORNER_AA_PAD,
+                mx + norm_r[3] + CORNER_AA_PAD,
+                my + mh + CORNER_AA_PAD,
+            ]),
+        ];
+
+        let mut corner_hits = [0u32; 4];
+        let mut cluster_needs_rtt = false;
+        let mut per_group_touching: Vec<Vec<bool>> = Vec::with_capacity(member_indices.len());
+        let mut per_group_needs_mask: Vec<bool> = Vec::with_capacity(member_indices.len());
+
+        for &gi in member_indices {
+            let insts = &converted_groups[gi].instances;
+            let mut touching = vec![false; insts.len()];
+            let mut group_has_backdrop = false;
+            let mut group_touches_corner = false;
+            for (qi, inst) in insts.iter().enumerate() {
+                let mat = material(inst.material_id);
+                if BackdropNeed::of(inst, mat, backdrop_config, preferences)
+                    == BackdropNeed::Composite
+                {
+                    group_has_backdrop = true;
+                    cluster_needs_rtt = true;
+                }
+                let shadow_reach = outer_shadow_reach(inst.material_id);
+                let (skew_x, skew_y) = mat.map_or((0.0, 0.0), |m| (m.skew[0], m.skew[1]));
+                let Some(aabb) = quad_conservative_logical_aabb(inst, shadow_reach, skew_x, skew_y)
+                else {
+                    continue;
+                };
+                for (ci, corner) in corners.iter().enumerate() {
+                    if let Some(c_rect) = corner
+                        && aabbs_overlap(aabb, *c_rect)
+                    {
+                        corner_hits[ci] += 1;
+                        touching[qi] = true;
+                        group_touches_corner = true;
+                        if corner_hits[ci] >= 2 {
+                            cluster_needs_rtt = true;
+                        }
+                    }
+                }
+            }
+            per_group_touching.push(touching);
+            per_group_needs_mask.push(group_has_backdrop || group_touches_corner);
+        }
+
+        if cluster_needs_rtt {
+            for (&gi, &needs_mask) in member_indices.iter().zip(&per_group_needs_mask) {
+                if !needs_mask {
+                    let cg = &mut converted_groups[gi];
+                    let tightened = intersect_mask_clip(cg.clip_rect, mask.bounds);
+                    cg.clip_rect = Some(tightened);
+                    cg.alpha_mask = None;
+                    let phys_clip = physical_clip(Some(tightened), scale);
+                    for inst in &mut cg.instances {
+                        inst.clip_rect = phys_clip;
+                    }
+                }
+            }
+            continue;
+        }
+
+        let any_corner_touched = corner_hits.iter().any(|&c| c > 0);
+        let mask_bounds_phys = [mx * scale, my * scale, mw * scale, mh * scale];
+        let mask_radii_phys = [
+            norm_r[0] * scale,
+            norm_r[1] * scale,
+            norm_r[2] * scale,
+            norm_r[3] * scale,
+        ];
+
+        for (&gi, touching_quads) in member_indices.iter().zip(per_group_touching) {
+            let cg = &mut converted_groups[gi];
+            let tightened = intersect_mask_clip(cg.clip_rect, mask.bounds);
+            cg.clip_rect = Some(tightened);
+            cg.alpha_mask = None;
+            let phys_clip = physical_clip(Some(tightened), scale);
+            for (inst, touches) in cg.instances.iter_mut().zip(touching_quads) {
+                inst.clip_rect = phys_clip;
+                if any_corner_touched && touches {
+                    inst.rounded_clip_rect = mask_bounds_phys;
+                    inst.rounded_clip_radii = mask_radii_phys;
+                }
+            }
+        }
+    }
 }
 
 /// Returns `true` when a quad group should be split across z-band `cuts`.

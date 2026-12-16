@@ -418,12 +418,22 @@ impl AlphaMaskTargets {
 
     /// The texture size [`acquire`](Self::acquire) hands out for a mask of
     /// `width × height` physical pixels on a device whose textures stop at
-    /// `max_side`: the next power of two, held to the device's side, so a
-    /// mask whose size changes a little keeps its textures. Callers that
-    /// address the texture before acquiring it — the upfront backdrop uniform
-    /// prep — round through here so they cannot disagree with the pool.
+    /// `max_side`: power-of-two up to 256 px and 256 px buckets above that,
+    /// held to the device's side, so masks whose size changes a little reuse
+    /// pooled textures without wasting power-of-two VRAM (e.g. 1050×1250
+    /// takes 1280×1280 rather than 2048×2048). Callers that address the
+    /// texture before acquiring it — the upfront backdrop uniform prep —
+    /// round through here so they cannot disagree with the pool.
     pub(crate) fn texture_dims_for(width: u32, height: u32, max_side: u32) -> (u32, u32) {
-        let side = |n: u32| pooled_target_size(n).min(max_side).max(n);
+        const LARGE_BUCKET: u32 = 256;
+        let side = |n: u32| {
+            let rounded = if n <= LARGE_BUCKET {
+                pooled_target_size(n)
+            } else {
+                ((n.saturating_sub(1) / LARGE_BUCKET) + 1) * LARGE_BUCKET
+            };
+            rounded.min(max_side).max(n)
+        };
         (side(width), side(height))
     }
 
@@ -2244,17 +2254,22 @@ mod tests {
     // AlphaMaskTargets tests
     // =========================================================================
 
-    /// The pool rounds a side up to a power of two, but never past the
-    /// device's side; a side already past it is left for the device to refuse.
+    /// The pool rounds sides up to a power of two through 256 px and 256 px
+    /// buckets above that, never past the device's side; a side already past
+    /// it is left for the device to refuse.
     #[test]
     fn alpha_mask_rounding_stays_within_the_device() {
         assert_eq!(
             AlphaMaskTargets::texture_dims_for(3000, 100, 4096),
-            (4096, 128)
+            (3072, 128)
         );
         assert_eq!(
             AlphaMaskTargets::texture_dims_for(3000, 10, 3500),
-            (3500, 64)
+            (3072, 64)
+        );
+        assert_eq!(
+            AlphaMaskTargets::texture_dims_for(1050, 1250, 4096),
+            (1280, 1280)
         );
         assert_eq!(
             AlphaMaskTargets::texture_dims_for(5000, 64, 4096),
