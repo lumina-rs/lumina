@@ -57,11 +57,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocate;
+#[cfg(feature = "raster-images")]
 use super::raster_decode::{
     RasterDecoder, decode_rgba, demanded_longest_edge, downscale_to_step, fit_to_side, ladder_step,
     mip_policy,
 };
-use crate::api::{GpuCanvasId, ImageFit, TextureId};
+#[cfg(feature = "raster-images")]
+use crate::api::ImageFit;
+use crate::api::{GpuCanvasId, TextureId};
+#[cfg(any(feature = "svg", feature = "raster-images"))]
 use crate::cache_budget::{Stamped, evict_unused};
 
 mod array;
@@ -240,25 +244,31 @@ pub struct TextureManager {
     /// size-independent, so one mipmapped texture serves every display size.
     /// Bounded by [`raster_cache_budget`](Self::set_raster_cache_budget)
     /// under the same stale-only LRU rule as `svg_cache`.
+    #[cfg(feature = "raster-images")]
     raster_cache: HashMap<(u64, u32, Mipmaps), ImageCacheEntry>,
     /// Eviction threshold for `raster_cache` in bytes.
+    #[cfg(feature = "raster-images")]
     raster_cache_budget: u64,
     /// Intrinsic pixel dimensions per raster content hash, learned from the
     /// first decode. They are what lets a later pass pick the ladder step
     /// before it looks the texture up, and they outlive the textures they
     /// describe — a re-decode needs the dimensions, not the pixels.
+    #[cfg(feature = "raster-images")]
     raster_intrinsics: HashMap<u64, (u32, u32)>,
     /// How to get the host to draw a frame once a deferred decode lands.
     /// Absent means every decode runs inline — see
     /// [`raster_decode`](super::raster_decode).
+    #[cfg(feature = "raster-images")]
     raster_waker: Option<RedrawWaker>,
     /// Spawned on the first decode that would otherwise block, so an app
     /// that shows no images owns no decode threads.
+    #[cfg(feature = "raster-images")]
     raster_decoder: Option<RasterDecoder>,
     /// Monotonic image-resolve-pass counter, advanced by
     /// [`finish_image_resolve`](Self::finish_image_resolve). Cache hits stamp
     /// their entry with the current value, which is what protects them from
     /// eviction within the pass.
+    #[cfg(any(feature = "svg", feature = "raster-images"))]
     image_pass: u64,
     /// Views of textures another renderer owns, by id (shared with
     /// `textures`). See [`register_foreign`](Self::register_foreign).
@@ -290,6 +300,7 @@ pub struct TextureManager {
 }
 
 /// A cached image texture with LRU bookkeeping.
+#[cfg(any(feature = "svg", feature = "raster-images"))]
 struct ImageCacheEntry {
     texture: TextureId,
     /// GPU size of the texture, mip chain included.
@@ -298,6 +309,7 @@ struct ImageCacheEntry {
     last_used: u64,
 }
 
+#[cfg(any(feature = "svg", feature = "raster-images"))]
 impl Stamped for ImageCacheEntry {
     fn last_used(&self) -> u64 {
         self.last_used
@@ -318,6 +330,7 @@ const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
 /// tens of megabytes where an icon is tens of kilobytes (a 12 MP image is
 /// 48 MB before its mip chain), so this holds a few no-longer-displayed
 /// photos without letting a browsed album pin VRAM forever.
+#[cfg(feature = "raster-images")]
 const RASTER_CACHE_DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
 
 /// Cross-frame stability of a [`TextureId`]'s texels for scene damage tracking.
@@ -411,11 +424,17 @@ impl TextureManager {
             svg_cache: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_cache_budget: SVG_CACHE_DEFAULT_BUDGET,
+            #[cfg(feature = "raster-images")]
             raster_cache: HashMap::new(),
+            #[cfg(feature = "raster-images")]
             raster_cache_budget: RASTER_CACHE_DEFAULT_BUDGET,
+            #[cfg(feature = "raster-images")]
             raster_intrinsics: HashMap::new(),
+            #[cfg(feature = "raster-images")]
             raster_waker: None,
+            #[cfg(feature = "raster-images")]
             raster_decoder: None,
+            #[cfg(any(feature = "svg", feature = "raster-images"))]
             image_pass: 0,
             foreign: HashMap::new(),
             canvases: HashMap::new(),
@@ -456,6 +475,7 @@ impl TextureManager {
     /// # Errors
     ///
     /// Returns [`TextureError::Decode`] if the image data is invalid.
+    #[cfg(feature = "raster-images")]
     pub fn load_png(
         &mut self,
         device: &wgpu::Device,
@@ -488,6 +508,7 @@ impl TextureManager {
     /// # Errors
     ///
     /// Returns [`TextureError::Decode`] if the image data is invalid.
+    #[cfg(feature = "raster-images")]
     pub fn load_png_with_options(
         &mut self,
         device: &wgpu::Device,
@@ -522,6 +543,7 @@ impl TextureManager {
     /// # Errors
     ///
     /// Returns [`TextureError::Decode`] if the image data cannot be decoded.
+    #[cfg(feature = "raster-images")]
     pub fn load_image(
         &mut self,
         device: &wgpu::Device,
@@ -548,6 +570,7 @@ impl TextureManager {
     /// # Errors
     ///
     /// Returns [`TextureError::Decode`] if the image data cannot be decoded.
+    #[cfg(feature = "raster-images")]
     pub fn load_image_with_options(
         &mut self,
         device: &wgpu::Device,
@@ -946,12 +969,20 @@ impl TextureManager {
     /// that requests a window redraw; a host that is not driving a winit
     /// window installs its own.
     pub fn set_redraw_waker(&mut self, wake: RedrawWaker) {
-        self.raster_waker = Some(wake);
+        #[cfg(feature = "raster-images")]
+        {
+            self.raster_waker = Some(wake);
+        }
+        #[cfg(not(feature = "raster-images"))]
+        let _ = wake;
     }
 
     /// Removes the redraw waker, dropping any window reference it captures.
     pub fn clear_redraw_waker(&mut self) {
-        self.raster_waker = None;
+        #[cfg(feature = "raster-images")]
+        {
+            self.raster_waker = None;
+        }
     }
 
     /// Resolves a raster source to a texture sized for `box_size`, decoding
@@ -962,6 +993,7 @@ impl TextureManager {
     /// undecodable, so doomed bytes are attempted once rather than every
     /// frame. With no waker installed this blocks and always resolves, which
     /// is what [`load_raster_cached`](Self::load_raster_cached) does.
+    #[cfg(feature = "raster-images")]
     #[allow(clippy::too_many_arguments)]
     pub fn request_raster(
         &mut self,
@@ -1040,6 +1072,7 @@ impl TextureManager {
     /// step-keyed lookup missed, which is a source mid-decode — a handful at
     /// a time — and a per-hash index would have to stay correct across
     /// eviction for no measurable gain.
+    #[cfg(feature = "raster-images")]
     fn best_decoded(&mut self, content_hash: u64) -> Option<TextureId> {
         let key = self
             .raster_cache
@@ -1056,6 +1089,7 @@ impl TextureManager {
 
     /// Decodes in the calling frame, logging a failure rather than raising it
     /// — a view whose image will not decode still renders its background.
+    #[cfg(feature = "raster-images")]
     #[allow(clippy::too_many_arguments)]
     fn decode_raster_inline(
         &mut self,
@@ -1098,6 +1132,7 @@ impl TextureManager {
 
     /// `image` within the device's longest texture side, counted as shrunk
     /// if it had to be.
+    #[cfg(feature = "raster-images")]
     fn fit_to_device(
         &mut self,
         device: &wgpu::Device,
@@ -1111,10 +1146,13 @@ impl TextureManager {
     /// Images that failed to decode or rasterize since the last call, the
     /// background decoder's included.
     pub(crate) fn take_failed_images(&mut self) -> usize {
+        #[cfg(feature = "raster-images")]
         let deferred = self
             .raster_decoder
             .as_mut()
             .map_or(0, |decoder| decoder.take_new_failures());
+        #[cfg(not(feature = "raster-images"))]
+        let deferred = 0;
         std::mem::take(&mut self.failed_images) + deferred
     }
 
@@ -1123,6 +1161,7 @@ impl TextureManager {
     /// Runs at the top of an image resolve pass, so pixels that landed while
     /// the last frame was in flight are on the GPU before this frame's views
     /// look for them.
+    #[cfg(feature = "raster-images")]
     pub fn apply_finished_decodes(
         &mut self,
         device: &wgpu::Device,
@@ -1163,6 +1202,7 @@ impl TextureManager {
     }
 
     /// Records a freshly uploaded raster texture against its cache budget.
+    #[cfg(feature = "raster-images")]
     fn insert_raster_entry(
         &mut self,
         content_hash: u64,
@@ -1211,6 +1251,7 @@ impl TextureManager {
     ///
     /// Returns [`TextureError::Decode`] if the bytes are not an image in an
     /// enabled format.
+    #[cfg(feature = "raster-images")]
     #[allow(clippy::too_many_arguments)]
     pub fn load_raster_cached(
         &mut self,
@@ -1277,24 +1318,30 @@ impl TextureManager {
             self.textures.remove(&entry.texture.0);
             self.bind_groups.remove(&entry.texture.0);
         }
-        for entry in evict_unused(
-            &mut self.raster_cache,
-            self.image_pass,
-            self.raster_cache_budget,
-        ) {
-            self.textures.remove(&entry.texture.0);
-            self.bind_groups.remove(&entry.texture.0);
+        #[cfg(feature = "raster-images")]
+        {
+            for entry in evict_unused(
+                &mut self.raster_cache,
+                self.image_pass,
+                self.raster_cache_budget,
+            ) {
+                self.textures.remove(&entry.texture.0);
+                self.bind_groups.remove(&entry.texture.0);
+            }
+            // The memo deliberately outlives the textures it describes, so a
+            // re-decode still knows its step. Left alone it would grow with every
+            // image a long browse ever touched, so it is swept once it has drifted
+            // well past the cache — rarely, and never on the frames that matter.
+            if self.raster_intrinsics.len() > self.raster_cache.len() * 4 + 256 {
+                let live: std::collections::HashSet<u64> =
+                    self.raster_cache.keys().map(|&(hash, ..)| hash).collect();
+                self.raster_intrinsics.retain(|hash, _| live.contains(hash));
+            }
         }
-        // The memo deliberately outlives the textures it describes, so a
-        // re-decode still knows its step. Left alone it would grow with every
-        // image a long browse ever touched, so it is swept once it has drifted
-        // well past the cache — rarely, and never on the frames that matter.
-        if self.raster_intrinsics.len() > self.raster_cache.len() * 4 + 256 {
-            let live: std::collections::HashSet<u64> =
-                self.raster_cache.keys().map(|&(hash, ..)| hash).collect();
-            self.raster_intrinsics.retain(|hash, _| live.contains(hash));
+        #[cfg(any(feature = "svg", feature = "raster-images"))]
+        {
+            self.image_pass += 1;
         }
-        self.image_pass += 1;
     }
 
     /// Sets the byte budget for stale rasterized-SVG textures (default 16MiB).
@@ -1312,6 +1359,7 @@ impl TextureManager {
     /// See [`finish_image_resolve`](Self::finish_image_resolve) for the
     /// eviction contract. Raise it for a photo browser that flips between
     /// many large images; lower it on memory-constrained devices.
+    #[cfg(feature = "raster-images")]
     pub fn set_raster_cache_budget(&mut self, bytes: u64) {
         self.raster_cache_budget = bytes;
     }
@@ -1738,6 +1786,7 @@ impl TextureManager {
         self.bind_groups.remove(&id.0);
         #[cfg(feature = "svg")]
         self.svg_cache.retain(|_, entry| entry.texture != id);
+        #[cfg(feature = "raster-images")]
         self.raster_cache.retain(|_, entry| entry.texture != id);
         Ok(())
     }
@@ -1772,6 +1821,7 @@ pub(crate) fn mip_chain_texels(width: u32, height: u32, mip_levels: u32) -> u64 
 }
 
 /// GPU bytes of an RGBA8 texture with `mip_levels` levels.
+#[cfg(any(feature = "svg", feature = "raster-images"))]
 fn mip_chain_bytes(width: u32, height: u32, mip_levels: u32) -> u64 {
     mip_chain_texels(width, height, mip_levels) * 4
 }
@@ -1786,11 +1836,43 @@ fn format_bytes_per_pixel(format: wgpu::TextureFormat) -> u32 {
     }
 }
 
-/// Generates mipmaps for a texture using CPU-side image resizing.
-///
-/// Every level is exactly a halving, so the box average `thumbnail` performs
-/// is a 2x2 mean — the filter the hardware would use, without the ringing a
-/// windowed sinc adds at that ratio, and 3.1x cheaper (`benches/raster_image.rs`).
+/// Downsamples an RGBA8 image by half along each axis (clamped to >= 1) via a
+/// rounded 2×2 box average. Used for mipmap chain generation with no dependency
+/// on external image codecs.
+fn downsample_rgba8_half(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let dst_w = (width / 2).max(1);
+    let dst_h = (height / 2).max(1);
+    let mut dst = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    for dy in 0..dst_h {
+        let sy0 = (dy * 2).min(height.saturating_sub(1));
+        let sy1 = (sy0 + 1).min(height.saturating_sub(1));
+        for dx in 0..dst_w {
+            let sx0 = (dx * 2).min(width.saturating_sub(1));
+            let sx1 = (sx0 + 1).min(width.saturating_sub(1));
+            let mut sum = [0u32; 4];
+            for sy in [sy0, sy1] {
+                for sx in [sx0, sx1] {
+                    let base = ((sy as usize) * (width as usize) + (sx as usize)) * 4;
+                    if let Some(px) = src.get(base..base + 4) {
+                        sum[0] += u32::from(px[0]);
+                        sum[1] += u32::from(px[1]);
+                        sum[2] += u32::from(px[2]);
+                        sum[3] += u32::from(px[3]);
+                    }
+                }
+            }
+            let dst_base = ((dy as usize) * (dst_w as usize) + (dx as usize)) * 4;
+            if let Some(out) = dst.get_mut(dst_base..dst_base + 4) {
+                out[0] = ((sum[0] + 2) / 4) as u8;
+                out[1] = ((sum[1] + 2) / 4) as u8;
+                out[2] = ((sum[2] + 2) / 4) as u8;
+                out[3] = ((sum[3] + 2) / 4) as u8;
+            }
+        }
+    }
+    (dst, dst_w, dst_h)
+}
+
 fn generate_mipmaps(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
@@ -1799,17 +1881,22 @@ fn generate_mipmaps(
     base_pixels: &[u8],
     mip_levels: u32,
 ) {
-    use image::RgbaImage;
-
-    let Some(mut current) = RgbaImage::from_raw(width, height, base_pixels.to_vec()) else {
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if base_pixels.len() != expected || width == 0 || height == 0 {
         return; // Invalid pixel data, skip mipmap generation
-    };
+    }
+
+    let mut cur_pixels = base_pixels.to_vec();
+    let mut cur_w = width;
+    let mut cur_h = height;
 
     for level in 1..mip_levels {
-        let new_width = (current.width() / 2).max(1);
-        let new_height = (current.height() / 2).max(1);
-
-        current = image::imageops::thumbnail(&current, new_width, new_height);
+        let (next_pixels, new_width, new_height) = downsample_rgba8_half(&cur_pixels, cur_w, cur_h);
+        cur_pixels = next_pixels;
+        cur_w = new_width;
+        cur_h = new_height;
 
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1818,7 +1905,7 @@ fn generate_mipmaps(
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &current,
+            &cur_pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(new_width * 4),

@@ -97,14 +97,13 @@ thiserror = "2.0.17"
 # Cross-platform time (re-exports std::time on native, browser Performance.now() on WASM)
 web-time = "1.1"
 
-# Image decoders for textures. Every pure-Rust raster format the `image`
-# crate offers; `View::raster_image` and `Renderer::load_image` accept all of
-# them. Left out: `avif` (encode-only, pulls ravif), `avif-native` (links
-# dav1d, a C dependency), and `hdr`/`exr`, which live behind the `hdr` feature
-# because they also gate the f16 upload path.
-image = { version = "0.25.9", default-features = false, features = [
-  "png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "tga", "qoi", "pnm", "dds", "ff",
-] }
+# Image decoders for textures (optional, behind `png` / `raster-images` features).
+# `png` enables PNG encoding/decoding for screenshots, headless capture, and tests;
+# `raster-images` adds every pure-Rust raster format `image` offers for
+# `View::raster_image` and `Renderer::load_image`. Left out: `avif` (encode-only,
+# pulls ravif), `avif-native` (links dav1d, a C dependency), and `hdr`/`exr`,
+# which live behind the `hdr` feature because they also gate the f16 upload path.
+image = { version = "0.25.9", optional = true, default-features = false }
 
 # Half-precision float for HDR texture uploads (f32→f16 conversion)
 # Decodes Rgba16Float swapchains for screenshots and HDR image data.
@@ -131,6 +130,8 @@ unicode-segmentation = "1.12.0"
 
 [dev-dependencies]
 pollster = "1.0.1"
+# PNG read/write for internal test harness under `--no-default-features`
+image = { version = "0.25.9", default-features = false, features = ["png"] }
 # Reference-set manifests for the glass fit report
 serde_json = "1.0"
 # Testing utilities
@@ -281,10 +282,35 @@ tray-icon = { version = "0.21.2", optional = true, default-features = false }
 arboard = { version = "3.6.1", optional = true, features = ["wayland-data-control"] }
 
 [features]
-# Default: full desktop experience with text and accessibility
-default = ["desktop", "a11y", "text", "default-fonts"]
+# Default: full desktop experience with text, accessibility, and raster image decoding
+default = ["desktop", "a11y", "text", "default-fonts", "raster-images"]
 
 # === Core Optional Components ===
+
+# Minimal PNG encoding/decoding for screenshots (`Screenshot::to_png`),
+# headless PNG capture (`HeadlessContext::save_png`, `AppLoop` `--snap`), and
+# devtools screenshots. Apps that need neither raster image decoding nor PNG
+# capture can disable both `raster-images` and `png` to omit the `image` crate.
+png = ["dep:image", "image/png"]
+
+# Raster image decoding (PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, TGA, QOI, PNM,
+# DDS, Farbfeld) for `View::raster_image`, `Renderer::load_image`, and
+# `TextureManager::load_image`. Included in `default`; disable with
+# `default-features = false` for text/vector-only apps to save ~0.5–1 MB.
+raster-images = [
+  "png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+  "image/tiff",
+  "image/ico",
+  "image/tga",
+  "image/qoi",
+  "image/pnm",
+  "image/dds",
+  "image/ff",
+]
 
 # Accessibility support (AccessKit on desktop, ARIA on web)
 # Disabled for embedded builds where screen readers aren't available
@@ -312,10 +338,10 @@ serde = ["dep:serde"]
 # === Testing & Development ===
 
 # Testing utilities for golden image comparison (used by integration tests)
-testing = []
+testing = ["raster-images"]
 # Enable HDR composition with Rgba16Float textures for OLED displays
 # Enables HDR/EXR image loading and f32→f16 texture conversion
-hdr = ["image/hdr", "image/exr"]
+hdr = ["raster-images", "image/hdr", "image/exr"]
 # Enable additional debug overlays and validation
 debug-overlay = []
 # GPU timestamp profiling — per-pass GPU timing via wgpu-profiler.
@@ -332,7 +358,7 @@ devtools = ["serde", "dep:serde_json", "dep:toml", "dep:notify"]
 # DevTools support — enables devtools + debug-overlay for downstream crates
 # (e.g. lumina-ui) that embed DevToolsServer. lumina itself does NOT depend on
 # lumina-devtools (that would be circular); downstream crates add it directly.
-devtools-server = ["devtools", "debug-overlay"]
+devtools-server = ["devtools", "debug-overlay", "png"]
 
 # === Graphics Backends ===
 
@@ -386,7 +412,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "profiler"]
+full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "profiler", "raster-images"]
 
 [lints.rust]
 # `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the

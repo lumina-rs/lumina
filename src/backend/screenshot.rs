@@ -7,6 +7,7 @@
 //! screenshot tool — it works identically on Wayland (which never tells a
 //! client where its window is), X11, macOS, Windows, and the web canvas.
 
+#[cfg(feature = "png")]
 use std::io::Cursor;
 
 use crate::api::Color;
@@ -47,6 +48,7 @@ pub enum ScreenshotError {
 
 impl Screenshot {
     /// Encodes the screenshot as a PNG file.
+    #[cfg(feature = "png")]
     pub fn to_png(&self) -> Result<Vec<u8>, ScreenshotError> {
         // The encoder asserts on a short buffer; check first so a malformed
         // value is an error, never a panic.
@@ -389,6 +391,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "png")]
     #[test]
     fn png_round_trips_pixels() {
         let shot = Screenshot {
@@ -406,6 +409,7 @@ mod tests {
         assert_eq!(decoded.into_raw(), shot.rgba);
     }
 
+    #[cfg(feature = "png")]
     #[test]
     fn png_rejects_mismatched_buffer() {
         let shot = Screenshot {

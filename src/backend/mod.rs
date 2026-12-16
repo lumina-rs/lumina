@@ -140,6 +140,7 @@ pub mod material_config;
 pub mod materials;
 pub mod pipelines;
 pub mod polygon_buffer;
+#[cfg(feature = "raster-images")]
 mod raster_decode;
 pub mod readback;
 pub mod render_targets;
@@ -179,6 +180,7 @@ pub use materials::{
     QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
+#[cfg(feature = "raster-images")]
 pub use raster_decode::image_dimensions;
 pub use readback::{ReadbackError, TextureReadback};
 pub use render_targets::{

@@ -25,6 +25,7 @@
 //! ctx.save_png("output.png")?;
 //! ```
 
+#[cfg(feature = "png")]
 use std::path::{Path, PathBuf};
 
 use super::frame_scene::{ClippedTree, FrameScene, SceneTarget, release_frame_targets};
@@ -1104,6 +1105,7 @@ impl HeadlessContext {
     }
 
     /// Reads back the current render target and encodes it as PNG bytes.
+    #[cfg(feature = "png")]
     pub fn to_png(&self) -> Result<Vec<u8>, HeadlessError> {
         let rgba = self.read_pixels()?;
         crate::backend::Screenshot {
@@ -1119,6 +1121,7 @@ impl HeadlessContext {
     ///
     /// Writes through a sibling `.partial` file and renames into place so
     /// external readers polling `path` never observe a half-written image.
+    #[cfg(feature = "png")]
     pub fn save_png(&self, path: impl AsRef<Path>) -> Result<(), HeadlessError> {
         let path = path.as_ref();
         let Some(file_name) = path.file_name() else {
@@ -1168,6 +1171,7 @@ impl HeadlessContext {
     ///     },
     /// )?;
     /// ```
+    #[cfg(feature = "png")]
     pub fn save_animation<F>(
         &mut self,
         output_dir: impl AsRef<Path>,
@@ -1238,6 +1242,7 @@ impl HeadlessContext {
     ///     wgpu::Color::WHITE,
     /// )?;
     /// ```
+    #[cfg(feature = "png")]
     pub fn save_view_tree_animation(
         &mut self,
         output_dir: impl AsRef<Path>,
@@ -1954,6 +1959,7 @@ mod compositor_config_tests {
         assert!(clamped.scale_factor > 0.0);
     }
 
+    #[cfg(feature = "png")]
     #[test]
     #[ignore = "requires GPU backend"]
     fn headless_scale_factor_time_submit_and_atomic_save_png() {

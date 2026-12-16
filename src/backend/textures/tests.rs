@@ -56,6 +56,27 @@ fn error_region_out_of_bounds_display() {
 }
 
 #[test]
+fn downsample_rgba8_half_averages_2x2_blocks_and_handles_1px_axis() {
+    // 2x2: red, green, blue, white -> average is (128, 128, 128, 255)
+    let src = [
+        255, 0, 0, 255, 0, 255, 0, 255, // row 0
+        0, 0, 255, 255, 255, 255, 255, 255, // row 1
+    ];
+    let (dst, w, h) = downsample_rgba8_half(&src, 2, 2);
+    assert_eq!((w, h), (1, 1));
+    assert_eq!(dst, [128, 128, 128, 255]);
+
+    // 4x1 strip halves width to 2x1 and keeps height at 1.
+    let strip = [
+        10, 20, 30, 40, 30, 40, 50, 60, // pair 0 -> (20, 30, 40, 50)
+        100, 110, 120, 130, 140, 150, 160, 170, // pair 1 -> (120, 130, 140, 150)
+    ];
+    let (dst, w, h) = downsample_rgba8_half(&strip, 4, 1);
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(dst, [20, 30, 40, 50, 120, 130, 140, 150]);
+}
+
+#[test]
 fn error_invalid_id_display() {
     let err = TextureError::InvalidId(TextureId(99));
     assert!(err.to_string().contains("99"));
@@ -138,6 +159,7 @@ fn mip_chain_texels_sums_every_level() {
     assert_eq!(mip_chain_texels(8, 2, 4), 16 + 4 + 2 + 1);
 }
 
+#[cfg(any(feature = "svg", feature = "raster-images"))]
 #[test]
 fn mip_chain_bytes_are_four_per_texel() {
     assert_eq!(mip_chain_bytes(4, 4, 3), (16 + 4 + 1) * 4);

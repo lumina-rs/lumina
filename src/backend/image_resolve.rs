@@ -25,6 +25,10 @@ use std::collections::HashMap;
 pub(crate) fn resolve_images(
     textures: &mut TextureManager,
     device: &wgpu::Device,
+    #[cfg_attr(
+        not(any(feature = "svg", feature = "raster-images")),
+        allow(unused_variables)
+    )]
     queue: &wgpu::Queue,
     layout: Option<&wgpu::BindGroupLayout>,
     tree: &mut ViewTree,
@@ -34,18 +38,33 @@ pub(crate) fn resolve_images(
         let mut resolved = HashMap::new();
         // Pixels that landed while the last frame was in flight belong on the
         // GPU before this frame's views go looking for them.
-        textures.apply_finished_decodes(device, queue, layout);
-        for request in tree.collect_raster_image_requests(scale) {
-            if let Some(id) = textures.request_raster(
-                device,
-                queue,
-                layout,
-                &request.source.data,
-                request.source.hash,
-                (request.width, request.height),
-                request.fit,
-            ) {
-                resolved.insert(request.view_id, id);
+        #[cfg(feature = "raster-images")]
+        {
+            textures.apply_finished_decodes(device, queue, layout);
+            for request in tree.collect_raster_image_requests(scale) {
+                if let Some(id) = textures.request_raster(
+                    device,
+                    queue,
+                    layout,
+                    &request.source.data,
+                    request.source.hash,
+                    (request.width, request.height),
+                    request.fit,
+                ) {
+                    resolved.insert(request.view_id, id);
+                }
+            }
+        }
+        #[cfg(not(feature = "raster-images"))]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !tree.collect_raster_image_requests(scale).is_empty()
+                && !WARNED.swap(true, Ordering::Relaxed)
+            {
+                tracing::warn!(
+                    "View::raster_image present but lumina's `raster-images` feature is disabled; enable `raster-images` to decode raster images"
+                );
             }
         }
         #[cfg(feature = "svg")]

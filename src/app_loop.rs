@@ -152,7 +152,9 @@ use std::sync::Arc;
 
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, Size};
+use winit::dpi::LogicalSize;
+#[cfg(feature = "png")]
+use winit::dpi::Size;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -165,8 +167,10 @@ use crate::tools::Inspector;
 
 #[cfg(feature = "devtools")]
 mod devtools;
+#[cfg(feature = "png")]
 mod headless;
 
+#[cfg(feature = "png")]
 pub use headless::{
     CAPTURE_AFTER_MS_ENV, CAPTURE_PNG_ENV, CAPTURE_SCALE_ENV, CAPTURE_SIZE_ENV, CAPTURE_VIDEO_ENV,
     SnapConfig,
@@ -347,6 +351,7 @@ impl AppLoop {
     }
 
     /// Returns the configured logical viewport size in logical pixels.
+    #[cfg(feature = "png")]
     pub(crate) fn logical_size(&self) -> (u32, u32) {
         match self.window.inner_size {
             Some(Size::Logical(sz)) => (
@@ -404,6 +409,7 @@ impl AppLoop {
     /// Renders `app` windowlessly into an offscreen GPU target and writes the
     /// configured PNG (and optional video frames) to disk without creating an
     /// OS window or event loop.
+    #[cfg(feature = "png")]
     pub fn render_to_png<A: App>(self, app: A, config: SnapConfig) -> Result<(), AppLoopError> {
         if config.path.is_none() && config.video_dir.is_none() {
             return Err(AppLoopError::Capture(
@@ -417,6 +423,7 @@ impl AppLoop {
     /// Renders `app` windowlessly into an offscreen GPU target and returns the
     /// encoded PNG bytes in memory without touching the filesystem or creating
     /// a window.
+    #[cfg(feature = "png")]
     pub fn render_to_png_bytes<A: App>(
         self,
         app: A,
@@ -429,9 +436,11 @@ impl AppLoop {
     /// calling thread for the lifetime of the window.
     ///
     /// When headless CLI flags (`--snap`, `--video`) or `LUMINA_CAPTURE_*`
-    /// environment variables are present, renders offscreen on a virtual clock,
-    /// writes the requested outputs, and exits without creating an OS window.
+    /// environment variables are present (and the `png` feature is enabled),
+    /// renders offscreen on a virtual clock, writes the requested outputs, and
+    /// exits without creating an OS window.
     pub fn run<A: App>(self, app: A) -> Result<(), AppLoopError> {
+        #[cfg(feature = "png")]
         if let Some(snap) = SnapConfig::from_args_and_env()? {
             headless::render_headless(self, app, snap, true)?;
             return Ok(());

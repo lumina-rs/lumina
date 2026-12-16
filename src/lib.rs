@@ -34,6 +34,7 @@ pub mod api;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_loop;
 pub mod backend;
+#[cfg(any(feature = "text", feature = "svg", feature = "raster-images"))]
 pub(crate) mod cache_budget;
 pub mod clipboard;
 pub mod compositor;
@@ -268,6 +269,7 @@ pub use backend::{StyleBuffer, StyleError};
 pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
+#[cfg(feature = "raster-images")]
 pub use backend::image_dimensions;
 #[cfg(feature = "svg")]
 pub use backend::rasterize_svg_to_straight_alpha;

@@ -2727,6 +2727,7 @@ impl<'window> Renderer<'window> {
     ///     Some("Photo"),
     /// )?.unwrap();
     /// ```
+    #[cfg(feature = "raster-images")]
     pub fn load_image(
         &mut self,
         bytes: &[u8],
@@ -2745,6 +2746,7 @@ impl<'window> Renderer<'window> {
     /// mipmapping and other settings.
     ///
     /// Returns `None` if the compositor hasn't been initialized.
+    #[cfg(feature = "raster-images")]
     pub fn load_image_with_options(
         &mut self,
         bytes: &[u8],
@@ -2777,6 +2779,7 @@ impl<'window> Renderer<'window> {
     ///     Some("Background"),
     /// )?.unwrap();
     /// ```
+    #[cfg(feature = "raster-images")]
     pub fn load_image_file(
         &mut self,
         path: impl AsRef<std::path::Path>,
