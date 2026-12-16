@@ -42,6 +42,7 @@ pub(crate) fn accumulate_text_instances(
 ) -> Result<(), CompositorError> {
     let (scale_factor, font_gen, hinting, dilation) = {
         let text_renderer = resources
+            .text
             .text_renderer
             .as_ref()
             .ok_or(CompositorError::TextNotEnabled)?;
@@ -52,7 +53,7 @@ pub(crate) fn accumulate_text_instances(
             text_renderer.glyph_dilation(),
         )
     };
-    let paper = text.blend_paper(state.text_blend_space);
+    let paper = text.blend_paper(state.text.text_blend_space);
     let snapped = snap_origin(text.position, scale_factor);
     let content_hash = compute_content_hash(&ContentHashParams {
         content: &text.content,
@@ -81,7 +82,7 @@ pub(crate) fn accumulate_text_instances(
     let origin = snapped.position;
     let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
     let per_glyph_assumed_paper =
-        text.paper.is_none() && !state.text_blend_space.is_linear() && !resolved.is_empty();
+        text.paper.is_none() && !state.text.text_blend_space.is_linear() && !resolved.is_empty();
     // A styled text's glyphs name the row of its appearance; plain glyphs
     // carry their own colour and paper.
     let style_rows = if text.style.is_some() {
@@ -91,7 +92,7 @@ pub(crate) fn accumulate_text_instances(
             resources,
             text,
             &resolved,
-            state.text_blend_space,
+            state.text.text_blend_space,
             enlarged,
             crate::text::GlyphDilation::Undilated,
         )
@@ -100,10 +101,11 @@ pub(crate) fn accumulate_text_instances(
     };
 
     let glyph_atlas = resources
+        .text
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.color_glyph_atlas.as_mut();
+    let color_atlas = resources.text.color_glyph_atlas.as_mut();
 
     if let Some((cached_instances, cached_color, base_pos)) =
         cached_run(state, glyph_atlas, color_atlas, content_hash, font_gen)
@@ -128,14 +130,22 @@ pub(crate) fn accumulate_text_instances(
 
         match cached_instances {
             CachedInstances::Plain(instances) => {
-                append_plain_instances(&mut state.scaled_text_buffer, &instances, &params);
+                append_plain_instances(&mut state.text.scaled_text_buffer, &instances, &params);
             }
             CachedInstances::Styled(instances) => {
-                append_styled_instances(&mut state.scaled_styled_text_buffer, &instances, &params);
+                append_styled_instances(
+                    &mut state.text.scaled_styled_text_buffer,
+                    &instances,
+                    &params,
+                );
             }
         }
         if !cached_color.is_empty() {
-            append_plain_instances(&mut state.scaled_color_text_buffer, &cached_color, &params);
+            append_plain_instances(
+                &mut state.text.scaled_color_text_buffer,
+                &cached_color,
+                &params,
+            );
         }
 
         return Ok(());
@@ -150,14 +160,16 @@ pub(crate) fn accumulate_text_instances(
     );
 
     let text_renderer = resources
+        .text
         .text_renderer
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
     let glyph_atlas = resources
+        .text
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.color_glyph_atlas.as_mut();
+    let color_atlas = resources.text.color_glyph_atlas.as_mut();
 
     let buffer = create_text_buffer(text_renderer, text);
 
@@ -177,7 +189,7 @@ pub(crate) fn accumulate_text_instances(
         );
 
         if text_renderer.skipped_glyphs() == skipped_before {
-            state.text_instance_cache.insert(
+            state.text.text_instance_cache.insert(
                 content_hash,
                 CachedInstances::Styled(prepared.styled.clone()),
                 prepared.color.clone(),
@@ -203,13 +215,13 @@ pub(crate) fn accumulate_text_instances(
             compositor_scale: scale,
         };
         append_styled_instances(
-            &mut state.scaled_styled_text_buffer,
+            &mut state.text.scaled_styled_text_buffer,
             &prepared.styled,
             &params,
         );
         if !prepared.color.is_empty() {
             append_plain_instances(
-                &mut state.scaled_color_text_buffer,
+                &mut state.text.scaled_color_text_buffer,
                 &prepared.color,
                 &params,
             );
@@ -228,7 +240,7 @@ pub(crate) fn accumulate_text_instances(
         );
 
         if text_renderer.skipped_glyphs() == skipped_before {
-            state.text_instance_cache.insert(
+            state.text.text_instance_cache.insert(
                 content_hash,
                 CachedInstances::Plain(prepared.mask.clone()),
                 prepared.color.clone(),
@@ -253,10 +265,10 @@ pub(crate) fn accumulate_text_instances(
             rotation: text.rotation,
             compositor_scale: scale,
         };
-        append_plain_instances(&mut state.scaled_text_buffer, &prepared.mask, &params);
+        append_plain_instances(&mut state.text.scaled_text_buffer, &prepared.mask, &params);
         if !prepared.color.is_empty() {
             append_plain_instances(
-                &mut state.scaled_color_text_buffer,
+                &mut state.text.scaled_color_text_buffer,
                 &prepared.color,
                 &params,
             );
@@ -279,14 +291,16 @@ pub(crate) fn accumulate_vibrant_text_instances(
     scale: f32,
 ) -> Result<(), CompositorError> {
     let text_renderer = resources
+        .text
         .text_renderer
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
     let glyph_atlas = resources
+        .text
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let mut color_atlas = resources.color_glyph_atlas.as_mut();
+    let mut color_atlas = resources.text.color_glyph_atlas.as_mut();
 
     let scale_factor = text_renderer.scale_factor();
     let font_gen = text_renderer.font_generation();
@@ -344,9 +358,17 @@ pub(crate) fn accumulate_vibrant_text_instances(
                 rotation: text.rotation,
                 compositor_scale: scale,
             };
-            append_plain_instances(&mut state.scaled_vibrant_text_buffer, &instances, &params);
+            append_plain_instances(
+                &mut state.text.scaled_vibrant_text_buffer,
+                &instances,
+                &params,
+            );
             if !cached_color.is_empty() {
-                append_plain_instances(&mut state.scaled_color_text_buffer, &cached_color, &params);
+                append_plain_instances(
+                    &mut state.text.scaled_color_text_buffer,
+                    &cached_color,
+                    &params,
+                );
             }
         }
 
@@ -373,7 +395,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     );
 
     if text_renderer.skipped_glyphs() == skipped_before {
-        state.text_instance_cache.insert(
+        state.text.text_instance_cache.insert(
             content_hash,
             CachedInstances::Plain(prepared.mask.clone()),
             prepared.color.clone(),
@@ -399,13 +421,13 @@ pub(crate) fn accumulate_vibrant_text_instances(
         compositor_scale: scale,
     };
     append_plain_instances(
-        &mut state.scaled_vibrant_text_buffer,
+        &mut state.text.scaled_vibrant_text_buffer,
         &prepared.mask,
         &params,
     );
     if !prepared.color.is_empty() {
         append_plain_instances(
-            &mut state.scaled_color_text_buffer,
+            &mut state.text.scaled_color_text_buffer,
             &prepared.color,
             &params,
         );
@@ -430,55 +452,56 @@ fn upload_text_instances(
     use crate::compositor::state::normalize_z;
 
     for inst in state
+        .text
         .scaled_text_buffer
         .iter_mut()
-        .chain(state.scaled_vibrant_text_buffer.iter_mut())
-        .chain(state.scaled_color_text_buffer.iter_mut())
+        .chain(state.text.scaled_vibrant_text_buffer.iter_mut())
+        .chain(state.text.scaled_color_text_buffer.iter_mut())
     {
         inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
     }
-    for inst in &mut state.scaled_styled_text_buffer {
+    for inst in &mut state.text.scaled_styled_text_buffer {
         inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
     }
 
-    if !state.scaled_color_text_buffer.is_empty() {
+    if !state.text.scaled_color_text_buffer.is_empty() {
         resources.ensure_color_text_pipeline(device, queue);
     }
 
     resources.sync_glyph_styles(device, queue)?;
     let raster = upload_glyphs(
-        resources.text_instance_buffer.as_mut(),
+        resources.text.text_instance_buffer.as_mut(),
         device,
         queue,
-        &state.scaled_text_buffer,
+        &state.text.scaled_text_buffer,
     )? + upload_glyphs(
-        resources.styled_text_instance_buffer.as_mut(),
+        resources.text.styled_text_instance_buffer.as_mut(),
         device,
         queue,
-        &state.scaled_styled_text_buffer,
+        &state.text.scaled_styled_text_buffer,
     )? + upload_glyphs(
-        resources.vibrant_text_instance_buffer.as_mut(),
+        resources.text.vibrant_text_instance_buffer.as_mut(),
         device,
         queue,
-        &state.scaled_vibrant_text_buffer,
+        &state.text.scaled_vibrant_text_buffer,
     )? + upload_glyphs(
-        resources.color_text_instance_buffer.as_mut(),
+        resources.text.color_text_instance_buffer.as_mut(),
         device,
         queue,
-        &state.scaled_color_text_buffer,
+        &state.text.scaled_color_text_buffer,
     )?;
 
     #[cfg(feature = "text-sdf")]
     {
-        for inst in &mut state.scaled_sdf_text_buffer {
+        for inst in &mut state.text.scaled_sdf_text_buffer {
             inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
         }
         Ok(raster
             + upload_glyphs(
-                resources.sdf_text_instance_buffer.as_mut(),
+                resources.text.sdf_text_instance_buffer.as_mut(),
                 device,
                 queue,
-                &state.scaled_sdf_text_buffer,
+                &state.text.scaled_sdf_text_buffer,
             )?)
     }
     #[cfg(not(feature = "text-sdf"))]
@@ -525,7 +548,7 @@ fn cached_run(
     [f32; 2],
 )> {
     let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
-    let run = state.text_instance_cache.get(
+    let run = state.text.text_instance_cache.get(
         content_hash,
         glyph_atlas.generation(),
         color_gen,
@@ -706,6 +729,7 @@ pub(crate) fn intern_glyph_style(
     style: crate::backend::GlyphStyle,
 ) -> u32 {
     resources
+        .text
         .glyph_styles
         .as_mut()
         .map_or(0, |table| table.intern(style))
@@ -889,15 +913,18 @@ pub(crate) fn sdf_text_instances(
     text_blend: crate::backend::BlendSpace,
 ) -> Result<ScaledSdfText, CompositorError> {
     let text_renderer = resources
+        .text
         .text_renderer
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
     let sdf_atlas = resources
+        .text
         .sdf_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.color_glyph_atlas.as_mut();
+    let color_atlas = resources.text.color_glyph_atlas.as_mut();
     let sdf_generator = resources
+        .text
         .sdf_generator
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
@@ -1013,11 +1040,13 @@ pub(crate) fn accumulate_sdf_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
-    let prepared = sdf_text_instances(resources, queue, text, scale, state.text_blend_space)?;
+    let prepared = sdf_text_instances(resources, queue, text, scale, state.text.text_blend_space)?;
     state
+        .text
         .scaled_sdf_text_buffer
         .extend(prepared.sdf.into_iter().map(|i| i.z(text.z_index)));
     state
+        .text
         .scaled_color_text_buffer
         .extend(prepared.color.into_iter().map(|i| i.z(text.z_index)));
     Ok(())
@@ -1076,20 +1105,16 @@ pub(crate) fn generate_text_decoration_quads(
     scale: f32,
     record_edit_state: bool,
 ) -> TextDecorationQuads {
-    let text_renderer = match resources.text_renderer.as_mut() {
+    let text_renderer = match resources.text.text_renderer.as_mut() {
         Some(tr) => tr,
         None => return TextDecorationQuads::default(),
     };
 
     if record_edit_state {
         // The records of the edited text a frame shows start empty each frame.
-        state.text_hit_caches.clear();
-        state.text_selection_endpoints.clear();
-        state.edit_text_in_containers.clear();
+        state.text.clear_edit_records();
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         state.edit_text_layouts.clear();
-        state.ime_caret_rect = None;
-        state.ime_selection_rects = None;
     }
 
     let mut out = TextDecorationQuads::default();
@@ -1336,6 +1361,7 @@ pub(crate) fn generate_text_decoration_quads(
             };
             if let Some(container) = &text.scroll_container_key {
                 state
+                    .text
                     .edit_text_in_containers
                     .entry(container.clone())
                     .or_default()
@@ -1400,13 +1426,7 @@ pub(crate) fn prepare_batch_text(
     render_data: &SortedRenderData,
     scale: f32,
 ) -> Result<HashMap<usize, TextBatchRange>, CompositorError> {
-    state.scaled_text_buffer.clear();
-    state.scaled_styled_text_buffer.clear();
-    state.scaled_vibrant_text_buffer.clear();
-    state.scaled_color_text_buffer.clear();
-    #[cfg(feature = "text-sdf")]
-    state.scaled_sdf_text_buffer.clear();
-    state.text_instance_cache.advance_frame();
+    state.text.begin_frame();
 
     let mut ranges = HashMap::new();
     for (index, batch) in render_data.batches.iter().enumerate() {
@@ -1417,40 +1437,40 @@ pub(crate) fn prepare_batch_text(
                 lane: TextLane::Scalable,
                 texts,
             } => {
-                let start = state.scaled_sdf_text_buffer.len() as u32;
-                let color_start = state.scaled_color_text_buffer.len() as u32;
+                let start = state.text.scaled_sdf_text_buffer.len() as u32;
+                let color_start = state.text.scaled_color_text_buffer.len() as u32;
                 for text in texts {
                     accumulate_sdf_text_instances(state, resources, queue, text, scale)?;
                 }
                 TextBatchRange {
-                    sdf: filled(start, state.scaled_sdf_text_buffer.len()),
-                    color: filled(color_start, state.scaled_color_text_buffer.len()),
+                    sdf: filled(start, state.text.scaled_sdf_text_buffer.len()),
+                    color: filled(color_start, state.text.scaled_color_text_buffer.len()),
                     ..TextBatchRange::default()
                 }
             }
             RenderBatch::Text { texts, .. } => {
-                let plain_start = state.scaled_text_buffer.len() as u32;
-                let styled_start = state.scaled_styled_text_buffer.len() as u32;
-                let color_start = state.scaled_color_text_buffer.len() as u32;
+                let plain_start = state.text.scaled_text_buffer.len() as u32;
+                let styled_start = state.text.scaled_styled_text_buffer.len() as u32;
+                let color_start = state.text.scaled_color_text_buffer.len() as u32;
                 for text in texts {
                     accumulate_text_instances(state, resources, queue, text, scale)?;
                 }
                 TextBatchRange {
-                    plain: filled(plain_start, state.scaled_text_buffer.len()),
-                    styled: filled(styled_start, state.scaled_styled_text_buffer.len()),
-                    color: filled(color_start, state.scaled_color_text_buffer.len()),
+                    plain: filled(plain_start, state.text.scaled_text_buffer.len()),
+                    styled: filled(styled_start, state.text.scaled_styled_text_buffer.len()),
+                    color: filled(color_start, state.text.scaled_color_text_buffer.len()),
                     ..TextBatchRange::default()
                 }
             }
             RenderBatch::VibrantText { texts, .. } => {
-                let start = state.scaled_vibrant_text_buffer.len() as u32;
-                let color_start = state.scaled_color_text_buffer.len() as u32;
+                let start = state.text.scaled_vibrant_text_buffer.len() as u32;
+                let color_start = state.text.scaled_color_text_buffer.len() as u32;
                 for text in texts {
                     accumulate_vibrant_text_instances(state, resources, queue, text, scale)?;
                 }
                 TextBatchRange {
-                    vibrant: filled(start, state.scaled_vibrant_text_buffer.len()),
-                    color: filled(color_start, state.scaled_color_text_buffer.len()),
+                    vibrant: filled(start, state.text.scaled_vibrant_text_buffer.len()),
+                    color: filled(color_start, state.text.scaled_color_text_buffer.len()),
                     ..TextBatchRange::default()
                 }
             }
@@ -1466,7 +1486,7 @@ pub(crate) fn prepare_batch_text(
         render_data.min_z,
         render_data.max_z,
     )?;
-    let cache_stats = state.text_instance_cache.frame_stats();
+    let cache_stats = state.text.text_instance_cache.frame_stats();
     tracing::debug!(
         hits = cache_stats.hits,
         misses = cache_stats.misses,
@@ -1650,7 +1670,7 @@ mod sdf_placement_tests {
             .line_height(33.6)
             .scalable()
             .queue();
-        let text = compositor.state.queued_text[0].clone();
+        let text = compositor.state.text.queued_text[0].clone();
 
         let mut renderer = TextRenderer::new();
         let mut atlas = SdfAtlas::new(ctx.device(), 512, 2048);
@@ -1718,7 +1738,7 @@ mod sdf_placement_tests {
             .line_height(33.6)
             .scalable()
             .queue();
-        let text = compositor.state.queued_text[0].clone();
+        let text = compositor.state.text.queued_text[0].clone();
         let buffer = create_sdf_text_buffer(&mut renderer, &text, text.font_size);
         // The space at 5 draws nothing but is tracked.
         let indices = [0, 1, 2, 3, 4, 6, 7, 8, 9];

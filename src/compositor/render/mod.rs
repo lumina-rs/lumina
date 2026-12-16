@@ -586,23 +586,15 @@ impl Compositor {
         // (Foreground layer), while text below gets blurred with the
         // background. Overlay-layer text stays on Overlay so it is never
         // demoted behind Overlay-layer quads (such as the profiler overlay).
-        #[cfg(feature = "text")]
         if min_backdrop_z < f32::MAX {
-            for text in &mut self.state.queued_text {
-                if text.z_index > min_backdrop_z
-                    && text.render_layer == crate::backend::buffers::RenderLayer::Background
-                {
-                    text.render_layer = crate::backend::buffers::RenderLayer::Foreground;
-                }
-            }
+            self.state.text.promote_queued_above(min_backdrop_z);
         }
 
         // Record quad and text counts into the frame tracker
         let total_quads = (background_quads.len() + foreground_quads.len()) as u32;
         if let Some(ref mut tracker) = self.frame_tracker {
             tracker.add_quads(total_quads);
-            #[cfg(feature = "text")]
-            tracker.add_text_regions(self.state.queued_text.len() as u32);
+            tracker.add_text_regions(self.state.text.queued_len() as u32);
         }
 
         // If no backdrop regions were extracted, use fast path

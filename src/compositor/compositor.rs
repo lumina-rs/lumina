@@ -36,9 +36,9 @@ use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
 use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
-use crate::compositor::resources::CompositorResources;
 #[cfg(feature = "text")]
 use crate::compositor::resources::InstanceBuffer;
+use crate::compositor::resources::{CompositorResources, TextResources};
 use crate::compositor::state::CompositorState;
 #[cfg(feature = "text")]
 use crate::compositor::text_builder::TextBuilder;
@@ -478,8 +478,7 @@ impl Compositor {
                 surface_format,
                 buffer_capacity,
                 state.solid_region_capacity,
-                #[cfg(feature = "text")]
-                state.glyph_contrast,
+                TextResources::from_state(&state.text),
             )?;
             resources.blur_pipeline = blur_pipeline;
             resources.kawase_pipeline = kawase_pipeline;
@@ -514,13 +513,13 @@ impl Compositor {
             if let Some(mut tr) = prewarmed_text_renderer {
                 tr.set_scale_factor(scale_factor);
 
-                resources.text_renderer = Some(tr);
-                resources.glyph_atlas = Some(GlyphAtlas::new(
+                resources.text.text_renderer = Some(tr);
+                resources.text.glyph_atlas = Some(GlyphAtlas::new(
                     &device,
                     glyph_atlas_size,
                     glyph_atlas_max_size,
                 ));
-                resources.color_glyph_atlas = Some(ColorGlyphAtlas::new(
+                resources.text.color_glyph_atlas = Some(ColorGlyphAtlas::new(
                     &device,
                     color_glyph_atlas_size,
                     color_glyph_atlas_max_size,
@@ -528,39 +527,43 @@ impl Compositor {
 
                 // Text buffers start at the quad buffers' capacity and grow
                 // within the frame that outgrows them.
-                resources.text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
+                resources.text.text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
                     &device,
                     buffer_capacity,
                     "Lumina Text Instance Buffer",
                 ));
-                resources.color_text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
-                    &device,
-                    buffer_capacity,
-                    "Lumina Color Text Instance Buffer",
-                ));
-                resources.styled_text_instance_buffer =
+                resources.text.color_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Color Text Instance Buffer",
+                    ));
+                resources.text.styled_text_instance_buffer =
                     Some(InstanceBuffer::<StyledTextInstance>::new(
                         &device,
                         buffer_capacity,
                         "Lumina Styled Text Instance Buffer",
                     ));
-                resources.glyph_styles = Some(crate::backend::GlyphStyleBuffer::new(&device)?);
-                resources.vibrant_text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
-                    &device,
-                    buffer_capacity,
-                    "Lumina Vibrant Text Instance Buffer",
-                ));
-                resources.extra_text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
-                    &device,
-                    buffer_capacity,
-                    "Lumina Extra Text Instance Buffer",
-                ));
-                resources.rtt_text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
-                    &device,
-                    buffer_capacity,
-                    "Lumina RTT Text Instance Buffer",
-                ));
-                resources.rtt_styled_text_instance_buffer =
+                resources.text.glyph_styles = Some(crate::backend::GlyphStyleBuffer::new(&device)?);
+                resources.text.vibrant_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Vibrant Text Instance Buffer",
+                    ));
+                resources.text.extra_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Extra Text Instance Buffer",
+                    ));
+                resources.text.rtt_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina RTT Text Instance Buffer",
+                    ));
+                resources.text.rtt_styled_text_instance_buffer =
                     Some(InstanceBuffer::<StyledTextInstance>::new(
                         &device,
                         buffer_capacity,
@@ -571,22 +574,23 @@ impl Compositor {
             // SDF text resources (when feature enabled and text is enabled)
             #[cfg(feature = "text-sdf")]
             if enable_text {
-                resources.sdf_text_pipeline =
+                resources.text.sdf_text_pipeline =
                     Some(SdfTextPipeline::new(&device, &queue, surface_format));
-                resources.sdf_atlas = Some(SdfAtlas::new(
+                resources.text.sdf_atlas = Some(SdfAtlas::new(
                     &device,
                     SdfAtlas::DEFAULT_SIZE,
                     sdf_atlas_max_size,
                 ));
-                resources.sdf_generator = Some(SdfGenerator::new());
-                resources.sdf_text_instance_buffer = Some(InstanceBuffer::<SdfTextInstance>::new(
-                    &device,
-                    buffer_capacity,
-                    "Lumina SDF Text Instance Buffer",
-                ));
+                resources.text.sdf_generator = Some(SdfGenerator::new());
+                resources.text.sdf_text_instance_buffer =
+                    Some(InstanceBuffer::<SdfTextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina SDF Text Instance Buffer",
+                    ));
                 // Transformed-tree RTT passes append into their own buffer (see
-                // the field docs on CompositorResources).
-                resources.rtt_sdf_text_instance_buffer =
+                // the field docs on TextResources).
+                resources.text.rtt_sdf_text_instance_buffer =
                     Some(InstanceBuffer::<SdfTextInstance>::new(
                         &device,
                         buffer_capacity,
@@ -679,8 +683,7 @@ impl Compositor {
                 format,
                 self.state.buffer_capacity,
                 self.state.solid_region_capacity,
-                #[cfg(feature = "text")]
-                self.state.glyph_contrast,
+                TextResources::from_state(&self.state.text),
             )?);
         }
 
@@ -885,8 +888,7 @@ impl Compositor {
             format,
             state.buffer_capacity,
             state.solid_region_capacity,
-            #[cfg(feature = "text")]
-            state.glyph_contrast,
+            TextResources::from_state(&state.text),
         )?;
 
         // Initialize optional pipelines (all available for game engine integration)
@@ -1008,11 +1010,8 @@ impl Compositor {
         self.state.scene_damage.request_full_redraw();
 
         // Propagate to TextRenderer for consistent HiDPI text rendering
-        #[cfg(feature = "text")]
-        if let Some(ref mut resources) = self.resources
-            && let Some(ref mut text_renderer) = resources.text_renderer
-        {
-            text_renderer.set_scale_factor(clamped);
+        if let Some(ref mut resources) = self.resources {
+            resources.text.set_scale_factor(clamped);
         }
     }
 
@@ -1029,7 +1028,7 @@ impl Compositor {
         self.state.blur_cache.clear();
         self.state.scene_damage.request_full_redraw();
         if let Some(ref mut resources) = self.resources
-            && let Some(ref mut text_renderer) = resources.text_renderer
+            && let Some(ref mut text_renderer) = resources.text.text_renderer
         {
             text_renderer.set_glyph_hinting(hinting);
         }
@@ -1043,7 +1042,7 @@ impl Compositor {
         self.state.blur_cache.clear();
         self.state.scene_damage.request_full_redraw();
         if let Some(ref mut resources) = self.resources
-            && let Some(ref mut text_renderer) = resources.text_renderer
+            && let Some(ref mut text_renderer) = resources.text.text_renderer
         {
             text_renderer.set_glyph_dilation(dilation);
         }
@@ -1054,11 +1053,11 @@ impl Compositor {
     /// the next frame.
     #[cfg(feature = "text")]
     pub fn set_glyph_contrast(&mut self, contrast: crate::text::GlyphContrast) {
-        self.state.glyph_contrast = contrast;
+        self.state.text.glyph_contrast = contrast;
         self.state.blur_cache.clear();
         self.state.scene_damage.request_full_redraw();
         if let Some(ref mut resources) = self.resources {
-            resources.glyph_contrast = contrast;
+            resources.text.glyph_contrast = contrast;
         }
     }
 
@@ -1066,7 +1065,7 @@ impl Compositor {
     /// [`set_glyph_contrast`](Self::set_glyph_contrast)).
     #[cfg(feature = "text")]
     pub fn glyph_contrast(&self) -> crate::text::GlyphContrast {
-        self.state.glyph_contrast
+        self.state.text.glyph_contrast
     }
 
     /// Sets the space glyph coverage is blended in on a target that blends
@@ -1085,14 +1084,14 @@ impl Compositor {
     /// blends text as `Srgb` does and ignores this.
     #[cfg(feature = "text")]
     pub fn set_text_blend_space(&mut self, space: crate::backend::BlendSpace) {
-        self.state.text_blend_space = space;
+        self.state.text.text_blend_space = space;
     }
 
     /// The space glyph coverage is blended in (see
     /// [`set_text_blend_space`](Self::set_text_blend_space)).
     #[cfg(feature = "text")]
     pub fn text_blend_space(&self) -> crate::backend::BlendSpace {
-        self.state.text_blend_space
+        self.state.text.text_blend_space
     }
 
     /// Registers a callback that is invoked after each frame render with
@@ -1162,7 +1161,7 @@ impl Compositor {
     /// Returns `None` when the `text` feature is disabled.
     #[cfg(feature = "text")]
     pub fn text_cache_stats(&self) -> crate::text::TextInstanceCacheStats {
-        self.state.text_instance_cache.frame_stats()
+        self.state.text.text_instance_cache.frame_stats()
     }
 
     /// Returns render statistics from the most recent frame.
@@ -1184,20 +1183,8 @@ impl Compositor {
     /// [`HeadlessContext`](crate::HeadlessContext) take it for you; a caller
     /// driving the compositor directly takes it itself.
     pub fn take_fidelity_report(&mut self) -> super::FidelityReport {
-        #[cfg(feature = "text")]
-        if let Some(text) = self
-            .resources
-            .as_mut()
-            .and_then(|r| r.text_renderer.as_mut())
-        {
-            let skipped = text.take_skipped_glyphs();
-            let stretched = text.take_degraded_glyphs();
-            self.state
-                .fidelity
-                .note_dropped(super::Dropped::Glyph, skipped);
-            self.state
-                .fidelity
-                .note_degraded(super::Degraded::Glyph, stretched);
+        if let Some(resources) = self.resources.as_mut() {
+            resources.text.drain_fidelity(&mut self.state.fidelity);
         }
         std::mem::take(&mut self.state.fidelity)
     }
@@ -1438,6 +1425,7 @@ impl Compositor {
     #[cfg(feature = "text")]
     pub fn text_hit_test(&self, key: &str, window_x: f32, window_y: f32) -> Option<usize> {
         self.state
+            .text
             .text_hit_caches
             .get(key)
             .and_then(|cache| cache.hit_test(window_x, window_y))
@@ -1451,7 +1439,7 @@ impl Compositor {
     pub fn text_hit_caches(
         &self,
     ) -> &std::collections::HashMap<String, super::state::TextHitCache> {
-        &self.state.text_hit_caches
+        &self.state.text.text_hit_caches
     }
 
     /// How each edited text was drawn this frame, by the view holding it.
@@ -1475,28 +1463,14 @@ impl Compositor {
     /// `Window::set_ime_cursor_area` themselves. `None` when nothing editable
     /// showed a caret (or the `text` feature is off).
     pub fn ime_caret_rect(&self) -> Option<crate::layout::Rect> {
-        #[cfg(feature = "text")]
-        {
-            self.state.ime_caret_rect
-        }
-        #[cfg(not(feature = "text"))]
-        {
-            None
-        }
+        self.state.text.ime_caret_rect()
     }
 
     /// Returns the logical window-space `(start, end)` edge rectangles of the
     /// active text selection rendered this frame, or `None` when nothing has a
     /// non-empty selection (or the `text` feature is off).
     pub fn ime_selection_rects(&self) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
-        #[cfg(feature = "text")]
-        {
-            self.state.ime_selection_rects
-        }
-        #[cfg(not(feature = "text"))]
-        {
-            None
-        }
+        self.state.text.ime_selection_rects()
     }
 
     /// Returns the logical window-space `(start, end)` selection edge
@@ -1506,15 +1480,7 @@ impl Compositor {
         &self,
         key: &str,
     ) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
-        #[cfg(feature = "text")]
-        {
-            self.state.text_selection_endpoints.get(key).copied()
-        }
-        #[cfg(not(feature = "text"))]
-        {
-            let _ = key;
-            None
-        }
+        self.state.text.text_selection_endpoints(key)
     }
 
     /// Converts physical coordinates to logical coordinates.

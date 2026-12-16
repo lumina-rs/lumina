@@ -40,7 +40,7 @@ impl Compositor {
         clipped_path: bool,
     ) -> SceneFrameGlobals {
         #[cfg(feature = "text")]
-        let text_blend_space = self.state.text_blend_space;
+        let text_blend_space = self.state.text.text_blend_space;
         #[cfg(not(feature = "text"))]
         let text_blend_space = crate::backend::BlendSpace::Srgb;
 
@@ -486,14 +486,23 @@ impl Compositor {
         };
 
         #[cfg(feature = "text")]
-        let glyph_atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let glyph_atlas_gen = resources
+            .text
+            .glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         #[cfg(feature = "text")]
         let color_atlas_gen = resources
+            .text
             .color_glyph_atlas
             .as_ref()
             .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
-        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
+        let sdf_atlas_gen = resources
+            .text
+            .sdf_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
 
         for batch_ref in &batches {
             #[cfg(feature = "text")]
@@ -517,8 +526,8 @@ impl Compositor {
                 RenderBatch::Text { .. } => {
                     if let Some((start, count)) = batch_ref.text_range {
                         let s = start as usize;
-                        let e = (s + count as usize).min(self.state.scaled_text_buffer.len());
-                        for inst in &self.state.scaled_text_buffer[s..e] {
+                        let e = (s + count as usize).min(self.state.text.scaled_text_buffer.len());
+                        for inst in &self.state.text.scaled_text_buffer[s..e] {
                             let item = plain_glyph_painted_item(
                                 inst,
                                 glyph_atlas_gen,
@@ -534,12 +543,12 @@ impl Compositor {
                     }
                     if let Some((start, count)) = batch_ref.styled_text_range {
                         let s = start as usize;
-                        let e =
-                            (s + count as usize).min(self.state.scaled_styled_text_buffer.len());
-                        for inst in &self.state.scaled_styled_text_buffer[s..e] {
+                        let e = (s + count as usize)
+                            .min(self.state.text.scaled_styled_text_buffer.len());
+                        for inst in &self.state.text.scaled_styled_text_buffer[s..e] {
                             let item = styled_glyph_painted_item(
                                 inst,
-                                resources.glyph_styles.as_ref(),
+                                resources.text.glyph_styles.as_ref(),
                                 glyph_atlas_gen,
                                 (width, height),
                                 debug_mode,
@@ -554,11 +563,12 @@ impl Compositor {
                     #[cfg(feature = "text-sdf")]
                     if let Some((start, count)) = batch_ref.sdf_range {
                         let s = start as usize;
-                        let e = (s + count as usize).min(self.state.scaled_sdf_text_buffer.len());
-                        for inst in &self.state.scaled_sdf_text_buffer[s..e] {
+                        let e =
+                            (s + count as usize).min(self.state.text.scaled_sdf_text_buffer.len());
+                        for inst in &self.state.text.scaled_sdf_text_buffer[s..e] {
                             let item = sdf_glyph_painted_item(
                                 inst,
-                                resources.glyph_styles.as_ref(),
+                                resources.text.glyph_styles.as_ref(),
                                 sdf_atlas_gen,
                                 (width, height),
                                 debug_mode,
@@ -572,8 +582,9 @@ impl Compositor {
                     }
                     if let Some((start, count)) = batch_ref.color_text_range {
                         let s = start as usize;
-                        let e = (s + count as usize).min(self.state.scaled_color_text_buffer.len());
-                        for inst in &self.state.scaled_color_text_buffer[s..e] {
+                        let e = (s + count as usize)
+                            .min(self.state.text.scaled_color_text_buffer.len());
+                        for inst in &self.state.text.scaled_color_text_buffer[s..e] {
                             let item = crate::compositor::damage::color_glyph_painted_item(
                                 inst,
                                 color_atlas_gen,
@@ -592,9 +603,9 @@ impl Compositor {
                 RenderBatch::VibrantText { config, .. } => {
                     if let Some((start, count)) = batch_ref.vibrant_range {
                         let s = start as usize;
-                        let e =
-                            (s + count as usize).min(self.state.scaled_vibrant_text_buffer.len());
-                        for inst in &self.state.scaled_vibrant_text_buffer[s..e] {
+                        let e = (s + count as usize)
+                            .min(self.state.text.scaled_vibrant_text_buffer.len());
+                        for inst in &self.state.text.scaled_vibrant_text_buffer[s..e] {
                             let item = vibrant_glyph_painted_item(
                                 inst,
                                 config,
@@ -611,8 +622,9 @@ impl Compositor {
                     }
                     if let Some((start, count)) = batch_ref.color_text_range {
                         let s = start as usize;
-                        let e = (s + count as usize).min(self.state.scaled_color_text_buffer.len());
-                        for inst in &self.state.scaled_color_text_buffer[s..e] {
+                        let e = (s + count as usize)
+                            .min(self.state.text.scaled_color_text_buffer.len());
+                        for inst in &self.state.text.scaled_color_text_buffer[s..e] {
                             let item = crate::compositor::damage::color_glyph_painted_item(
                                 inst,
                                 color_atlas_gen,

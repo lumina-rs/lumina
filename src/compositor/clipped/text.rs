@@ -45,7 +45,7 @@ impl Compositor {
         // occludes the beneath screen's text.
         let max_side = self.max_texture_side();
         // Take all queued text for partitioning between phases
-        let all_text = std::mem::take(&mut self.state.queued_text);
+        let all_text = std::mem::take(&mut self.state.text.queued_text);
 
         // Carve out filtered text first: glyphs inside a `filter` subtree are drawn
         // into that layer's RTT by the filter dispatch arm (so they blur *with* the
@@ -147,16 +147,7 @@ impl Compositor {
         let num_phases = 1 + num_screen_layers + usize::from(has_shared_phase) + overlays.count();
         let mut phase_bands: Vec<Vec<BandText>> = Vec::with_capacity(num_phases);
 
-        self.state.scaled_text_buffer.clear();
-        self.state.scaled_styled_text_buffer.clear();
-        self.state.scaled_vibrant_text_buffer.clear();
-        self.state.scaled_color_text_buffer.clear();
-        #[cfg(feature = "text-sdf")]
-        self.state.scaled_sdf_text_buffer.clear();
-
-        // Advance text instance cache frame — resets per-frame stats and evicts stale entries.
-        // Without this, hit/miss counters accumulate forever and stale entries are never cleaned up.
-        self.state.text_instance_cache.advance_frame();
+        self.state.text.begin_frame();
 
         // Accumulates one band's text, in z order, into the shared instance
         // buffers, returning the runs that draw it.
@@ -179,18 +170,18 @@ impl Compositor {
 
                 for text in in_z_order {
                     let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
-                    let color_before = state.scaled_color_text_buffer.len();
+                    let color_before = state.text.scaled_color_text_buffer.len();
                     if let Some(config) = text.vibrant {
-                        let before = state.scaled_vibrant_text_buffer.len();
+                        let before = state.text.scaled_vibrant_text_buffer.len();
                         crate::compositor::render::text_helpers::accumulate_vibrant_text_instances(
                             state, resources, queue, text, scale,
                         )?;
-                        let added = &mut state.scaled_vibrant_text_buffer[before..];
+                        let added = &mut state.text.scaled_vibrant_text_buffer[before..];
                         for instance in added.iter_mut() {
                             instance.clip_rect = phys_clip;
                         }
                         band.push_vibrant(before as u32, added.len() as u32, config);
-                        let color = &mut state.scaled_color_text_buffer[color_before..];
+                        let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
                             instance.clip_rect = phys_clip;
                         }
@@ -202,13 +193,13 @@ impl Compositor {
                     // accumulation.
                     #[cfg(feature = "text-sdf")]
                     if text.draws_scalable(sdf_ready) {
-                        let before = state.scaled_sdf_text_buffer.len() as u32;
+                        let before = state.text.scaled_sdf_text_buffer.len() as u32;
                         crate::compositor::render::text_helpers::accumulate_sdf_text_instances(
                             state, resources, queue, text, scale,
                         )?;
-                        let after = state.scaled_sdf_text_buffer.len() as u32;
+                        let after = state.text.scaled_sdf_text_buffer.len() as u32;
                         band.push_glyphs(GlyphLane::Scalable, before, after - before);
-                        let color = &mut state.scaled_color_text_buffer[color_before..];
+                        let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
                             instance.clip_rect = phys_clip;
                         }
@@ -216,22 +207,22 @@ impl Compositor {
                         continue;
                     }
 
-                    let plain_before = state.scaled_text_buffer.len();
-                    let styled_before = state.scaled_styled_text_buffer.len();
+                    let plain_before = state.text.scaled_text_buffer.len();
+                    let styled_before = state.text.scaled_styled_text_buffer.len();
                     crate::compositor::render::text_helpers::accumulate_text_instances(
                         state, resources, queue, text, scale,
                     )?;
-                    let plain = &mut state.scaled_text_buffer[plain_before..];
+                    let plain = &mut state.text.scaled_text_buffer[plain_before..];
                     for instance in plain.iter_mut() {
                         instance.clip_rect = phys_clip;
                     }
                     band.push_glyphs(GlyphLane::Plain, plain_before as u32, plain.len() as u32);
-                    let styled = &mut state.scaled_styled_text_buffer[styled_before..];
+                    let styled = &mut state.text.scaled_styled_text_buffer[styled_before..];
                     for instance in styled.iter_mut() {
                         instance.clip_rect = phys_clip;
                     }
                     band.push_glyphs(GlyphLane::Styled, styled_before as u32, styled.len() as u32);
-                    let color = &mut state.scaled_color_text_buffer[color_before..];
+                    let color = &mut state.text.scaled_color_text_buffer[color_before..];
                     for instance in color.iter_mut() {
                         instance.clip_rect = phys_clip;
                     }
@@ -375,7 +366,7 @@ impl Compositor {
                     use std::hash::{Hash, Hasher};
                     let mut h = crate::hash::FastHasher::default();
                     base.hash(&mut h);
-                    self.state.text_blend_space.hash(&mut h);
+                    self.state.text.text_blend_space.hash(&mut h);
                     for t in &shifted {
                         hash_filtered_text(t, &mut h);
                     }
@@ -574,18 +565,21 @@ impl Compositor {
         let global_max_z = self.state.current_max_z.unwrap_or_else(|| {
             let plain_max = self
                 .state
+                .text
                 .scaled_text_buffer
                 .iter()
                 .map(|i| i.z_index[0])
                 .fold(1.0_f32, f32::max);
             let styled_max = self
                 .state
+                .text
                 .scaled_styled_text_buffer
                 .iter()
                 .map(|i| i.z_index[0])
                 .fold(1.0_f32, f32::max);
             let color_max = self
                 .state
+                .text
                 .scaled_color_text_buffer
                 .iter()
                 .map(|i| i.z_index[0])
@@ -593,6 +587,7 @@ impl Compositor {
             #[cfg(feature = "text-sdf")]
             let sdf_max = self
                 .state
+                .text
                 .scaled_sdf_text_buffer
                 .iter()
                 .map(|i| i.z_index[0])
@@ -604,20 +599,20 @@ impl Compositor {
 
         if global_max_z > 0.0 {
             let z_scale = 0.999 / global_max_z;
-            for inst in &mut self.state.scaled_text_buffer {
+            for inst in &mut self.state.text.scaled_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
-            for inst in &mut self.state.scaled_styled_text_buffer {
+            for inst in &mut self.state.text.scaled_styled_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
-            for inst in &mut self.state.scaled_vibrant_text_buffer {
+            for inst in &mut self.state.text.scaled_vibrant_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
-            for inst in &mut self.state.scaled_color_text_buffer {
+            for inst in &mut self.state.text.scaled_color_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
             #[cfg(feature = "text-sdf")]
-            for inst in &mut self.state.scaled_sdf_text_buffer {
+            for inst in &mut self.state.text.scaled_sdf_text_buffer {
                 inst.z_index[0] *= z_scale;
             }
         }
@@ -636,24 +631,24 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
             let state = &self.state;
-            if let Some(buf) = resources.text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.scaled_text_buffer);
+            if let Some(buf) = resources.text.text_instance_buffer.as_mut() {
+                let _ = buf.upload_delta(&device, queue, &state.text.scaled_text_buffer);
             }
-            if let Some(buf) = resources.styled_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.scaled_styled_text_buffer);
+            if let Some(buf) = resources.text.styled_text_instance_buffer.as_mut() {
+                let _ = buf.upload_delta(&device, queue, &state.text.scaled_styled_text_buffer);
             }
-            if let Some(buf) = resources.vibrant_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.scaled_vibrant_text_buffer);
+            if let Some(buf) = resources.text.vibrant_text_instance_buffer.as_mut() {
+                let _ = buf.upload_delta(&device, queue, &state.text.scaled_vibrant_text_buffer);
             }
-            if !state.scaled_color_text_buffer.is_empty() {
+            if !state.text.scaled_color_text_buffer.is_empty() {
                 resources.ensure_color_text_pipeline(&device, queue);
             }
-            if let Some(buf) = resources.color_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.scaled_color_text_buffer);
+            if let Some(buf) = resources.text.color_text_instance_buffer.as_mut() {
+                let _ = buf.upload_delta(&device, queue, &state.text.scaled_color_text_buffer);
             }
             #[cfg(feature = "text-sdf")]
-            if let Some(buf) = resources.sdf_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.scaled_sdf_text_buffer);
+            if let Some(buf) = resources.text.sdf_text_instance_buffer.as_mut() {
+                let _ = buf.upload_delta(&device, queue, &state.text.scaled_sdf_text_buffer);
             }
             resources.sync_glyph_styles(&device, queue)?;
         }
@@ -781,8 +776,8 @@ impl Compositor {
                                 crate::engine::DamageRegion::new(sc[0], sc[1], sc[2], sc[3]);
                             let s = start as usize;
                             let e = (s + count as usize)
-                                .min(self.state.scaled_vibrant_text_buffer.len());
-                            let any_overlaps = self.state.scaled_vibrant_text_buffer[s..e]
+                                .min(self.state.text.scaled_vibrant_text_buffer.len());
+                            let any_overlaps = self.state.text.scaled_vibrant_text_buffer[s..e]
                                 .iter()
                                 .any(|inst| {
                                     crate::compositor::damage::physical_glyph_bounds(

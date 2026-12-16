@@ -18,8 +18,6 @@ use crate::compositor::backdrop::{BackdropNeed, with_fallbacks};
 use crate::compositor::clip_planning::*;
 use crate::compositor::diagnostics::trace_quad_upload;
 use crate::compositor::error::CompositorError;
-#[cfg(feature = "text")]
-use crate::compositor::layer_overlay::is_layer_overlay_text;
 use crate::compositor::layer_overlay::{
     OverlayPhases, has_lifted_quads, kept_quads, releases_layer_overlay,
 };
@@ -284,10 +282,7 @@ impl Compositor {
         // Count only groups that will actually emit a `ClippedGroupRange` —
         // a group whose quads all leave for the layer-overlay phase renders
         // nothing of its own.
-        #[cfg(feature = "text")]
-        let has_layer_overlay_text = self.state.queued_text.iter().any(is_layer_overlay_text);
-        #[cfg(not(feature = "text"))]
-        let has_layer_overlay_text = false;
+        let has_layer_overlay_text = self.state.text.has_layer_overlay_text();
         let overlays = OverlayPhases {
             tree: groups
                 .iter()
@@ -321,7 +316,7 @@ impl Compositor {
         let container_z: Vec<f32> = scroll_containers.iter().map(|sc| sc.z).collect();
         #[cfg(feature = "text")]
         let phase_cuts = compute_phase_cuts(
-            &self.state.queued_text,
+            &self.state.text.queued_text,
             groups,
             &container_z,
             num_screen_layers,
@@ -698,6 +693,7 @@ impl Compositor {
         #[cfg(feature = "text")]
         let max_z = self
             .state
+            .text
             .queued_text
             .iter()
             .map(|t| t.z_index)
@@ -995,7 +991,7 @@ impl Compositor {
         let (under_quad_start, under_quad_count, edit_quad_start, edit_quad_count);
         #[cfg(feature = "text")]
         {
-            let text_items = std::mem::take(&mut self.state.queued_text);
+            let text_items = std::mem::take(&mut self.state.text.queued_text);
             let resources = self
                 .resources
                 .as_mut()
@@ -1007,7 +1003,7 @@ impl Compositor {
                 scale,
                 true,
             );
-            self.state.queued_text = text_items;
+            self.state.text.queued_text = text_items;
 
             let max_z = decos
                 .under_text

@@ -1128,6 +1128,283 @@ impl<T: bytemuck::Pod> AppendWriter<'_, T> {
     }
 }
 
+/// High-level text rendering resources owned by [`CompositorResources`].
+///
+/// Collapsed to a zero-sized stub when the `text` feature is disabled so
+/// compositor construction, per-frame resets, and lifecycle hooks stay
+/// unconditional.
+#[cfg(feature = "text")]
+pub(crate) struct TextResources {
+    /// Text renderer for shaping and glyph rasterization (high-level text API)
+    pub text_renderer: Option<TextRenderer>,
+
+    /// Platform glyph contrast curve applied by the monochrome glyph shaders.
+    pub glyph_contrast: crate::text::GlyphContrast,
+
+    /// Glyph atlas for texture caching (high-level text API)
+    pub glyph_atlas: Option<GlyphAtlas>,
+
+    /// RGBA color glyph atlas (emoji, COLR, CBDT/sbix); allocates its GPU
+    /// texture lazily on first color glyph insert.
+    pub color_glyph_atlas: Option<ColorGlyphAtlas>,
+
+    /// What vibrant text adapts to: a copy of the target it is about to draw
+    /// into, since a texture can't be sampled while it is drawn into. Each
+    /// copy lands texel for texel at the top-left, and the texture grows to
+    /// the largest target copied and never shrinks, so a frame's targets of
+    /// different sizes (the frame, a scroll container's, a screen's) share it
+    /// without reallocating. Lazily created by the first vibrant draw.
+    pub vibrant_backdrop: Option<crate::backend::render_targets::RenderTarget>,
+
+    /// Instance buffer for text rendering (high-level text API)
+    pub text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
+
+    /// Instance buffer for RGBA color glyph rendering.
+    pub color_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
+
+    /// Instance buffer for styled text rendering (shadow/outline effects).
+    pub styled_text_instance_buffer:
+        Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
+
+    /// The appearance rows the frame's styled and distance-field glyphs
+    /// name. It shares the quad style table's epoch: emptied once a frame
+    /// and append-only within it, so a pass recorded earlier in the frame,
+    /// a transformed tree's among them, still reads the rows it was
+    /// recorded against.
+    pub glyph_styles: Option<crate::backend::GlyphStyleBuffer>,
+
+    /// Instance buffer for vibrant text rendering (backdrop-aware text).
+    /// Uses TextInstance (same as plain text) but needs separate buffer
+    /// since vibrant text is rendered in a separate pass.
+    pub vibrant_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
+
+    /// Instance buffer for text a frame draws after its scene
+    /// ([`Compositor::render_extra_text`](crate::Compositor::render_extra_text),
+    /// such as IME preedit). It cannot share the main text buffer: that buffer's
+    /// instances are still unread when this text is written, and a write lands
+    /// before the submit's passes run.
+    pub extra_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
+
+    /// Instance buffer for RTT text rendering, written through its
+    /// [`AppendWriter`]. Separate from the main text buffer, which takes one
+    /// upload from offset 0 a frame: several RTT text passes run in one frame
+    /// (one per transformed tree), and their writes all land before the
+    /// submit's passes run, so each appends after the previous pass's.
+    pub rtt_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
+
+    /// Instance buffer for styled text rendered into transformed-tree RTTs,
+    /// written through its [`AppendWriter`]: the styled twin of
+    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
+    pub rtt_styled_text_instance_buffer:
+        Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
+
+    /// SDF text rendering pipeline for resolution-independent text
+    #[cfg(feature = "text-sdf")]
+    pub sdf_text_pipeline: Option<SdfTextPipeline>,
+
+    /// SDF glyph atlas for size-independent caching
+    #[cfg(feature = "text-sdf")]
+    pub sdf_atlas: Option<SdfAtlas>,
+
+    /// SDF glyph generator for creating MTSDF glyphs
+    #[cfg(feature = "text-sdf")]
+    pub sdf_generator: Option<SdfGenerator>,
+
+    /// Instance buffer for SDF text rendering: its instance type is its own,
+    /// so it cannot share the raster text buffer.
+    #[cfg(feature = "text-sdf")]
+    pub sdf_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::SdfTextInstance>>,
+
+    /// Instance buffer for SDF text rendered into transformed-tree RTTs,
+    /// written through its [`AppendWriter`] — the SDF twin of
+    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
+    /// The shared [`sdf_text_instance_buffer`](Self::sdf_text_instance_buffer)
+    /// can't serve these passes: it belongs to the clipped path's single
+    /// offset-0 upload, which would clobber appended fade glyphs before the
+    /// deferred RTT passes execute.
+    #[cfg(feature = "text-sdf")]
+    pub rtt_sdf_text_instance_buffer:
+        Option<InstanceBuffer<crate::backend::buffers::SdfTextInstance>>,
+}
+
+/// Zero-sized stub for [`CompositorResources::text`] when the `text` feature
+/// is disabled.
+#[cfg(not(feature = "text"))]
+pub(crate) struct TextResources;
+
+#[cfg(feature = "text")]
+impl TextResources {
+    /// Creates uninitialized text resources configured with `state`'s contrast
+    /// curve.
+    pub(crate) fn from_state(state: &super::state::TextState) -> Self {
+        Self {
+            text_renderer: None,
+            glyph_contrast: state.glyph_contrast,
+            glyph_atlas: None,
+            color_glyph_atlas: None,
+            vibrant_backdrop: None,
+            text_instance_buffer: None,
+            color_text_instance_buffer: None,
+            styled_text_instance_buffer: None,
+            glyph_styles: None,
+            vibrant_text_instance_buffer: None,
+            extra_text_instance_buffer: None,
+            rtt_text_instance_buffer: None,
+            rtt_styled_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_text_pipeline: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_atlas: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_generator: None,
+            #[cfg(feature = "text-sdf")]
+            sdf_text_instance_buffer: None,
+            #[cfg(feature = "text-sdf")]
+            rtt_sdf_text_instance_buffer: None,
+        }
+    }
+
+    /// Resets every text instance buffer's append cursor and write log for a
+    /// new frame.
+    pub(crate) fn begin_frame(&mut self) {
+        for buffer in [
+            self.text_instance_buffer.as_mut(),
+            self.color_text_instance_buffer.as_mut(),
+            self.vibrant_text_instance_buffer.as_mut(),
+            self.extra_text_instance_buffer.as_mut(),
+            self.rtt_text_instance_buffer.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            buffer.begin_frame();
+        }
+        for buffer in [
+            self.styled_text_instance_buffer.as_mut(),
+            self.rtt_styled_text_instance_buffer.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            buffer.begin_frame();
+        }
+        #[cfg(feature = "text-sdf")]
+        for buffer in [
+            self.sdf_text_instance_buffer.as_mut(),
+            self.rtt_sdf_text_instance_buffer.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            buffer.begin_frame();
+        }
+    }
+
+    /// Begins the per-frame glyph style table epoch.
+    pub(crate) fn begin_glyph_styles(&mut self) {
+        if let Some(glyph_styles) = self.glyph_styles.as_mut() {
+            glyph_styles.begin_frame();
+        }
+    }
+
+    /// Ends a render call for text atlases, shaper cache, and glyph styles.
+    pub(crate) fn end_render_call(&mut self, fidelity: &mut super::FidelityReport) {
+        if let Some(glyph_styles) = self.glyph_styles.as_mut() {
+            fidelity.note_dropped(
+                crate::compositor::Dropped::TableFull,
+                glyph_styles.take_dropped(),
+            );
+        }
+        if let Some(atlas) = self.glyph_atlas.as_mut() {
+            atlas.end_frame();
+        }
+        if let Some(atlas) = self.color_glyph_atlas.as_mut() {
+            atlas.end_frame();
+        }
+        if let Some(text_renderer) = self.text_renderer.as_mut() {
+            text_renderer.end_frame();
+        }
+        #[cfg(feature = "text-sdf")]
+        if let Some(atlas) = self.sdf_atlas.as_mut() {
+            atlas.end_frame();
+        }
+    }
+
+    /// Drains skipped and degraded glyph counts into `fidelity`.
+    pub(crate) fn drain_fidelity(&mut self, fidelity: &mut super::FidelityReport) {
+        if let Some(text) = self.text_renderer.as_mut() {
+            let skipped = text.take_skipped_glyphs();
+            let stretched = text.take_degraded_glyphs();
+            fidelity.note_dropped(super::Dropped::Glyph, skipped);
+            fidelity.note_degraded(super::Degraded::Glyph, stretched);
+        }
+    }
+
+    /// Propagates the display scale factor to the internal text renderer.
+    pub(crate) fn set_scale_factor(&mut self, scale: f32) {
+        if let Some(text_renderer) = self.text_renderer.as_mut() {
+            text_renderer.set_scale_factor(scale);
+        }
+    }
+
+    /// Returns true if high-level text support is initialized.
+    pub(crate) fn has_text_support(&self) -> bool {
+        self.text_renderer.is_some()
+            && self.glyph_atlas.is_some()
+            && self.text_instance_buffer.is_some()
+    }
+
+    /// Returns true if SDF text support is initialized.
+    #[allow(dead_code)] // Used only when text-sdf feature is enabled
+    pub(crate) fn has_sdf_text_support(&self) -> bool {
+        #[cfg(feature = "text-sdf")]
+        {
+            self.sdf_text_pipeline.is_some()
+                && self.sdf_atlas.is_some()
+                && self.sdf_generator.is_some()
+                && self.sdf_text_instance_buffer.is_some()
+        }
+        #[cfg(not(feature = "text-sdf"))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(not(feature = "text"))]
+impl TextResources {
+    #[inline]
+    pub(crate) fn from_state(_state: &super::state::TextState) -> Self {
+        Self
+    }
+
+    #[inline]
+    pub(crate) fn begin_frame(&mut self) {}
+
+    #[inline]
+    pub(crate) fn begin_glyph_styles(&mut self) {}
+
+    #[inline]
+    pub(crate) fn end_render_call(&mut self, _fidelity: &mut super::FidelityReport) {}
+
+    #[inline]
+    pub(crate) fn drain_fidelity(&mut self, _fidelity: &mut super::FidelityReport) {}
+
+    #[inline]
+    pub(crate) fn set_scale_factor(&mut self, _scale: f32) {}
+
+    #[inline]
+    pub(crate) fn has_text_support(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub(crate) fn has_sdf_text_support(&self) -> bool {
+        false
+    }
+}
+
 /// Immutable GPU resources owned by the compositor.
 ///
 /// These resources are created during initialization and don't change during
@@ -1230,15 +1507,6 @@ pub struct CompositorResources {
     /// destination's size or format changes.
     pub clipped_scene_target: Option<crate::backend::render_targets::RenderTarget>,
 
-    /// What vibrant text adapts to: a copy of the target it is about to draw
-    /// into, since a texture can't be sampled while it is drawn into. Each
-    /// copy lands texel for texel at the top-left, and the texture grows to
-    /// the largest target copied and never shrinks, so a frame's targets of
-    /// different sizes (the frame, a scroll container's, a screen's) share it
-    /// without reallocating. Lazily created by the first vibrant draw.
-    #[cfg(feature = "text")]
-    pub vibrant_backdrop: Option<crate::backend::render_targets::RenderTarget>,
-
     /// Mask write variant of the SDF pipeline for alpha mask rendering.
     /// Renders SDF shapes to R8Unorm textures with smooth alpha falloff.
     /// Lazily created when `alpha_mask` is first used.
@@ -1338,105 +1606,9 @@ pub struct CompositorResources {
     /// source-over one. Lazily built at the accumulation's format.
     pub isolation_add: Option<PremultCompositePipeline>,
 
-    // === High-level text API resources ===
-    // These are initialized when CompositorBuilder::with_text() is used.
-    // Requires the `text` feature.
-    /// Text renderer for shaping and glyph rasterization (high-level text API)
-    #[cfg(feature = "text")]
-    pub text_renderer: Option<TextRenderer>,
-
-    /// Platform glyph contrast curve applied by the monochrome glyph shaders.
-    #[cfg(feature = "text")]
-    pub glyph_contrast: crate::text::GlyphContrast,
-
-    /// Glyph atlas for texture caching (high-level text API)
-    #[cfg(feature = "text")]
-    pub glyph_atlas: Option<GlyphAtlas>,
-
-    /// RGBA color glyph atlas (emoji, COLR, CBDT/sbix); allocates its GPU
-    /// texture lazily on first color glyph insert.
-    #[cfg(feature = "text")]
-    pub color_glyph_atlas: Option<ColorGlyphAtlas>,
-
-    /// Instance buffer for text rendering (high-level text API)
-    #[cfg(feature = "text")]
-    pub text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
-
-    /// Instance buffer for RGBA color glyph rendering.
-    #[cfg(feature = "text")]
-    pub color_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
-
-    /// Instance buffer for styled text rendering (shadow/outline effects).
-    #[cfg(feature = "text")]
-    pub styled_text_instance_buffer:
-        Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
-
-    /// The appearance rows the frame's styled and distance-field glyphs
-    /// name. It shares the quad style table's epoch: emptied once a frame
-    /// and append-only within it, so a pass recorded earlier in the frame,
-    /// a transformed tree's among them, still reads the rows it was
-    /// recorded against.
-    #[cfg(feature = "text")]
-    pub glyph_styles: Option<crate::backend::GlyphStyleBuffer>,
-
-    /// Instance buffer for vibrant text rendering (backdrop-aware text).
-    /// Uses TextInstance (same as plain text) but needs separate buffer
-    /// since vibrant text is rendered in a separate pass.
-    #[cfg(feature = "text")]
-    pub vibrant_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
-
-    /// Instance buffer for text a frame draws after its scene
-    /// ([`Compositor::render_extra_text`](crate::Compositor::render_extra_text),
-    /// such as IME preedit). It cannot share the main text buffer: that buffer's
-    /// instances are still unread when this text is written, and a write lands
-    /// before the submit's passes run.
-    #[cfg(feature = "text")]
-    pub extra_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
-
-    /// Instance buffer for RTT text rendering, written through its
-    /// [`AppendWriter`]. Separate from the main text buffer, which takes one
-    /// upload from offset 0 a frame: several RTT text passes run in one frame
-    /// (one per transformed tree), and their writes all land before the
-    /// submit's passes run, so each appends after the previous pass's.
-    #[cfg(feature = "text")]
-    pub rtt_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::TextInstance>>,
-
-    /// Instance buffer for styled text rendered into transformed-tree RTTs,
-    /// written through its [`AppendWriter`]: the styled twin of
-    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
-    #[cfg(feature = "text")]
-    pub rtt_styled_text_instance_buffer:
-        Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
-
-    // === SDF text resources (feature: text-sdf) ===
-    // These are initialized when CompositorBuilder::with_text() is used AND text-sdf feature is enabled.
-    /// SDF text rendering pipeline for resolution-independent text
-    #[cfg(feature = "text-sdf")]
-    pub sdf_text_pipeline: Option<SdfTextPipeline>,
-
-    /// SDF glyph atlas for size-independent caching
-    #[cfg(feature = "text-sdf")]
-    pub sdf_atlas: Option<SdfAtlas>,
-
-    /// SDF glyph generator for creating MTSDF glyphs
-    #[cfg(feature = "text-sdf")]
-    pub sdf_generator: Option<SdfGenerator>,
-
-    /// Instance buffer for SDF text rendering: its instance type is its own,
-    /// so it cannot share the raster text buffer.
-    #[cfg(feature = "text-sdf")]
-    pub sdf_text_instance_buffer: Option<InstanceBuffer<crate::backend::buffers::SdfTextInstance>>,
-
-    /// Instance buffer for SDF text rendered into transformed-tree RTTs,
-    /// written through its [`AppendWriter`] — the SDF twin of
-    /// [`rtt_text_instance_buffer`](Self::rtt_text_instance_buffer).
-    /// The shared [`sdf_text_instance_buffer`](Self::sdf_text_instance_buffer)
-    /// can't serve these passes: it belongs to the clipped path's single
-    /// offset-0 upload, which would clobber appended fade glyphs before the
-    /// deferred RTT passes execute.
-    #[cfg(feature = "text-sdf")]
-    pub rtt_sdf_text_instance_buffer:
-        Option<InstanceBuffer<crate::backend::buffers::SdfTextInstance>>,
+    /// High-level text rendering resources (zero-sized stub when the `text`
+    /// feature is disabled).
+    pub(crate) text: TextResources,
 
     // === Feedback effect resources ===
     /// Feedback pipeline for render-to-texture effects (trails, tunnels, warp).
@@ -1485,7 +1657,7 @@ impl CompositorResources {
         surface_format: wgpu::TextureFormat,
         buffer_capacity: usize,
         solid_region_capacity: usize,
-        #[cfg(feature = "text")] glyph_contrast: crate::text::GlyphContrast,
+        text: TextResources,
     ) -> Result<Self, crate::CompositorError> {
         let sdf_pipeline = SdfPipeline::new(device, queue, surface_format);
         let blit_pipeline = BlitPipeline::new(device, surface_format);
@@ -1498,8 +1670,7 @@ impl CompositorResources {
             surface_format,
             buffer_capacity,
             solid_region_capacity,
-            #[cfg(feature = "text")]
-            glyph_contrast,
+            text,
         )
     }
 
@@ -1516,7 +1687,7 @@ impl CompositorResources {
         surface_format: wgpu::TextureFormat,
         buffer_capacity: usize,
         solid_region_capacity: usize,
-        #[cfg(feature = "text")] glyph_contrast: crate::text::GlyphContrast,
+        text: TextResources,
     ) -> Result<Self, crate::CompositorError> {
         // Separate instance buffers per render stage prevent overwrites between passes.
         let background_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_background");
@@ -1562,8 +1733,6 @@ impl CompositorResources {
             sdf_stencil_test: None,
             clip_stencil_buffer: None,
             clipped_scene_target: None,
-            #[cfg(feature = "text")]
-            vibrant_backdrop: None,
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(surface_format),
@@ -1585,40 +1754,7 @@ impl CompositorResources {
             styled_text_pipeline: None,
             vibrant_text_pipeline: None,
             region_blur_pool: None,
-            #[cfg(feature = "text")]
-            text_renderer: None,
-            #[cfg(feature = "text")]
-            glyph_contrast,
-            #[cfg(feature = "text")]
-            glyph_atlas: None,
-            #[cfg(feature = "text")]
-            color_glyph_atlas: None,
-            #[cfg(feature = "text")]
-            text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            color_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            styled_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            glyph_styles: None,
-            #[cfg(feature = "text")]
-            vibrant_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            extra_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            rtt_text_instance_buffer: None,
-            #[cfg(feature = "text")]
-            rtt_styled_text_instance_buffer: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_text_pipeline: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_atlas: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_generator: None,
-            #[cfg(feature = "text-sdf")]
-            sdf_text_instance_buffer: None,
-            #[cfg(feature = "text-sdf")]
-            rtt_sdf_text_instance_buffer: None,
+            text,
             feedback_pipeline: None,
             feedback_texture_a: None,
             feedback_texture_b: None,
@@ -1780,7 +1916,7 @@ impl CompositorResources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<(), crate::backend::OverDeviceLimit> {
-        if let Some(table) = self.glyph_styles.as_mut() {
+        if let Some(table) = self.text.glyph_styles.as_mut() {
             table.sync(device, queue)?;
         }
         Ok(())
@@ -1804,39 +1940,7 @@ impl CompositorResources {
         self.foreground_buffer.begin_frame();
         self.solid_region_buffer.begin_frame();
         self.rtt_buffer.begin_frame();
-        #[cfg(feature = "text")]
-        for buffer in [
-            self.text_instance_buffer.as_mut(),
-            self.color_text_instance_buffer.as_mut(),
-            self.vibrant_text_instance_buffer.as_mut(),
-            self.extra_text_instance_buffer.as_mut(),
-            self.rtt_text_instance_buffer.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            buffer.begin_frame();
-        }
-        #[cfg(feature = "text")]
-        for buffer in [
-            self.styled_text_instance_buffer.as_mut(),
-            self.rtt_styled_text_instance_buffer.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            buffer.begin_frame();
-        }
-        #[cfg(feature = "text-sdf")]
-        for buffer in [
-            self.sdf_text_instance_buffer.as_mut(),
-            self.rtt_sdf_text_instance_buffer.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            buffer.begin_frame();
-        }
+        self.text.begin_frame();
     }
 
     /// Checks if a specific pipeline is available.
@@ -1856,7 +1960,7 @@ impl CompositorResources {
             Pipeline::ColorMatrix => self.color_matrix_pipeline.is_some(),
             Pipeline::MipPyramid => self.backdrop_pyramid.is_some(),
             #[cfg(feature = "text-sdf")]
-            Pipeline::SdfText => self.sdf_text_pipeline.is_some(),
+            Pipeline::SdfText => self.text.sdf_text_pipeline.is_some(),
         }
     }
 
@@ -1864,19 +1968,9 @@ impl CompositorResources {
     ///
     /// When enabled, text with `.scalable()` will be rendered using the SDF pipeline
     /// for resolution-independent scaling.
-    #[cfg(feature = "text-sdf")]
-    pub fn has_sdf_text_support(&self) -> bool {
-        self.sdf_text_pipeline.is_some()
-            && self.sdf_atlas.is_some()
-            && self.sdf_generator.is_some()
-            && self.sdf_text_instance_buffer.is_some()
-    }
-
-    /// Returns true if SDF text support is enabled (stub for non-sdf builds).
-    #[cfg(not(feature = "text-sdf"))]
     #[allow(dead_code)] // Used only when text-sdf feature is enabled
     pub fn has_sdf_text_support(&self) -> bool {
-        false
+        self.text.has_sdf_text_support()
     }
 
     /// Returns true if high-level text support is enabled.
@@ -1884,18 +1978,9 @@ impl CompositorResources {
     /// When enabled, you can use `compositor.text("Hello").at(x, y).queue()`
     /// and text will be automatically rendered in `render()`.
     ///
-    /// Requires the `text` feature.
-    #[cfg(feature = "text")]
+    /// Returns `false` when the `text` feature is not enabled.
     pub fn has_text_support(&self) -> bool {
-        self.text_renderer.is_some()
-            && self.glyph_atlas.is_some()
-            && self.text_instance_buffer.is_some()
-    }
-
-    /// Returns false when the `text` feature is not enabled.
-    #[cfg(not(feature = "text"))]
-    pub fn has_text_support(&self) -> bool {
-        false
+        self.text.has_text_support()
     }
 
     /// Returns true if feedback effect support is enabled.

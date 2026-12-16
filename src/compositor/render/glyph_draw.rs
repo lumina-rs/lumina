@@ -41,7 +41,7 @@ pub(crate) enum GlyphDrawKind<'a> {
     #[cfg(feature = "text-sdf")]
     Scalable { source: GlyphSource },
     /// Backdrop-adaptive vibrant glyphs. Caller must have populated
-    /// `resources.vibrant_backdrop` first and passed its `backdrop_scale`.
+    /// `resources.text.vibrant_backdrop` first and passed its `backdrop_scale`.
     Vibrant {
         source: GlyphSource,
         config: &'a VibrantTextConfig,
@@ -100,6 +100,7 @@ pub(crate) fn draw_glyph_pass(
                 }
                 PlainGlyphSource::Frame => (
                     resources
+                        .text
                         .glyph_atlas
                         .as_ref()
                         .ok_or(CompositorError::TextNotEnabled)?
@@ -107,6 +108,7 @@ pub(crate) fn draw_glyph_pass(
                     None,
                     Some(
                         resources
+                            .text
                             .text_instance_buffer
                             .as_ref()
                             .ok_or(CompositorError::TextNotEnabled)?,
@@ -114,6 +116,7 @@ pub(crate) fn draw_glyph_pass(
                 ),
                 PlainGlyphSource::TransformedTree => (
                     resources
+                        .text
                         .glyph_atlas
                         .as_ref()
                         .ok_or(CompositorError::TextNotEnabled)?
@@ -121,6 +124,7 @@ pub(crate) fn draw_glyph_pass(
                     None,
                     Some(
                         resources
+                            .text
                             .rtt_text_instance_buffer
                             .as_ref()
                             .ok_or(CompositorError::TextNotEnabled)?,
@@ -128,6 +132,7 @@ pub(crate) fn draw_glyph_pass(
                 ),
                 PlainGlyphSource::Extra => (
                     resources
+                        .text
                         .glyph_atlas
                         .as_ref()
                         .ok_or(CompositorError::TextNotEnabled)?
@@ -135,6 +140,7 @@ pub(crate) fn draw_glyph_pass(
                     None,
                     Some(
                         resources
+                            .text
                             .extra_text_instance_buffer
                             .as_ref()
                             .ok_or(CompositorError::TextNotEnabled)?,
@@ -143,7 +149,7 @@ pub(crate) fn draw_glyph_pass(
             };
             let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
                 .with_blend_space(blend_space)
-                .with_glyph_contrast(resources.glyph_contrast);
+                .with_glyph_contrast(resources.text.glyph_contrast);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bg = pipeline.atlas_bind_group(device, atlas_view);
 
@@ -174,6 +180,7 @@ pub(crate) fn draw_glyph_pass(
                 .as_ref()
                 .ok_or(CompositorError::TextPipelineNotInitialized)?;
             let atlas = resources
+                .text
                 .color_glyph_atlas
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
@@ -181,8 +188,8 @@ pub(crate) fn draw_glyph_pass(
                 return Ok(());
             };
             let buffer = match source {
-                GlyphSource::Frame => resources.color_text_instance_buffer.as_ref(),
-                GlyphSource::TransformedTree => resources.rtt_text_instance_buffer.as_ref(),
+                GlyphSource::Frame => resources.text.color_text_instance_buffer.as_ref(),
+                GlyphSource::TransformedTree => resources.text.rtt_text_instance_buffer.as_ref(),
             }
             .ok_or(CompositorError::TextNotEnabled)?;
 
@@ -213,22 +220,26 @@ pub(crate) fn draw_glyph_pass(
                 .as_ref()
                 .ok_or(CompositorError::TextPipelineNotInitialized)?;
             let atlas = resources
+                .text
                 .glyph_atlas
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
             let buffer = match source {
-                GlyphSource::Frame => resources.styled_text_instance_buffer.as_ref(),
-                GlyphSource::TransformedTree => resources.rtt_styled_text_instance_buffer.as_ref(),
+                GlyphSource::Frame => resources.text.styled_text_instance_buffer.as_ref(),
+                GlyphSource::TransformedTree => {
+                    resources.text.rtt_styled_text_instance_buffer.as_ref()
+                }
             }
             .ok_or(CompositorError::TextNotEnabled)?;
             let glyph_styles = resources
+                .text
                 .glyph_styles
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
             let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
                 .with_blend_space(blend_space)
-                .with_glyph_contrast(resources.glyph_contrast);
+                .with_glyph_contrast(resources.text.glyph_contrast);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
@@ -253,23 +264,29 @@ pub(crate) fn draw_glyph_pass(
         #[cfg(feature = "text-sdf")]
         GlyphDrawKind::Scalable { source } => {
             let pipeline = resources
+                .text
                 .sdf_text_pipeline
                 .as_ref()
                 .ok_or(CompositorError::TextPipelineNotInitialized)?;
             let atlas = resources
+                .text
                 .sdf_atlas
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
             let sdf_generator = resources
+                .text
                 .sdf_generator
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
             let buffer = match source {
-                GlyphSource::Frame => resources.sdf_text_instance_buffer.as_ref(),
-                GlyphSource::TransformedTree => resources.rtt_sdf_text_instance_buffer.as_ref(),
+                GlyphSource::Frame => resources.text.sdf_text_instance_buffer.as_ref(),
+                GlyphSource::TransformedTree => {
+                    resources.text.rtt_sdf_text_instance_buffer.as_ref()
+                }
             }
             .ok_or(CompositorError::TextNotEnabled)?;
             let glyph_styles = resources
+                .text
                 .glyph_styles
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
@@ -280,7 +297,7 @@ pub(crate) fn draw_glyph_pass(
                 sdf_generator.range(),
             )
             .with_blend_space(blend_space)
-            .with_glyph_contrast(resources.glyph_contrast)
+            .with_glyph_contrast(resources.text.glyph_contrast)
             .with_viewport_offset(spec.viewport_offset);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
             let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
@@ -313,15 +330,17 @@ pub(crate) fn draw_glyph_pass(
                 .as_ref()
                 .ok_or(CompositorError::VibrantTextPipelineNotInitialized)?;
             let atlas = resources
+                .text
                 .glyph_atlas
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
             let buffer = match source {
-                GlyphSource::Frame => resources.vibrant_text_instance_buffer.as_ref(),
-                GlyphSource::TransformedTree => resources.rtt_text_instance_buffer.as_ref(),
+                GlyphSource::Frame => resources.text.vibrant_text_instance_buffer.as_ref(),
+                GlyphSource::TransformedTree => resources.text.rtt_text_instance_buffer.as_ref(),
             }
             .ok_or(CompositorError::TextNotEnabled)?;
             let backdrop_view = &resources
+                .text
                 .vibrant_backdrop
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?

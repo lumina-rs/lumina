@@ -72,7 +72,7 @@ impl Compositor {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn clear_text_queue(&mut self) {
-        self.state.queued_text.clear();
+        self.state.text.queued_text.clear();
     }
 
     /// Returns the number of text items currently queued.
@@ -80,7 +80,7 @@ impl Compositor {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn queued_text_count(&self) -> usize {
-        self.state.queued_text.len()
+        self.state.text.queued_text.len()
     }
 
     /// Queues all text from a ViewTree's positioned text output.
@@ -160,7 +160,7 @@ impl Compositor {
                 None
             };
 
-            self.state.queued_text.push(QueuedText {
+            self.state.text.queued_text.push(QueuedText {
                 content: item.text,
                 spans: item.spans,
                 position: [item.x, item.y],
@@ -330,7 +330,7 @@ impl Compositor {
     pub fn text_renderer_mut(&mut self) -> Option<&mut crate::text::TextRenderer> {
         self.resources
             .as_mut()
-            .and_then(|r| r.text_renderer.as_mut())
+            .and_then(|r| r.text.text_renderer.as_mut())
     }
 
     /// Returns an immutable reference to the internal TextRenderer.
@@ -341,7 +341,7 @@ impl Compositor {
     pub fn text_renderer(&self) -> Option<&crate::text::TextRenderer> {
         self.resources
             .as_ref()
-            .and_then(|r| r.text_renderer.as_ref())
+            .and_then(|r| r.text.text_renderer.as_ref())
     }
 
     /// Returns a mutable reference to the internal GlyphAtlas.
@@ -352,7 +352,9 @@ impl Compositor {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn glyph_atlas_mut(&mut self) -> Option<&mut crate::text::GlyphAtlas> {
-        self.resources.as_mut().and_then(|r| r.glyph_atlas.as_mut())
+        self.resources
+            .as_mut()
+            .and_then(|r| r.text.glyph_atlas.as_mut())
     }
 
     /// Returns a mutable reference to the internal RGBA color glyph atlas.
@@ -362,7 +364,7 @@ impl Compositor {
     pub fn color_glyph_atlas_mut(&mut self) -> Option<&mut crate::text::ColorGlyphAtlas> {
         self.resources
             .as_mut()
-            .and_then(|r| r.color_glyph_atlas.as_mut())
+            .and_then(|r| r.text.color_glyph_atlas.as_mut())
     }
 
     /// Returns a reference to the internal RGBA color glyph atlas.
@@ -372,7 +374,7 @@ impl Compositor {
     pub fn color_glyph_atlas(&self) -> Option<&crate::text::ColorGlyphAtlas> {
         self.resources
             .as_ref()
-            .and_then(|r| r.color_glyph_atlas.as_ref())
+            .and_then(|r| r.text.color_glyph_atlas.as_ref())
     }
 
     /// Returns mutable references to both the TextRenderer and GlyphAtlas.
@@ -386,7 +388,7 @@ impl Compositor {
         &mut self,
     ) -> Option<(&mut crate::text::TextRenderer, &mut crate::text::GlyphAtlas)> {
         self.resources.as_mut().and_then(|r| {
-            match (r.text_renderer.as_mut(), r.glyph_atlas.as_mut()) {
+            match (r.text.text_renderer.as_mut(), r.text.glyph_atlas.as_mut()) {
                 (Some(tr), Some(ga)) => Some((tr, ga)),
                 _ => None,
             }
@@ -528,6 +530,7 @@ impl Compositor {
         self.resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?
+            .text
             .extra_text_instance_buffer
             .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?
@@ -589,29 +592,7 @@ impl Compositor {
         self.state
             .fidelity
             .note_dropped(crate::compositor::Dropped::TableFull, dropped);
-        #[cfg(feature = "text")]
-        if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
-            self.state.fidelity.note_dropped(
-                crate::compositor::Dropped::TableFull,
-                glyph_styles.take_dropped(),
-            );
-        }
-        #[cfg(feature = "text")]
-        {
-            if let Some(atlas) = resources.glyph_atlas.as_mut() {
-                atlas.end_frame();
-            }
-            if let Some(atlas) = resources.color_glyph_atlas.as_mut() {
-                atlas.end_frame();
-            }
-            if let Some(text_renderer) = resources.text_renderer.as_mut() {
-                text_renderer.end_frame();
-            }
-            #[cfg(feature = "text-sdf")]
-            if let Some(atlas) = resources.sdf_atlas.as_mut() {
-                atlas.end_frame();
-            }
-        }
+        resources.text.end_render_call(&mut self.state.fidelity);
     }
 
     /// Clears all pipeline bind group caches.

@@ -409,7 +409,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
 
-        let text_blend = self.state.text_blend_space;
+        let text_blend = self.state.text.text_blend_space;
         // Glyphs come out of shaping in logical units, and the target is in
         // device pixels, as the main text passes' glyphs and targets are.
         let scale = self.state.scale_factor;
@@ -421,14 +421,16 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
             let text_renderer = resources
+                .text
                 .text_renderer
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
             let glyph_atlas = resources
+                .text
                 .glyph_atlas
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let color_atlas = resources.color_glyph_atlas.as_mut();
+            let color_atlas = resources.text.color_glyph_atlas.as_mut();
 
             let buffer =
                 crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
@@ -524,7 +526,7 @@ impl Compositor {
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
         let scale = self.state.scale_factor;
-        let text_blend = self.state.text_blend_space;
+        let text_blend = self.state.text.text_blend_space;
         let mut glyphs = Vec::new();
         let mut color_glyphs = Vec::new();
         for text in texts {
@@ -537,14 +539,16 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
             let text_renderer = resources
+                .text
                 .text_renderer
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
             let glyph_atlas = resources
+                .text
                 .glyph_atlas
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let color_atlas = resources.color_glyph_atlas.as_mut();
+            let color_atlas = resources.text.color_glyph_atlas.as_mut();
 
             let buffer =
                 crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
@@ -651,7 +655,7 @@ impl Compositor {
             resources.ensure_color_text_pipeline(&device, &queue);
         }
         let rtt_instances = self.append_rtt_glyphs(color_instances, "rtt-color", |resources| {
-            resources.rtt_text_instance_buffer.as_mut()
+            resources.text.rtt_text_instance_buffer.as_mut()
         })?;
         let resources = self
             .resources
@@ -744,7 +748,7 @@ impl Compositor {
         let mut first = is_first;
         if !glyphs.is_empty() {
             let range = self.append_rtt_glyphs(&glyphs, "rtt-vibrant", |resources| {
-                resources.rtt_text_instance_buffer.as_mut()
+                resources.text.rtt_text_instance_buffer.as_mut()
             })?;
             let device = self
                 .state
@@ -840,7 +844,7 @@ impl Compositor {
         let mut first = is_first;
         if !glyphs.is_empty() {
             let range = self.append_rtt_glyphs(&glyphs, "rtt-styled", |resources| {
-                resources.rtt_styled_text_instance_buffer.as_mut()
+                resources.text.rtt_styled_text_instance_buffer.as_mut()
             })?;
             let device = self
                 .state
@@ -894,7 +898,7 @@ impl Compositor {
         if !text_instances.is_empty() {
             let rtt_instances =
                 self.append_rtt_glyphs(&text_instances, "rtt-plain", |resources| {
-                    resources.rtt_text_instance_buffer.as_mut()
+                    resources.text.rtt_text_instance_buffer.as_mut()
                 })?;
             let device = self
                 .state
@@ -988,7 +992,7 @@ impl Compositor {
                 &queue,
                 text,
                 scale,
-                self.state.text_blend_space,
+                self.state.text.text_blend_space,
             )?;
             let z = if max_z > 0.0 {
                 (text.z_index / max_z) * 0.999 + 0.0005
@@ -1012,6 +1016,7 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?
+                .text
                 .rtt_sdf_text_instance_buffer
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?

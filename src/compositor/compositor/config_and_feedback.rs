@@ -37,8 +37,7 @@ impl Compositor {
             surface_format,
             self.state.buffer_capacity,
             self.state.solid_region_capacity,
-            #[cfg(feature = "text")]
-            self.state.glyph_contrast,
+            TextResources::from_state(&self.state.text),
         )?;
 
         resources.blur_pipeline = Some(BlurPipeline::new(device, surface_format));

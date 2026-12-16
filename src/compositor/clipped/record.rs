@@ -299,8 +299,7 @@ impl Compositor {
             crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
         tracker.add_quads(total_quads);
         tracker.set_render_target_count(1);
-        #[cfg(feature = "text")]
-        tracker.add_text_regions(self.state.queued_text.len() as u32);
+        tracker.add_text_regions(self.state.text.queued_len() as u32);
         self.frame_tracker = Some(tracker);
 
         self.frame_number += 1;
@@ -336,7 +335,7 @@ impl Compositor {
 
         #[cfg(feature = "text")]
         {
-            let cache_stats = self.state.text_instance_cache.frame_stats();
+            let cache_stats = self.state.text.text_instance_cache.frame_stats();
             tracing::debug!(
                 hits = cache_stats.hits,
                 misses = cache_stats.misses,
@@ -798,6 +797,7 @@ impl Compositor {
             {
                 entry.edit_text = self
                     .state
+                    .text
                     .edit_text_in_containers
                     .remove(key.as_str())
                     .unwrap_or_default();
@@ -818,7 +818,7 @@ impl Compositor {
             #[cfg(feature = "text")]
             {
                 entry.edit_text.clear();
-                self.state.edit_text_in_containers.remove(key.as_str());
+                self.state.text.edit_text_in_containers.remove(key.as_str());
             }
         }
 

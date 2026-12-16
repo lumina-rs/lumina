@@ -1322,14 +1322,23 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let atlas_gen = resources
+            .text
+            .glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         let color_atlas_gen = resources
+            .text
             .color_glyph_atlas
             .as_ref()
             .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
-        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
-        let glyph_styles = resources.glyph_styles.as_ref();
+        let sdf_atlas_gen = resources
+            .text
+            .sdf_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
+        let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 
         for run in band.runs() {
@@ -1338,8 +1347,8 @@ impl Compositor {
                     GlyphLane::Plain => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_text_buffer.len());
-                        for inst in &self.state.scaled_text_buffer[start..end] {
+                            .min(self.state.text.scaled_text_buffer.len());
+                        for inst in &self.state.text.scaled_text_buffer[start..end] {
                             let item = plain_glyph_painted_item(
                                 inst, atlas_gen, viewport, debug_mode, None,
                             );
@@ -1349,8 +1358,8 @@ impl Compositor {
                     GlyphLane::Color => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_color_text_buffer.len());
-                        for inst in &self.state.scaled_color_text_buffer[start..end] {
+                            .min(self.state.text.scaled_color_text_buffer.len());
+                        for inst in &self.state.text.scaled_color_text_buffer[start..end] {
                             let item = color_glyph_painted_item(
                                 inst,
                                 color_atlas_gen,
@@ -1364,8 +1373,8 @@ impl Compositor {
                     GlyphLane::Styled => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_styled_text_buffer.len());
-                        for inst in &self.state.scaled_styled_text_buffer[start..end] {
+                            .min(self.state.text.scaled_styled_text_buffer.len());
+                        for inst in &self.state.text.scaled_styled_text_buffer[start..end] {
                             let item = styled_glyph_painted_item(
                                 inst,
                                 glyph_styles,
@@ -1381,8 +1390,8 @@ impl Compositor {
                     GlyphLane::Scalable => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_sdf_text_buffer.len());
-                        for inst in &self.state.scaled_sdf_text_buffer[start..end] {
+                            .min(self.state.text.scaled_sdf_text_buffer.len());
+                        for inst in &self.state.text.scaled_sdf_text_buffer[start..end] {
                             let item = sdf_glyph_painted_item(
                                 inst,
                                 glyph_styles,
@@ -1398,9 +1407,9 @@ impl Compositor {
                 TextRun::Vibrant(lines) => {
                     for &(start, count, ref config) in lines {
                         let s = start as usize;
-                        let e =
-                            (s + count as usize).min(self.state.scaled_vibrant_text_buffer.len());
-                        for inst in &self.state.scaled_vibrant_text_buffer[s..e] {
+                        let e = (s + count as usize)
+                            .min(self.state.text.scaled_vibrant_text_buffer.len());
+                        for inst in &self.state.text.scaled_vibrant_text_buffer[s..e] {
                             let item = vibrant_glyph_painted_item(
                                 inst, config, atlas_gen, viewport, debug_mode, None,
                             );
@@ -1428,14 +1437,23 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let atlas_gen = resources
+            .text
+            .glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         let color_atlas_gen = resources
+            .text
             .color_glyph_atlas
             .as_ref()
             .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
-        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
-        let glyph_styles = resources.glyph_styles.as_ref();
+        let sdf_atlas_gen = resources
+            .text
+            .sdf_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
+        let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 
         for run in band.runs() {
@@ -1444,8 +1462,8 @@ impl Compositor {
                     GlyphLane::Plain => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_text_buffer.len());
-                        for inst in &self.state.scaled_text_buffer[start..end] {
+                            .min(self.state.text.scaled_text_buffer.len());
+                        for inst in &self.state.text.scaled_text_buffer[start..end] {
                             let mut item = plain_glyph_painted_item(
                                 inst, atlas_gen, viewport, debug_mode, None,
                             );
@@ -1461,8 +1479,8 @@ impl Compositor {
                     GlyphLane::Color => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_color_text_buffer.len());
-                        for inst in &self.state.scaled_color_text_buffer[start..end] {
+                            .min(self.state.text.scaled_color_text_buffer.len());
+                        for inst in &self.state.text.scaled_color_text_buffer[start..end] {
                             let mut item = color_glyph_painted_item(
                                 inst,
                                 color_atlas_gen,
@@ -1482,8 +1500,8 @@ impl Compositor {
                     GlyphLane::Styled => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_styled_text_buffer.len());
-                        for inst in &self.state.scaled_styled_text_buffer[start..end] {
+                            .min(self.state.text.scaled_styled_text_buffer.len());
+                        for inst in &self.state.text.scaled_styled_text_buffer[start..end] {
                             let mut item = styled_glyph_painted_item(
                                 inst,
                                 glyph_styles,
@@ -1505,8 +1523,8 @@ impl Compositor {
                     GlyphLane::Scalable => {
                         let start = glyphs.start as usize;
                         let end = (start + glyphs.count as usize)
-                            .min(self.state.scaled_sdf_text_buffer.len());
-                        for inst in &self.state.scaled_sdf_text_buffer[start..end] {
+                            .min(self.state.text.scaled_sdf_text_buffer.len());
+                        for inst in &self.state.text.scaled_sdf_text_buffer[start..end] {
                             let mut item = sdf_glyph_painted_item(
                                 inst,
                                 glyph_styles,
@@ -1542,21 +1560,30 @@ impl Compositor {
             .resources
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
-        let atlas_gen = resources.glyph_atlas.as_ref().map_or(0, |a| a.generation());
+        let atlas_gen = resources
+            .text
+            .glyph_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
         let color_atlas_gen = resources
+            .text
             .color_glyph_atlas
             .as_ref()
             .map_or(0, |a| a.generation());
         #[cfg(feature = "text-sdf")]
-        let sdf_atlas_gen = resources.sdf_atlas.as_ref().map_or(0, |a| a.generation());
-        let glyph_styles = resources.glyph_styles.as_ref();
+        let sdf_atlas_gen = resources
+            .text
+            .sdf_atlas
+            .as_ref()
+            .map_or(0, |a| a.generation());
+        let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 
         match run.lane {
             GlyphLane::Plain => {
                 let s = run.start as usize;
-                let e = (s + run.count as usize).min(self.state.scaled_text_buffer.len());
-                for inst in &self.state.scaled_text_buffer[s..e] {
+                let e = (s + run.count as usize).min(self.state.text.scaled_text_buffer.len());
+                for inst in &self.state.text.scaled_text_buffer[s..e] {
                     plain_glyph_painted_item(inst, atlas_gen, viewport, debug_mode, None)
                         .fingerprint
                         .hash(hasher);
@@ -1564,8 +1591,9 @@ impl Compositor {
             }
             GlyphLane::Color => {
                 let s = run.start as usize;
-                let e = (s + run.count as usize).min(self.state.scaled_color_text_buffer.len());
-                for inst in &self.state.scaled_color_text_buffer[s..e] {
+                let e =
+                    (s + run.count as usize).min(self.state.text.scaled_color_text_buffer.len());
+                for inst in &self.state.text.scaled_color_text_buffer[s..e] {
                     color_glyph_painted_item(inst, color_atlas_gen, viewport, debug_mode, None)
                         .fingerprint
                         .hash(hasher);
@@ -1573,8 +1601,9 @@ impl Compositor {
             }
             GlyphLane::Styled => {
                 let s = run.start as usize;
-                let e = (s + run.count as usize).min(self.state.scaled_styled_text_buffer.len());
-                for inst in &self.state.scaled_styled_text_buffer[s..e] {
+                let e =
+                    (s + run.count as usize).min(self.state.text.scaled_styled_text_buffer.len());
+                for inst in &self.state.text.scaled_styled_text_buffer[s..e] {
                     styled_glyph_painted_item(
                         inst,
                         glyph_styles,
@@ -1590,8 +1619,8 @@ impl Compositor {
             #[cfg(feature = "text-sdf")]
             GlyphLane::Scalable => {
                 let s = run.start as usize;
-                let e = (s + run.count as usize).min(self.state.scaled_sdf_text_buffer.len());
-                for inst in &self.state.scaled_sdf_text_buffer[s..e] {
+                let e = (s + run.count as usize).min(self.state.text.scaled_sdf_text_buffer.len());
+                for inst in &self.state.text.scaled_sdf_text_buffer[s..e] {
                     sdf_glyph_painted_item(
                         inst,
                         glyph_styles,

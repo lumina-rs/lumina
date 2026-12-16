@@ -96,8 +96,7 @@ impl Compositor {
         let mut tracker =
             crate::compositor::frame_capture::FrameCaptureTracker::new(self.frame_number + 1);
         tracker.add_quads(quads.len() as u32);
-        #[cfg(feature = "text")]
-        tracker.add_text_regions(self.state.queued_text.len() as u32);
+        tracker.add_text_regions(self.state.text.queued_len() as u32);
         tracker.set_render_target_count(1);
         self.frame_tracker = Some(tracker);
 
@@ -388,7 +387,7 @@ impl Compositor {
 
         #[cfg(feature = "text")]
         let render_data = {
-            let all_text = std::mem::take(&mut self.state.queued_text);
+            let all_text = std::mem::take(&mut self.state.text.queued_text);
             let scale = self.state.scale_factor;
             let resources = self
                 .resources
@@ -771,13 +770,14 @@ impl Compositor {
         // The blit pipeline draws in the scene target's format.
         let format = resources.render_targets.scene.format;
         let (held_width, held_height, held_format) = resources
+            .text
             .vibrant_backdrop
             .as_ref()
             .map_or((0, 0, format), |held| {
                 (held.width, held.height, held.format)
             });
         if width > held_width || height > held_height || held_format != format {
-            resources.vibrant_backdrop = Some(RenderTarget::new(
+            resources.text.vibrant_backdrop = Some(RenderTarget::new(
                 device,
                 width.max(held_width),
                 height.max(held_height),
@@ -786,6 +786,7 @@ impl Compositor {
             )?);
         }
         let backdrop = resources
+            .text
             .vibrant_backdrop
             .as_ref()
             .ok_or(CompositorError::NotInitialized)?;
@@ -1138,14 +1139,7 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             if !began_epoch {
                 resources.styles.clear();
-                #[cfg(feature = "text")]
-                if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
-                    glyph_styles.begin_frame();
-                }
-                #[cfg(feature = "text")]
-                if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
-                    glyph_styles.begin_frame();
-                }
+                resources.text.begin_glyph_styles();
             }
             resources.begin_frame();
         }
@@ -1176,10 +1170,7 @@ impl Compositor {
         self.state.frame_resources_prepared = true;
         if let Some(resources) = self.resources.as_mut() {
             resources.styles.clear();
-            #[cfg(feature = "text")]
-            if let Some(glyph_styles) = resources.glyph_styles.as_mut() {
-                glyph_styles.begin_frame();
-            }
+            resources.text.begin_glyph_styles();
         }
     }
 

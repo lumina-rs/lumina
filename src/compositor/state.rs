@@ -1051,13 +1051,14 @@ impl EditTextRecord {
     pub fn file(self, state: &mut CompositorState) {
         if let Some(endpoints) = self.selection_endpoints {
             state
+                .text
                 .text_selection_endpoints
                 .insert(self.hit_key.clone(), endpoints);
-            state.ime_selection_rects = Some(endpoints);
+            state.text.ime_selection_rects = Some(endpoints);
         }
-        state.text_hit_caches.insert(self.hit_key, self.hit);
+        state.text.text_hit_caches.insert(self.hit_key, self.hit);
         if let Some(caret) = self.caret {
-            state.ime_caret_rect = Some(caret);
+            state.text.ime_caret_rect = Some(caret);
         }
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         if let Some((id, layout)) = self.layout {
@@ -1346,6 +1347,213 @@ impl DeltaUploadTracker {
     }
 }
 
+/// Per-frame text rendering state owned by [`CompositorState`].
+///
+/// Collapsed to a zero-sized stub when the `text` feature is disabled so
+/// compositor initialization, frame resets, and IME queries stay unconditional.
+#[cfg(feature = "text")]
+pub(crate) struct TextState {
+    /// Reusable buffer for scaled text instances (avoids per-frame allocations)
+    pub scaled_text_buffer: Vec<TextInstance>,
+
+    /// Reusable buffer for scaled styled text instances (shadow/outline effects)
+    pub scaled_styled_text_buffer: Vec<crate::backend::buffers::StyledTextInstance>,
+
+    /// Reusable buffer for scaled vibrant text instances (backdrop-adaptive)
+    pub scaled_vibrant_text_buffer: Vec<TextInstance>,
+
+    /// Reusable buffer for scaled RGBA color glyph instances (emoji, COLR, CBDT/sbix)
+    pub scaled_color_text_buffer: Vec<TextInstance>,
+
+    /// Reusable buffer for accumulated SDF (scalable) text instances — the
+    /// clipped path's fourth text lane, mirroring
+    /// [`scaled_text_buffer`](Self::scaled_text_buffer).
+    #[cfg(feature = "text-sdf")]
+    pub scaled_sdf_text_buffer: Vec<crate::backend::buffers::SdfTextInstance>,
+
+    /// Queued text for high-level text API.
+    /// Text is added via `compositor.text().queue()` and rendered in `render()`.
+    pub queued_text: Vec<QueuedText>,
+
+    /// The space glyph coverage is blended in (see
+    /// [`Compositor::set_text_blend_space`](crate::compositor::Compositor::set_text_blend_space)).
+    pub text_blend_space: crate::backend::BlendSpace,
+
+    /// The platform contrast curve applied to monochrome glyph coverage (see
+    /// [`Compositor::set_glyph_contrast`](crate::compositor::Compositor::set_glyph_contrast)).
+    pub glyph_contrast: crate::text::GlyphContrast,
+
+    /// Hit-test caches for the edited text the frame shows, keyed by the text
+    /// content's view key: filed by the edit-decoration pass and by served
+    /// content layers (`EditTextRecord`), cleared at the start of each frame.
+    pub text_hit_caches: std::collections::HashMap<String, TextHitCache>,
+
+    /// The records this frame's edited texts made, by the scroll container
+    /// whose content layer each was drawn into, for the container's cache
+    /// entry to keep when it renders. Populated and cleared with
+    /// `text_hit_caches`.
+    pub(crate) edit_text_in_containers: std::collections::HashMap<String, Vec<EditTextRecord>>,
+
+    /// Caret rectangle of the editable text rendered this frame, in logical
+    /// window coordinates — the anchor platform IMEs place their candidate
+    /// window at. Filed with the hit caches (even on blink-off frames) and
+    /// cleared with them. At most one editable shows a caret at a time; if
+    /// several do, the last filed wins.
+    pub ime_caret_rect: Option<crate::layout::Rect>,
+
+    /// Start and end edge rectangles of the active text selection rendered
+    /// this frame, in logical window coordinates. Filed and cleared alongside
+    /// [`ime_caret_rect`](Self::ime_caret_rect).
+    pub ime_selection_rects: Option<(crate::layout::Rect, crate::layout::Rect)>,
+
+    /// Per-key logical window-space selection endpoint rects `(start, end)`
+    /// for every keyed text item with a non-empty selection rendered this frame.
+    pub text_selection_endpoints:
+        std::collections::HashMap<String, (crate::layout::Rect, crate::layout::Rect)>,
+
+    /// Cache for text instance generation results (Phase 5 optimization).
+    /// Stores `Vec<TextInstance>` / `Vec<StyledTextInstance>` keyed by content hash,
+    /// skipping `prepare_buffer()` on cache hits.
+    pub text_instance_cache: crate::text::instance_cache::TextInstanceCache,
+}
+
+/// Zero-sized stub for [`CompositorState::text`] when the `text` feature is
+/// disabled.
+#[cfg(not(feature = "text"))]
+pub(crate) struct TextState;
+
+#[cfg(feature = "text")]
+impl TextState {
+    /// Creates default per-frame text state with preallocated scratch buffers.
+    pub(crate) fn new() -> Self {
+        Self {
+            scaled_text_buffer: Vec::with_capacity(256),
+            scaled_styled_text_buffer: Vec::with_capacity(256),
+            scaled_vibrant_text_buffer: Vec::with_capacity(256),
+            scaled_color_text_buffer: Vec::new(),
+            #[cfg(feature = "text-sdf")]
+            scaled_sdf_text_buffer: Vec::with_capacity(256),
+            queued_text: Vec::new(),
+            text_blend_space: crate::backend::BlendSpace::Srgb,
+            glyph_contrast: crate::text::GlyphContrast::default(),
+            text_hit_caches: std::collections::HashMap::new(),
+            edit_text_in_containers: std::collections::HashMap::new(),
+            ime_caret_rect: None,
+            ime_selection_rects: None,
+            text_selection_endpoints: std::collections::HashMap::new(),
+            text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
+        }
+    }
+
+    /// Resets per-frame scaled text instance scratch buffers and advances the
+    /// text instance cache frame counter.
+    pub(crate) fn begin_frame(&mut self) {
+        self.scaled_text_buffer.clear();
+        self.scaled_styled_text_buffer.clear();
+        self.scaled_vibrant_text_buffer.clear();
+        self.scaled_color_text_buffer.clear();
+        #[cfg(feature = "text-sdf")]
+        self.scaled_sdf_text_buffer.clear();
+        self.text_instance_cache.advance_frame();
+    }
+
+    /// Returns true if any queued text belongs to the lifted layer-overlay
+    /// phase.
+    #[inline]
+    pub(crate) fn has_layer_overlay_text(&self) -> bool {
+        self.queued_text
+            .iter()
+            .any(crate::compositor::layer_overlay::is_layer_overlay_text)
+    }
+
+    /// Returns the number of text items currently queued for this frame.
+    #[inline]
+    pub(crate) fn queued_len(&self) -> usize {
+        self.queued_text.len()
+    }
+
+    /// Promotes queued background texts above `min_backdrop_z` to the
+    /// foreground layer so they draw sharp over blurred backdrops.
+    pub(crate) fn promote_queued_above(&mut self, min_backdrop_z: f32) {
+        for text in &mut self.queued_text {
+            if text.z_index > min_backdrop_z && text.render_layer == RenderLayer::Background {
+                text.render_layer = RenderLayer::Foreground;
+            }
+        }
+    }
+
+    /// Clears per-frame edit hit-test caches, selection endpoints, and IME
+    /// anchors before recording a new frame's edited text.
+    pub(crate) fn clear_edit_records(&mut self) {
+        self.text_hit_caches.clear();
+        self.text_selection_endpoints.clear();
+        self.edit_text_in_containers.clear();
+        self.ime_caret_rect = None;
+        self.ime_selection_rects = None;
+    }
+
+    /// Returns the caret rectangle recorded for this frame, if any.
+    #[inline]
+    pub(crate) fn ime_caret_rect(&self) -> Option<crate::layout::Rect> {
+        self.ime_caret_rect
+    }
+
+    /// Returns the active selection endpoint rectangles recorded for this
+    /// frame, if any.
+    #[inline]
+    pub(crate) fn ime_selection_rects(&self) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
+        self.ime_selection_rects
+    }
+
+    /// Returns the selection endpoint rectangles recorded for `key`, if any.
+    #[inline]
+    pub(crate) fn text_selection_endpoints(
+        &self,
+        key: &str,
+    ) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
+        self.text_selection_endpoints.get(key).copied()
+    }
+}
+
+#[cfg(not(feature = "text"))]
+impl TextState {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self
+    }
+
+    #[inline]
+    pub(crate) fn has_layer_overlay_text(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    pub(crate) fn queued_len(&self) -> usize {
+        0
+    }
+
+    #[inline]
+    pub(crate) fn promote_queued_above(&mut self, _min_backdrop_z: f32) {}
+
+    #[inline]
+    pub(crate) fn ime_caret_rect(&self) -> Option<crate::layout::Rect> {
+        None
+    }
+
+    #[inline]
+    pub(crate) fn ime_selection_rects(&self) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
+        None
+    }
+
+    #[inline]
+    pub(crate) fn text_selection_endpoints(
+        &self,
+        _key: &str,
+    ) -> Option<(crate::layout::Rect, crate::layout::Rect)> {
+        None
+    }
+}
+
 /// Mutable per-frame state owned by the compositor.
 ///
 /// This state can be mutated independently from GPU resources, enabling
@@ -1355,7 +1563,7 @@ impl DeltaUploadTracker {
 ///
 /// # Buffer Pooling
 ///
-/// The `scaled_quad_buffer` and `scaled_text_buffer` are reused across
+/// The `scaled_quad_buffer` and `text.scaled_text_buffer` are reused across
 /// frames to avoid per-frame allocations. This significantly reduces
 /// allocation overhead at high refresh rates (120Hz+).
 pub struct CompositorState {
@@ -1397,26 +1605,9 @@ pub struct CompositorState {
     /// Reusable buffer for compact instances after style extraction (avoids per-frame allocations)
     pub compact_instance_buffer: Vec<CompactInstance>,
 
-    /// Reusable buffer for scaled text instances (avoids per-frame allocations)
-    #[cfg(feature = "text")]
-    pub scaled_text_buffer: Vec<TextInstance>,
-
-    /// Reusable buffer for scaled styled text instances (shadow/outline effects)
-    #[cfg(feature = "text")]
-    pub scaled_styled_text_buffer: Vec<crate::backend::buffers::StyledTextInstance>,
-
-    /// Reusable buffer for scaled vibrant text instances (backdrop-adaptive)
-    #[cfg(feature = "text")]
-    pub scaled_vibrant_text_buffer: Vec<TextInstance>,
-    /// Reusable buffer for scaled RGBA color glyph instances (emoji, COLR, CBDT/sbix)
-    #[cfg(feature = "text")]
-    pub scaled_color_text_buffer: Vec<TextInstance>,
-
-    /// Reusable buffer for accumulated SDF (scalable) text instances — the
-    /// clipped path's fourth text lane, mirroring
-    /// [`scaled_text_buffer`](Self::scaled_text_buffer).
-    #[cfg(feature = "text-sdf")]
-    pub scaled_sdf_text_buffer: Vec<crate::backend::buffers::SdfTextInstance>,
+    /// Per-frame text rendering state (zero-sized stub when the `text` feature
+    /// is disabled).
+    pub(crate) text: TextState,
 
     /// Stored device reference (for game engine integration)
     pub stored_device: Option<Arc<wgpu::Device>>,
@@ -1436,68 +1627,14 @@ pub struct CompositorState {
     /// Occlusion tracker for render culling optimization
     pub occlusion_tracker: Option<OcclusionTracker>,
 
-    /// Queued text for high-level text API.
-    /// Text is added via `compositor.text().queue()` and rendered in `render()`.
-    #[cfg(feature = "text")]
-    pub queued_text: Vec<QueuedText>,
-
-    /// The space glyph coverage is blended in (see
-    /// [`Compositor::set_text_blend_space`](crate::compositor::Compositor::set_text_blend_space)).
-    #[cfg(feature = "text")]
-    pub text_blend_space: crate::backend::BlendSpace,
-
-    /// The platform contrast curve applied to monochrome glyph coverage (see
-    /// [`Compositor::set_glyph_contrast`](crate::compositor::Compositor::set_glyph_contrast)).
-    #[cfg(feature = "text")]
-    pub glyph_contrast: crate::text::GlyphContrast,
-
-    /// Hit-test caches for the edited text the frame shows, keyed by the text
-    /// content's view key: filed by the edit-decoration pass and by served
-    /// content layers (`EditTextRecord`), cleared at the start of each frame.
-    #[cfg(feature = "text")]
-    pub text_hit_caches: std::collections::HashMap<String, TextHitCache>,
-
-    /// The records this frame's edited texts made, by the scroll container
-    /// whose content layer each was drawn into, for the container's cache
-    /// entry to keep when it renders. Populated and cleared with
-    /// `text_hit_caches`.
-    #[cfg(feature = "text")]
-    pub(crate) edit_text_in_containers: std::collections::HashMap<String, Vec<EditTextRecord>>,
-
     /// How each edited text the frame shows was drawn, by the view holding
     /// it: the runs and caret its field publishes to assistive technology.
-    /// Populated and cleared with `text_hit_caches`.
+    /// Populated and cleared with `text.text_hit_caches`.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub edit_text_layouts: std::collections::HashMap<
         crate::a11y::PublishedNodeId,
         crate::a11y::text_layout::EditTextLayout,
     >,
-
-    /// Caret rectangle of the editable text rendered this frame, in logical
-    /// window coordinates — the anchor platform IMEs place their candidate
-    /// window at. Filed with the hit caches (even on blink-off frames) and
-    /// cleared with them. At most one editable shows a caret at a time; if
-    /// several do, the last filed wins.
-    #[cfg(feature = "text")]
-    pub ime_caret_rect: Option<crate::layout::Rect>,
-
-    /// Start and end edge rectangles of the active text selection rendered
-    /// this frame, in logical window coordinates. Filed and cleared alongside
-    /// [`ime_caret_rect`](Self::ime_caret_rect).
-    #[cfg(feature = "text")]
-    pub ime_selection_rects: Option<(crate::layout::Rect, crate::layout::Rect)>,
-
-    /// Per-key logical window-space selection endpoint rects `(start, end)`
-    /// for every keyed text item with a non-empty selection rendered this frame.
-    #[cfg(feature = "text")]
-    pub text_selection_endpoints:
-        std::collections::HashMap<String, (crate::layout::Rect, crate::layout::Rect)>,
-
-    /// Cache for text instance generation results (Phase 5 optimization).
-    /// Stores `Vec<TextInstance>` / `Vec<StyledTextInstance>` keyed by content hash,
-    /// skipping `prepare_buffer()` on cache hits.
-    #[cfg(feature = "text")]
-    pub text_instance_cache: crate::text::instance_cache::TextInstanceCache,
 
     /// Maximum number of backdrop regions for lazy pool initialization.
     /// This stores the configured value so lazy init uses the right capacity.
@@ -1602,40 +1739,13 @@ impl CompositorState {
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
-            #[cfg(feature = "text")]
-            scaled_text_buffer: Vec::with_capacity(256),
-            #[cfg(feature = "text")]
-            scaled_styled_text_buffer: Vec::with_capacity(256),
-            #[cfg(feature = "text")]
-            scaled_vibrant_text_buffer: Vec::with_capacity(256),
-            #[cfg(feature = "text")]
-            scaled_color_text_buffer: Vec::new(),
-            #[cfg(feature = "text-sdf")]
-            scaled_sdf_text_buffer: Vec::with_capacity(256),
+            text: TextState::new(),
             stored_device: None,
             stored_queue: None,
             frame_resources_prepared: false,
             occlusion_tracker: None,
-            #[cfg(feature = "text")]
-            queued_text: Vec::new(),
-            #[cfg(feature = "text")]
-            text_blend_space: crate::backend::BlendSpace::Srgb,
-            #[cfg(feature = "text")]
-            glyph_contrast: crate::text::GlyphContrast::default(),
-            #[cfg(feature = "text")]
-            text_hit_caches: std::collections::HashMap::new(),
-            #[cfg(feature = "text")]
-            edit_text_in_containers: std::collections::HashMap::new(),
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             edit_text_layouts: std::collections::HashMap::new(),
-            #[cfg(feature = "text")]
-            ime_caret_rect: None,
-            #[cfg(feature = "text")]
-            ime_selection_rects: None,
-            #[cfg(feature = "text")]
-            text_selection_endpoints: std::collections::HashMap::new(),
-            #[cfg(feature = "text")]
-            text_instance_cache: crate::text::instance_cache::TextInstanceCache::new(),
             max_backdrop_regions: DEFAULT_MAX_REGIONS,
             backdrop_budget_warned: None,
             current_min_z: None,
@@ -1864,10 +1974,11 @@ impl CompositorState {
         if !self.needs_scaling() {
             return text;
         }
-        self.scaled_text_buffer.clear();
-        self.scaled_text_buffer
+        self.text.scaled_text_buffer.clear();
+        self.text
+            .scaled_text_buffer
             .extend(text.iter().map(|i| i.scaled(self.scale_factor)));
-        &self.scaled_text_buffer
+        &self.text.scaled_text_buffer
     }
 
     /// Returns true if HiDPI scaling is needed.
@@ -2121,15 +2232,15 @@ mod tests {
     #[test]
     fn state_queued_text_empty_initially() {
         let state = CompositorState::new(800, 600, 1.0);
-        assert!(state.queued_text.is_empty());
+        assert!(state.text.queued_text.is_empty());
     }
 
     #[cfg(feature = "text")]
     #[test]
     fn state_scaled_text_buffer_preallocated() {
         let state = CompositorState::new(800, 600, 1.0);
-        assert!(state.scaled_text_buffer.is_empty());
-        assert!(state.scaled_text_buffer.capacity() > 0);
+        assert!(state.text.scaled_text_buffer.is_empty());
+        assert!(state.text.scaled_text_buffer.capacity() > 0);
     }
 
     #[cfg(feature = "text")]

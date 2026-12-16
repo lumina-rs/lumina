@@ -1041,7 +1041,7 @@ mod tests {
         fn queued(build: impl FnOnce(&mut Compositor)) -> QueuedText {
             let mut compositor = Compositor::create_empty(200, 100, 1.0);
             build(&mut compositor);
-            compositor.state.queued_text.remove(0)
+            compositor.state.text.queued_text.remove(0)
         }
 
         /// A way to queue the label, and what it varies.

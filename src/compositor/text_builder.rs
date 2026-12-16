@@ -617,7 +617,7 @@ impl<'c> TextBuilder<'c> {
         if let Some(ref mut style) = self.style {
             style.fill = self.color.into();
         }
-        self.compositor.state.queued_text.push(QueuedText {
+        self.compositor.state.text.queued_text.push(QueuedText {
             content: self.content,
             spans: self.spans,
             position: self.position,
@@ -667,7 +667,7 @@ mod tests {
         builder.queue();
 
         assert_eq!(compositor.queued_text_count(), 1);
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.content, "Hello");
         assert_eq!(queued.position, [0.0, 0.0]);
         assert_eq!(queued.font_size, 16.0);
@@ -683,7 +683,7 @@ mod tests {
 
         compositor.text("Test").at(100.0, 200.0).queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.position, [100.0, 200.0]);
     }
 
@@ -693,7 +693,7 @@ mod tests {
 
         compositor.text("Test").size(24.0).queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.font_size, 24.0);
         assert_eq!(queued.line_height, 30.0); // 24.0 * 1.25
     }
@@ -704,7 +704,7 @@ mod tests {
 
         compositor.text("Test").size(24.0).line_height(32.0).queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.font_size, 24.0);
         assert_eq!(queued.line_height, 32.0);
     }
@@ -718,7 +718,7 @@ mod tests {
             .color(Color::linear_rgb(1.0, 0.0, 0.0))
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.color, Color::linear_rgb(1.0, 0.0, 0.0));
     }
 
@@ -735,7 +735,7 @@ mod tests {
         let mut renderer = crate::text::TextRenderer::new();
         let buffer = crate::compositor::render::text_helpers::create_text_buffer(
             &mut renderer,
-            &compositor.state.queued_text[0],
+            &compositor.state.text.queued_text[0],
         );
         let line_widths: Vec<f32> = buffer.layout_runs().map(|run| run.line_w).collect();
         assert!(
@@ -759,7 +759,7 @@ mod tests {
         let mut renderer = crate::text::TextRenderer::new();
         let buffer = crate::compositor::render::text_helpers::create_text_buffer(
             &mut renderer,
-            &compositor.state.queued_text[0],
+            &compositor.state.text.queued_text[0],
         );
         assert_eq!(buffer.layout_runs().count(), 1);
     }
@@ -777,7 +777,7 @@ mod tests {
             .max_width(300.0)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.content, "Hello, World!");
         assert_eq!(queued.position, [50.0, 100.0]);
         assert_eq!(queued.font_size, 32.0);
@@ -795,9 +795,9 @@ mod tests {
         compositor.text("Third").at(0.0, 100.0).queue();
 
         assert_eq!(compositor.queued_text_count(), 3);
-        assert_eq!(compositor.state.queued_text[0].content, "First");
-        assert_eq!(compositor.state.queued_text[1].content, "Second");
-        assert_eq!(compositor.state.queued_text[2].content, "Third");
+        assert_eq!(compositor.state.text.queued_text[0].content, "First");
+        assert_eq!(compositor.state.text.queued_text[1].content, "Second");
+        assert_eq!(compositor.state.text.queued_text[2].content, "Third");
     }
 
     #[test]
@@ -806,7 +806,7 @@ mod tests {
 
         compositor.text("Scalable").scalable().queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.scalable);
     }
 
@@ -822,7 +822,7 @@ mod tests {
             .scalable()
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.font_size, 24.0);
         assert!(queued.scalable);
     }
@@ -837,7 +837,7 @@ mod tests {
             .clip_bounds(100.0, 100.0, 200.0, 300.0)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.clip_bounds, Some([100.0, 100.0, 200.0, 300.0]));
     }
 
@@ -847,7 +847,7 @@ mod tests {
 
         compositor.text("No clip").queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.clip_bounds, None);
     }
 
@@ -857,7 +857,7 @@ mod tests {
 
         compositor.text("Vibrant").vibrant_auto().queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.vibrant.is_some());
         let config = queued.vibrant.unwrap();
         assert_eq!(config.primary_color, [1.0, 1.0, 1.0, 1.0]);
@@ -881,7 +881,7 @@ mod tests {
             })
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.vibrant.is_some());
         let config = queued.vibrant.unwrap();
         assert_eq!(config.primary_color, [0.9, 0.95, 1.0, 1.0]);
@@ -894,7 +894,7 @@ mod tests {
 
         compositor.text("No vibrant").queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.vibrant.is_none());
     }
 
@@ -910,7 +910,7 @@ mod tests {
             .vibrant_auto()
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.position, [100.0, 200.0]);
         assert_eq!(queued.font_size, 24.0);
         assert!((queued.z_index - 10.0).abs() < 0.001);
@@ -923,7 +923,7 @@ mod tests {
 
         compositor.text("Rotated").rotation(-0.1).queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.style.is_some());
         let style = queued.style.as_ref().unwrap();
         assert!((style.transform.rotation + 0.1).abs() < 0.001);
@@ -935,7 +935,7 @@ mod tests {
 
         compositor.text("Scaled").scale(1.5, 2.0).queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.style.is_some());
         let style = queued.style.as_ref().unwrap();
         assert_eq!(style.transform.scale, (1.5, 2.0));
@@ -950,7 +950,7 @@ mod tests {
             .transform_origin(10.0, 20.0)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.style.is_some());
         let style = queued.style.as_ref().unwrap();
         assert_eq!(style.transform.origin, Some((10.0, 20.0)));
@@ -968,7 +968,7 @@ mod tests {
             .transform_origin(5.0, 10.0)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert!(queued.style.is_some());
         let style = queued.style.as_ref().unwrap();
         assert!((style.transform.skew + 0.2).abs() < 0.001);
@@ -983,7 +983,7 @@ mod tests {
 
         compositor.text("Default layer").queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.render_layer, RenderLayer::Background);
     }
 
@@ -996,7 +996,7 @@ mod tests {
             .layer(RenderLayer::Overlay)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.render_layer, RenderLayer::Overlay);
     }
 
@@ -1009,7 +1009,7 @@ mod tests {
             .layer(RenderLayer::Foreground)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.render_layer, RenderLayer::Foreground);
     }
 
@@ -1022,7 +1022,7 @@ mod tests {
             .font_style(crate::api::FontStyle::Italic)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.font_style, Some(crate::api::FontStyle::Italic));
     }
 
@@ -1032,7 +1032,7 @@ mod tests {
 
         compositor.text("Normal").queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.font_style, None);
     }
 
@@ -1046,7 +1046,7 @@ mod tests {
             .font_style(crate::api::FontStyle::Italic)
             .queue();
 
-        let queued = &compositor.state.queued_text[0];
+        let queued = &compositor.state.text.queued_text[0];
         assert_eq!(queued.font_weight, Some(700));
         assert_eq!(queued.font_style, Some(crate::api::FontStyle::Italic));
     }

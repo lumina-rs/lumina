@@ -478,7 +478,7 @@ fn compositor_text_with_all_builder_options() {
         .queue();
 
     assert_eq!(compositor.queued_text_count(), 1);
-    let queued = &compositor.state.queued_text[0];
+    let queued = &compositor.state.text.queued_text[0];
     assert_eq!(queued.content, "Styled text");
     assert_eq!(queued.position, [100.0, 200.0]);
     assert_eq!(queued.font_size, 24.0);
@@ -576,7 +576,7 @@ fn compositor_queue_positioned_text() {
 
     assert_eq!(compositor.queued_text_count(), 2);
 
-    let queued = &compositor.state.queued_text;
+    let queued = &compositor.state.text.queued_text;
 
     // First text item
     assert_eq!(queued[0].content, "Hello World");
@@ -669,8 +669,8 @@ fn compositor_queue_positioned_text_appends_to_existing() {
 
     // Should have both
     assert_eq!(compositor.queued_text_count(), 2);
-    assert_eq!(compositor.state.queued_text[0].content, "Existing");
-    assert_eq!(compositor.state.queued_text[1].content, "New");
+    assert_eq!(compositor.state.text.queued_text[0].content, "Existing");
+    assert_eq!(compositor.state.text.queued_text[1].content, "New");
 }
 
 // --- TextEditInfo propagation tests ---
@@ -739,7 +739,7 @@ fn compositor_queue_positioned_text_with_edit_info() {
     compositor.queue_positioned_text(positioned_text);
 
     assert_eq!(compositor.queued_text_count(), 1);
-    let queued = &compositor.state.queued_text[0];
+    let queued = &compositor.state.text.queued_text[0];
     assert!(queued.edit_info.is_some());
 
     let ei = queued.edit_info.as_ref().unwrap();
@@ -802,7 +802,7 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
     compositor.queue_positioned_text(positioned_text);
 
     assert_eq!(compositor.queued_text_count(), 1);
-    assert!(compositor.state.queued_text[0].edit_info.is_none());
+    assert!(compositor.state.text.queued_text[0].edit_info.is_none());
 }
 
 #[cfg(feature = "text")]
@@ -865,7 +865,7 @@ fn compositor_edit_info_caret_zero_alpha_is_preserved() {
 
     compositor.queue_positioned_text(positioned_text);
 
-    let queued = &compositor.state.queued_text[0];
+    let queued = &compositor.state.text.queued_text[0];
     let caret = queued.edit_info.as_ref().unwrap().caret.as_ref().unwrap();
     // Alpha should be preserved as 0.0 — the renderer checks this
     assert!((caret.color.a - 0.0).abs() < f32::EPSILON);
