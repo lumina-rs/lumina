@@ -231,6 +231,16 @@ mod tests {
             mid_rot > 5.0 && mid_rot < 85.0,
             "rotation should be mid-flight, got {mid_rot}"
         );
+        assert_eq!(
+            eff_mid.rotation_3d,
+            crate::api::Rotation3D::None,
+            "2D rotation transition must not promote rotation_3d to an identity quaternion"
+        );
+        let mid_inst = crate::api::Quad::new()
+            .with_style(eff_mid.clone())
+            .to_instance_for_test();
+        let emitted_deg = (2.0_f32 * mid_inst.rotation[2].atan2(mid_inst.rotation[3])).to_degrees();
+        assert_near(emitted_deg, mid_rot, 1e-3, "emitted GPU quad rotation");
         let mid_tc = eff_mid.text_color.expect("blended text_color");
         assert!(
             mid_tc.r > 0.05 && mid_tc.r < 0.95,

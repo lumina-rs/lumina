@@ -146,7 +146,7 @@ impl Rotation3D {
                 (q[0].abs() < 1e-6)
                     && (q[1].abs() < 1e-6)
                     && (q[2].abs() < 1e-6)
-                    && ((q[3] - 1.0).abs() < 1e-6)
+                    && ((q[3].abs() - 1.0).abs() < 1e-6)
             }
         }
     }
@@ -159,6 +159,9 @@ impl Rotation3D {
     /// * `other` - Target rotation
     /// * `t` - Interpolation factor (0.0 = self, 1.0 = other)
     pub fn slerp(&self, other: &Self, t: f32) -> Self {
+        if matches!((self, other), (Self::None, Self::None)) {
+            return Self::None;
+        }
         let a = self.to_quaternion();
         let b = other.to_quaternion();
         Self::Quaternion(quaternion::slerp(a, b, t))
@@ -255,5 +258,14 @@ mod tests {
         assert!(Rotation3D::rotate_x(0.0).is_identity());
         assert!(Rotation3D::euler(0.0, 0.0, 0.0).is_identity());
         assert!(Rotation3D::axis_angle([1.0, 0.0, 0.0], 0.0).is_identity());
+        assert!(Rotation3D::Quaternion([0.0, 0.0, 0.0, -1.0]).is_identity());
+    }
+
+    #[test]
+    fn test_slerp_none_preserves_none() {
+        assert_eq!(
+            Rotation3D::None.slerp(&Rotation3D::None, 0.5),
+            Rotation3D::None
+        );
     }
 }

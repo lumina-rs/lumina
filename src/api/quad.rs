@@ -670,7 +670,6 @@ impl Quad {
         &self,
         compositor: &mut crate::compositor::Compositor,
     ) -> crate::backend::buffers::QuadInstance {
-        use crate::api::Rotation3D;
         use crate::backend::buffers::QuadInstance;
 
         // Resolve inline gradient → gradient_id (auto-register with GradientBuffer).
@@ -744,13 +743,13 @@ impl Quad {
             0 // No effects, use default material
         };
 
-        // Convert rotation
-        let rotation = match self.style.rotation_3d {
-            Rotation3D::None => {
-                let half = self.style.rotation * 0.5;
-                [0.0, 0.0, half.sin(), half.cos()]
-            }
-            ref r => r.to_quaternion(),
+        // Convert rotation: defer to 2D planar `style.rotation` whenever
+        // `rotation_3d` is identity, matching `view_tree_scene` and hit-testing.
+        let rotation = if self.style.rotation_3d.is_identity() {
+            let half = self.style.rotation * 0.5;
+            [0.0, 0.0, half.sin(), half.cos()]
+        } else {
+            self.style.rotation_3d.to_quaternion()
         };
 
         // Register polygon data if needed
@@ -866,15 +865,13 @@ impl Quad {
     /// actual code to ensure materials and polygons are properly registered.
     #[cfg(test)]
     pub(crate) fn to_instance_for_test(&self) -> crate::backend::buffers::QuadInstance {
-        use crate::api::Rotation3D;
         use crate::backend::buffers::QuadInstance;
 
-        let rotation = match self.style.rotation_3d {
-            Rotation3D::None => {
-                let half = self.style.rotation * 0.5;
-                [0.0, 0.0, half.sin(), half.cos()]
-            }
-            ref r => r.to_quaternion(),
+        let rotation = if self.style.rotation_3d.is_identity() {
+            let half = self.style.rotation * 0.5;
+            [0.0, 0.0, half.sin(), half.cos()]
+        } else {
+            self.style.rotation_3d.to_quaternion()
         };
 
         let mut flags = self.style.shape.shape_type_id() as u32;
