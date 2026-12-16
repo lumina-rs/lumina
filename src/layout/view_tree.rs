@@ -1427,9 +1427,8 @@ impl ViewTree {
         let new_subtree_live_content = view_at_in(&self.root, &self.view_paths, target_id)
             .map(LiveContent::of)
             .unwrap_or_default();
-        self.live_content = self
-            .live_content
-            .patched(old_subtree_live_content, new_subtree_live_content);
+        self.live_content
+            .apply_patch(old_subtree_live_content, new_subtree_live_content);
         self.rebuild_counter += 1;
         let epoch = self.rebuild_counter;
         // Stamp ancestors along `target_path` (including the patched target)
@@ -1839,53 +1838,57 @@ fn collect_user_data_views(view: &View, out: &mut Vec<ViewId>) {
     }
 }
 
-/// Counts of the views in a subtree whose pixels change from frame to frame
-/// without a rebuild — what content caches must not hold.
+/// Views in a subtree whose pixels change from frame to frame without a
+/// rebuild — what content caches must not hold.
 ///
-/// Taken by `ViewTree::new` and `set_root` for the whole tree, and by
-/// `patch_subtree` for the old and new subtree (to apply a delta to the
-/// cached counts) and as a debug invariant check.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Maintained incrementally by `ViewTree::new`, `set_root`, and
+/// `patch_subtree` (via old/new subtree deltas) so per-container quiescence
+/// can map each live view to only the scroll container(s) that enclose or sit
+/// inside it, instead of disabling every scroll cache in the window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LiveContent {
-    /// Views running a [`ContinuousAnimation`](crate::api::ContinuousAnimation).
-    continuous_animations: usize,
-    /// Views showing a foreign texture.
-    foreign_textures: usize,
+    /// Views running a [`ContinuousAnimation`](crate::api::ContinuousAnimation)
+    /// or continuous [`GpuCanvas`](crate::api::GpuCanvas).
+    continuous_animations: HashSet<ViewId>,
+    /// Views showing a foreign texture or [`GpuCanvas`](crate::api::GpuCanvas).
+    foreign_textures: HashSet<ViewId>,
 }
 
 impl LiveContent {
-    /// Counts `view` and its descendants.
+    /// Collects live views in `view` and its descendants.
     fn of(view: &View) -> Self {
-        let mut live = Self {
-            continuous_animations: usize::from(
-                view.animation.is_some()
-                    || view
-                        .gpu_canvas
-                        .as_ref()
-                        .is_some_and(crate::api::GpuCanvas::is_continuous),
-            ),
-            foreign_textures: usize::from(
-                view.foreign_texture_id.is_some() || view.gpu_canvas.is_some(),
-            ),
-        };
-        for child in &view.children {
-            let below = Self::of(child);
-            live.continuous_animations += below.continuous_animations;
-            live.foreign_textures += below.foreign_textures;
-        }
+        let mut live = Self::default();
+        live.collect_into(view);
         live
     }
 
-    /// These counts with a replaced subtree's `old` counts swapped for `new`.
-    fn patched(self, old: Self, new: Self) -> Self {
-        Self {
-            continuous_animations: self
-                .continuous_animations
-                .saturating_sub(old.continuous_animations)
-                + new.continuous_animations,
-            foreign_textures: self.foreign_textures.saturating_sub(old.foreign_textures)
-                + new.foreign_textures,
+    fn collect_into(&mut self, view: &View) {
+        if view.animation.is_some()
+            || view
+                .gpu_canvas
+                .as_ref()
+                .is_some_and(crate::api::GpuCanvas::is_continuous)
+        {
+            self.continuous_animations.insert(view.id());
         }
+        if view.foreign_texture_id.is_some() || view.gpu_canvas.is_some() {
+            self.foreign_textures.insert(view.id());
+        }
+        for child in &view.children {
+            self.collect_into(child);
+        }
+    }
+
+    /// Replaces a patched subtree's `old` live views with `new` in place.
+    fn apply_patch(&mut self, old: Self, new: Self) {
+        for id in &old.continuous_animations {
+            self.continuous_animations.remove(id);
+        }
+        for id in &old.foreign_textures {
+            self.foreign_textures.remove(id);
+        }
+        self.continuous_animations.extend(new.continuous_animations);
+        self.foreign_textures.extend(new.foreign_textures);
     }
 }
 

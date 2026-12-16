@@ -316,6 +316,8 @@ impl Compositor {
         self.prepare_frame_resources();
         self.state.frame_resources_prepared = false;
 
+        #[cfg(feature = "profiler")]
+        let t_prep = web_time::Instant::now();
         let prepared = self.prepare_clipped_frame(
             groups,
             clear_color,
@@ -324,19 +326,34 @@ impl Compositor {
             scroll_containers,
             screen_composites,
             cursor,
+            quiescent,
         )?;
+        #[cfg(feature = "profiler")]
+        self.profiler
+            .record_phase("render:prepare", t_prep.elapsed());
 
         let surface_format = self
             .state
             .surface_format
             .ok_or(CompositorError::NotInitialized)?;
 
+        #[cfg(feature = "profiler")]
+        let t_targets = web_time::Instant::now();
         let (scroll_keys, scroll_rtt_targets) = self.collect_scroll_keys_and_targets(
             &prepared,
             scroll_containers,
             rebuild_counter,
             surface_format,
         )?;
+        #[cfg(feature = "profiler")]
+        self.profiler
+            .record_phase("render:scroll_targets", t_targets.elapsed());
+        // Drop any recycled textures that this frame didn't reclaim; textures
+        // moved out of `direct_scroll_keys` later in Phase 0b stay available
+        // for the very next frame (avoiding reallocation across a 1-frame
+        // transient hover flip while freeing VRAM after 1 frame of continuous
+        // animation).
+        self.recycled_scroll_targets.clear();
 
         #[cfg(feature = "text")]
         {
@@ -359,6 +376,8 @@ impl Compositor {
             &prepared.screen_snapshot_hits,
         )?;
 
+        #[cfg(feature = "profiler")]
+        let t_dmg = web_time::Instant::now();
         let damage_plan = self.plan_clipped_damage(
             prepared.wgpu_clear_color,
             &prepared.frame_uniforms,
@@ -380,6 +399,9 @@ impl Compositor {
             prepared.phases.has_shared_phase,
             prepared.phases.num_overlays,
         )?;
+        #[cfg(feature = "profiler")]
+        self.profiler
+            .record_phase("render:damage_plan", t_dmg.elapsed());
 
         let (draw_scene_passes, load_op, scene_scissor) = match prepared.wgpu_clear_color {
             Some(wgpu_clear) => {
@@ -463,6 +485,8 @@ impl Compositor {
         // Phase 0b: Render each fresh scroll container into its own RTT (after
         // Phase 0a so scroll-internal backdrops can sample `scene_tex`), update
         // direct-scroll cache entries, and file served-container edited text.
+        #[cfg(feature = "profiler")]
+        let t_fresh = web_time::Instant::now();
         self.render_fresh_scroll_containers(
             encoder,
             &prepared,
@@ -473,9 +497,14 @@ impl Compositor {
             quiescent,
             layer_backdrop_cache,
         )?;
+        #[cfg(feature = "profiler")]
+        self.profiler
+            .record_phase("render:fresh_scroll", t_fresh.elapsed());
 
         // Phase 0c: Composite scroll containers, span/edit decorations, and
         // main z-bands (0 and above) into `scene_view`.
+        #[cfg(feature = "profiler")]
+        let t_main = web_time::Instant::now();
         if draw_scene_passes {
             self.render_main_scene_bands(
                 encoder,
@@ -487,6 +516,9 @@ impl Compositor {
                 text_scissor_rect,
             )?;
         }
+        #[cfg(feature = "profiler")]
+        self.profiler
+            .record_phase("render:main_bands", t_main.elapsed());
 
         // Screen-transition phases: render uncached screens to their RTTs and
         // composite all screens back to front.
@@ -528,7 +560,6 @@ impl Compositor {
             prepared.height,
         )?;
 
-        self.recycled_scroll_targets.clear();
         self.finish_clipped_frame(&scroll_keys);
         Ok(())
     }
@@ -843,11 +874,14 @@ impl Compositor {
 
         // Keep a non-validating cache entry for every direct-to-scene scroll
         // container so nesting rules prevent cached ancestors from skipping it,
-        // and drop any stale RTT texture if a backdrop just entered it.
+        // and recycle any stale RTT texture into the 1-frame pool.
         let mut dropped_direct_targets = false;
         for key in &prepared.direct_scroll_keys {
             let entry = self.content_layer_cache.get_or_create(key);
-            if entry.target.take().is_some() {
+            if let Some(old_target) = entry.target.take() {
+                if self.recycled_scroll_targets.len() < 8 {
+                    self.recycled_scroll_targets.push(old_target);
+                }
                 dropped_direct_targets = true;
             }
             entry.quiescent = false;

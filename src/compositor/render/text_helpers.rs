@@ -632,6 +632,40 @@ struct TextTransformParams<'a> {
 
 /// Appends plain text instances to a buffer with optional position delta,
 /// text scale, compositor scale, rigid planar rotation, and opacity applied.
+/// Returns true when a transformed glyph quad intersects `clip_rect` in
+/// physical pixels (or cannot be cheaply AABB-culled because it is rotated or
+/// carries non-unit shader-side scaling).
+#[cfg(feature = "text")]
+#[inline]
+fn glyph_intersects_clip(
+    position: [f32; 2],
+    size: [f32; 2],
+    transform: [f32; 4],
+    has_rot: bool,
+    clip_rect: [f32; 4],
+) -> bool {
+    if has_rot
+        || transform[1].abs() > 1e-6
+        || (transform[2] - 1.0).abs() > 1e-4
+        || (transform[3] - 1.0).abs() > 1e-4
+    {
+        return true;
+    }
+    let skew_pad = transform[0].abs() * size[1];
+    let gx0 = position[0] - skew_pad;
+    let gx1 = position[0] + size[0] + skew_pad;
+    let gy0 = position[1];
+    let gy1 = position[1] + size[1];
+    let cx0 = clip_rect[0];
+    let cy0 = clip_rect[1];
+    let cx1 = cx0 + clip_rect[2];
+    let cy1 = cy0 + clip_rect[3];
+    gx1 > cx0 && gx0 < cx1 && gy1 > cy0 && gy0 < cy1
+}
+
+/// Appends plain text instances to a buffer with optional position delta,
+/// text scale, compositor scale, rigid planar rotation, and opacity applied,
+/// culling glyphs that fall completely outside `params.clip_rect`.
 #[cfg(feature = "text")]
 fn append_plain_instances(
     buffer: &mut Vec<crate::backend::buffers::TextInstance>,
@@ -645,7 +679,7 @@ fn append_plain_instances(
         params.origin[0] * params.compositor_scale,
         params.origin[1] * params.compositor_scale,
     ];
-    buffer.extend(instances.iter().map(|inst| {
+    for inst in instances {
         let mut i = *inst;
         if let Some(d) = params.delta {
             i.position[0] += d[0];
@@ -656,6 +690,9 @@ fn append_plain_instances(
         }
         if needs_scale {
             i = i.scaled(params.compositor_scale);
+        }
+        if !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect) {
+            continue;
         }
         if has_rot {
             super::text::rotate_plain_glyph(&mut i, params.rotation, rot_pivot);
@@ -677,12 +714,14 @@ fn append_plain_instances(
         } else {
             params.paper
         };
-        i
-    }));
+        buffer.push(i);
+    }
 }
 
 /// Appends styled text instances to a buffer with optional position delta,
-/// text scale, compositor scale, and rigid planar rotation applied.
+/// text scale, compositor scale, and rigid planar rotation applied, culling
+/// glyphs whose expanded quad (including outline/shadow padding) falls
+/// completely outside `params.clip_rect`.
 #[cfg(feature = "text")]
 fn append_styled_instances(
     buffer: &mut Vec<crate::backend::buffers::StyledTextInstance>,
@@ -696,7 +735,7 @@ fn append_styled_instances(
         params.origin[1] * params.compositor_scale,
     ];
     let base_style = params.style_rows.first().copied().unwrap_or(0);
-    buffer.extend(instances.iter().map(|inst| {
+    for inst in instances {
         let mut i = *inst;
         if let Some(d) = params.delta {
             i.position[0] += d[0];
@@ -708,6 +747,9 @@ fn append_styled_instances(
         if needs_scale {
             i = i.scaled(params.compositor_scale);
         }
+        if !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect) {
+            continue;
+        }
         if has_rot {
             super::text::rotate_styled_glyph(&mut i, params.rotation, rot_pivot);
         }
@@ -718,8 +760,8 @@ fn append_styled_instances(
             .get(i.style as usize)
             .copied()
             .unwrap_or(base_style);
-        i
-    }));
+        buffer.push(i);
+    }
 }
 
 /// The appearance row of `text`'s outlined or distance-field glyphs: its
@@ -1894,5 +1936,97 @@ mod cache_animation_tests {
             "10 scaled+fading frames should miss only once, got {stats:?}"
         );
         assert_eq!(stats.hits, 9, "9 subsequent frames should hit cache");
+    }
+
+    /// A monolithic multi-line log inside a small viewport clip must cache the
+    /// full shaped run once and cull out-of-clip glyphs on submission so scroll
+    /// frames only push visible glyphs to the GPU.
+    #[test]
+    fn clip_rect_culls_offscreen_glyphs_in_tall_text_run() {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for glyph atlas");
+        let mut compositor = Compositor::builder()
+            .size(400, 200)
+            .scale(1.0)
+            .with_text()
+            .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
+            .expect("compositor");
+
+        let log_body: String = (0..80)
+            .map(|i| format!("2026-12-16 line {i:03}: checking clip culling in monolithic logs\n"))
+            .collect();
+
+        // 1. Unclipped baseline count.
+        compositor.state.text.queued_text.clear();
+        compositor.state.text.scaled_text_buffer.clear();
+        compositor
+            .text(&log_body)
+            .at(10.0, 10.0)
+            .size(12.0)
+            .line_height(16.0)
+            .color(Color::WHITE)
+            .queue();
+        let unclipped_text = compositor.state.text.queued_text.pop().unwrap();
+        {
+            let resources = compositor.resources.as_mut().expect("compositor resources");
+            accumulate_text_instances(
+                &mut compositor.state,
+                resources,
+                ctx.queue(),
+                &unclipped_text,
+                1.0,
+            )
+            .expect("accumulate unclipped");
+        }
+        let total_glyphs = compositor.state.text.scaled_text_buffer.len();
+        assert!(
+            total_glyphs > 3000,
+            "expected >3000 glyphs, got {total_glyphs}"
+        );
+
+        // 2. Clipped to a 96px tall viewport (~6 lines out of 80): must hit
+        //    the text cache and emit far fewer glyphs, all intersecting clip.
+        let clip = [0.0, 10.0, 400.0, 96.0];
+        for scroll_y in [10.0_f32, -400.0_f32] {
+            compositor.state.text.queued_text.clear();
+            compositor.state.text.scaled_text_buffer.clear();
+            compositor
+                .text(&log_body)
+                .at(10.0, scroll_y)
+                .size(12.0)
+                .line_height(16.0)
+                .color(Color::WHITE)
+                .queue();
+            let mut clipped_text = compositor.state.text.queued_text.pop().unwrap();
+            clipped_text.clip_bounds = Some(clip);
+            let resources = compositor.resources.as_mut().expect("compositor resources");
+            accumulate_text_instances(
+                &mut compositor.state,
+                resources,
+                ctx.queue(),
+                &clipped_text,
+                1.0,
+            )
+            .expect("accumulate clipped");
+            let visible_glyphs = compositor.state.text.scaled_text_buffer.len();
+            assert!(
+                visible_glyphs > 100 && visible_glyphs < total_glyphs / 5,
+                "at scroll_y={scroll_y}, expected ~6 visible lines (< {}), got {visible_glyphs}",
+                total_glyphs / 5
+            );
+            for inst in &compositor.state.text.scaled_text_buffer {
+                assert!(
+                    inst.position[1] + inst.size[1] > clip[1]
+                        && inst.position[1] < clip[1] + clip[3],
+                    "culled run emitted out-of-clip glyph at y={}..{}",
+                    inst.position[1],
+                    inst.position[1] + inst.size[1]
+                );
+            }
+        }
+
+        let stats = compositor.state.text.text_instance_cache.frame_stats();
+        assert_eq!(stats.misses, 1, "all 3 passes share 1 cached run");
+        assert_eq!(stats.hits, 2, "both clipped scroll passes hit cache");
     }
 }

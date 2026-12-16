@@ -269,6 +269,9 @@ impl DamageRegion {
 pub struct DamageTracker {
     /// Accumulated damage regions
     regions: Vec<DamageRegion>,
+    /// Running bounding-box union of `regions`, maintained in O(1) on push so
+    /// marking thousands of glyph rects stays O(N) instead of O(N²).
+    merged_bounds: Option<DamageRegion>,
     /// Current viewport size
     viewport_width: u32,
     viewport_height: u32,
@@ -283,6 +286,7 @@ impl DamageTracker {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             regions: Vec::with_capacity(16),
+            merged_bounds: None,
             viewport_width: width,
             viewport_height: height,
             full_redraw: true,
@@ -301,6 +305,7 @@ impl DamageTracker {
     pub fn request_full_redraw(&mut self) {
         self.full_redraw = true;
         self.regions.clear();
+        self.merged_bounds = None;
     }
 
     /// Returns true if a full redraw is needed.
@@ -324,9 +329,14 @@ impl DamageTracker {
         }
 
         self.regions.push(clamped);
+        let merged = match self.merged_bounds {
+            Some(existing) => existing.union(&clamped),
+            None => clamped,
+        };
+        self.merged_bounds = Some(merged);
 
         // Check if total damage exceeds threshold
-        let total_damage = self.calculate_damage_area();
+        let total_damage = merged.area();
         let viewport_area = self.viewport_width as u64 * self.viewport_height as u64;
 
         if viewport_area == 0 || total_damage as f32 / viewport_area as f32 > self.merge_threshold {
@@ -354,32 +364,18 @@ impl DamageTracker {
         self.mark_damaged(region);
     }
 
-    /// Calculates the total damaged area (union of all regions).
-    fn calculate_damage_area(&self) -> u64 {
-        if self.regions.is_empty() {
-            return 0;
-        }
-
-        // Simple approach: compute bounding box area
-        // A more sophisticated approach would use proper region union
-        let merged = self.compute_scissor_region();
-        merged.area()
-    }
-
     /// Computes the scissor region that covers all damage.
     ///
     /// Returns the union of all damaged regions, clamped to viewport.
     pub fn compute_scissor_region(&self) -> DamageRegion {
-        if self.full_redraw || self.regions.is_empty() {
+        if self.full_redraw {
             return DamageRegion::full(self.viewport_width, self.viewport_height);
         }
 
-        let mut result = self.regions[0];
-        for region in &self.regions[1..] {
-            result = result.union(region);
+        match self.merged_bounds {
+            Some(merged) => merged.clamp(self.viewport_width, self.viewport_height),
+            None => DamageRegion::full(self.viewport_width, self.viewport_height),
         }
-
-        result.clamp(self.viewport_width, self.viewport_height)
     }
 
     /// Clears damage tracking for the next frame.
@@ -387,6 +383,7 @@ impl DamageTracker {
     /// Call this after rendering is complete.
     pub fn clear(&mut self) {
         self.regions.clear();
+        self.merged_bounds = None;
         self.full_redraw = false;
     }
 
@@ -800,5 +797,27 @@ mod tests {
         // x1 = floor(10.7 - 1.0) = 9, x2 = ceil(10.7 + 15.8 + 1.0 = 27.5) = 28 -> width = 19
         // y1 = floor(20.3 - 1.0) = 19, y2 = ceil(20.3 + 12.9 + 1.0 = 34.2) = 35 -> height = 16
         assert_eq!(tracker.frame_damage(), DamageRegion::new(9, 19, 19, 16));
+    }
+
+    #[test]
+    fn incremental_merged_bounds_matches_union_across_many_glyph_rects() {
+        let mut tracker = DamageTracker::new(2480, 1640);
+        tracker.clear();
+        // Simulate 4,000 small glyph damage rects inside a 600×300 log viewport
+        // (well under the 50% full-redraw threshold).
+        for row in 0..40_u32 {
+            for col in 0..100_u32 {
+                tracker.mark_damaged(DamageRegion::new(100 + col * 6, 200 + row * 7, 5, 6));
+            }
+        }
+        assert!(!tracker.needs_full_redraw());
+        assert_eq!(tracker.region_count(), 4000);
+        assert_eq!(
+            tracker.compute_scissor_region(),
+            DamageRegion::new(100, 200, 99 * 6 + 5, 39 * 7 + 6)
+        );
+        tracker.clear();
+        assert!(tracker.is_clean());
+        assert_eq!(tracker.region_count(), 0);
     }
 }

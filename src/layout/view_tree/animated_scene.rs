@@ -12,6 +12,11 @@ pub(crate) enum ContentCacheQuiescence {
     DirtyKeys {
         interaction_keys: std::collections::HashSet<String>,
         content_keys: std::collections::HashSet<String>,
+        /// Scroll containers that directly contain (or sit inside) a view with
+        /// a continuous animation or foreign texture. Checked by exact key
+        /// match so a spinner inside an outer scroller does not poison a
+        /// nested child scroller that does not contain the spinner.
+        live_scroll_keys: std::collections::HashSet<String>,
     },
 }
 
@@ -386,7 +391,7 @@ impl ViewTree {
     /// frame without triggering a view tree rebuild.
     #[inline]
     pub fn has_continuous_animations(&self) -> bool {
-        self.live_content.continuous_animations > 0
+        !self.live_content.continuous_animations.is_empty()
     }
 
     /// Returns true if any view in the current tree shows a foreign texture.
@@ -395,7 +400,7 @@ impl ViewTree {
     /// holding it would freeze it: the renderer bypasses them all.
     #[inline]
     pub fn has_foreign_textures(&self) -> bool {
-        self.live_content.foreign_textures > 0
+        !self.live_content.foreign_textures.is_empty()
     }
 
     /// Returns true if any overlay still owes frames to its entry or exit
@@ -507,12 +512,7 @@ impl ViewTree {
     ) -> ContentCacheQuiescence {
         // Overlay-only size animations and overlay presence ghosts render in
         // separate overlay trees and never modify main-tree scroll containers.
-        if self.sizes_in_motion
-            || self.has_continuous_animations()
-            || self.has_foreign_textures()
-            || !self.presence_ghosts.is_empty()
-            || self.content_changed_global
-        {
+        if self.sizes_in_motion || !self.presence_ghosts.is_empty() || self.content_changed_global {
             return ContentCacheQuiescence::NoneQuiescent;
         }
         let mut interaction_keys = std::collections::HashSet::new();
@@ -529,12 +529,63 @@ impl ViewTree {
                 }
             }
         }
-        if interaction_keys.is_empty() && content_keys.is_empty() {
+        let mut live_scroll_keys = std::collections::HashSet::new();
+        if self.has_continuous_animations() || self.has_foreign_textures() {
+            for &live_id in self
+                .live_content
+                .continuous_animations
+                .iter()
+                .chain(self.live_content.foreign_textures.iter())
+            {
+                self.collect_scroll_containers_for_live_view(live_id, &mut live_scroll_keys);
+            }
+        }
+        if interaction_keys.is_empty() && content_keys.is_empty() && live_scroll_keys.is_empty() {
             return ContentCacheQuiescence::AllQuiescent;
         }
         ContentCacheQuiescence::DirtyKeys {
             interaction_keys,
             content_keys,
+            live_scroll_keys,
+        }
+    }
+
+    /// Records every cached scroll container whose subtree contains `live_id`
+    /// or sits inside `live_id`'s own subtree.
+    fn collect_scroll_containers_for_live_view(
+        &self,
+        live_id: ViewId,
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        let Some(path) = self.view_paths.get(&live_id) else {
+            return;
+        };
+        let mut cursor = &self.root;
+        let record_if_scroll = |view: &View, out: &mut std::collections::HashSet<String>| {
+            if view.style.overflow == crate::api::Overflow::Scroll
+                && view.style.cache_scroll_content
+                && let Some(key) = view
+                    .key
+                    .as_deref()
+                    .or_else(|| self.key_for_view_id(view.id()))
+            {
+                out.insert(key.to_string());
+            }
+        };
+        record_if_scroll(cursor, out);
+        for &idx in path {
+            let Some(next) = cursor.children.get(idx) else {
+                return;
+            };
+            cursor = next;
+            record_if_scroll(cursor, out);
+        }
+        if !cursor.children.is_empty() {
+            let mut stack: Vec<&View> = cursor.children.iter().collect();
+            while let Some(v) = stack.pop() {
+                record_if_scroll(v, out);
+                stack.extend(v.children.iter());
+            }
         }
     }
 
@@ -552,7 +603,11 @@ impl ViewTree {
             ContentCacheQuiescence::DirtyKeys {
                 interaction_keys,
                 content_keys,
+                live_scroll_keys,
             } => {
+                if live_scroll_keys.contains(container_key) {
+                    return false;
+                }
                 for key in content_keys {
                     if key == container_key
                         || self.key_is_strict_descendant_of(key, container_key)

@@ -484,6 +484,20 @@ impl ContentLayerCache {
         scale: f32,
     ) -> std::collections::HashSet<String> {
         let stale_scrolled = tree.scroll_views_with_unbaked_offsets(alpha);
+        // Cached scroll containers render into their own RTTs rather than into
+        // an ancestor's RTT, so a valid cached descendant scrolling within its
+        // own coverage does not stale an outer container's pixels. If that
+        // descendant is invalid this frame, the nesting rule below still
+        // invalidates its ancestors.
+        let cached_ids: std::collections::HashSet<crate::ViewId> = self
+            .entries
+            .keys()
+            .filter_map(|k| tree.find_view_by_key(k))
+            .collect();
+        let uncached_stale_scrolled: Vec<crate::ViewId> = stale_scrolled
+            .into_iter()
+            .filter(|vid| !cached_ids.contains(vid))
+            .collect();
 
         let mut valid: std::collections::HashSet<String> = self
             .entries
@@ -528,7 +542,7 @@ impl ContentLayerCache {
                 entry.is_valid(offset, container_epoch)
                     && size_matches
                     && !resting_inexact
-                    && !stale_scrolled
+                    && !uncached_stale_scrolled
                         .iter()
                         .any(|&vid| vid != id && tree.view_is_strict_descendant_of(vid, key))
             })
@@ -1169,6 +1183,76 @@ mod tests {
             assert!(
                 fresh_keys.contains(&"outer"),
                 "the outer container must not be skipped while the inner is invalid"
+            );
+        }
+
+        #[test]
+        fn scrolling_cached_inner_within_coverage_keeps_outer_cache_valid() {
+            // Nested *cached* containers: when the inner one scrolls within its
+            // own overscan coverage, it renders from its own RTT so neither the
+            // inner nor the outer container should re-render.
+            let inner = View::new()
+                .key("inner")
+                .style(
+                    Style::new()
+                        .width(150.0)
+                        .height(50.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(150.0)
+                            .height(400.0)
+                            .background(Color::srgb(0.1, 0.5, 0.4)),
+                    ),
+                );
+            let header = View::new().key("header").style(
+                Style::new()
+                    .width(200.0)
+                    .height(30.0)
+                    .background(Color::srgb(0.7, 0.7, 0.2)),
+            );
+            let outer = View::new()
+                .key("outer")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(header)
+                .child(inner);
+            let root = View::new()
+                .style(Style::new().width(400.0).height(400.0))
+                .child(outer);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 400.0).expect("layout");
+
+            let target = dummy_target();
+            let mut state = InteractionContext::new();
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert_eq!(f1.fresh.len(), 2, "both containers render initially");
+            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f2.fresh.is_empty(),
+                "both served from cache at steady state"
+            );
+
+            // Scroll inner within its 50px downward overscan coverage.
+            tree.set_scroll_offset_by_key("inner", 0.0, -24.0);
+            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f3.fresh.is_empty(),
+                "inner scroll within coverage must serve both inner and outer from cache, got {:?}",
+                f3.fresh
             );
         }
 

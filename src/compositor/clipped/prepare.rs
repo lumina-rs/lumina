@@ -114,6 +114,7 @@ impl Compositor {
         scroll_containers: &[ScrollContainerInfo],
         screen_composites: &[ScreenComposite],
         cursor: Option<&crate::backend::cursors::CursorPosition>,
+        quiescent: bool,
     ) -> Result<PreparedClippedFrame, CompositorError> {
         let phases = self.summarize_clipped_phases(groups, scroll_containers, screen_composites);
 
@@ -165,9 +166,11 @@ impl Compositor {
             converted.converted_groups,
             &converted.clip_shape_instances,
             &converted.fitted_scroll_infos,
+            &converted.single_use_scroll,
             &phases.phase_cuts,
             scale,
             needs_scaling,
+            quiescent,
         )?;
 
         let (under_quad_start, under_quad_count, edit_quad_start, edit_quad_count) = self
@@ -748,14 +751,17 @@ impl Compositor {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn accumulate_clipped_group_ranges(
         &mut self,
         converted_groups: Vec<ConvertedGroup>,
         clip_shape_instances: &[QuadInstance],
         scroll_containers: &[ScrollContainerInfo],
+        single_use_scroll: &HashSet<String>,
         phase_cuts: &PhaseCuts,
         scale: f32,
         needs_scaling: bool,
+        quiescent: bool,
     ) -> Result<(Vec<ClippedGroupRange>, HashSet<String>, f32), CompositorError> {
         // Compute global max_z across quads and queued text so text sitting
         // above every quad stays within the depth range instead of clipping.
@@ -910,14 +916,25 @@ impl Compositor {
             });
         }
 
-        // Scroll containers carrying backdrop blur bypass the scroll RTT and
-        // render directly into `scene_view`; intersect their group/instance
-        // clips with `ScrollContainerInfo::clip` before compact upload.
-        let direct_scroll_keys: HashSet<String> = group_ranges
+        // Scroll containers carrying backdrop blur, or non-quiescent / single-use
+        // containers whose RTT would never validate on the next frame, bypass the
+        // overscanned scroll RTT and render directly into `scene_view`. Intersect
+        // their group/instance clips with `ScrollContainerInfo::clip` before
+        // compact upload.
+        let mut direct_scroll_keys: HashSet<String> = group_ranges
             .iter()
             .filter(|gr| gr.has_backdrop())
             .filter_map(|gr| gr.scroll_container_key.clone())
             .collect();
+        for sc in scroll_containers {
+            if !self
+                .content_layer_cache
+                .is_frame_quiescent(&sc.key, quiescent)
+                || single_use_scroll.contains(sc.key.as_str())
+            {
+                direct_scroll_keys.insert(sc.key.clone());
+            }
+        }
         if !direct_scroll_keys.is_empty() {
             for gr in &mut group_ranges {
                 let Some(key) = gr.scroll_container_key.as_deref() else {

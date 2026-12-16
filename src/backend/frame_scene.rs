@@ -348,9 +348,9 @@ impl<'r> FrameScene<'r> {
                             let dirty_snapshot: Vec<String> = dirty.iter().cloned().collect();
                             for sc in &scene.scroll_containers {
                                 if !dirty.contains(&sc.key)
-                                    && dirty_snapshot
-                                        .iter()
-                                        .any(|inner| tree.key_is_strict_descendant_of(inner, &sc.key))
+                                    && dirty_snapshot.iter().any(|inner| {
+                                        tree.key_is_strict_descendant_of(inner, &sc.key)
+                                    })
                                 {
                                     dirty.insert(sc.key.clone());
                                 }
@@ -1293,6 +1293,264 @@ mod tests {
             .expect("per-container quiescence active");
         assert!(dirty_a.contains("scroll-a"));
         assert!(!dirty_a.contains("scroll-b"));
+    }
+
+    #[test]
+    fn continuous_animation_isolates_sibling_and_nested_scroll_containers() {
+        use crate::api::{Color, ContinuousAnimation, Overflow, Style, View};
+        use crate::layout::{InteractionContext, ViewTree};
+
+        let make_scroll = |key: &str, h: f32, children: Vec<View>| {
+            View::new()
+                .key(key.to_string())
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(h)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .children(children)
+        };
+
+        // 1. Spinner inside `outer` (sibling of nested `inner-log`), plus a
+        //    sibling `sidebar` scroll container: ONLY `outer` is non-quiescent.
+        let spinner = View::new()
+            .style(
+                Style::new()
+                    .width(14.0)
+                    .height(14.0)
+                    .background(Color::WHITE),
+            )
+            .animate(ContinuousAnimation::Rotate(1.0));
+        let inner_log = make_scroll(
+            "inner-log",
+            100.0,
+            vec![
+                View::new().style(
+                    Style::new()
+                        .width(180.0)
+                        .height(400.0)
+                        .background(Color::BLACK),
+                ),
+            ],
+        );
+        let outer = make_scroll("outer", 220.0, vec![spinner, inner_log]);
+        let sidebar = make_scroll(
+            "sidebar",
+            220.0,
+            vec![
+                View::new().style(
+                    Style::new()
+                        .width(180.0)
+                        .height(400.0)
+                        .background(Color::BLUE),
+                ),
+            ],
+        );
+        let root = View::new()
+            .key("workspace")
+            .style(Style::new().width(500.0).height(300.0).row())
+            .children(vec![sidebar, outer]);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(500.0, 300.0).expect("layout");
+        let mut interaction = InteractionContext::new();
+        let mut comp = Compositor::create_empty(500, 300, 1.0);
+
+        let mut frame = FrameScene::default();
+        frame.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let clipped = frame.clipped.as_ref().unwrap();
+        let dirty = clipped
+            .non_quiescent_scroll_containers
+            .as_ref()
+            .expect("per-container quiescence should be active when spinner is inside a scroller");
+        assert!(dirty.contains("outer"), "outer contains the spinner");
+        assert!(
+            !dirty.contains("sidebar"),
+            "sibling sidebar must remain quiescent"
+        );
+        assert!(
+            !dirty.contains("inner-log"),
+            "nested inner-log does not contain the spinner and must remain quiescent"
+        );
+
+        // 2. Spinner in a top toolbar outside every scroll container keeps all
+        //    scroll containers quiescent (`AllQuiescent`).
+        let toolbar_spinner = View::new()
+            .style(
+                Style::new()
+                    .width(14.0)
+                    .height(14.0)
+                    .background(Color::WHITE),
+            )
+            .animate(ContinuousAnimation::Rotate(1.0));
+        let clean_scroll = make_scroll(
+            "clean-scroll",
+            200.0,
+            vec![
+                View::new().style(
+                    Style::new()
+                        .width(180.0)
+                        .height(400.0)
+                        .background(Color::RED),
+                ),
+            ],
+        );
+        let root2 = View::new()
+            .key("workspace2")
+            .style(Style::new().width(400.0).height(300.0).column())
+            .children(vec![toolbar_spinner, clean_scroll]);
+        let mut tree2 = ViewTree::new(root2).expect("tree2");
+        tree2.compute_layout(400.0, 300.0).expect("layout2");
+        let mut frame2 = FrameScene::default();
+        frame2.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree2,
+                alpha: 1.0,
+            },
+        );
+        assert!(
+            frame2.clipped.as_ref().unwrap().content_quiescent,
+            "spinner outside all scroll containers must not poison scroll caches"
+        );
+    }
+
+    #[cfg(feature = "webgpu")]
+    #[test]
+    fn non_quiescent_scroll_container_renders_directly_without_rtt_allocation() {
+        use crate::api::{Color, ContinuousAnimation, Overflow, Style, View};
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::layout::{InteractionContext, ViewTree};
+
+        let ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(400, 300).software(),
+        ))
+        .expect("headless GPU");
+        let mut comp = Compositor::builder()
+            .size(400, 300)
+            .scale(1.0)
+            .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
+            .expect("compositor");
+        let mut textures = TextureManager::new(ctx.device());
+        let output_tex = ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("test-output"),
+            size: wgpu::Extent3d {
+                width: 400,
+                height: 300,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: ctx.format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let spinner_scroller = View::new()
+            .key("busy-scroll")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(200.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
+            )
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .width(180.0)
+                            .height(600.0)
+                            .background(Color::srgb(0.2, 0.3, 0.4)),
+                    )
+                    .animate(ContinuousAnimation::Rotate(1.0)),
+            );
+        let calm_scroller = View::new()
+            .key("calm-scroll")
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(200.0)
+                    .column()
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
+            )
+            .child(
+                View::new().style(
+                    Style::new()
+                        .width(180.0)
+                        .height(600.0)
+                        .background(Color::RED),
+                ),
+            );
+
+        let root = View::new()
+            .key("root")
+            .style(Style::new().width(400.0).height(300.0).row())
+            .children(vec![spinner_scroller, calm_scroller]);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let mut interaction = InteractionContext::new();
+
+        for frame_idx in 0..2 {
+            let mut scene = FrameScene::default();
+            scene.clipped_tree(
+                &mut comp,
+                &mut interaction,
+                ClippedTree::Cached {
+                    tree: &mut tree,
+                    alpha: 1.0,
+                },
+            );
+            let mut encoder = ctx
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            scene
+                .draw(SceneTarget {
+                    device: ctx.device(),
+                    queue: ctx.queue(),
+                    compositor: &mut comp,
+                    textures: &mut textures,
+                    encoder: &mut encoder,
+                    output: &output_view,
+                    clear_color: wgpu::Color::BLACK,
+                    time: frame_idx as f64 * 0.016,
+                    texture: None,
+                    texture_id: None,
+                    cursor: None,
+                })
+                .expect("draw");
+            ctx.queue().submit(std::iter::once(encoder.finish()));
+            release_frame_targets(&mut comp, &mut textures);
+        }
+
+        assert!(
+            comp.content_layer_cache
+                .get("busy-scroll")
+                .is_some_and(|e| e.target.is_none()),
+            "non-quiescent scroll container must render directly without holding an RTT target"
+        );
+        assert!(
+            comp.content_layer_cache
+                .get("calm-scroll")
+                .is_some_and(|e| e.target.is_some() && e.quiescent),
+            "quiescent sibling scroll container must keep its cached RTT target"
+        );
     }
 
     #[test]
