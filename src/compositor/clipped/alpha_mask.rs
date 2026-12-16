@@ -413,40 +413,56 @@ impl Compositor {
                             .resources
                             .as_ref()
                             .ok_or(CompositorError::NotInitialized)?;
-                        let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Alpha Mask RTT Stratum Pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &rtt_view,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
+                        crate::compositor::gpu_timestamps::with_timestamped_pass(
+                            self.gpu_timestamps.as_ref(),
+                            "alpha_mask_content",
+                            encoder,
+                            |encoder, timestamp_writes| {
+                                let mut rtt_pass =
+                                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                        label: Some("Alpha Mask RTT Stratum Pass"),
+                                        color_attachments: &[Some(
+                                            wgpu::RenderPassColorAttachment {
+                                                view: &rtt_view,
+                                                resolve_target: None,
+                                                ops: wgpu::Operations {
+                                                    load,
+                                                    store: wgpu::StoreOp::Store,
+                                                },
+                                                depth_slice: None,
+                                            },
+                                        )],
+                                        depth_stencil_attachment: None,
+                                        timestamp_writes,
+                                        occlusion_query_set: None,
+                                        multiview_mask: None,
+                                    });
 
-                        rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                        rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                        rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
-                        rtt_pass
-                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                        rtt_pass.set_scissor_rect(cx, cy, cw, ch);
+                                rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                                rtt_pass.set_bind_group(
+                                    1,
+                                    &resources.materials_gradients_bind_group,
+                                    &[],
+                                );
+                                rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
+                                rtt_pass.set_vertex_buffer(
+                                    0,
+                                    resources.sdf_pipeline.vertex_buffer().slice(..),
+                                );
+                                rtt_pass.set_scissor_rect(cx, cy, cw, ch);
 
-                        crate::compositor::texture_batching::draw_textured_instances(
-                            &mut rtt_pass,
-                            &resources.background_buffer,
-                            &self.state.scaled_quad_buffer,
-                            stratum.start,
-                            stratum.count,
-                            &resources.materials,
-                            textures,
-                            None,
-                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                                crate::compositor::texture_batching::draw_textured_instances(
+                                    &mut rtt_pass,
+                                    &resources.background_buffer,
+                                    &self.state.scaled_quad_buffer,
+                                    stratum.start,
+                                    stratum.count,
+                                    &resources.materials,
+                                    textures,
+                                    None,
+                                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                                );
+                            },
                         );
                     }
 
@@ -492,56 +508,73 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Alpha Mask RTT Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &rtt_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+            let (rtt_draws, rtt_instances) =
+                crate::compositor::gpu_timestamps::with_timestamped_pass(
+                    self.gpu_timestamps.as_ref(),
+                    "alpha_mask_content",
+                    encoder,
+                    |encoder, timestamp_writes| {
+                        let mut rtt_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Alpha Mask RTT Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &rtt_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+
+                        rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                        rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
+                        rtt_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                        let mut rtt_draws = 0u32;
+                        let mut rtt_instances = 0u32;
+                        for &content_gi in group_indices {
+                            let content_gr = &group_ranges[content_gi];
+                            if let Some(clip) = content_gr.clip_rect {
+                                if let Some((cx, cy, cw, ch)) =
+                                    window.scissor(clip, scale, (tex_w, tex_h))
+                                {
+                                    rtt_pass.set_scissor_rect(cx, cy, cw, ch);
+                                } else {
+                                    continue;
+                                }
+                            } else {
+                                rtt_pass.set_scissor_rect(
+                                    0,
+                                    0,
+                                    window.size.0.min(tex_w),
+                                    window.size.1.min(tex_h),
+                                );
+                            }
+
+                            rtt_draws +=
+                                crate::compositor::texture_batching::draw_textured_instances(
+                                    &mut rtt_pass,
+                                    &resources.background_buffer,
+                                    &self.state.scaled_quad_buffer,
+                                    content_gr.content_start(),
+                                    content_gr.content_count(),
+                                    &resources.materials,
+                                    textures,
+                                    None,
+                                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                                );
+                            rtt_instances += content_gr.content_count();
+                        }
+                        (rtt_draws, rtt_instances)
                     },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            rtt_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
-            rtt_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-            let mut rtt_draws = 0u32;
-            let mut rtt_instances = 0u32;
-            for &content_gi in group_indices {
-                let content_gr = &group_ranges[content_gi];
-                if let Some(clip) = content_gr.clip_rect {
-                    if let Some((cx, cy, cw, ch)) = window.scissor(clip, scale, (tex_w, tex_h)) {
-                        rtt_pass.set_scissor_rect(cx, cy, cw, ch);
-                    } else {
-                        continue;
-                    }
-                } else {
-                    rtt_pass.set_scissor_rect(0, 0, tex_w, tex_h);
-                }
-
-                rtt_draws += crate::compositor::texture_batching::draw_textured_instances(
-                    &mut rtt_pass,
-                    &resources.background_buffer,
-                    &self.state.scaled_quad_buffer,
-                    content_gr.content_start(),
-                    content_gr.content_count(),
-                    &resources.materials,
-                    textures,
-                    None,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
                 );
-                rtt_instances += content_gr.content_count();
-            }
-            drop(rtt_pass);
             self.add_capture_render_target();
             self.record_capture_phase(
                 "alpha_mask_content",
@@ -574,33 +607,50 @@ impl Compositor {
                 CompositorError::RenderFailed("mask write pipeline not initialized".into())
             })?;
 
-            let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Alpha Mask Write Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &mask_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            crate::compositor::gpu_timestamps::with_timestamped_pass(
+                self.gpu_timestamps.as_ref(),
+                "alpha_mask_write",
+                encoder,
+                |encoder, timestamp_writes| {
+                    let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Alpha Mask Write Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &mask_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
 
-            mask_pass.set_pipeline(mask_write_pipeline.pipeline());
-            mask_pass.set_bind_group(0, resources.sdf_pipeline.dummy_texture_bind_group(), &[]);
-            mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
-            mask_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            resources.foreground_buffer.draw(
-                &mut mask_pass,
-                mask_instance_start..mask_instance_start + mask_instance_count,
+                    mask_pass.set_pipeline(mask_write_pipeline.pipeline());
+                    mask_pass.set_scissor_rect(
+                        0,
+                        0,
+                        window.size.0.min(tex_w),
+                        window.size.1.min(tex_h),
+                    );
+                    mask_pass.set_bind_group(
+                        0,
+                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                        &[],
+                    );
+                    mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
+                    mask_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    resources.foreground_buffer.draw(
+                        &mut mask_pass,
+                        mask_instance_start..mask_instance_start + mask_instance_count,
+                    );
+                },
             );
-            drop(mask_pass);
             self.add_capture_render_target();
             self.record_capture_phase("alpha_mask_write", 1, mask_instance_count, (tex_w, tex_h));
         }

@@ -393,43 +393,55 @@ impl Compositor {
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: surface.view(),
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: *pending_load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
+                    self.gpu_timestamps.as_ref(),
+                    "clipped_backdrop_stratum",
+                    encoder,
+                    |encoder, timestamp_writes| {
+                        let mut render_pass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some(label),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: surface.view(),
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: *pending_load,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
 
-                if let Some((cx, cy, cw, ch)) = scissor {
-                    render_pass.set_scissor_rect(cx, cy, cw, ch);
-                }
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(2, frame_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                        if let Some((cx, cy, cw, ch)) = scissor {
+                            render_pass.set_scissor_rect(cx, cy, cw, ch);
+                        }
+                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        render_pass.set_bind_group(
+                            1,
+                            &resources.materials_gradients_bind_group,
+                            &[],
+                        );
+                        render_pass.set_bind_group(2, frame_bind_group, &[]);
+                        render_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
-                let draws = crate::compositor::texture_batching::draw_textured_instances(
-                    &mut render_pass,
-                    &resources.background_buffer,
-                    &self.state.scaled_quad_buffer,
-                    stratum.start,
-                    stratum.count,
-                    &resources.materials,
-                    textures,
-                    None,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut render_pass,
+                            &resources.background_buffer,
+                            &self.state.scaled_quad_buffer,
+                            stratum.start,
+                            stratum.count,
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        )
+                    },
                 );
-                drop(render_pass);
                 self.record_capture_phase(
                     "clipped_backdrop_stratum",
                     draws,
@@ -661,8 +673,21 @@ impl Compositor {
                                 render_pass.set_scissor_rect(cx, cy, cw, ch);
                             }
 
+                            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                            render_pass.set_bind_group(
+                                1,
+                                &resources.materials_gradients_bind_group,
+                                &[],
+                            );
+                            render_pass.set_bind_group(2, frame_bind_group, &[]);
+                            render_pass.set_vertex_buffer(
+                                0,
+                                resources.sdf_pipeline.vertex_buffer().slice(..),
+                            );
+
                             let mut batch_draws = 0u32;
                             let mut batch_instances = 0u32;
+                            let mut pending_range: Option<(u32, u32)> = None;
                             for batch_gr in &group_ranges[run_start..gi] {
                                 if !filter(batch_gr)
                                     || batch_gr.has_stencil
@@ -671,32 +696,48 @@ impl Compositor {
                                 {
                                     continue;
                                 }
-
-                                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                                render_pass.set_bind_group(
-                                    1,
-                                    &resources.materials_gradients_bind_group,
-                                    &[],
-                                );
-                                render_pass.set_bind_group(2, frame_bind_group, &[]);
-                                render_pass.set_vertex_buffer(
-                                    0,
-                                    resources.sdf_pipeline.vertex_buffer().slice(..),
-                                );
-
+                                let count = batch_gr.content_count();
+                                if count == 0 {
+                                    continue;
+                                }
+                                let start = batch_gr.content_start();
+                                batch_instances += count;
+                                match pending_range {
+                                    Some((r_start, r_count)) if r_start + r_count == start => {
+                                        pending_range = Some((r_start, r_count + count));
+                                    }
+                                    Some((r_start, r_count)) => {
+                                        batch_draws += crate::compositor::texture_batching::draw_textured_instances(
+                                            &mut render_pass,
+                                            &resources.background_buffer,
+                                            &self.state.scaled_quad_buffer,
+                                            r_start,
+                                            r_count,
+                                            &resources.materials,
+                                            textures,
+                                            None,
+                                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                                        );
+                                        pending_range = Some((start, count));
+                                    }
+                                    None => {
+                                        pending_range = Some((start, count));
+                                    }
+                                }
+                            }
+                            if let Some((r_start, r_count)) = pending_range {
                                 batch_draws +=
                                     crate::compositor::texture_batching::draw_textured_instances(
                                         &mut render_pass,
                                         &resources.background_buffer,
                                         &self.state.scaled_quad_buffer,
-                                        batch_gr.content_start(),
-                                        batch_gr.content_count(),
+                                        r_start,
+                                        r_count,
                                         &resources.materials,
                                         textures,
                                         None,
                                         resources.sdf_pipeline.dummy_texture_bind_group(),
                                     );
-                                batch_instances += batch_gr.content_count();
                             }
                             (batch_draws, batch_instances)
                         },
@@ -863,50 +904,128 @@ impl Compositor {
                     backdrop_cache,
                 )?;
             } else {
+                // Batch consecutive plain groups into one render pass and merge
+                // contiguous instance ranges to avoid per-group tile flushes.
+                let run_start = gi;
+                gi += 1;
+                while gi < group_ranges.len() {
+                    let next = &group_ranges[gi];
+                    if matches(next)
+                        && (next.filter.is_some()
+                            || next.has_stencil
+                            || (next.has_alpha_mask
+                                && next.alpha_mask.as_ref().is_some_and(|m| {
+                                    (m.bounds[2] * scale).ceil() >= 1.0
+                                        && (m.bounds[3] * scale).ceil() >= 1.0
+                                })
+                                && next.content_count() > 0)
+                            || next.has_backdrop())
+                    {
+                        break;
+                    }
+                    gi += 1;
+                }
+
+                let pass_load_op = pending_load;
+                pending_load = wgpu::LoadOp::Load;
+
                 let resources = self
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
-                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Lumina Content Layer RTT Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target.view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: pending_load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                let draws = crate::compositor::texture_batching::draw_textured_instances(
-                    &mut render_pass,
-                    &resources.background_buffer,
-                    &self.state.scaled_quad_buffer,
-                    gr.content_start(),
-                    gr.content_count(),
-                    &resources.materials,
-                    textures,
-                    None,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                let (draws, instances) = crate::compositor::gpu_timestamps::with_timestamped_pass(
+                    self.gpu_timestamps.as_ref(),
+                    "content_layer_rtt",
+                    encoder,
+                    |encoder, timestamp_writes| {
+                        let mut render_pass =
+                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("Lumina Content Layer RTT Pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &target.view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: pass_load_op,
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                    depth_slice: None,
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                        render_pass.set_bind_group(
+                            1,
+                            &resources.materials_gradients_bind_group,
+                            &[],
+                        );
+                        render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
+                        render_pass
+                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+
+                        let mut batch_draws = 0u32;
+                        let mut batch_instances = 0u32;
+                        let mut pending_range: Option<(u32, u32)> = None;
+                        for batch_gr in &group_ranges[run_start..gi] {
+                            if !matches(batch_gr) {
+                                continue;
+                            }
+                            let count = batch_gr.content_count();
+                            if count == 0 {
+                                continue;
+                            }
+                            let start = batch_gr.content_start();
+                            batch_instances += count;
+                            match pending_range {
+                                Some((r_start, r_count)) if r_start + r_count == start => {
+                                    pending_range = Some((r_start, r_count + count));
+                                }
+                                Some((r_start, r_count)) => {
+                                    batch_draws += crate::compositor::texture_batching::draw_textured_instances(
+                                            &mut render_pass,
+                                            &resources.background_buffer,
+                                            &self.state.scaled_quad_buffer,
+                                            r_start,
+                                            r_count,
+                                            &resources.materials,
+                                            textures,
+                                            None,
+                                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                                        );
+                                    pending_range = Some((start, count));
+                                }
+                                None => {
+                                    pending_range = Some((start, count));
+                                }
+                            }
+                        }
+                        if let Some((r_start, r_count)) = pending_range {
+                            batch_draws +=
+                                crate::compositor::texture_batching::draw_textured_instances(
+                                    &mut render_pass,
+                                    &resources.background_buffer,
+                                    &self.state.scaled_quad_buffer,
+                                    r_start,
+                                    r_count,
+                                    &resources.materials,
+                                    textures,
+                                    None,
+                                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                                );
+                        }
+                        (batch_draws, batch_instances)
+                    },
                 );
-                drop(render_pass);
                 self.add_capture_render_target();
                 self.record_capture_phase(
                     "content_layer_rtt",
                     draws,
-                    gr.content_count(),
+                    instances,
                     (target.width, target.height),
                 );
-                pending_load = wgpu::LoadOp::Load;
+                continue;
             }
             gi += 1;
         }

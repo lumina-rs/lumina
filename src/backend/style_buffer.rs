@@ -461,8 +461,8 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn instance_style_is_128_bytes() {
-        assert_eq!(std::mem::size_of::<InstanceStyle>(), 128);
+    fn instance_style_is_160_bytes() {
+        assert_eq!(std::mem::size_of::<InstanceStyle>(), 160);
     }
 
     #[test]
@@ -637,10 +637,10 @@ mod tests {
         );
     }
 
-    /// On a device whose buffers stop at 64 KiB the table holds 512
-    /// appearances: a 513th has no row, while one the table holds is still
-    /// found, and a quad naming a polygon with no row is dropped too. Dropped
-    /// quads keep their place and draw nothing.
+    /// On a device whose buffers stop at 64 KiB the table holds `64 KiB / 160`
+    /// (= 409) appearances: the next has no row, while one the table holds is
+    /// still found, and a quad naming a polygon with no row is dropped too.
+    /// Dropped quads keep their place and draw nothing.
     #[test]
     fn a_full_table_drops_new_appearances_and_keeps_their_place() {
         use crate::backend::buffers::QuadInstance;
@@ -653,23 +653,25 @@ mod tests {
         ))
         .expect("software GPU with 64 KiB buffers");
         let mut styles = StyleBuffer::new(ctx.device()).expect("style table");
+        let cap = (64 * 1024) / std::mem::size_of::<InstanceStyle>();
+        assert_eq!(cap, 409);
         let quad = |i: u32| {
             QuadInstance::DEFAULT
                 .at(i as f32, 0.0)
                 .color(Color::srgb(i as f32 / 1024.0, 0.0, 0.0))
         };
 
-        let held: Vec<_> = (0..512).map(|i| styles.compact(&quad(i))).collect();
+        let held: Vec<_> = (0..cap as u32).map(|i| styles.compact(&quad(i))).collect();
         assert_eq!(styles.take_dropped(), 0);
-        let past = styles.compact(&quad(512));
+        let past = styles.compact(&quad(cap as u32));
         assert_eq!(past.clip_rect, [0.0; 4], "draws nothing");
-        assert_eq!(past.position, quad(512).position, "keeps its place");
+        assert_eq!(past.position, quad(cap as u32).position, "keeps its place");
         assert_eq!(styles.compact(&quad(5)).style_id, held[5].style_id);
         let mut no_polygon = quad(5);
         no_polygon.polygon_id = crate::backend::NO_ROW;
         assert_eq!(styles.compact(&no_polygon).clip_rect, [0.0; 4]);
         assert_eq!(styles.take_dropped(), 2);
-        assert_eq!(styles.len(), 512);
+        assert_eq!(styles.len(), cap);
 
         styles
             .sync(ctx.device(), ctx.queue())

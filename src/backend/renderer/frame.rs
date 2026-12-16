@@ -694,6 +694,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         self.renderer.queue.submit(foreign_command_buffers);
         if let FrameOutput::Surface(output) = self.output {
             self.renderer.queue.present(output);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.renderer
+                .compositor
+                .start_background_warmup(self.renderer.device.clone(), self.renderer.queue.clone());
         }
 
         if let Some(begun) = screenshot {

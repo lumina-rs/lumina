@@ -484,10 +484,58 @@ impl Compositor {
             }
         }
 
+        let raw_instances: Vec<Vec<QuadInstance>> = groups
+            .iter()
+            .map(|group| self.convert_quads(&group.quads))
+            .collect();
+
+        // Promote crisp RoundedRect alpha masks into single-pass clipping when
+        // no two quads overlap the same corner arc and no backdrop needs the
+        // offscreen mask RTT. Eliminates 3-pass alpha-mask RTTs while staying
+        // mathematically identical to the offscreen mask path.
+        let rounded_clip_promotions = if let Some(resources_ref) = self.resources.as_ref() {
+            plan_analytical_rounded_clips(
+                groups,
+                &planned_filters,
+                &raw_instances,
+                |id| resources_ref.materials.get(id),
+                |id| resources_ref.materials.outer_shadow_reach_logical(id),
+                self.state.backdrop_config,
+                self.state.preferences,
+                scale,
+            )
+        } else {
+            (0..groups.len())
+                .map(|_| RoundedClipPromotion::KeepMask)
+                .collect()
+        };
+
         let mut converted_groups = Vec::with_capacity(groups.len());
 
-        for (group, filter) in groups.iter().zip(planned_filters) {
-            let mut instances = self.convert_quads(&group.quads);
+        for (((group, filter), mut instances), promotion) in groups
+            .iter()
+            .zip(planned_filters)
+            .zip(raw_instances)
+            .zip(rounded_clip_promotions)
+        {
+            let (effective_clip, effective_alpha_mask) = match promotion {
+                RoundedClipPromotion::KeepMask => (group.clip_rect, group.alpha_mask.clone()),
+                RoundedClipPromotion::PlainRect(tightened) => (Some(tightened), None),
+                RoundedClipPromotion::Analytical {
+                    tightened_clip,
+                    mask_bounds_phys,
+                    mask_radii_phys,
+                    touching_quads,
+                } => {
+                    for (inst, touches) in instances.iter_mut().zip(touching_quads) {
+                        if touches {
+                            inst.rounded_clip_rect = mask_bounds_phys;
+                            inst.rounded_clip_radii = mask_radii_phys;
+                        }
+                    }
+                    (Some(tightened_clip), None)
+                }
+            };
 
             // Alpha-mask and isolated groups clip nothing (NO_CLIP): the
             // alpha-mask RTT path applies its own scissor rects. Inside a
@@ -497,15 +545,15 @@ impl Compositor {
             // group also has an inner alpha mask, whose pool RTT handles
             // clipping via hardware scissor).
             let phys_clip = if let Some(fl) = filter.as_ref() {
-                if fl.has_inner_alpha_mask || group.clip_rect == fl.ancestor_clip {
+                if fl.has_inner_alpha_mask || effective_clip == fl.ancestor_clip {
                     NO_CLIP
                 } else {
-                    physical_clip(group.clip_rect, scale)
+                    physical_clip(effective_clip, scale)
                 }
-            } else if group.alpha_mask.is_some() || group.isolated_layer.is_some() {
+            } else if effective_alpha_mask.is_some() || group.isolated_layer.is_some() {
                 NO_CLIP
             } else {
-                physical_clip(group.clip_rect, scale)
+                physical_clip(effective_clip, scale)
             };
             for inst in &mut instances {
                 inst.clip_rect = phys_clip;
@@ -556,9 +604,9 @@ impl Compositor {
                     }
                     for (_band, band_instances) in buckets {
                         converted_groups.push(ConvertedGroup {
-                            clip_rect: group.clip_rect,
+                            clip_rect: effective_clip,
                             clip_shapes: group.clip_shapes.clone(),
-                            alpha_mask: group.alpha_mask.clone(),
+                            alpha_mask: effective_alpha_mask.clone(),
                             overlay_index,
                             screen_layer: group.screen_layer,
                             shared_element,
@@ -570,9 +618,9 @@ impl Compositor {
                     }
                 } else {
                     converted_groups.push(ConvertedGroup {
-                        clip_rect: group.clip_rect,
+                        clip_rect: effective_clip,
                         clip_shapes: group.clip_shapes.clone(),
-                        alpha_mask: group.alpha_mask.clone(),
+                        alpha_mask: effective_alpha_mask.clone(),
                         overlay_index,
                         screen_layer: group.screen_layer,
                         shared_element,
@@ -1399,6 +1447,277 @@ impl Compositor {
     }
 }
 
+/// Outcome of exact rounded-clip classification for a [`ClippedQuadGroup`].
+#[derive(Debug, PartialEq)]
+enum RoundedClipPromotion {
+    /// Keep the group's existing `alpha_mask` (RTT path or no mask).
+    KeepMask,
+    /// No quad in the mask cluster reaches any corner arc: rectangular clip is bit-exact.
+    PlainRect([f32; 4]),
+    /// Every corner arc is touched by at most one quad: single-pass analytical clip is exact.
+    Analytical {
+        tightened_clip: [f32; 4],
+        mask_bounds_phys: [f32; 4],
+        mask_radii_phys: [f32; 4],
+        touching_quads: Vec<bool>,
+    },
+}
+
+/// CSS Backgrounds & Borders §5.5 corner-radius normalization (mirrors `sdf.wgsl`).
+fn normalize_rounded_clip_radii(radii: [f32; 4], size: [f32; 2]) -> [f32; 4] {
+    let r = radii.map(|v| v.max(0.0));
+    let sums = [r[0] + r[1], r[3] + r[2], r[0] + r[3], r[1] + r[2]];
+    let edges = [size[0], size[0], size[1], size[1]];
+    let mut factor = 1.0_f32;
+    for i in 0..4 {
+        factor = factor.min(edges[i] / sums[i].max(1e-6));
+    }
+    r.map(|v| v * factor)
+}
+
+/// Intersects an optional clip rect with `mask_bounds`, clamping collapsed dims to 0.
+fn intersect_mask_clip(clip_rect: Option<[f32; 4]>, mask_bounds: [f32; 4]) -> [f32; 4] {
+    let Some([cx, cy, cw, ch]) = clip_rect else {
+        return mask_bounds;
+    };
+    let [mx, my, mw, mh] = mask_bounds;
+    let x0 = cx.max(mx);
+    let y0 = cy.max(my);
+    let x1 = (cx + cw).min(mx + mw);
+    let y1 = (cy + ch).min(my + mh);
+    [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+}
+
+/// Conservative logical-pixel AABB `[min_x, min_y, max_x, max_y]` of a quad's
+/// painted extent (including outer shadows, outlines, AA margin, and transforms).
+/// Returns `None` for degenerate/invisible quads or perspective-projected quads
+/// (which the caller treats conservatively as touching all corners).
+fn quad_conservative_logical_aabb(
+    inst: &QuadInstance,
+    outer_shadow_reach: f32,
+    skew_x: f32,
+    skew_y: f32,
+) -> Option<[f32; 4]> {
+    if inst.opacity <= 0.0 || (inst.size[0] <= 0.0 && inst.size[1] <= 0.0) {
+        return None;
+    }
+    if inst.perspective_distance > 0.0 {
+        return Some([
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::INFINITY,
+        ]);
+    }
+    let outline_reach = if inst.is_outline_only() {
+        inst.outline_offset + inst.outline_width + 1.0
+    } else {
+        0.0
+    };
+    let expand = outer_shadow_reach.max(outline_reach) + 1.0;
+    let x0 = inst.position[0] - expand;
+    let y0 = inst.position[1] - expand;
+    let x1 = inst.position[0] + inst.size[0] + expand;
+    let y1 = inst.position[1] + inst.size[1] + expand;
+
+    let is_identity_rot = inst.rotation == [0.0, 0.0, 0.0, 1.0];
+    let is_identity_scale = inst.scale == [1.0, 1.0, 1.0];
+    if is_identity_rot && is_identity_scale && skew_x == 0.0 && skew_y == 0.0 {
+        return Some([x0, y0, x1, y1]);
+    }
+
+    // Conservatively bound any 2D/3D rotated, scaled, or skewed quad by a
+    // square of radius = max corner distance from its pivot.
+    let ox = inst.position[0] + inst.transform_origin[0] * inst.size[0];
+    let oy = inst.position[1] + inst.transform_origin[1] * inst.size[1];
+    let sx = inst.scale[0].abs().max(1.0);
+    let sy = inst.scale[1].abs().max(1.0);
+    let skew_factor = 1.0 + skew_x.abs() + skew_y.abs();
+    let dx = (x0 - ox).abs().max((x1 - ox).abs()) * sx * skew_factor;
+    let dy = (y0 - oy).abs().max((y1 - oy).abs()) * sy * skew_factor;
+    let radius = dx.hypot(dy);
+    Some([ox - radius, oy - radius, ox + radius, oy + radius])
+}
+
+#[inline]
+fn aabbs_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
+/// Classifies each group's `AlphaMaskRegion` into Tier A (rectangular clip),
+/// Tier B (single-pass analytical rounded clip), or Tier C (keep 3-pass RTT).
+#[allow(clippy::too_many_arguments)]
+fn plan_analytical_rounded_clips<'a>(
+    groups: &[ClippedQuadGroup],
+    planned_filters: &[Option<FilterLayer>],
+    raw_instances: &[Vec<QuadInstance>],
+    material: impl Fn(u32) -> Option<&'a crate::backend::materials::QuadMaterial>,
+    outer_shadow_reach: impl Fn(u32) -> f32,
+    backdrop_config: crate::compositor::BackdropConfig,
+    preferences: crate::api::SystemPreferences,
+    scale: f32,
+) -> Vec<RoundedClipPromotion> {
+    let mut promotions: Vec<RoundedClipPromotion> = (0..groups.len())
+        .map(|_| RoundedClipPromotion::KeepMask)
+        .collect();
+
+    type MaskClusterKey<'a> = (
+        [u32; 4],
+        [u32; 4],
+        Option<usize>,
+        Option<u8>,
+        bool,
+        Option<&'a str>,
+    );
+
+    let mut clusters: HashMap<MaskClusterKey<'_>, Vec<usize>> = HashMap::new();
+    for (gi, (group, filter)) in groups.iter().zip(planned_filters).enumerate() {
+        if filter.is_some() || group.isolated_layer.is_some() || !group.clip_shapes.is_empty() {
+            continue;
+        }
+        let Some(mask) = group.alpha_mask.as_ref() else {
+            continue;
+        };
+        if !matches!(mask.shape, crate::api::Shape::RoundedRect)
+            || mask.feather > 0.0
+            || mask.bounds[2] <= 0.0
+            || mask.bounds[3] <= 0.0
+        {
+            continue;
+        }
+        let key: MaskClusterKey<'_> = (
+            mask.bounds.map(f32::to_bits),
+            mask.corner_radii.map(f32::to_bits),
+            group.overlay_index,
+            group.screen_layer,
+            group.shared_element,
+            group.scroll_container_key.as_deref(),
+        );
+        clusters.entry(key).or_default().push(gi);
+    }
+
+    // AA guard around each corner square in logical px: covers the 3x3
+    // quadrature footprint (2px at 1x) so no subpixel corner AA can escape.
+    const CORNER_AA_PAD: f32 = 2.0;
+
+    for member_indices in clusters.values() {
+        let Some(&first_gi) = member_indices.first() else {
+            continue;
+        };
+        let Some(mask) = groups[first_gi].alpha_mask.as_ref() else {
+            continue;
+        };
+        let [mx, my, mw, mh] = mask.bounds;
+        let norm_r = normalize_rounded_clip_radii(mask.corner_radii, [mw, mh]);
+        let corners: [Option<[f32; 4]>; 4] = [
+            (norm_r[0] > 0.0).then_some([
+                mx - CORNER_AA_PAD,
+                my - CORNER_AA_PAD,
+                mx + norm_r[0] + CORNER_AA_PAD,
+                my + norm_r[0] + CORNER_AA_PAD,
+            ]),
+            (norm_r[1] > 0.0).then_some([
+                mx + mw - norm_r[1] - CORNER_AA_PAD,
+                my - CORNER_AA_PAD,
+                mx + mw + CORNER_AA_PAD,
+                my + norm_r[1] + CORNER_AA_PAD,
+            ]),
+            (norm_r[2] > 0.0).then_some([
+                mx + mw - norm_r[2] - CORNER_AA_PAD,
+                my + mh - norm_r[2] - CORNER_AA_PAD,
+                mx + mw + CORNER_AA_PAD,
+                my + mh + CORNER_AA_PAD,
+            ]),
+            (norm_r[3] > 0.0).then_some([
+                mx - CORNER_AA_PAD,
+                my + mh - norm_r[3] - CORNER_AA_PAD,
+                mx + norm_r[3] + CORNER_AA_PAD,
+                my + mh + CORNER_AA_PAD,
+            ]),
+        ];
+
+        let mut corner_hits = [0u32; 4];
+        let mut cluster_needs_rtt = false;
+        let mut per_group_touching: Vec<Vec<bool>> = Vec::with_capacity(member_indices.len());
+        let mut per_group_needs_mask: Vec<bool> = Vec::with_capacity(member_indices.len());
+
+        for &gi in member_indices {
+            let insts = &raw_instances[gi];
+            let mut touching = vec![false; insts.len()];
+            let mut group_has_backdrop = false;
+            let mut group_touches_corner = false;
+            for (qi, inst) in insts.iter().enumerate() {
+                let mat = material(inst.material_id);
+                if BackdropNeed::of(inst, mat, backdrop_config, preferences)
+                    == BackdropNeed::Composite
+                {
+                    group_has_backdrop = true;
+                    cluster_needs_rtt = true;
+                }
+                let shadow_reach = outer_shadow_reach(inst.material_id);
+                let (skew_x, skew_y) = mat.map_or((0.0, 0.0), |m| (m.skew[0], m.skew[1]));
+                let Some(aabb) = quad_conservative_logical_aabb(inst, shadow_reach, skew_x, skew_y)
+                else {
+                    continue;
+                };
+                for (ci, corner) in corners.iter().enumerate() {
+                    if let Some(c_rect) = corner
+                        && aabbs_overlap(aabb, *c_rect)
+                    {
+                        corner_hits[ci] += 1;
+                        touching[qi] = true;
+                        group_touches_corner = true;
+                        if corner_hits[ci] >= 2 {
+                            cluster_needs_rtt = true;
+                        }
+                    }
+                }
+            }
+            per_group_touching.push(touching);
+            per_group_needs_mask.push(group_has_backdrop || group_touches_corner);
+        }
+
+        if cluster_needs_rtt {
+            // Even when some groups in this mask cluster require the 3-pass RTT
+            // (overlapping corner quads or backdrop), any sibling group whose
+            // quads do not touch a corner square has mask coverage 1.0 on every
+            // painted pixel and promotes cleanly to a plain rectangular clip.
+            for (&gi, &needs_mask) in member_indices.iter().zip(&per_group_needs_mask) {
+                if !needs_mask {
+                    let tightened = intersect_mask_clip(groups[gi].clip_rect, mask.bounds);
+                    promotions[gi] = RoundedClipPromotion::PlainRect(tightened);
+                }
+            }
+            continue;
+        }
+
+        let any_corner_touched = corner_hits.iter().any(|&c| c > 0);
+        let mask_bounds_phys = [mx * scale, my * scale, mw * scale, mh * scale];
+        let mask_radii_phys = [
+            norm_r[0] * scale,
+            norm_r[1] * scale,
+            norm_r[2] * scale,
+            norm_r[3] * scale,
+        ];
+
+        for (&gi, touching_quads) in member_indices.iter().zip(per_group_touching) {
+            let tightened = intersect_mask_clip(groups[gi].clip_rect, mask.bounds);
+            promotions[gi] = if any_corner_touched {
+                RoundedClipPromotion::Analytical {
+                    tightened_clip: tightened,
+                    mask_bounds_phys,
+                    mask_radii_phys,
+                    touching_quads,
+                }
+            } else {
+                RoundedClipPromotion::PlainRect(tightened)
+            };
+        }
+    }
+
+    promotions
+}
+
 /// Returns `true` when a quad group should be split across z-band `cuts`.
 ///
 /// Filter and isolated layers composite their whole subtree atomically and
@@ -1440,5 +1759,191 @@ mod tests {
         // Filter and isolated layers stay atomic.
         assert!(!group_straddles_z_band(&cuts, true, false, &instances));
         assert!(!group_straddles_z_band(&cuts, false, true, &instances));
+    }
+
+    fn rounded_mask(bounds: [f32; 4], radii: [f32; 4], feather: f32) -> AlphaMaskRegion {
+        AlphaMaskRegion {
+            shape: crate::api::Shape::RoundedRect,
+            bounds,
+            corner_radii: radii,
+            feather,
+        }
+    }
+
+    fn quad_rect(x: f32, y: f32, w: f32, h: f32) -> QuadInstance {
+        QuadInstance {
+            position: [x, y, 0.0],
+            size: [w, h],
+            ..QuadInstance::default()
+        }
+    }
+
+    #[test]
+    fn analytical_rounded_clip_tier_a_inset_quad_becomes_plain_rect() {
+        let mask = rounded_mask([0.0, 0.0, 200.0, 100.0], [12.0; 4], 0.0);
+        let groups = [ClippedQuadGroup {
+            alpha_mask: Some(mask),
+            ..Default::default()
+        }];
+        // Quad strictly inset past all 12px + 2px corner squares.
+        let raw = vec![vec![quad_rect(20.0, 20.0, 160.0, 60.0)]];
+        let filters = vec![None];
+        let res = plan_analytical_rounded_clips(
+            &groups,
+            &filters,
+            &raw,
+            |_| None,
+            |_| 0.0,
+            crate::compositor::BackdropConfig::default(),
+            crate::api::SystemPreferences::default(),
+            2.0,
+        );
+        assert_eq!(
+            res,
+            vec![RoundedClipPromotion::PlainRect([0.0, 0.0, 200.0, 100.0])]
+        );
+    }
+
+    #[test]
+    fn analytical_rounded_clip_tier_b_single_corner_quad_uses_analytical() {
+        let mask = rounded_mask([10.0, 20.0, 200.0, 100.0], [12.0; 4], 0.0);
+        let groups = [ClippedQuadGroup {
+            alpha_mask: Some(mask),
+            ..Default::default()
+        }];
+        // Quad 0 touches top-left/top-right corners; Quad 1 is strictly inset.
+        let raw = vec![vec![
+            quad_rect(10.0, 20.0, 200.0, 24.0),
+            quad_rect(40.0, 50.0, 100.0, 20.0),
+        ]];
+        let filters = vec![None];
+        let res = plan_analytical_rounded_clips(
+            &groups,
+            &filters,
+            &raw,
+            |_| None,
+            |_| 0.0,
+            crate::compositor::BackdropConfig::default(),
+            crate::api::SystemPreferences::default(),
+            2.0,
+        );
+        assert_eq!(
+            res,
+            vec![RoundedClipPromotion::Analytical {
+                tightened_clip: [10.0, 20.0, 200.0, 100.0],
+                mask_bounds_phys: [20.0, 40.0, 400.0, 200.0],
+                mask_radii_phys: [24.0; 4],
+                touching_quads: vec![true, false],
+            }]
+        );
+    }
+
+    #[test]
+    fn analytical_rounded_clip_tier_c_overlapping_corner_quads_keep_rtt_mask() {
+        let mask = rounded_mask([0.0, 0.0, 200.0, 100.0], [12.0; 4], 0.0);
+        let groups = [ClippedQuadGroup {
+            alpha_mask: Some(mask),
+            ..Default::default()
+        }];
+        // Two overlapping quads both reach the top-left corner: must keep RTT
+        // to avoid alpha double-attenuation fringing.
+        let raw = vec![vec![
+            quad_rect(0.0, 0.0, 200.0, 100.0),
+            quad_rect(0.0, 0.0, 80.0, 100.0),
+        ]];
+        let filters = vec![None];
+        let res = plan_analytical_rounded_clips(
+            &groups,
+            &filters,
+            &raw,
+            |_| None,
+            |_| 0.0,
+            crate::compositor::BackdropConfig::default(),
+            crate::api::SystemPreferences::default(),
+            2.0,
+        );
+        assert_eq!(res, vec![RoundedClipPromotion::KeepMask]);
+    }
+
+    #[test]
+    fn analytical_rounded_clip_tier_c_still_promotes_interior_sibling_groups() {
+        let mask = rounded_mask([0.0, 0.0, 200.0, 100.0], [12.0; 4], 0.0);
+        let groups = [
+            ClippedQuadGroup {
+                alpha_mask: Some(mask.clone()),
+                ..Default::default()
+            },
+            ClippedQuadGroup {
+                alpha_mask: Some(mask),
+                ..Default::default()
+            },
+        ];
+        // Group 0 has two overlapping quads on the top-left corner (keeps RTT);
+        // Group 1 sits strictly in the interior and promotes to PlainRect.
+        let raw = vec![
+            vec![
+                quad_rect(0.0, 0.0, 200.0, 100.0),
+                quad_rect(0.0, 0.0, 80.0, 100.0),
+            ],
+            vec![quad_rect(40.0, 30.0, 100.0, 40.0)],
+        ];
+        let filters = vec![None, None];
+        let res = plan_analytical_rounded_clips(
+            &groups,
+            &filters,
+            &raw,
+            |_| None,
+            |_| 0.0,
+            crate::compositor::BackdropConfig::default(),
+            crate::api::SystemPreferences::default(),
+            2.0,
+        );
+        assert_eq!(
+            res,
+            vec![
+                RoundedClipPromotion::KeepMask,
+                RoundedClipPromotion::PlainRect([0.0, 0.0, 200.0, 100.0]),
+            ]
+        );
+    }
+
+    #[test]
+    fn analytical_rounded_clip_keeps_mask_for_feathered_or_ellipse() {
+        let feathered = rounded_mask([0.0, 0.0, 100.0, 100.0], [12.0; 4], 4.0);
+        let ellipse = AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            corner_radii: [0.0; 4],
+            feather: 0.0,
+        };
+        let groups = [
+            ClippedQuadGroup {
+                alpha_mask: Some(feathered),
+                ..Default::default()
+            },
+            ClippedQuadGroup {
+                alpha_mask: Some(ellipse),
+                ..Default::default()
+            },
+        ];
+        let raw = vec![vec![quad_rect(30.0, 30.0, 40.0, 40.0)]; 2];
+        let filters = vec![None, None];
+        let res = plan_analytical_rounded_clips(
+            &groups,
+            &filters,
+            &raw,
+            |_| None,
+            |_| 0.0,
+            crate::compositor::BackdropConfig::default(),
+            crate::api::SystemPreferences::default(),
+            1.0,
+        );
+        assert_eq!(
+            res,
+            vec![
+                RoundedClipPromotion::KeepMask,
+                RoundedClipPromotion::KeepMask
+            ]
+        );
     }
 }

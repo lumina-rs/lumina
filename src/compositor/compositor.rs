@@ -159,6 +159,35 @@ pub struct Compositor {
     /// [`profiler()`](Self::profiler) and [`profiler_mut()`](Self::profiler_mut).
     #[cfg(feature = "profiler")]
     pub(crate) profiler: super::profiler::Profiler,
+
+    /// Post-frame-1 background pipeline warmup receiver (native only).
+    /// Eliminates first-interaction shader compilation stalls without delaying cold start.
+    #[cfg(not(target_arch = "wasm32"))]
+    background_warmup: BackgroundWarmup,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum BackgroundWarmup {
+    Idle,
+    Running(std::sync::mpsc::Receiver<WarmedPipeline>),
+    Done,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum WarmedPipeline {
+    SdfMaskWrite(crate::backend::pipelines::SdfMaskWritePipeline),
+    MaskedBlit(crate::backend::pipelines::MaskedBlitPipeline),
+    SdfStencilWrite(crate::backend::pipelines::SdfStencilPipeline),
+    SdfStencilTest(crate::backend::pipelines::SdfStencilPipeline),
+    Kawase(KawasePipeline),
+    DualFilter(DualFilterPipeline),
+    Material(Box<MaterialPipeline>),
+    Blur(BlurPipeline),
+    ColorMatrix(ColorMatrixPipeline),
+    LayerFilterColor(ColorMatrixPipeline),
+    DropShadow(crate::backend::pipelines::DropShadowPipeline),
+    MipPyramid(crate::backend::pipelines::MipPyramidPipeline),
+    ColorText(ColorTextPipeline),
 }
 
 /// Lightweight render statistics collected each frame.
@@ -291,6 +320,8 @@ impl Compositor {
             frame_tracker: None,
             #[cfg(feature = "profiler")]
             profiler: super::profiler::Profiler::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            background_warmup: BackgroundWarmup::Idle,
         }
     }
 
@@ -639,7 +670,307 @@ impl Compositor {
             frame_tracker: None,
             #[cfg(feature = "profiler")]
             profiler: super::profiler::Profiler::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            background_warmup: BackgroundWarmup::Idle,
         })
+    }
+
+    /// Spawns a background worker after Frame 1 to compile secondary pipelines
+    /// off the render thread, eliminating first-interaction shader-compile stalls
+    /// while preserving fast cold startup. Idempotent; no-op on wasm32.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn start_background_warmup(
+        &mut self,
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+    ) {
+        if !matches!(self.background_warmup, BackgroundWarmup::Idle) {
+            return;
+        }
+        let Some(format) = self.state.surface_format else {
+            return;
+        };
+        let Some(resources) = self.resources.as_ref() else {
+            return;
+        };
+
+        let need_mask_write = resources.sdf_mask_write.is_none();
+        let need_masked_blit = resources.masked_blit.is_none();
+        let need_stencil_write = resources.sdf_stencil_write.is_none();
+        let need_stencil_test = resources.sdf_stencil_test.is_none();
+        let need_kawase = resources.kawase_pipeline.is_none();
+        let need_dual_filter = resources.dual_filter_pipeline.is_none();
+        let need_material = resources.material_pipeline.is_none();
+        let need_blur = resources.blur_pipeline.is_none();
+        let need_color_matrix = resources.color_matrix_pipeline.is_none();
+        let need_layer_filter_color = resources.layer_filter_color.is_none();
+        let need_drop_shadow = resources.layer_filter_shadow.is_none();
+        let need_mip_pyramid = resources.backdrop_pyramid.is_none();
+        let need_color_text = resources.color_text_pipeline.is_none();
+
+        if !(need_mask_write
+            || need_masked_blit
+            || need_stencil_write
+            || need_stencil_test
+            || need_kawase
+            || need_dual_filter
+            || need_material
+            || need_blur
+            || need_color_matrix
+            || need_layer_filter_color
+            || need_drop_shadow
+            || need_mip_pyramid
+            || need_color_text)
+        {
+            self.background_warmup = BackgroundWarmup::Done;
+            return;
+        }
+
+        let sdf_ctx = resources.sdf_pipeline.variant_context();
+        let blit_ctx = resources.blit_pipeline.masked_variant_context();
+        let regions = self.state.max_backdrop_regions;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("lumina-pipeline-warmup".into())
+            .spawn(move || {
+                // Order by likelihood of early interactive use.
+                if need_mask_write
+                    && tx
+                        .send(WarmedPipeline::SdfMaskWrite(
+                            sdf_ctx.create_mask_write_variant(&device),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_masked_blit
+                    && tx
+                        .send(WarmedPipeline::MaskedBlit(blit_ctx.build(&device, format)))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_stencil_write
+                    && tx
+                        .send(WarmedPipeline::SdfStencilWrite(
+                            sdf_ctx.create_stencil_variant(
+                                &device,
+                                crate::backend::pipelines::StencilMode::write(1),
+                            ),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_stencil_test
+                    && tx
+                        .send(WarmedPipeline::SdfStencilTest(
+                            sdf_ctx.create_stencil_variant(
+                                &device,
+                                crate::backend::pipelines::StencilMode::test_equal(1),
+                            ),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_kawase
+                    && tx
+                        .send(WarmedPipeline::Kawase(KawasePipeline::new(&device, format)))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_dual_filter
+                    && tx
+                        .send(WarmedPipeline::DualFilter(DualFilterPipeline::new(
+                            &device, format,
+                        )))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_material {
+                    let mat = MaterialPipeline::new(&device, &queue, format, regions);
+                    mat.prewarm_dynamic(&device);
+                    if tx.send(WarmedPipeline::Material(Box::new(mat))).is_err() {
+                        return;
+                    }
+                }
+                if need_blur
+                    && tx
+                        .send(WarmedPipeline::Blur(BlurPipeline::new(&device, format)))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_color_matrix
+                    && tx
+                        .send(WarmedPipeline::ColorMatrix(ColorMatrixPipeline::new(
+                            &device, format,
+                        )))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_layer_filter_color
+                    && tx
+                        .send(WarmedPipeline::LayerFilterColor(
+                            ColorMatrixPipeline::new_premultiplied(&device, format),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_drop_shadow
+                    && tx
+                        .send(WarmedPipeline::DropShadow(
+                            crate::backend::pipelines::DropShadowPipeline::new(&device, format),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_mip_pyramid
+                    && tx
+                        .send(WarmedPipeline::MipPyramid(
+                            crate::backend::pipelines::MipPyramidPipeline::new(&device, format),
+                        ))
+                        .is_err()
+                {
+                    return;
+                }
+                if need_color_text {
+                    let _ = tx.send(WarmedPipeline::ColorText(ColorTextPipeline::new(
+                        &device, &queue, format,
+                    )));
+                }
+            });
+
+        self.background_warmup = match spawned {
+            Ok(_) => BackgroundWarmup::Running(rx),
+            Err(_) => BackgroundWarmup::Done,
+        };
+    }
+
+    /// Non-blockingly installs any pipelines finished by the background warmup
+    /// thread into `self.resources`.
+    pub(crate) fn drain_background_warmup(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let BackgroundWarmup::Running(ref rx) = self.background_warmup else {
+                return;
+            };
+            let mut disconnected = false;
+            let device = self.state.stored_device.clone();
+            let format = self.state.surface_format;
+            let max_regions = self.state.max_backdrop_regions;
+            let phys = self.state.physical_size;
+            let capture_scale = self.state.backdrop_config.capture_scale;
+
+            if let Some(resources) = self.resources.as_mut() {
+                loop {
+                    match rx.try_recv() {
+                        Ok(item) => match item {
+                            WarmedPipeline::SdfMaskWrite(p) => {
+                                if resources.sdf_mask_write.is_none() {
+                                    resources.sdf_mask_write = Some(p);
+                                }
+                            }
+                            WarmedPipeline::MaskedBlit(p) => {
+                                if resources.masked_blit.is_none() {
+                                    resources.masked_blit = Some(p);
+                                }
+                            }
+                            WarmedPipeline::SdfStencilWrite(p) => {
+                                if resources.sdf_stencil_write.is_none() {
+                                    resources.sdf_stencil_write = Some(p);
+                                }
+                            }
+                            WarmedPipeline::SdfStencilTest(p) => {
+                                if resources.sdf_stencil_test.is_none() {
+                                    resources.sdf_stencil_test = Some(p);
+                                }
+                            }
+                            WarmedPipeline::Kawase(p) => {
+                                if resources.kawase_pipeline.is_none() {
+                                    resources.kawase_pipeline = Some(p);
+                                }
+                            }
+                            WarmedPipeline::DualFilter(p) => {
+                                if resources.dual_filter_pipeline.is_none() {
+                                    resources.dual_filter_pipeline = Some(p);
+                                }
+                            }
+                            WarmedPipeline::Material(mut p) => {
+                                if resources.material_pipeline.is_none() {
+                                    if let Some(ref dev) = device {
+                                        p.update_polygon_buffer(
+                                            dev,
+                                            resources.polygons.gpu_buffer(),
+                                        );
+                                        if resources.region_blur_pool.is_none()
+                                            && let Some(fmt) = format
+                                        {
+                                            let (bw, bh) =
+                                                crate::compositor::region_blur_pool::slot_size_for(
+                                                    phys,
+                                                    capture_scale,
+                                                );
+                                            if let Ok(pool) =
+                                                RegionBlurPool::new(dev, max_regions, bw, bh, fmt)
+                                            {
+                                                resources.region_blur_pool = Some(pool);
+                                            }
+                                        }
+                                    }
+                                    resources.material_pipeline = Some(*p);
+                                }
+                            }
+                            WarmedPipeline::Blur(p) => {
+                                if resources.blur_pipeline.is_none() {
+                                    resources.blur_pipeline = Some(p);
+                                }
+                            }
+                            WarmedPipeline::ColorMatrix(p) => {
+                                if resources.color_matrix_pipeline.is_none() {
+                                    resources.color_matrix_pipeline = Some(p);
+                                }
+                            }
+                            WarmedPipeline::LayerFilterColor(p) => {
+                                if resources.layer_filter_color.is_none() {
+                                    resources.layer_filter_color = Some(p);
+                                }
+                            }
+                            WarmedPipeline::DropShadow(p) => {
+                                if resources.layer_filter_shadow.is_none() {
+                                    resources.layer_filter_shadow = Some(p);
+                                }
+                            }
+                            WarmedPipeline::MipPyramid(p) => {
+                                if resources.backdrop_pyramid.is_none() {
+                                    resources.backdrop_pyramid = Some(p);
+                                }
+                            }
+                            WarmedPipeline::ColorText(p) => {
+                                if resources.color_text_pipeline.is_none() {
+                                    resources.color_text_pipeline = Some(p);
+                                }
+                            }
+                        },
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if disconnected {
+                self.background_warmup = BackgroundWarmup::Done;
+            }
+        }
     }
 
     /// Pre-warms the specified pipelines.
@@ -933,6 +1264,8 @@ impl Compositor {
             frame_tracker: None,
             #[cfg(feature = "profiler")]
             profiler: super::profiler::Profiler::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            background_warmup: BackgroundWarmup::Idle,
         })
     }
 

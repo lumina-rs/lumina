@@ -215,42 +215,49 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            let mut layer_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Isolated Layer Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &scratch_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            layer_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
-            layer_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-            let draws = if gr.content_count() > 0 {
-                crate::compositor::texture_batching::draw_textured_instances(
-                    &mut layer_pass,
-                    &resources.background_buffer,
-                    &self.state.scaled_quad_buffer,
-                    gr.content_start(),
-                    gr.content_count(),
-                    &resources.materials,
-                    textures,
-                    None,
-                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                )
-            } else {
-                0
-            };
-            drop(layer_pass);
+            let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
+                self.gpu_timestamps.as_ref(),
+                "isolated_layer_rtt",
+                encoder,
+                |encoder, timestamp_writes| {
+                    let mut layer_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("Lumina Isolated Layer Pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &scratch_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    layer_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                    layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
+                    layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
+                    layer_pass
+                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
+                    if gr.content_count() > 0 {
+                        crate::compositor::texture_batching::draw_textured_instances(
+                            &mut layer_pass,
+                            &resources.background_buffer,
+                            &self.state.scaled_quad_buffer,
+                            gr.content_start(),
+                            gr.content_count(),
+                            &resources.materials,
+                            textures,
+                            None,
+                            resources.sdf_pipeline.dummy_texture_bind_group(),
+                        )
+                    } else {
+                        0
+                    }
+                },
+            );
             self.add_capture_render_target();
             self.record_capture_phase(
                 "isolated_layer_rtt",

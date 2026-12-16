@@ -1024,6 +1024,7 @@ impl Compositor {
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
                 let (blur_width, blur_height) = pool.size();
+                let active_rect = region_blit_rects.get(&region_index).map(|&(_, dest)| dest);
                 let result_in_a = super::backdrop_subpass::blur_region(
                     resources,
                     encoder,
@@ -1038,6 +1039,7 @@ impl Compositor {
                         preference: *algorithm,
                         progressive: progressive.as_ref(),
                         filter_space: *filter_space,
+                        active_rect,
                     },
                     &mut self.state.fidelity,
                 )?;

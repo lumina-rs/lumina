@@ -1365,10 +1365,19 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // weighted mean of the two results, as it would be if the band were
     // painted, so both are run and mixed rather than their parameters.
     let interior = glass_colour_stage(color.rgb, uniforms.glass_fill_color, vibrancy, brightness, mix_encoded, use_linear);
-    let rim = glass_colour_stage(color.rgb, uniforms.rim_fill_color, vibrancy, uniforms.rim.y, mix_encoded, use_linear);
-    let rim_t = rim_coverage(in.position.xy, uniforms.rim.x);
-    color = vec4(mix(interior.processed, rim.processed, rim_t), color.a);
-    let raw_blur_linear = mix(interior.raw_blur, rim.raw_blur, rim_t);
+    var raw_blur_linear = interior.raw_blur;
+    if uniforms.rim.x > 0.0 {
+        let rim_t = rim_coverage(in.position.xy, uniforms.rim.x);
+        if rim_t > 0.0 {
+            let rim = glass_colour_stage(color.rgb, uniforms.rim_fill_color, vibrancy, uniforms.rim.y, mix_encoded, use_linear);
+            color = vec4(mix(interior.processed, rim.processed, rim_t), color.a);
+            raw_blur_linear = mix(interior.raw_blur, rim.raw_blur, rim_t);
+        } else {
+            color = vec4(interior.processed, color.a);
+        }
+    } else {
+        color = vec4(interior.processed, color.a);
+    }
 
     // Apply noise for anti-banding (always in sRGB)
     if noise_intensity > 0.001 {

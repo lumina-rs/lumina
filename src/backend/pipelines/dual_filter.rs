@@ -291,6 +291,36 @@ impl DualFilterPipeline {
         plan: super::DualFilterPlan,
         filter_space: crate::backend::BlendSpace,
     ) -> Result<bool, crate::backend::OverDeviceLimit> {
+        self.encode_blur_isolated_scissored(
+            encoder,
+            device,
+            region_slot,
+            source,
+            target,
+            width,
+            height,
+            plan,
+            filter_space,
+            None,
+        )
+    }
+
+    /// Same as [`encode_blur_isolated`](Self::encode_blur_isolated), but scissors
+    /// each pyramid pass to the scaled `active_rect` plus conservative tap reach.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_blur_isolated_scissored(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        region_slot: usize,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::DualFilterPlan,
+        filter_space: crate::backend::BlendSpace,
+        active_rect: Option<[f32; 4]>,
+    ) -> Result<bool, crate::backend::OverDeviceLimit> {
         let levels = (plan.levels.max(1) as usize).min(MAX_MIP_LEVELS);
         self.ensure_pyramid(device, region_slot, width, height, levels)?;
 
@@ -301,6 +331,19 @@ impl DualFilterPipeline {
         }
 
         let offset = plan.offset;
+        // Intermediate mip scissor margin in destination texels: bounds the
+        // cumulative geometric reach of subsequent downsample/upsample taps.
+        let intermediate_pad = (8.0 * offset + 8.0).ceil();
+        let mip_scissor = |dst_w: u32, dst_h: u32, pad: f32| -> Option<(u32, u32, u32, u32)> {
+            let [rx, ry, rw, rh] = active_rect?;
+            let sx = dst_w as f32 / width.max(1) as f32;
+            let sy = dst_h as f32 / height.max(1) as f32;
+            let x0 = (rx * sx - pad).floor().max(0.0) as u32;
+            let y0 = (ry * sy - pad).floor().max(0.0) as u32;
+            let x1 = ((rx + rw) * sx + pad).ceil().min(dst_w as f32).max(0.0) as u32;
+            let y1 = ((ry + rh) * sy + pad).ceil().min(dst_h as f32).max(0.0) as u32;
+            (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+        };
 
         // Downsample phase: source -> mip[0], then mip[i] -> mip[i + 1].
         let m0 = &pyramid.levels[0];
@@ -314,6 +357,7 @@ impl DualFilterPipeline {
             m0.width,
             m0.height,
             offset,
+            mip_scissor(m0.width, m0.height, intermediate_pad),
         );
         for i in 0..levels - 1 {
             let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i + 1]);
@@ -327,6 +371,7 @@ impl DualFilterPipeline {
                 dst.width,
                 dst.height,
                 offset,
+                mip_scissor(dst.width, dst.height, intermediate_pad),
             );
         }
 
@@ -343,6 +388,7 @@ impl DualFilterPipeline {
                 dst.width,
                 dst.height,
                 offset,
+                mip_scissor(dst.width, dst.height, intermediate_pad),
             );
         }
         let m0 = &pyramid.levels[0];
@@ -356,6 +402,7 @@ impl DualFilterPipeline {
             width,
             height,
             offset,
+            mip_scissor(width, height, 1.0),
         );
 
         Ok(true)
@@ -375,6 +422,7 @@ impl DualFilterPipeline {
         dst_width: u32,
         dst_height: u32,
         offset: f32,
+        scissor: Option<(u32, u32, u32, u32)>,
     ) {
         let uniforms = DualFilterUniforms {
             texel_size: [1.0 / dst_width as f32, 1.0 / dst_height as f32],
@@ -423,6 +471,9 @@ impl DualFilterPipeline {
             multiview_mask: None,
         });
 
+        if let Some((sx, sy, sw, sh)) = scissor {
+            render_pass.set_scissor_rect(sx, sy, sw, sh);
+        }
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);

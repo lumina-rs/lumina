@@ -194,16 +194,40 @@ fn luminance(c: vec3<f32>) -> f32 {
 // channel weighed by its share of luminance. `paper.a` is how much of the
 // correction to apply: 1 for a paper that is known, less for one assumed
 // from the ink. An ink the colour of its paper keeps its coverage.
-fn gamma_matched_coverage(coverage: f32, ink: vec3<f32>, paper: vec4<f32>) -> f32 {
+fn gamma_matched_coverage_preencoded(
+    coverage: f32,
+    ink: vec3<f32>,
+    paper: vec4<f32>,
+    ink_srgb: vec3<f32>,
+    paper_srgb: vec3<f32>,
+) -> f32 {
+    if coverage <= 0.0 || coverage >= 1.0 || paper.a <= 0.0 {
+        return coverage;
+    }
     let ink_linear = clamp(ink, vec3<f32>(0.0), vec3<f32>(1.0));
     let paper_linear = clamp(paper.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let mixed = mix(srgb_encode(paper_linear), srgb_encode(ink_linear), coverage);
+    let mixed = mix(paper_srgb, ink_srgb, coverage);
     let line = ink_linear - paper_linear;
     let weighed = LUMINANCE_SHARE * line;
     let length = dot(weighed, line);
     let along = dot(weighed, srgb_decode(mixed) - paper_linear);
     let matched = clamp(along / max(length, 1e-12), 0.0, 1.0);
     return mix(coverage, select(coverage, matched, length > 0.0), paper.a);
+}
+
+fn gamma_matched_coverage(coverage: f32, ink: vec3<f32>, paper: vec4<f32>) -> f32 {
+    if coverage <= 0.0 || coverage >= 1.0 || paper.a <= 0.0 {
+        return coverage;
+    }
+    let ink_linear = clamp(ink, vec3<f32>(0.0), vec3<f32>(1.0));
+    let paper_linear = clamp(paper.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    return gamma_matched_coverage_preencoded(
+        coverage,
+        ink_linear,
+        paper,
+        srgb_encode(ink_linear),
+        srgb_encode(paper_linear),
+    );
 }
 
 // DirectWrite's grayscale contrast enhancement (1.0) and gamma-1.8 alpha

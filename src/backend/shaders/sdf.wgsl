@@ -151,7 +151,7 @@ struct QuadMaterial {
 }
 
 // Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).
-// Matches Rust InstanceStyle struct layout exactly (80 bytes).
+// Matches Rust InstanceStyle struct layout exactly (160 bytes).
 // Uses individual f32 fields (not vec2/vec3) to avoid WGSL/Rust alignment mismatches.
 struct InstanceStyle {
     // Color [r, g, b, a] (16 bytes)
@@ -198,6 +198,16 @@ struct InstanceStyle {
     outline_offset: f32,
     _pad_outline_a: f32,
     _pad_outline_b: f32,
+    // Analytical rounded-rect clip (32 bytes, physical pixels).
+    // Zero width or height disables rounded clipping.
+    rounded_clip_x: f32,
+    rounded_clip_y: f32,
+    rounded_clip_w: f32,
+    rounded_clip_h: f32,
+    rounded_clip_tl: f32,
+    rounded_clip_tr: f32,
+    rounded_clip_br: f32,
+    rounded_clip_bl: f32,
 }
 
 struct InstanceInput {
@@ -229,17 +239,16 @@ struct VertexOutput {
     @location(7) @interpolate(flat) shape_type: u32,      // 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line
     @location(8) @interpolate(flat) polygon_id: u32,      // Index into polygons storage buffer
     @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
-    // HDR: per-instance exposure in EV stops
-    @location(10) exposure: f32,
+    // HDR exposure (x) and per-instance opacity (y) — both flat per-instance.
+    @location(10) @interpolate(flat) exposure_opacity: vec2<f32>,
     // Fragment-shader clipping rect [x, y, width, height] in physical pixels
     @location(11) @interpolate(flat) clip_rect: vec4<f32>,
     // Outline band: colour, and [width, offset, outline_only flag, unused].
     // Lengths are in the instance's px space, like radii and local_pos.
     @location(12) @interpolate(flat) outline_color: vec4<f32>,
     @location(13) @interpolate(flat) outline_params: vec4<f32>,
-    // Opacity of everything the instance paints; multiplied into the final
-    // alpha at every exit of shade_quad, after the texture and gradient mix.
-    @location(14) opacity: f32,
+    // Index into the InstanceStyle storage buffer (used for analytical rounded clip).
+    @location(14) @interpolate(flat) style_id: u32,
     // Cursor position projected onto the quad's normalized [0, 1]^2 surface
     // (clamped radially onto the boundary when outside), used by LIGHTING_CURSOR.
     @location(15) @interpolate(flat) cursor_local: vec2<f32>,
@@ -586,34 +595,39 @@ fn project_cursor_to_quad(
 fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
 
-    // Fetch style from storage buffer (Phase 15: style-indexed instancing)
-    let style = styles[instance.style_id];
+    // Borrow style and material by storage pointer rather than copying
+    // 160B / 672B structs onto the shader stack.
+    let style = &styles[instance.style_id];
 
     // Look up material for shadow expansion
-    let material_id = style.material_id;
-    let mat = materials[material_id];
+    let material_id = (*style).material_id;
+    let mat = &materials[material_id];
 
     // Calculate shadow expansion: the quad must grow to contain the farthest
     // outer shadow. For each outer shadow the reach is |offset| + 3σ + spread;
     // inset shadows live inside the shape and never expand the quad.
     var shadow_expand = 0.0;
-    for (var i = 0u; i < mat.shadow_count; i = i + 1u) {
-        let s = device_shadow(shadows[mat.shadow_offset + i], frame.scale);
-        if (s.inset == 0u) {
-            let reach = length(vec2<f32>(s.offset_x, s.offset_y))
-                + 3.0 * s.sigma + max(s.spread, 0.0);
-            shadow_expand = max(shadow_expand, reach);
+    let mat_shadow_count = (*mat).shadow_count;
+    if mat_shadow_count > 0u {
+        let mat_shadow_offset = (*mat).shadow_offset;
+        for (var i = 0u; i < mat_shadow_count; i = i + 1u) {
+            let s = device_shadow(shadows[mat_shadow_offset + i], frame.scale);
+            if (s.inset == 0u) {
+                let reach = length(vec2<f32>(s.offset_x, s.offset_y))
+                    + 3.0 * s.sigma + max(s.spread, 0.0);
+                shadow_expand = max(shadow_expand, reach);
+            }
         }
     }
     // An outline clone paints a band outside the shape instead of a shadow:
     // grow by its reach the same way. The extra pixel covers the width
     // quantisation (which can round up by half a device pixel) and the
     // coverage estimator's footprint across the band's outer edge.
-    let flags = style.flags;
+    let flags = (*style).flags;
     let outline_only = (flags & OUTLINE_ONLY_FLAG) != 0u;
     let outline_expand = select(
         0.0,
-        style.outline_offset + style.outline_width + 1.0,
+        (*style).outline_offset + (*style).outline_width + 1.0,
         outline_only,
     );
     let expand = max(shadow_expand, outline_expand);
@@ -623,19 +637,21 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // The pivot is a point on the quad's own rect (transform_origin is
     // normalized over quad_size, default center). The shadow expansion only
     // grows the geometry around that rect and must not move the pivot.
-    let origin_2d = vec2<f32>(style.transform_origin_x, style.transform_origin_y);
+    let origin_2d = vec2<f32>((*style).transform_origin_x, (*style).transform_origin_y);
     let origin_world = instance.quad_pos.xy + origin_2d * instance.quad_size;
-    let origin_z = style.transform_origin_z;
+    let origin_z = (*style).transform_origin_z;
     let rot_matrix = quat_to_mat3(instance.rotation);
 
     // The anti-aliasing margin, on top of the shadow and outline growth.
+    let perspective_distance = (*style).perspective_distance;
+    let vanishing = vec2<f32>((*style).vanishing_x, (*style).vanishing_y);
     let plane = quad_plane(
         instance.scale.xy,
         rot_matrix,
         origin_world,
         origin_z,
-        style.perspective_distance,
-        vec2<f32>(style.vanishing_x, style.vanishing_y),
+        perspective_distance,
+        vanishing,
     );
     let aa_offset = aa_margin_offset(
         plane,
@@ -676,10 +692,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // Depth is premultiplied by w so it survives the divide unchanged.
     // The world→NDC map is affine and the divide commutes with affine
     // maps, so this is valid for any render target (RTT layers included).
-    if (style.perspective_distance > 0.0) {
-        let w = max(1.0 - z_view / style.perspective_distance, MIN_PERSPECTIVE_W);
+    if (perspective_distance > 0.0) {
+        let w = max(1.0 - z_view / perspective_distance, MIN_PERSPECTIVE_W);
         let v = pixel_to_ndc(
-            vec2<f32>(style.vanishing_x, style.vanishing_y) - frame.viewport_offset,
+            vanishing - frame.viewport_offset,
             frame.viewport_size,
         );
         clip = vec4<f32>(clip.xy + v * (w - 1.0), clip.z * w, w);
@@ -693,31 +709,31 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.local_pos = (vertex.position - 0.5) * expanded_size + aa_offset;
     // Pass original size for SDF shape calculation (shadow is outside this)
     out.size = instance.quad_size;
-    out.color = vec4<f32>(style.color_r, style.color_g, style.color_b, style.color_a);
-    out.radii = vec4<f32>(style.radius_tl, style.radius_tr, style.radius_br, style.radius_bl);
+    out.color = vec4<f32>((*style).color_r, (*style).color_g, (*style).color_b, (*style).color_a);
+    out.radii = vec4<f32>((*style).radius_tl, (*style).radius_tr, (*style).radius_br, (*style).radius_bl);
     out.uv = vertex.uv;
     out.material_id = material_id;
-    out.texture_layer = style.texture_layer;
+    out.texture_layer = (*style).texture_layer;
 
     // Extract shape rendering data from style flags
     // flags layout: bits 0-7 = shape_type, bits 16-23 = vertex_count
     out.shape_type = flags & 0xFFu;
-    out.polygon_id = style.polygon_id;
+    out.polygon_id = (*style).polygon_id;
     out.vertex_count = (flags >> 16u) & 0xFFu;
 
-    // Pass through HDR exposure from style
-    out.exposure = style.exposure;
-    out.opacity = style.opacity;
+    out.exposure_opacity = vec2<f32>((*style).exposure, (*style).opacity);
+    let has_rounded_clip = (*style).rounded_clip_w > 0.0 && (*style).rounded_clip_h > 0.0;
+    out.style_id = select(0xFFFFFFFFu, instance.style_id, has_rounded_clip);
     out.clip_rect = instance.clip_rect;
 
-    out.outline_color = vec4<f32>(style.outline_r, style.outline_g, style.outline_b, style.outline_a);
+    out.outline_color = vec4<f32>((*style).outline_r, (*style).outline_g, (*style).outline_b, (*style).outline_a);
     out.outline_params = vec4<f32>(
-        style.outline_width,
-        style.outline_offset,
+        (*style).outline_width,
+        (*style).outline_offset,
         select(0.0, 1.0, outline_only),
         0.0,
     );
-    if mat.lighting_mode == LIGHTING_CURSOR {
+    if (*mat).lighting_mode == LIGHTING_CURSOR {
         let cursor_phys = vec2<f32>(frame.cursor_x, frame.cursor_y) * frame.scale;
         out.cursor_local = project_cursor_to_quad(plane, origin_2d, instance.quad_size, cursor_phys);
     } else {
@@ -745,22 +761,21 @@ const IMAGE_FIT_SCALE_DOWN: u32 = 3u;
 // `k` is the span of texture UV the quad covers per axis, so k < 1 crops
 // (cover) and k > 1 leaves bars (contain). Scale-down is contain that never
 // magnifies: its span is at least the quad's size in texels.
-fn image_fit_uv(uv: vec2<f32>, quad_size: vec2<f32>, tex_size: vec2<f32>, fit: u32) -> vec2<f32> {
+fn image_fit_scale(quad_size: vec2<f32>, tex_size: vec2<f32>, fit: u32) -> vec2<f32> {
     let quad = max(quad_size, vec2<f32>(1e-3));
     let tex = max(tex_size, vec2<f32>(1e-3));
     // Quad aspect relative to texture aspect: r > 1 means the quad is the
     // wider of the two.
     let r = (quad.x / quad.y) / (tex.x / tex.y);
     let aspect = vec2<f32>(r, 1.0);
-    var k = vec2<f32>(1.0, 1.0);
     if fit == IMAGE_FIT_COVER {
-        k = aspect / max(r, 1.0);
+        return aspect / max(r, 1.0);
     } else if fit == IMAGE_FIT_CONTAIN {
-        k = aspect / min(r, 1.0);
+        return aspect / min(r, 1.0);
     } else if fit == IMAGE_FIT_SCALE_DOWN {
-        k = max(aspect / min(r, 1.0), quad / tex);
+        return max(aspect / min(r, 1.0), quad / tex);
     }
-    return 0.5 + (uv - 0.5) * k;
+    return vec2<f32>(1.0, 1.0);
 }
 
 // 1 where a fitted UV lands on the texture, 0 in the bars outside it.
@@ -1269,6 +1284,23 @@ fn shape_coverage(probe: ShapeProbe, inset: f32) -> f32 {
     let edge = probe.dist + inset;
     if !coverage_needs_grid(edge, probe.px) {
         return coverage_single(edge, probe.px);
+    }
+
+    // Along straight segments of an axis-aligned rounded/sharp rect (outside
+    // corner arcs and vertices by the grid footprint), the distance field is
+    // strictly linear so single-sample coverage is exact.
+    if probe.shape_type == SHAPE_ROUNDED_RECT
+        && probe.corner_smoothing <= 0.0
+        && probe.px_dx.y == 0.0
+        && probe.px_dy.x == 0.0
+    {
+        let max_r = max(max(probe.radii.x, probe.radii.y), max(probe.radii.z, probe.radii.w));
+        let corner_guard = max_r + 2.0 * probe.px;
+        if abs(probe.p.x) < probe.half_size.x - corner_guard
+            || abs(probe.p.y) < probe.half_size.y - corner_guard
+        {
+            return coverage_single(edge, probe.px);
+        }
     }
 
     var covered = 0.0;
@@ -1988,17 +2020,35 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         discard;
     }
 
-    // Look up material properties
-    let mat = materials[in.material_id];
+    // Borrow material via storage pointer instead of copying the 672-byte
+    // QuadMaterial struct into thread-local registers on every pixel.
+    let mat = &materials[in.material_id];
+
+    // Derivatives of local_pos in uniform control flow; shared by both
+    // textureSampleGrad (when textured) and the SDF coverage probe below.
+    let local_dx = dpdx(in.local_pos);
+    let local_dy = dpdy(in.local_pos);
 
     // Apply inverse skew transform to sample coordinates.
     // This creates the visual effect of a skewed shape.
     // Inverse shear matrix: [1, -skew_x; -skew_y, 1]
+    let skew_x = (*mat).skew_x;
+    let skew_y = (*mat).skew_y;
     var skewed_pos = in.local_pos;
-    if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+    var px_dx = local_dx;
+    var px_dy = local_dy;
+    if skew_x != 0.0 || skew_y != 0.0 {
         skewed_pos = vec2<f32>(
-            in.local_pos.x - mat.skew_x * in.local_pos.y,
-            in.local_pos.y - mat.skew_y * in.local_pos.x
+            in.local_pos.x - skew_x * in.local_pos.y,
+            in.local_pos.y - skew_y * in.local_pos.x
+        );
+        px_dx = vec2<f32>(
+            local_dx.x - skew_x * local_dx.y,
+            local_dx.y - skew_y * local_dx.x
+        );
+        px_dy = vec2<f32>(
+            local_dy.x - skew_x * local_dy.y,
+            local_dy.y - skew_y * local_dy.x
         );
     }
 
@@ -2008,41 +2058,55 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     let radii = normalize_corner_radii(in.radii, in.size);
 
     // -------------------------------------------------------------------------
-    // Texture sample — MUST be in uniform control flow (before any early
-    // return). Hoisted ahead of the SDF to enable interior fill elision.
+    // Texture sample — uses pre-computed local_dx/local_dy so textureDimensions
+    // and textureSampleGrad only execute for textured quads while staying
+    // WebGPU-uniform and preserving mipmap level selection.
     // -------------------------------------------------------------------------
-    // Quad-relative UV from local_pos, not in.uv: the vertex rect is expanded
-    // by the shadow margin, so in.uv spans margin and all.
-    let quad_uv = in.local_pos / max(in.size, vec2<f32>(1e-3)) + 0.5;
-    let fit_uv = image_fit_uv(
-        quad_uv,
-        in.size,
-        vec2<f32>(textureDimensions(texture_atlas)),
-        mat.image_fit
-    );
-    let tex_uv = fit_uv * vec2<f32>(mat.texture_scale_x, mat.texture_scale_y);
-    let tex_texel = textureSample(texture_atlas, texture_sampler, tex_uv);
-    // One of Lumina's own render targets was drawn over a transparent clear,
-    // so its texels are premultiplied, and in the space the frame blends in:
-    // on a raw target that is gamma-encoded bytes, premultiplied before
-    // encoding was undone. Divide alpha out in that space, then decode, to
-    // get the straight linear colour every other texel arrives as.
-    let target_straight = tex_texel.rgb / max(tex_texel.a, 1e-6);
-    let target_linear = select(
-        target_straight,
-        srgb_to_linear(target_straight),
-        frame.blend_space == 1u
-    );
-    let tex_color = select(
-        tex_texel,
-        vec4<f32>(target_linear, tex_texel.a),
-        mat.texture_is_render_target != 0u
-    );
-    // Contain and scale-down leave bars beside the image where the fill
-    // shows through, as CSS object-fit paints background-color there.
-    let tex_inside = image_fit_coverage(fit_uv);
+    var tex_color = vec4<f32>(0.0);
+    var tex_inside = 0.0;
+    let texture_id = (*mat).texture_id;
+    if texture_id > 0u {
+        let inv_size = 1.0 / max(in.size, vec2<f32>(1e-3));
+        let quad_uv = in.local_pos * inv_size + 0.5;
+        let fit_k = image_fit_scale(
+            in.size,
+            vec2<f32>(textureDimensions(texture_atlas)),
+            (*mat).image_fit
+        );
+        let fit_uv = 0.5 + (quad_uv - 0.5) * fit_k;
+        let uv_scale = vec2<f32>((*mat).texture_scale_x, (*mat).texture_scale_y);
+        let tex_uv = fit_uv * uv_scale;
+        let d_factor = inv_size * fit_k * uv_scale;
+        let tex_texel = textureSampleGrad(
+            texture_atlas,
+            texture_sampler,
+            tex_uv,
+            local_dx * d_factor,
+            local_dy * d_factor
+        );
+        if (*mat).texture_is_render_target != 0u {
+            // One of Lumina's own render targets was drawn over a transparent clear,
+            // so its texels are premultiplied, and in the space the frame blends in:
+            // on a raw target that is gamma-encoded bytes, premultiplied before
+            // encoding was undone. Divide alpha out in that space, then decode, to
+            // get the straight linear colour every other texel arrives as.
+            let target_straight = tex_texel.rgb / max(tex_texel.a, 1e-6);
+            let target_linear = select(
+                target_straight,
+                srgb_to_linear(target_straight),
+                frame.blend_space == 1u
+            );
+            tex_color = vec4<f32>(target_linear, tex_texel.a);
+        } else {
+            tex_color = tex_texel;
+        }
+        // Contain and scale-down leave bars beside the image where the fill
+        // shows through, as CSS object-fit paints background-color there.
+        tex_inside = image_fit_coverage(fit_uv);
+    }
 
     // Main shape SDF - dispatches to appropriate SDF based on shape_type
+    let corner_smoothing = (*mat).corner_smoothing;
     let dist = calculate_shape_sdf(
         skewed_pos,
         half_size,
@@ -2050,20 +2114,11 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         in.shape_type,
         in.polygon_id,
         in.vertex_count,
-        mat.corner_smoothing
+        corner_smoothing
     );
 
     // Isotropic (L2) footprint: the distance step per device pixel, whatever the
-    // edge orientation. fwidth is the L1 gradient sum instead, ~1 on an
-    // axis-aligned edge but ~sqrt(2) on a 45-degree one — coverage divides by the
-    // footprint, and the middle of every rounded corner runs at 45 degrees, so an
-    // L1 footprint renders an annulus there ~0.71x as opaque as the straight
-    // sides.
-    //
-    // skewed_pos is the space the SDF is evaluated in, so offsets built from
-    // these axes land at the right sub-pixel positions.
-    let px_dx = dpdx(skewed_pos);
-    let px_dy = dpdy(skewed_pos);
+    // edge orientation.
     let spans = pixel_spans(px_dx, px_dy);
     let aa_iso = clamp(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5 * spans.x, spans.y);
 
@@ -2078,7 +2133,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         in.shape_type,
         in.polygon_id,
         in.vertex_count,
-        mat.corner_smoothing,
+        corner_smoothing,
     );
 
     // -------------------------------------------------------------------------
@@ -2100,7 +2155,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             shape_coverage(probe, -(offset + ow)) - shape_coverage(probe, -offset),
             0.0,
         );
-        return vec4<f32>(in.outline_color.rgb, in.outline_color.a * band * in.opacity);
+        return vec4<f32>(in.outline_color.rgb, in.outline_color.a * band * in.exposure_opacity.y);
     }
 
     // -------------------------------------------------------------------------
@@ -2108,57 +2163,42 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     var fill_color = in.color;
 
-    if mat.texture_id > 0u {
-        if mat.texture_is_template != 0u {
+    if texture_id > 0u {
+        if (*mat).texture_is_template != 0u {
             fill_color = vec4<f32>(fill_color.rgb, fill_color.a * tex_color.a * tex_inside);
         } else {
-            fill_color = mix(fill_color, tex_color, mat.texture_blend * tex_inside);
+            fill_color = mix(fill_color, tex_color, (*mat).texture_blend * tex_inside);
         }
     }
 
-    if mat.gradient_id > 0u {
-        let grad = gradients[mat.gradient_id];
+    let gradient_id = (*mat).gradient_id;
+    if gradient_id > 0u {
+        let grad = gradients[gradient_id];
         let gradient_color = gradient_evaluate(grad, in.local_pos, in.size);
         fill_color = blend_over(fill_color, gradient_color);
-    } else if mat.gradient_start.a > 0.0 || mat.gradient_end.a > 0.0 {
+    } else if (*mat).gradient_start.a > 0.0 || (*mat).gradient_end.a > 0.0 {
         var grad_t: f32;
-        if mat.gradient_type > 0.5 {
-            grad_t = compute_conic_gradient_t(in.local_pos, in.size, mat.gradient_angle);
+        if (*mat).gradient_type > 0.5 {
+            grad_t = compute_conic_gradient_t(in.local_pos, in.size, (*mat).gradient_angle);
         } else {
-            grad_t = compute_gradient_t(in.local_pos, in.size, mat.gradient_angle);
+            grad_t = compute_gradient_t(in.local_pos, in.size, (*mat).gradient_angle);
         }
-        let gradient_color = mix(mat.gradient_start, mat.gradient_end, grad_t);
+        let gradient_color = mix((*mat).gradient_start, (*mat).gradient_end, grad_t);
         fill_color = blend_over(fill_color, gradient_color);
     }
 
-    // Quantise the border to a whole number of device pixels so every equal
-    // border renders the same device thickness regardless of sub-pixel position
-    // — the "invasion of the border snappers" bug is deriving the width from two
-    // independently-rounded edges; we set it directly. Only borders that are
-    // already at least one device pixel are rounded; a genuinely sub-pixel border
-    // (e.g. a 0.5px glass rim) is left exact, so quantising never *thickens* an
-    // intentionally-hairline stroke — it is uniformly faint, which is not the
-    // snapper bug. `border_width` is logical; the shape SDF, like every
-    // instance length, is in device pixels, so the width stays in device
-    // pixels once converted.
-    let dev_bw = max(mat.border_widths, vec4<f32>(0.0)) * frame.scale;
+    let dev_bw = max((*mat).border_widths, vec4<f32>(0.0)) * frame.scale;
     let bw = select(dev_bw, round(dev_bw), dev_bw >= vec4<f32>(1.0));
     let uniform_bw = (bw.x == bw.y) && (bw.y == bw.z) && (bw.z == bw.w);
 
-    // The shape's coverage is a conserved partition: the border annulus takes
-    // `shape_alpha - fill_cov` and the fill takes `fill_cov`, so the two never
-    // double-count and a grid-aligned hairline reaches full opacity. (The old
-    // `outer * inner` product could not: for a stroke at or below the AA
-    // footprint both factors sit below 1.0 at the band centre, capping alpha
-    // near 0.7 — an accent-coloured 1px border read as washed-out grey.)
-    //
-    // Both are needed here, above the elision: `fill_cov` is what decides it,
-    // and evaluating the probe's derivatives in uniform control flow is what
-    // keeps them valid for the lanes that survive.
     let shape_alpha = shape_coverage(probe, 0.0);
     var fill_cov: f32;
     if uniform_bw {
-        fill_cov = shape_coverage(probe, bw.x);
+        if bw.x <= 0.0 {
+            fill_cov = shape_alpha;
+        } else {
+            fill_cov = shape_coverage(probe, bw.x);
+        }
     } else if in.shape_type == SHAPE_ROUNDED_RECT {
         fill_cov = min(inner_border_coverage(probe, bw, spans.y), shape_alpha);
     } else {
@@ -2169,119 +2209,102 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // =====================================================================
     // Interior Fill Elision
     // =====================================================================
-    // Where the fill covers the whole pixel, the rest of the pipeline has
-    // nothing left to add: the border annulus is `shape_alpha - fill_cov`,
-    // which is zero; outer shadows are masked by `1 - shape_alpha`, also zero;
-    // and specular, ripple, reveal and surface effects are edge- or
-    // interior-driven and all inactive below. The output is just the fill
-    // color, so skip the shadow SDFs, the border compositing and every
-    // conditional effect evaluation.
-    //
-    // The condition is that coverage itself rather than a distance threshold:
-    // a threshold has to restate every reach in the full path — stroke width,
-    // footprint, sample spread — and renders a seam the moment one drifts.
-    // A bevel is the one contribution coverage cannot speak for, since it
-    // fades over its own spread inward from the edge.
-    // =====================================================================
-    let bevel_spread = mat.bevel_spread * frame.scale;
-    let bevel_reach = bevel_spread * step(0.001, mat.bevel_intensity);
+    let bevel_intensity = (*mat).bevel_intensity;
+    let bevel_spread = (*mat).bevel_spread * frame.scale;
+    let bevel_reach = bevel_spread * step(0.001, bevel_intensity);
+    let shadow_count = (*mat).shadow_count;
+    let specular_intensity = (*mat).specular_intensity;
+    let fresnel_intensity = (*mat).fresnel_intensity;
+    let lighting_mode = (*mat).lighting_mode;
 
     if fill_cov >= 1.0
         && dist < -bevel_reach
-        && mat.shadow_count == 0u
-        && mat.ripple_count == 0u
-        && mat.reveal.z <= 0.001
-        && mat.surface_effect_intensity <= 0.0
-        && mat.specular_intensity <= 0.0
-        && mat.fresnel_intensity <= 0.0
-        && mat.lighting_mode == 0u
+        && (*mat).ripple_count == 0u
+        && (*mat).reveal.z <= 0.001
+        && (*mat).surface_effect_intensity <= 0.0
+        && specular_intensity <= 0.0
+        && fresnel_intensity <= 0.0
+        && lighting_mode == 0u
         && frame.debug_mode == 0u {
-        // Non-premultiplied output — identical to what the full pipeline
-        // produces for shape_alpha=1.0, no shadow, and no overlay effects.
-        // (blend_over returns non-premultiplied; the GPU blend state handles
-        // final alpha compositing.)
-        var elided = vec4<f32>(fill_color.rgb, fill_color.a);
-        if in.exposure != 0.0 {
-            elided = vec4<f32>(elided.rgb * exp2(in.exposure), elided.a);
+        var has_inset_shadow = false;
+        if shadow_count > 0u {
+            let shadow_offset = (*mat).shadow_offset;
+            for (var k = 0u; k < shadow_count; k = k + 1u) {
+                if shadows[shadow_offset + k].inset != 0u {
+                    has_inset_shadow = true;
+                    break;
+                }
+            }
         }
-        return vec4<f32>(elided.rgb, elided.a * in.opacity);
+        if !has_inset_shadow {
+            var elided = vec4<f32>(fill_color.rgb, fill_color.a);
+            if in.exposure_opacity.x != 0.0 {
+                elided = vec4<f32>(elided.rgb * exp2(in.exposure_opacity.x), elided.a);
+            }
+            return vec4<f32>(elided.rgb, elided.a * in.exposure_opacity.y);
+        }
     }
 
     // -------------------------------------------------------------------------
     // 1. Outer box-shadows (rendered first, behind everything).
-    //
-    // Coverage is the Gaussian blur of the (spread-grown) silhouette: the exact
-    // closed form for rounded rects, the gaussian-coverage half-plane fallback
-    // for other shapes. Outer shadows are clipped to outside the border box.
-    // CSS paints the first-listed shadow on top, so the range is walked in
-    // reverse. The loop contains no textureSample, so control flow stays uniform.
     // -------------------------------------------------------------------------
     var result = vec4<f32>(0.0);
 
-    // Caustic shadow tint: light focused through the glass projects the
-    // backdrop's color onto the surface below. Average a small cross of
-    // scene-capture samples at this fragment (per-fragment, so the tint
-    // varies across the shadow like a real caustic). The scene texture is
-    // captured in framebuffer coordinates, so clip_position maps onto it
-    // 1:1; textureSampleLevel needs no derivatives and is legal here even
-    // though shadow_mode is per-material (non-uniform) control flow.
-    // Sampled alpha weights the effect: the 1x1 transparent dummy bound in
-    // passes without a scene capture yields alpha 0 → solid fallback.
-    var caustic_light = vec4<f32>(0.0);
-    if (mat.shadow_mode == 1u && mat.shadow_count > 0u) {
-        let scene_dims = vec2<f32>(textureDimensions(scene_capture));
-        let base_px = in.clip_position.xy;
-        let r = 6.0;
-        var sum = textureSampleLevel(scene_capture, scene_capture_sampler, base_px / scene_dims, 0.0);
-        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(-r, 0.0)) / scene_dims, 0.0);
-        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(r, 0.0)) / scene_dims, 0.0);
-        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(0.0, -r)) / scene_dims, 0.0);
-        sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(0.0, r)) / scene_dims, 0.0);
-        caustic_light = sum / 5.0;
-        // Raw UNORM scene targets store gamma-encoded bytes (the same
-        // encoding fs_main applies on write); decode back to linear so the
-        // tint math matches sRGB-view targets.
-        if (frame.blend_space == 1u) {
-            caustic_light = vec4<f32>(srgb_to_linear(caustic_light.rgb), caustic_light.a);
+    // Outer shadows are masked by `(1.0 - shape_alpha)`: skip caustic fetches
+    // and Gaussian shadow evaluation completely on opaque interior pixels.
+    if shape_alpha < 1.0 && shadow_count > 0u {
+        let shadow_mode = (*mat).shadow_mode;
+        let shadow_offset = (*mat).shadow_offset;
+        var caustic_light = vec4<f32>(0.0);
+        if (shadow_mode == 1u) {
+            let scene_dims = vec2<f32>(textureDimensions(scene_capture));
+            let base_px = in.clip_position.xy;
+            let r = 6.0;
+            var sum = textureSampleLevel(scene_capture, scene_capture_sampler, base_px / scene_dims, 0.0);
+            sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(-r, 0.0)) / scene_dims, 0.0);
+            sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(r, 0.0)) / scene_dims, 0.0);
+            sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(0.0, -r)) / scene_dims, 0.0);
+            sum += textureSampleLevel(scene_capture, scene_capture_sampler, (base_px + vec2<f32>(0.0, r)) / scene_dims, 0.0);
+            caustic_light = sum / 5.0;
+            if (frame.blend_space == 1u) {
+                caustic_light = vec4<f32>(srgb_to_linear(caustic_light.rgb), caustic_light.a);
+            }
         }
-    }
 
-    for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
-        let s = device_shadow(shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)], frame.scale);
-        if (s.inset != 0u) {
-            continue;
+        for (var k = 0u; k < shadow_count; k = k + 1u) {
+            let s = device_shadow(shadows[shadow_offset + (shadow_count - 1u - k)], frame.scale);
+            if (s.inset != 0u) {
+                continue;
+            }
+            var shadow_pos = in.local_pos - vec2<f32>(s.offset_x, s.offset_y);
+            if (skew_x != 0.0 || skew_y != 0.0) {
+                shadow_pos = vec2<f32>(
+                    shadow_pos.x - skew_x * shadow_pos.y,
+                    shadow_pos.y - skew_y * shadow_pos.x
+                );
+            }
+            // Outer spread grows the silhouette before blurring.
+            let hs = half_size + vec2<f32>(s.spread);
+            var cov: f32;
+            if (in.shape_type == SHAPE_ROUNDED_RECT) {
+                cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(radii, s.spread));
+            } else {
+                let sd = calculate_shape_sdf(
+                    shadow_pos, hs, max(radii + vec4<f32>(s.spread), vec4<f32>(0.0)),
+                    in.shape_type, in.polygon_id, in.vertex_count, corner_smoothing
+                );
+                cov = gaussian_coverage(sd, s.sigma);
+            }
+            var shadow_rgb = s.color.rgb;
+            if (shadow_mode == 1u) {
+                let luma = dot(caustic_light.rgb, vec3<f32>(0.299, 0.587, 0.114));
+                let saturated = mix(vec3<f32>(luma), caustic_light.rgb, (*mat).shadow_saturation_boost);
+                let caustic_rgb = saturated + vec3<f32>((*mat).shadow_brightness_boost);
+                shadow_rgb = mix(s.color.rgb, caustic_rgb, caustic_light.a);
+            }
+            let src = vec4<f32>(shadow_rgb, s.color.a * cov * (1.0 - shape_alpha));
+            result = blend_over(result, src);
         }
-        var shadow_pos = in.local_pos - vec2<f32>(s.offset_x, s.offset_y);
-        if (mat.skew_x != 0.0 || mat.skew_y != 0.0) {
-            shadow_pos = vec2<f32>(
-                shadow_pos.x - mat.skew_x * shadow_pos.y,
-                shadow_pos.y - mat.skew_y * shadow_pos.x
-            );
-        }
-        // Outer spread grows the silhouette before blurring.
-        let hs = half_size + vec2<f32>(s.spread);
-        var cov: f32;
-        if (in.shape_type == SHAPE_ROUNDED_RECT) {
-            cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(radii, s.spread));
-        } else {
-            let sd = calculate_shape_sdf(
-                shadow_pos, hs, max(radii + vec4<f32>(s.spread), vec4<f32>(0.0)),
-                in.shape_type, in.polygon_id, in.vertex_count, mat.corner_smoothing
-            );
-            cov = gaussian_coverage(sd, s.sigma);
-        }
-        var shadow_rgb = s.color.rgb;
-        if (mat.shadow_mode == 1u) {
-            // Boost saturation around luma, then lift brightness — the
-            // focused light reads more vivid than the diffuse backdrop.
-            let luma = dot(caustic_light.rgb, vec3<f32>(0.299, 0.587, 0.114));
-            let saturated = mix(vec3<f32>(luma), caustic_light.rgb, mat.shadow_saturation_boost);
-            let caustic_rgb = saturated + vec3<f32>(mat.shadow_brightness_boost);
-            // Weight by sampled alpha: no scene capture → solid fallback.
-            shadow_rgb = mix(s.color.rgb, caustic_rgb, caustic_light.a);
-        }
-        let src = vec4<f32>(shadow_rgb, s.color.a * cov * (1.0 - shape_alpha));
-        result = blend_over(result, src);
     }
 
     // -------------------------------------------------------------------------
@@ -2290,11 +2313,11 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     var effective_light_pos = vec2<f32>(0.5, 0.0);
 
-    if mat.bevel_intensity > 0.0 || mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
+    if bevel_intensity > 0.0 || specular_intensity > 0.0 || fresnel_intensity > 0.0 || lighting_mode != 0u {
         effective_light_pos = get_effective_light_position(
-            vec2<f32>(mat.light_position_x, mat.light_position_y),
-            mat.lighting_mode,
-            mat.lighting_strength,
+            vec2<f32>((*mat).light_position_x, (*mat).light_position_y),
+            lighting_mode,
+            (*mat).lighting_strength,
             in.cursor_local,
         );
     }
@@ -2302,13 +2325,8 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     // 3. Bevel effect (directional edge shading + inner glow)
     // -------------------------------------------------------------------------
-    if mat.bevel_intensity > 0.0 {
-        // Wall direction: from shape center toward this fragment.
-        // Smooth angular variation (no SDF faceting artifacts).
+    if bevel_intensity > 0.0 {
         let wall_dir = normalize(in.local_pos + vec2<f32>(0.001, 0.001));
-
-        // Light direction in normalized [0,1] space (guarded against zero vector
-        // when the cursor sits directly on the fragment).
         let norm_pos = (in.local_pos / in.size) + vec2<f32>(0.5);
         let to_light = effective_light_pos - norm_pos;
         let to_light_len = length(to_light);
@@ -2317,8 +2335,8 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         let bevel = calculate_bevel(
             dist,
             bevel_spread,
-            mat.bevel_intensity,
-            mat.bevel_color,
+            bevel_intensity,
+            (*mat).bevel_color,
             wall_dir,
             light_dir
         );
@@ -2327,117 +2345,101 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
 
     // -------------------------------------------------------------------------
     // 4. Border
-    //
-    // The annulus is what the silhouette covers and the fill does not. With no
-    // border `bw` is zero, so `fill_cov` and `shape_alpha` are the same coverage
-    // and the annulus vanishes — one expression covers both cases.
-    //
-    // The two cover disjoint parts of the pixel, so their contributions *add*.
-    // Compositing one over the other instead would treat the coverages as
-    // independent and drop the overlap term, so a pixel split half-and-half
-    // between stroke and fill reached 0.75 opacity rather than 1.0 — a seam
-    // along the stroke's inner edge, worst around the corner arcs, and a
-    // silhouette that shifted the moment a border was added.
-    //
-    // Within the annulus the border paints over the fill rather than replacing
-    // it: a background extends under the border box (CSS background-clip).
     // -------------------------------------------------------------------------
-    //
-    // A border gradient spans the border box in local space and is clipped to
-    // the annulus by that same coverage (CSS border-image), compositing over
-    // border_color exactly as the fill gradient composites over the background.
     let border_alpha = shape_alpha - fill_cov;
-    var border_paint = mat.border_color_top;
+    var final_color: vec4<f32>;
     if border_alpha > 0.0 {
-        let uniform_color = all(mat.border_color_top == mat.border_color_right)
-            && all(mat.border_color_right == mat.border_color_bottom)
-            && all(mat.border_color_bottom == mat.border_color_left);
+        let b_top = (*mat).border_color_top;
+        let b_right = (*mat).border_color_right;
+        let b_bottom = (*mat).border_color_bottom;
+        let b_left = (*mat).border_color_left;
+        var border_paint = b_top;
+        let uniform_color = all(b_top == b_right)
+            && all(b_right == b_bottom)
+            && all(b_bottom == b_left);
         if !uniform_color {
             border_paint = per_edge_border_color(
                 skewed_pos,
                 half_size,
                 bw,
-                mat.border_color_top,
-                mat.border_color_right,
-                mat.border_color_bottom,
-                mat.border_color_left,
+                b_top,
+                b_right,
+                b_bottom,
+                b_left,
                 spans.y,
             );
         }
+        let border_grad_id = (*mat).border_gradient_id;
+        if border_grad_id > 0u {
+            let border_grad = gradients[border_grad_id];
+            border_paint = blend_over(
+                border_paint,
+                gradient_evaluate(border_grad, in.local_pos, in.size)
+            );
+        }
+        let stroked = blend_over(fill_color, border_paint);
+        let covered = vec4<f32>(stroked.rgb * stroked.a, stroked.a) * border_alpha
+            + vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a) * fill_cov;
+        final_color = vec4<f32>(covered.rgb / max(covered.a, 0.0001), covered.a);
+    } else {
+        final_color = vec4<f32>(fill_color.rgb, fill_color.a * fill_cov);
     }
-    if mat.border_gradient_id > 0u {
-        let border_grad = gradients[mat.border_gradient_id];
-        border_paint = blend_over(
-            border_paint,
-            gradient_evaluate(border_grad, in.local_pos, in.size)
-        );
-    }
-    let stroked = blend_over(fill_color, border_paint);
-    let covered = vec4<f32>(stroked.rgb * stroked.a, stroked.a) * border_alpha
-        + vec4<f32>(fill_color.rgb * fill_color.a, fill_color.a) * fill_cov;
-    // Back to the non-premultiplied form the rest of the pipeline blends in.
-    let final_color = vec4<f32>(covered.rgb / max(covered.a, 0.0001), covered.a);
 
     // Composite final color over shadow
     result = blend_over(result, final_color);
 
     // -------------------------------------------------------------------------
-    // 4b. Inset box-shadows: cast from the padding edge (inside borders) and
-    //     clipped to the padding box (`fill_cov`), per CSS §6.2.
-    //
-    // The shadow shows wherever the (spread-shrunk, offset, blurred) inner
-    // silhouette does NOT cover — i.e. (1 - inner_coverage) masked by
-    // `fill_cov`. First-listed paints on top, so the range is walked in reverse.
+    // 4b. Inset box-shadows
     // -------------------------------------------------------------------------
-    let pad_center = vec2<f32>((bw.w - bw.y) * 0.5, (bw.x - bw.z) * 0.5);
-    let pad_half = max(
-        vec2<f32>(half_size.x - (bw.w + bw.y) * 0.5, half_size.y - (bw.x + bw.z) * 0.5),
-        vec2<f32>(0.0),
-    );
-    let pad_radii = vec4<f32>(
-        max(radii.x - max(bw.w, bw.x), 0.0),
-        max(radii.y - max(bw.y, bw.x), 0.0),
-        max(radii.z - max(bw.y, bw.z), 0.0),
-        max(radii.w - max(bw.w, bw.z), 0.0),
-    );
-    for (var k = 0u; k < mat.shadow_count; k = k + 1u) {
-        let s = device_shadow(shadows[mat.shadow_offset + (mat.shadow_count - 1u - k)], frame.scale);
-        if (s.inset == 0u) {
-            continue;
+    if shadow_count > 0u && fill_cov > 0.0 {
+        let shadow_offset = (*mat).shadow_offset;
+        let pad_center = vec2<f32>((bw.w - bw.y) * 0.5, (bw.x - bw.z) * 0.5);
+        let pad_half = max(
+            vec2<f32>(half_size.x - (bw.w + bw.y) * 0.5, half_size.y - (bw.x + bw.z) * 0.5),
+            vec2<f32>(0.0),
+        );
+        let pad_radii = vec4<f32>(
+            max(radii.x - max(bw.w, bw.x), 0.0),
+            max(radii.y - max(bw.y, bw.x), 0.0),
+            max(radii.z - max(bw.y, bw.z), 0.0),
+            max(radii.w - max(bw.w, bw.z), 0.0),
+        );
+        for (var k = 0u; k < shadow_count; k = k + 1u) {
+            let s = device_shadow(shadows[shadow_offset + (shadow_count - 1u - k)], frame.scale);
+            if (s.inset == 0u) {
+                continue;
+            }
+            var shadow_pos = in.local_pos - pad_center - vec2<f32>(s.offset_x, s.offset_y);
+            if (skew_x != 0.0 || skew_y != 0.0) {
+                shadow_pos = vec2<f32>(
+                    shadow_pos.x - skew_x * shadow_pos.y,
+                    shadow_pos.y - skew_y * shadow_pos.x
+                );
+            }
+            let hs = max(pad_half - vec2<f32>(s.spread), vec2<f32>(0.0));
+            var inner_cov: f32;
+            if (in.shape_type == SHAPE_ROUNDED_RECT) {
+                inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(pad_radii, -s.spread));
+            } else {
+                let sd = calculate_shape_sdf(
+                    shadow_pos, hs, max(pad_radii - vec4<f32>(s.spread), vec4<f32>(0.0)),
+                    in.shape_type, in.polygon_id, in.vertex_count, corner_smoothing
+                );
+                inner_cov = gaussian_coverage(sd, s.sigma);
+            }
+            let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * fill_cov);
+            result = blend_over(result, src);
         }
-        var shadow_pos = in.local_pos - pad_center - vec2<f32>(s.offset_x, s.offset_y);
-        if (mat.skew_x != 0.0 || mat.skew_y != 0.0) {
-            shadow_pos = vec2<f32>(
-                shadow_pos.x - mat.skew_x * shadow_pos.y,
-                shadow_pos.y - mat.skew_y * shadow_pos.x
-            );
-        }
-        // Inset spread shrinks the silhouette before blurring.
-        let hs = max(pad_half - vec2<f32>(s.spread), vec2<f32>(0.0));
-        var inner_cov: f32;
-        if (in.shape_type == SHAPE_ROUNDED_RECT) {
-            inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(pad_radii, -s.spread));
-        } else {
-            let sd = calculate_shape_sdf(
-                shadow_pos, hs, max(pad_radii - vec4<f32>(s.spread), vec4<f32>(0.0)),
-                in.shape_type, in.polygon_id, in.vertex_count, mat.corner_smoothing
-            );
-            inner_cov = gaussian_coverage(sd, s.sigma);
-        }
-        let src = vec4<f32>(s.color.rgb, s.color.a * (1.0 - inner_cov) * fill_cov);
-        result = blend_over(result, src);
     }
 
     // -------------------------------------------------------------------------
     // 5. Specular Highlight (top layer, rendered on shape surface)
     // -------------------------------------------------------------------------
-    if mat.specular_intensity > 0.0 || mat.fresnel_intensity > 0.0 || mat.lighting_mode != 0u {
-        // When only fresnel or dynamic lighting is set without explicit specular,
-        // use sensible defaults so the effect is visible.
-        let effective_specular = select(mat.specular_intensity, 0.3, mat.specular_intensity == 0.0);
-        let effective_power = select(mat.specular_power, 16.0, mat.specular_power == 0.0);
+    if specular_intensity > 0.0 || fresnel_intensity > 0.0 || lighting_mode != 0u {
+        let effective_specular = select(specular_intensity, 0.3, specular_intensity == 0.0);
+        let spec_power = (*mat).specular_power;
+        let effective_power = select(spec_power, 16.0, spec_power == 0.0);
 
-        // Light position already computed in step 2b
         let spec = calculate_specular(
             effective_light_pos,
             in.local_pos,
@@ -2445,10 +2447,9 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             dist,
             effective_specular,
             effective_power,
-            mat.fresnel_intensity
+            fresnel_intensity
         );
 
-        // Apply specular as white highlight, masked by shape
         let spec_alpha = spec * shape_alpha;
         let spec_color = vec4<f32>(1.0, 1.0, 1.0, spec_alpha);
         result = blend_over(result, spec_color);
@@ -2457,17 +2458,17 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     // 6. Surface Effect (animated procedural overlay)
     // -------------------------------------------------------------------------
-    if mat.surface_effect_intensity > 0.0 {
+    let surface_effect_intensity = (*mat).surface_effect_intensity;
+    if surface_effect_intensity > 0.0 {
         let effect_overlay = calculate_surface_effect(
             skewed_pos,
             in.size,
-            mat.surface_effect,
-            mat.surface_effect_speed,
-            mat.surface_effect_intensity,
-            mat.surface_effect_chromatic
+            (*mat).surface_effect,
+            (*mat).surface_effect_speed,
+            surface_effect_intensity,
+            (*mat).surface_effect_chromatic
         );
 
-        // Apply surface effect overlay, masked by shape
         let effect_masked = vec4<f32>(effect_overlay.rgb, effect_overlay.a * shape_alpha);
         result = blend_over(result, effect_masked);
     }
@@ -2475,45 +2476,43 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     // 7. Interaction Ripple (Material Design ink splash)
     // -------------------------------------------------------------------------
-    if mat.ripple_count > 0u {
-        // UV coordinates in normalized view space (0-1)
-        // local_pos ranges from -size/2 to +size/2, so divide and add 0.5
+    let ripple_count = (*mat).ripple_count;
+    if ripple_count > 0u {
         let ripple_uv = skewed_pos / in.size + vec2<f32>(0.5);
 
-        // Composite each active ripple
         var ripple_alpha = 0.0;
-        if mat.ripple_count >= 1u {
-            ripple_alpha += compute_ripple(ripple_uv, mat.ripple_0);
+        if ripple_count >= 1u {
+            ripple_alpha += compute_ripple(ripple_uv, (*mat).ripple_0);
         }
-        if mat.ripple_count >= 2u {
-            ripple_alpha += compute_ripple(ripple_uv, mat.ripple_1);
+        if ripple_count >= 2u {
+            ripple_alpha += compute_ripple(ripple_uv, (*mat).ripple_1);
         }
-        if mat.ripple_count >= 3u {
-            ripple_alpha += compute_ripple(ripple_uv, mat.ripple_2);
+        if ripple_count >= 3u {
+            ripple_alpha += compute_ripple(ripple_uv, (*mat).ripple_2);
         }
 
-        // Apply ripple color overlay, masked by shape
         ripple_alpha = clamp(ripple_alpha, 0.0, 1.0) * shape_alpha;
-        let ripple_overlay = vec4<f32>(mat.ripple_color.rgb, mat.ripple_color.a * ripple_alpha);
+        let ripple_color = (*mat).ripple_color;
+        let ripple_overlay = vec4<f32>(ripple_color.rgb, ripple_color.a * ripple_alpha);
         result = blend_over(result, ripple_overlay);
     }
 
     // -------------------------------------------------------------------------
     // 8. Reveal Highlight (Windows Fluent cursor-tracking light)
     // -------------------------------------------------------------------------
-    if mat.reveal.z > 0.001 {
-        // UV coordinates in normalized view space (0-1)
-        // local_pos ranges from -size/2 to +size/2, so divide and add 0.5
+    let reveal = (*mat).reveal;
+    if reveal.z > 0.001 {
         let reveal_uv = skewed_pos / in.size + vec2<f32>(0.5);
-        let reveal_pos = vec2<f32>(mat.reveal.x, mat.reveal.y);
-        let reveal_opacity = mat.reveal.z;
-        let reveal_radius = mat.reveal.w;
+        let reveal_pos = vec2<f32>(reveal.x, reveal.y);
+        let reveal_opacity = reveal.z;
+        let reveal_radius = reveal.w;
 
         let reveal_dist = distance(reveal_uv, reveal_pos);
         let reveal_falloff = 1.0 - smoothstep(0.0, reveal_radius, reveal_dist);
         let reveal_a = reveal_falloff * reveal_opacity * shape_alpha;
 
-        let reveal_overlay = vec4<f32>(mat.reveal_color.rgb, mat.reveal_color.a * reveal_a);
+        let reveal_color = (*mat).reveal_color;
+        let reveal_overlay = vec4<f32>(reveal_color.rgb, reveal_color.a * reveal_a);
         result = blend_over(result, reveal_overlay);
     }
 
@@ -2522,8 +2521,8 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     // Applied as exp2(ev) multiply: 0.0 EV = ×1.0 (no-op), +1.0 EV = ×2.0,
     // -1.0 EV = ×0.5. Only touches RGB; alpha is unchanged.
-    if in.exposure != 0.0 {
-        result = vec4<f32>(result.rgb * exp2(in.exposure), result.a);
+    if in.exposure_opacity.x != 0.0 {
+        result = vec4<f32>(result.rgb * exp2(in.exposure_opacity.x), result.a);
     }
 
     // -------------------------------------------------------------------------
@@ -2533,7 +2532,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // gradient, border and shadows fade as one surface (CSS `opacity` on a
     // single element). A colour-alpha fade cannot reach a raster image: the
     // texture sample replaces the fill, alpha included.
-    result = vec4<f32>(result.rgb, result.a * in.opacity);
+    result = vec4<f32>(result.rgb, result.a * in.exposure_opacity.y);
 
     // -------------------------------------------------------------------------
     // Debug overlay: replace output with diagnostic visualization
@@ -2599,13 +2598,15 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
 
 @fragment
 fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
-    let mat = materials[in.material_id];
+    let mat = &materials[in.material_id];
 
+    let skew_x = (*mat).skew_x;
+    let skew_y = (*mat).skew_y;
     var skewed_pos = in.local_pos;
-    if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+    if skew_x != 0.0 || skew_y != 0.0 {
         skewed_pos = vec2<f32>(
-            in.local_pos.x - mat.skew_x * in.local_pos.y,
-            in.local_pos.y - mat.skew_y * in.local_pos.x
+            in.local_pos.x - skew_x * in.local_pos.y,
+            in.local_pos.y - skew_y * in.local_pos.x
         );
     }
 
@@ -2619,7 +2620,7 @@ fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
         in.shape_type,
         in.polygon_id,
         in.vertex_count,
-        mat.corner_smoothing
+        (*mat).corner_smoothing
     );
 
     // Discard fragments outside the shape (positive SDF = outside)
@@ -2642,18 +2643,21 @@ fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
-    let mat = materials[in.material_id];
+    let mat = &materials[in.material_id];
 
+    let skew_x = (*mat).skew_x;
+    let skew_y = (*mat).skew_y;
     var skewed_pos = in.local_pos;
-    if mat.skew_x != 0.0 || mat.skew_y != 0.0 {
+    if skew_x != 0.0 || skew_y != 0.0 {
         skewed_pos = vec2<f32>(
-            in.local_pos.x - mat.skew_x * in.local_pos.y,
-            in.local_pos.y - mat.skew_y * in.local_pos.x
+            in.local_pos.x - skew_x * in.local_pos.y,
+            in.local_pos.y - skew_y * in.local_pos.x
         );
     }
 
     let half_size = in.size * 0.5;
     let radii = normalize_corner_radii(in.radii, in.size);
+    let corner_smoothing = (*mat).corner_smoothing;
 
     let dist = calculate_shape_sdf(
         skewed_pos,
@@ -2662,21 +2666,9 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
         in.shape_type,
         in.polygon_id,
         in.vertex_count,
-        mat.corner_smoothing
+        corner_smoothing
     );
 
-    // Feather (extra soft-edge width) encoded in the quad's color alpha channel.
-    // 0.0 = crisp AA edge, >0 = additionally softened edge.
-    //
-    // A crisp mask must be the same edge the direct SDF path draws, or a rounded
-    // border wrapping clipped content shows mismatched corner radii (visible at
-    // HiDPI). So it is the same `shape_coverage`, not an imitation of it: the
-    // mask lands on the shape's true per-pixel area, corner arcs included.
-    //
-    // A feathered mask is a different thing — a deliberate soft falloff, not an
-    // edge reconstruction — so it keeps its inward-only ramp, which stays within
-    // the mask's render-target bounds. The two meet where the feather reaches the
-    // AA floor.
     let px_dx = dpdx(skewed_pos);
     let px_dy = dpdy(skewed_pos);
     let aa = max(fwidth(dist), 0.5 * pixel_spans(px_dx, px_dy).x);
@@ -2691,7 +2683,7 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
         in.shape_type,
         in.polygon_id,
         in.vertex_count,
-        mat.corner_smoothing,
+        corner_smoothing,
     );
     let feathered = 1.0 - smoothstep(-max(in.color.a, aa), 0.0, dist);
     let alpha = select(shape_coverage(probe, 0.0), feathered, in.color.a > 0.0);
@@ -2699,9 +2691,51 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(alpha, 0.0, 0.0, 1.0);
 }
 
+// Analytical coverage of an axis-aligned rounded-rect clip in device pixels.
+// Shares the same 3x3 quadrature estimator as `blit.wgsl::clip_coverage` and
+// `fs_mask_write` so rounded clips match surrounding borders to the subpixel.
+fn rounded_clip_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -> f32 {
+    let dist = sd_rounded_box(p, half_size, radii);
+    if !coverage_needs_grid(dist, 1.0) {
+        return coverage_single(dist, 1.0);
+    }
+    let max_r = max(max(radii.x, radii.y), max(radii.z, radii.w));
+    let corner_guard = max_r + 2.0;
+    if abs(p.x) < half_size.x - corner_guard || abs(p.y) < half_size.y - corner_guard {
+        return coverage_single(dist, 1.0);
+    }
+    var covered = 0.0;
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let d = sd_rounded_box(p + coverage_cell_offset(i), half_size, radii);
+        covered = covered + coverage_cell_area(d, 1.0);
+    }
+    return covered / f32(COVERAGE_CELL_COUNT);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = shade_quad(in);
+    if in.style_id != 0xFFFFFFFFu {
+        let style = &styles[in.style_id];
+        let clip_size = vec2<f32>((*style).rounded_clip_w, (*style).rounded_clip_h);
+        let clip_half = clip_size * 0.5;
+        let clip_center = vec2<f32>((*style).rounded_clip_x, (*style).rounded_clip_y) + clip_half;
+        let clip_p = (in.clip_position.xy + frame.viewport_offset) - clip_center;
+        let clip_radii = normalize_corner_radii(
+            vec4<f32>(
+                (*style).rounded_clip_tl,
+                (*style).rounded_clip_tr,
+                (*style).rounded_clip_br,
+                (*style).rounded_clip_bl,
+            ),
+            clip_size,
+        );
+        let clip_cov = rounded_clip_coverage(clip_p, clip_half, clip_radii);
+        if clip_cov <= 0.0 {
+            discard;
+        }
+        color.a = color.a * clip_cov;
+    }
     // Gamma-encoded output for raw UNORM targets (BlendSpace::Srgb): the
     // hardware then blends the stored bytes, the way browsers composite
     // SDR. Alpha is coverage and never gamma-encoded.

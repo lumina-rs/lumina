@@ -413,7 +413,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/backend/style_buffer.rs`
 
 - **Value:** `64`
-- **Unit:** count (128-byte `InstanceStyle` rows)
+- **Unit:** count (160-byte `InstanceStyle` rows)
 - **Bounds:** the starting size of the per-frame table of distinct quad appearances
 - **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
   in the same frame, and the caller rebuilds the bind group; the table is cleared every frame

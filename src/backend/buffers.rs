@@ -712,6 +712,14 @@ pub struct QuadInstance {
     /// Gap between the shape's edge and the inner edge of the band, in the
     /// same px space as `size`.
     pub outline_offset: f32,
+
+    // === Rounded Clip ===
+    /// Analytical rounded-rect clip bounds `[x, y, width, height]` in physical
+    /// pixels. Zero width or height disables rounded clipping.
+    pub rounded_clip_rect: [f32; 4],
+    /// Analytical rounded-rect clip corner radii `[tl, tr, br, bl]` in physical
+    /// pixels.
+    pub rounded_clip_radii: [f32; 4],
 }
 
 impl Default for QuadInstance {
@@ -783,6 +791,8 @@ impl QuadInstance {
         outline_color: Color::TRANSPARENT,
         outline_width: 0.0,
         outline_offset: 0.0,
+        rounded_clip_rect: [0.0; 4],
+        rounded_clip_radii: [0.0; 4],
     };
 
     /// Creates a new QuadInstance with default values.
@@ -1322,6 +1332,8 @@ impl QuadInstance {
             outline_color: self.outline_color,
             outline_width: self.outline_width * scale,
             outline_offset: self.outline_offset * scale,
+            rounded_clip_rect: self.rounded_clip_rect, // Already in physical pixels
+            rounded_clip_radii: self.rounded_clip_radii, // Already in physical pixels
         }
     }
 }
@@ -1411,6 +1423,14 @@ pub struct InstanceStyle {
     /// Keeps the struct at a 16-byte multiple; reserved for extending the
     /// outline block (unused).
     pub _pad_outline: [f32; 2],
+
+    // === Rounded Clip (32 bytes) ===
+    /// Analytical rounded-rect clip bounds `[x, y, width, height]` in physical
+    /// pixels. Zero width or height disables rounded clipping.
+    pub rounded_clip_rect: [f32; 4],
+    /// Analytical rounded-rect clip corner radii `[tl, tr, br, bl]` in physical
+    /// pixels.
+    pub rounded_clip_radii: [f32; 4],
 }
 
 impl InstanceStyle {
@@ -1435,6 +1455,8 @@ impl InstanceStyle {
             outline_width: quad.outline_width,
             outline_offset: quad.outline_offset,
             _pad_outline: [0.0; 2],
+            rounded_clip_rect: quad.rounded_clip_rect,
+            rounded_clip_radii: quad.rounded_clip_radii,
         }
     }
 
@@ -1883,10 +1905,10 @@ mod tests {
 
     #[test]
     fn quad_instance_size_matches_expected() {
-        // 42 4-byte fields: geometry + transform (15), color (4), radii (4),
+        // 50 4-byte fields: geometry + transform (15), color (4), radii (4),
         // material/flags/texture/polygon (4), exposure (1), opacity (1),
-        // clip_rect (4), perspective camera (3), outline (6).
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 168);
+        // clip_rect (4), perspective camera (3), outline (6), rounded clip (8).
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 200);
     }
 
     #[test]

@@ -67,22 +67,16 @@ fn fs_downsample(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_upsample(in: VertexOutput) -> @location(0) vec4<f32> {
     let halfpixel = uniforms.texel_size * uniforms.offset;
 
-    // 9-tap tent filter pattern
-    // Corner samples (weight 1)
+    // 8-tap Dual Kawase upsample tent filter (weights 1 on cardinals, 3 on diagonals; sum = 16).
     var sum = textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y));
     sum += textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y));
     sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y));
     sum += textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y));
 
-    // Center samples (weight 2 each, sampled twice effectively)
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y)) * 2.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y)) * 2.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y)) * 2.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)) * 2.0;
+    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y)) * 3.0;
+    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y)) * 3.0;
+    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y)) * 3.0;
+    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)) * 3.0;
 
     return sum / 16.0;
 }

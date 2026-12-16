@@ -192,6 +192,8 @@ fn quad_fingerprint(
     q.exposure.to_bits().hash(&mut h);
     q.opacity.to_bits().hash(&mut h);
     hash_f32_slice(&mut h, &q.clip_rect);
+    hash_f32_slice(&mut h, &q.rounded_clip_rect);
+    hash_f32_slice(&mut h, &q.rounded_clip_radii);
     q.perspective_distance.to_bits().hash(&mut h);
     hash_f32_slice(&mut h, &q.vanishing_point);
     hash_f32_slice(

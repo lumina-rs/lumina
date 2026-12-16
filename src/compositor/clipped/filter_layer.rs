@@ -360,52 +360,60 @@ impl Compositor {
                                 .resources
                                 .as_ref()
                                 .ok_or(CompositorError::NotInitialized)?;
-                            let mut rtt_pass =
-                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                    label: Some("Layer Filter RTT Pass"),
-                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                        view: &rtt_view,
-                                        resolve_target: None,
-                                        ops: wgpu::Operations {
-                                            load: if rtt_cleared {
-                                                wgpu::LoadOp::Load
-                                            } else {
-                                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                                            },
-                                            store: wgpu::StoreOp::Store,
-                                        },
-                                        depth_slice: None,
-                                    })],
-                                    depth_stencil_attachment: None,
-                                    timestamp_writes: None,
-                                    occlusion_query_set: None,
-                                    multiview_mask: None,
-                                });
+                            let load = if rtt_cleared {
+                                wgpu::LoadOp::Load
+                            } else {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            };
                             rtt_cleared = true;
-                            rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                            rtt_pass.set_bind_group(
-                                1,
-                                &resources.materials_gradients_bind_group,
-                                &[],
+                            let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
+                                self.gpu_timestamps.as_ref(),
+                                "filter_layer_rtt",
+                                encoder,
+                                |encoder, timestamp_writes| {
+                                    let mut rtt_pass =
+                                        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                            label: Some("Layer Filter RTT Pass"),
+                                            color_attachments: &[Some(
+                                                wgpu::RenderPassColorAttachment {
+                                                    view: &rtt_view,
+                                                    resolve_target: None,
+                                                    ops: wgpu::Operations {
+                                                        load,
+                                                        store: wgpu::StoreOp::Store,
+                                                    },
+                                                    depth_slice: None,
+                                                },
+                                            )],
+                                            depth_stencil_attachment: None,
+                                            timestamp_writes,
+                                            occlusion_query_set: None,
+                                            multiview_mask: None,
+                                        });
+                                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                                    rtt_pass.set_bind_group(
+                                        1,
+                                        &resources.materials_gradients_bind_group,
+                                        &[],
+                                    );
+                                    rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
+                                    rtt_pass.set_vertex_buffer(
+                                        0,
+                                        resources.sdf_pipeline.vertex_buffer().slice(..),
+                                    );
+                                    crate::compositor::texture_batching::draw_textured_instances(
+                                        &mut rtt_pass,
+                                        &resources.background_buffer,
+                                        &self.state.scaled_quad_buffer,
+                                        stratum.start,
+                                        stratum.count,
+                                        &resources.materials,
+                                        textures,
+                                        None,
+                                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                                    )
+                                },
                             );
-                            rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
-                            rtt_pass.set_vertex_buffer(
-                                0,
-                                resources.sdf_pipeline.vertex_buffer().slice(..),
-                            );
-                            let draws =
-                                crate::compositor::texture_batching::draw_textured_instances(
-                                    &mut rtt_pass,
-                                    &resources.background_buffer,
-                                    &self.state.scaled_quad_buffer,
-                                    stratum.start,
-                                    stratum.count,
-                                    &resources.materials,
-                                    textures,
-                                    None,
-                                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                                );
-                            drop(rtt_pass);
                             self.add_capture_render_target();
                             self.record_capture_phase(
                                 "filter_layer_rtt",

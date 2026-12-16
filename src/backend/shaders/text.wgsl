@@ -59,6 +59,9 @@ struct VertexOutput {
     // The colour the glyph is drawn over and how much to correct for it
     // (common.wgsl, text on a target that blends in linear light).
     @location(5) @interpolate(flat) paper: vec4<f32>,
+    // Pre-encoded sRGB ink and paper (constant per glyph; saves 6 pow() calls per pixel).
+    @location(6) @interpolate(flat) ink_srgb: vec3<f32>,
+    @location(7) @interpolate(flat) paper_srgb: vec3<f32>,
 }
 
 @vertex
@@ -91,6 +94,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.color = instance.inst_color;
     out.clip_rect = instance.inst_clip_rect;
     out.paper = instance.inst_paper;
+    out.ink_srgb = srgb_encode(clamp(instance.inst_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    out.paper_srgb = srgb_encode(clamp(instance.inst_paper.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
 
     return out;
 }
@@ -108,9 +113,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let filtered = textureSample(glyph_atlas, glyph_sampler, in.uv).r;
-    let exact = textureLoad(glyph_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r;
-    var glyph_alpha = glyph_coverage(in.glyph_rect, in.texel_pos, exact, filtered);
+    let centred = all(abs(fract(in.texel_pos) - 0.5) <= vec2<f32>(TEXEL_CENTRE_TOLERANCE));
+    var glyph_alpha: f32;
+    if centred {
+        let inside = all(in.texel_pos >= vec2<f32>(0.0)) && all(in.texel_pos < in.glyph_rect.zw - in.glyph_rect.xy);
+        glyph_alpha = select(0.0, textureLoad(glyph_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r, inside);
+    } else {
+        glyph_alpha = textureSampleLevel(glyph_atlas, glyph_sampler, in.uv, 0.0).r;
+    }
+    if glyph_alpha <= 0.0 {
+        return vec4<f32>(0.0);
+    }
     if uniforms.glyph_contrast == 1u {
         glyph_alpha = direct_write_coverage(glyph_alpha, in.color.rgb);
     }
@@ -124,7 +137,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if uniforms.blend_space == 1u {
         rgb = linear_to_srgb(max(rgb, vec3<f32>(0.0)));
     } else {
-        alpha = gamma_matched_coverage(alpha, rgb, in.paper);
+        alpha = gamma_matched_coverage_preencoded(alpha, rgb, in.paper, in.ink_srgb, in.paper_srgb);
     }
     return vec4<f32>(rgb, alpha);
 }

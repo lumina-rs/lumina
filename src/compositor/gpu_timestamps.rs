@@ -164,7 +164,9 @@ impl GpuTimestamps {
             let mut passes = Vec::new();
             let mut intervals = Vec::new();
             Self::flatten_results(&results, &mut passes, &mut intervals);
-            if !passes.is_empty() {
+            if passes.is_empty() {
+                self.previous_frame_timing = None;
+            } else {
                 let gpu_total_us = merged_interval_duration_us(&intervals);
                 let origin_s = intervals
                     .iter()

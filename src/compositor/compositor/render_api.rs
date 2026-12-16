@@ -1135,6 +1135,7 @@ impl Compositor {
     /// unbounded: without it, each new `InstanceStyle` (e.g. when material
     /// IDs shift between frames) would append forever.
     pub(in crate::compositor) fn prepare_frame_resources(&mut self) {
+        self.drain_background_warmup();
         let began_epoch = std::mem::replace(&mut self.state.frame_resources_prepared, true);
         if let Some(resources) = self.resources.as_mut() {
             if !began_epoch {

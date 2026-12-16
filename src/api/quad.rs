@@ -825,6 +825,8 @@ impl Quad {
             outline_color: self.style.outline_color,
             outline_width: self.style.outline_width,
             outline_offset: self.style.outline_offset,
+            rounded_clip_rect: [0.0; 4],
+            rounded_clip_radii: [0.0; 4],
         }
         .layer(self.render_layer)
     }
@@ -919,6 +921,8 @@ impl Quad {
             outline_color: self.style.outline_color,
             outline_width: self.style.outline_width,
             outline_offset: self.style.outline_offset,
+            rounded_clip_rect: [0.0; 4],
+            rounded_clip_radii: [0.0; 4],
         }
         .layer(self.render_layer)
     }

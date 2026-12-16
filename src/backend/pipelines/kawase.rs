@@ -167,6 +167,34 @@ impl KawasePipeline {
         plan: super::KawasePlan,
         filter_space: crate::backend::BlendSpace,
     ) -> bool {
+        self.encode_blur_isolated_scissored(
+            encoder,
+            device,
+            blur_a,
+            blur_b,
+            width,
+            height,
+            plan,
+            filter_space,
+            None,
+        )
+    }
+
+    /// Same as [`encode_blur_isolated`](Self::encode_blur_isolated), but scissors
+    /// each pass to `active_rect` plus the remaining kernel reach of subsequent passes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_blur_isolated_scissored(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        blur_a: &wgpu::TextureView,
+        blur_b: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::KawasePlan,
+        filter_space: crate::backend::BlendSpace,
+        active_rect: Option<[f32; 4]>,
+    ) -> bool {
         let iterations = plan.iterations.clamp(1, super::KAWASE_MAX_ITERATIONS);
         let mut result_in_a = false;
 
@@ -205,6 +233,21 @@ impl KawasePipeline {
                 &self.sampler,
             );
 
+            // Scissor to the placed region plus the exact remaining tap reach of
+            // subsequent passes so empty slot area outside the region is skipped.
+            let scissor = active_rect.and_then(|[rx, ry, rw, rh]| {
+                let mut remaining_reach = 0.0_f32;
+                for j in (i + 1)..iterations {
+                    remaining_reach += plan.offset_scale * (j as f32 + 0.5) + 1.0;
+                }
+                let pad = remaining_reach.ceil();
+                let x0 = (rx - pad).floor().max(0.0) as u32;
+                let y0 = (ry - pad).floor().max(0.0) as u32;
+                let x1 = (rx + rw + pad).ceil().min(width as f32).max(0.0) as u32;
+                let y1 = (ry + rh + pad).ceil().min(height as f32).max(0.0) as u32;
+                (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+            });
+
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Kawase Blur Pass (Isolated)"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -221,6 +264,10 @@ impl KawasePipeline {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+
+            if let Some((sx, sy, sw, sh)) = scissor {
+                render_pass.set_scissor_rect(sx, sy, sw, sh);
+            }
 
             let effective = crate::backend::BlendSpace::effective_filter_space(
                 filter_space,

@@ -810,6 +810,7 @@ fn encode_one_region(
                 preference: config.algorithm,
                 progressive: progressive.as_ref(),
                 filter_space: config.filter_space,
+                active_rect: Some(placed.dest_rect),
             },
             fidelity,
         )?;
@@ -931,6 +932,8 @@ pub(crate) struct BlurRegionParams<'a> {
     pub progressive: Option<&'a crate::compositor::backdrop::ProgressiveBackdrop>,
     /// Colour space the passes average in.
     pub filter_space: crate::backend::BlendSpace,
+    /// Placed region rect `[x, y, w, h]` in slot texels, used to scissor blur passes.
+    pub active_rect: Option<[f32; 4]>,
 }
 
 /// Blurs one region's scene copy and returns whether the result lives in A.
@@ -1022,7 +1025,7 @@ pub(crate) fn blur_region(
         }
         crate::backend::pipelines::BlurPlan::DualFilter(plan) => {
             if let Some(ref dual_filter) = resources.dual_filter_pipeline
-                && dual_filter.encode_blur_isolated(
+                && dual_filter.encode_blur_isolated_scissored(
                     encoder,
                     device,
                     p.region_slot,
@@ -1032,6 +1035,7 @@ pub(crate) fn blur_region(
                     p.blur_h,
                     plan,
                     p.filter_space,
+                    p.active_rect,
                 )?
             {
                 if !crate::backend::pipelines::dual_filter_reaches(p.sigma_slot) {
@@ -1071,7 +1075,7 @@ fn kawase_region(
             offset_scale: 1.0,
         }
     });
-    kawase.encode_blur_isolated(
+    kawase.encode_blur_isolated_scissored(
         encoder,
         device,
         p.blur_a,
@@ -1080,6 +1084,7 @@ fn kawase_region(
         p.blur_h,
         plan,
         p.filter_space,
+        p.active_rect,
     )
 }
 /// Computes `(physical_rect, scissor_rect, physical_corner_radii)` for a

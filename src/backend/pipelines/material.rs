@@ -816,6 +816,14 @@ impl MaterialPipeline {
         })
     }
 
+    /// Forces compilation of the dynamic composite and copy pipelines ahead of
+    /// first use (safe to invoke from a background warmup thread on native).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prewarm_dynamic(&self, device: &wgpu::Device) {
+        let _ = self.dynamic_material_pipeline(device);
+        let _ = self.dynamic_copy_pipeline(device);
+    }
+
     fn dynamic_material_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
         self.dynamic_material_pipeline.get_or_init(|| {
             self.build_pipeline(

@@ -372,11 +372,40 @@ pub struct SdfPipeline {
     scene_capture_sampler: wgpu::Sampler,
     /// Stored for creating pipeline variants
     pipeline_layout: wgpu::PipelineLayout,
-    /// Stored for creating pipeline variants, composed with the shared prelude
-    /// so a variant compiles the same text as the pipeline it varies.
-    shader_source: String,
+    /// Compiled SDF shader module reused across stencil and mask-write variants.
+    shader_module: wgpu::ShaderModule,
     /// Surface format for pipeline variants
     surface_format: wgpu::TextureFormat,
+}
+
+/// Sendable handles for building SDF stencil and mask-write variants off-thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct SdfVariantContext {
+    pipeline_layout: wgpu::PipelineLayout,
+    shader_module: wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SdfVariantContext {
+    pub(crate) fn create_stencil_variant(
+        &self,
+        device: &wgpu::Device,
+        mode: StencilMode,
+    ) -> SdfStencilPipeline {
+        build_sdf_stencil_variant(
+            device,
+            &self.pipeline_layout,
+            &self.shader_module,
+            self.surface_format,
+            mode,
+        )
+    }
+
+    pub(crate) fn create_mask_write_variant(&self, device: &wgpu::Device) -> SdfMaskWritePipeline {
+        build_sdf_mask_write_variant(device, &self.pipeline_layout, &self.shader_module)
+    }
 }
 
 impl SdfPipeline {
@@ -768,9 +797,6 @@ impl SdfPipeline {
                 ],
             });
 
-        // Shader source for creating pipeline variants
-        let shader_source = crate::backend::shaders::compose(include_str!("../shaders/sdf.wgsl"));
-
         Self {
             pipeline,
             vertex_buffer,
@@ -787,7 +813,7 @@ impl SdfPipeline {
             dummy_scene_view,
             scene_capture_sampler,
             pipeline_layout,
-            shader_source,
+            shader_module: shader,
             surface_format,
         }
     }
@@ -1011,56 +1037,24 @@ impl SdfPipeline {
         device: &wgpu::Device,
         mode: StencilMode,
     ) -> SdfStencilPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("SDF Shader (Stencil Variant)"),
-            source: wgpu::ShaderSource::Wgsl(self.shader_source.as_str().into()),
-        });
+        build_sdf_stencil_variant(
+            device,
+            &self.pipeline_layout,
+            &self.shader_module,
+            self.surface_format,
+            mode,
+        )
+    }
 
-        // Stencil write uses a dedicated fragment entry point that discards
-        // fragments outside the SDF shape, and disables color writes since
-        // only the stencil buffer update matters.
-        let is_write = matches!(mode, StencilMode::Write { .. });
-        let (fragment_entry, color_writes) = if is_write {
-            ("fs_stencil_write", wgpu::ColorWrites::empty())
-        } else {
-            ("fs_main", wgpu::ColorWrites::ALL)
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("SDF Pipeline (Stencil Variant)"),
-            layout: Some(&self.pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fragment_entry),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: self.surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: color_writes,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: mode.to_wgpu_state(),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        SdfStencilPipeline { pipeline, mode }
+    /// Extracts sendable handles for building stencil and mask-write variants
+    /// off-thread during post-frame-1 warmup.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn variant_context(&self) -> SdfVariantContext {
+        SdfVariantContext {
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader_module: self.shader_module.clone(),
+            surface_format: self.surface_format,
+        }
     }
 
     /// Creates a pipeline variant that writes SDF shapes to an R8 alpha mask texture.
@@ -1083,46 +1077,7 @@ impl SdfPipeline {
     /// // ... draw mask shape quad
     /// ```
     pub fn create_mask_write_variant(&self, device: &wgpu::Device) -> SdfMaskWritePipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("SDF Shader (Mask Write Variant)"),
-            source: wgpu::ShaderSource::Wgsl(self.shader_source.as_str().into()),
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("SDF Pipeline (Mask Write)"),
-            layout: Some(&self.pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_mask_write"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::R8Unorm,
-                    blend: None,                        // No blending — direct write
-                    write_mask: wgpu::ColorWrites::RED, // Only red channel (alpha mask)
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        SdfMaskWritePipeline { pipeline }
+        build_sdf_mask_write_variant(device, &self.pipeline_layout, &self.shader_module)
     }
 
     /// Returns the surface format used by this pipeline.
@@ -1267,6 +1222,99 @@ impl SdfStencilPipeline {
     pub fn stencil_reference(&self) -> u32 {
         self.mode.reference()
     }
+}
+
+fn build_sdf_stencil_variant(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
+    mode: StencilMode,
+) -> SdfStencilPipeline {
+    let is_write = matches!(mode, StencilMode::Write { .. });
+    let (fragment_entry, color_writes) = if is_write {
+        ("fs_stencil_write", wgpu::ColorWrites::empty())
+    } else {
+        ("fs_main", wgpu::ColorWrites::ALL)
+    };
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("SDF Pipeline (Stencil Variant)"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: color_writes,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: mode.to_wgpu_state(),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    SdfStencilPipeline { pipeline, mode }
+}
+
+fn build_sdf_mask_write_variant(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> SdfMaskWritePipeline {
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("SDF Pipeline (Mask Write)"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_mask_write"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::R8Unorm,
+                blend: None,
+                write_mask: wgpu::ColorWrites::RED,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    SdfMaskWritePipeline { pipeline }
 }
 
 #[cfg(test)]
