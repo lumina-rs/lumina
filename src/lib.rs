@@ -371,8 +371,8 @@ pub use math::{distance_scale, world_to_screen};
 // Text re-exports (requires text feature)
 #[cfg(feature = "text")]
 pub use text::{
-    AtlasStats, GlyphAtlas, GlyphContrast, GlyphDilation, GlyphHinting, TextField, TextRenderer,
-    TextRun, TextStyle, TextTransform,
+    AtlasStats, GlyphAtlas, GlyphContrast, GlyphDilation, GlyphHinting, TextField,
+    TextPrepareOptions, TextRenderer, TextRun, TextStyle, TextTransform,
 };
 
 // SDF text re-exports (requires text-sdf feature)

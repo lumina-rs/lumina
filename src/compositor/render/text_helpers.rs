@@ -216,14 +216,14 @@ pub(crate) fn accumulate_text_instances(
         }
     } else {
         let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
-        let prepared = text_renderer.prepare_buffer_rich_spaced(
+        let prepared = text_renderer.prepare_buffer_rich(
             &buffer,
             glyph_atlas,
             color_atlas,
             queue,
             origin,
             text.color.into(),
-            text.letter_spacing,
+            crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
             &resolved,
         );
 
@@ -361,14 +361,14 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
     let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
-    let prepared = text_renderer.prepare_buffer_rich_spaced(
+    let prepared = text_renderer.prepare_buffer_rich(
         &buffer,
         glyph_atlas,
         color_atlas,
         queue,
         origin,
         text.color.into(),
-        text.letter_spacing,
+        crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
         &resolved,
     );
 

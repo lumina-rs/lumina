@@ -11,7 +11,7 @@
 #![cfg(feature = "text")]
 
 use lumina::testing::CompositorTestHarness;
-use lumina::text::TextStyle;
+use lumina::text::{TextPrepareOptions, TextStyle};
 
 const TEXT: &str = "footnote — The quick brown fox";
 
@@ -48,8 +48,14 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
             .text_resources_mut()
             .expect("text resources");
         let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-        let instances =
-            renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
+        let instances = renderer.prepare_buffer_with_options(
+            &buffer,
+            atlas,
+            &queue,
+            [16.3, 256.35],
+            [0.0; 4],
+            TextPrepareOptions::new().letter_spacing(0.3),
+        );
         assert!(
             instances.len() > 20,
             "expected a glyph per visible character"
@@ -70,13 +76,13 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
         }
 
         // 3. Transformed glyphs snap under identity.
-        let transformed = renderer.prepare_buffer_with_transform(
+        let transformed = renderer.prepare_buffer_with_options(
             &buffer,
             atlas,
             &queue,
             [16.3, 256.35],
             [0.0; 4],
-            lumina::text::TextTransform::default(),
+            TextPrepareOptions::default(),
         );
         assert!(
             transformed.len() > 20,
@@ -89,8 +95,14 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
         // 4. Two origins a whole number of pixels apart produce identical quads
         // shifted by that amount — the invariant the instance cache relies on
         // when it reuses an entry with a position delta.
-        let b =
-            renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [28.3, 300.35], [0.0; 4], 0.3);
+        let b = renderer.prepare_buffer_with_options(
+            &buffer,
+            atlas,
+            &queue,
+            [28.3, 300.35],
+            [0.0; 4],
+            TextPrepareOptions::new().letter_spacing(0.3),
+        );
         assert_eq!(instances.len(), b.len());
         for (ga, gb) in instances.iter().zip(&b) {
             assert_eq!(ga.uv, gb.uv, "same phase must sample the same raster");
@@ -112,8 +124,14 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
             .text_resources_mut()
             .expect("text resources");
         let buffer = renderer.create_buffer(TEXT, 11.0, 14.3);
-        let instances =
-            renderer.prepare_buffer_spaced(&buffer, atlas, &queue, [16.3, 256.35], [0.0; 4], 0.3);
+        let instances = renderer.prepare_buffer_with_options(
+            &buffer,
+            atlas,
+            &queue,
+            [16.3, 256.35],
+            [0.0; 4],
+            TextPrepareOptions::new().letter_spacing(0.3),
+        );
         assert!(
             instances.len() > 20,
             "expected a glyph per visible character"

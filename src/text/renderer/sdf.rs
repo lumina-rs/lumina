@@ -21,9 +21,20 @@ struct SizedColorGlyph {
     stretch: f32,
 }
 
-// =============================================================================
-// SDF Text Methods (feature: text-sdf)
-// =============================================================================
+/// Plain vs. styled configuration for shared SDF buffer preparation.
+enum SdfPrepareMode {
+    Plain { letter_spacing: f32, alpha: f32 },
+    Styled(TextStyle),
+}
+
+impl SdfPrepareMode {
+    fn letter_spacing(&self) -> f32 {
+        match *self {
+            Self::Plain { letter_spacing, .. } => letter_spacing,
+            Self::Styled(style) => style.letter_spacing,
+        }
+    }
+}
 
 impl TextRenderer {
     /// Prepares text for SDF rendering.
@@ -94,7 +105,7 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         sdf_atlas: &mut SdfAtlas,
-        mut color_atlas: Option<&mut ColorGlyphAtlas>,
+        color_atlas: Option<&mut ColorGlyphAtlas>,
         sdf_generator: &SdfGenerator,
         queue: &wgpu::Queue,
         position: [f32; 2],
@@ -102,83 +113,19 @@ impl TextRenderer {
         letter_spacing: f32,
         alpha: f32,
     ) -> PreparedSdfText {
-        let target_size = drawable_size(target_size);
-        if target_size == 0.0 {
-            return PreparedSdfText {
-                sdf: Vec::new(),
-                color: Vec::new(),
-            };
-        }
-        let mut instances = Vec::new();
-        let mut color_instances = Vec::new();
-        let scale = self.scale_factor;
-        let inv_scale = 1.0 / scale;
-
-        // Get the layout font size from buffer metrics
-        let layout_size = buffer.metrics().font_size * inv_scale;
-
-        // Scale factor from layout to target size
-        let size_scale = target_size / layout_size;
-
-        // SDF parameters for anti-aliasing
-        let sdf_size = sdf_generator.glyph_size() as f32;
-        let sdf_range = sdf_generator.range();
-
-        for run in buffer.layout_runs() {
-            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                let glyph_size = glyph.font_size * inv_scale * size_scale;
-                let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
-                let pen_x = pen_x + glyph_index as f32 * letter_spacing;
-
-                if let Some(ca) = color_atlas.as_deref_mut()
-                    && let Some(quad) =
-                        self.try_color_glyph_at_size(ca, queue, glyph, glyph_size * scale)
-                {
-                    let logical_scale = quad.stretch * inv_scale;
-                    color_instances.push(TextInstance::new(
-                        [
-                            position[0] + pen_x + quad.glyph.left as f32 * logical_scale,
-                            position[1] + baseline_y - quad.glyph.top as f32 * logical_scale,
-                        ],
-                        [
-                            quad.glyph.location.width as f32 * logical_scale,
-                            quad.glyph.location.height as f32 * logical_scale,
-                        ],
-                        quad.glyph.location.uv(),
-                        [1.0, 1.0, 1.0, alpha],
-                    ));
-                    continue;
-                }
-
-                let Some(location) = self.sdf_atlas_glyph(sdf_atlas, sdf_generator, queue, glyph)
-                else {
-                    continue;
-                };
-                let (uv, metrics) = (location.uv(), location.metrics);
-                let screen_px_range = (glyph_size / sdf_size) * sdf_range * 2.0;
-
-                // Position using plane_bounds (em units * glyph_size = pixels)
-                let pb = &metrics.plane_bounds;
-                let glyph_x = position[0] + pen_x + pb.left * glyph_size;
-                let glyph_y = position[1] + baseline_y - pb.top * glyph_size;
-                let glyph_w = pb.width() * glyph_size;
-                let glyph_h = pb.height() * glyph_size;
-
-                let mut instance = SdfTextInstance::new(
-                    [glyph_x, glyph_y],
-                    [glyph_w, glyph_h],
-                    uv,
-                    screen_px_range,
-                );
-                instance.style = glyph.metadata as u32;
-                instances.push(instance);
-            }
-        }
-
-        PreparedSdfText {
-            sdf: instances,
-            color: color_instances,
-        }
+        self.prepare_buffer_sdf_inner(
+            buffer,
+            sdf_atlas,
+            color_atlas,
+            sdf_generator,
+            queue,
+            position,
+            target_size,
+            SdfPrepareMode::Plain {
+                letter_spacing,
+                alpha,
+            },
+        )
     }
 
     /// Prepares styled SDF text with outline and shadow effects, a layer at a
@@ -218,12 +165,38 @@ impl TextRenderer {
         &mut self,
         buffer: &Buffer,
         sdf_atlas: &mut SdfAtlas,
-        mut color_atlas: Option<&mut ColorGlyphAtlas>,
+        color_atlas: Option<&mut ColorGlyphAtlas>,
         sdf_generator: &SdfGenerator,
         queue: &wgpu::Queue,
         position: [f32; 2],
         style: TextStyle,
         target_size: f32,
+    ) -> PreparedSdfText {
+        self.prepare_buffer_sdf_inner(
+            buffer,
+            sdf_atlas,
+            color_atlas,
+            sdf_generator,
+            queue,
+            position,
+            target_size,
+            SdfPrepareMode::Styled(style),
+        )
+    }
+
+    /// Shared glyph-layout and atlas-resolution loop for plain and styled SDF
+    /// preparation.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_buffer_sdf_inner(
+        &mut self,
+        buffer: &Buffer,
+        sdf_atlas: &mut SdfAtlas,
+        mut color_atlas: Option<&mut ColorGlyphAtlas>,
+        sdf_generator: &SdfGenerator,
+        queue: &wgpu::Queue,
+        position: [f32; 2],
+        target_size: f32,
+        mode: SdfPrepareMode,
     ) -> PreparedSdfText {
         let target_size = drawable_size(target_size);
         if target_size == 0.0 {
@@ -239,19 +212,15 @@ impl TextRenderer {
 
         let layout_size = buffer.metrics().font_size * inv_scale;
         let size_scale = target_size / layout_size;
-
-        let transform = style.transform;
-        let (scale_x, scale_y) = transform.scale;
-
         let sdf_size = sdf_generator.glyph_size() as f32;
         let sdf_range = sdf_generator.range();
-        let scale_mean = (scale_x * scale_y).abs().sqrt();
+        let letter_spacing = mode.letter_spacing();
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
                 let glyph_size = glyph.font_size * inv_scale * size_scale;
                 let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
-                let pen_x = pen_x + glyph_index as f32 * style.letter_spacing;
+                let pen_x = pen_x + glyph_index as f32 * letter_spacing;
 
                 if let Some(ca) = color_atlas.as_deref_mut()
                     && let Some(quad) =
@@ -262,22 +231,35 @@ impl TextRenderer {
                     let base_y = baseline_y - quad.glyph.top as f32 * logical_scale;
                     let base_w = quad.glyph.location.width as f32 * logical_scale;
                     let base_h = quad.glyph.location.height as f32 * logical_scale;
-                    let glyph_x = position[0] + base_x * scale_x;
-                    let glyph_y = position[1] + base_y * scale_y;
-                    let glyph_w = base_w * scale_x;
-                    let glyph_h = base_h * scale_y;
-                    let pivot = match transform.origin {
-                        None => [0.0, quad.glyph.top as f32 * logical_scale * scale_y],
-                        Some((x, y)) => [x * scale_x, y * scale_y],
+                    let uv = quad.glyph.location.uv();
+                    let instance = match mode {
+                        SdfPrepareMode::Plain { alpha, .. } => TextInstance::new(
+                            [position[0] + base_x, position[1] + base_y],
+                            [base_w, base_h],
+                            uv,
+                            [1.0, 1.0, 1.0, alpha],
+                        ),
+                        SdfPrepareMode::Styled(style) => {
+                            let transform = style.transform;
+                            let (scale_x, scale_y) = transform.scale;
+                            let pivot = match transform.origin {
+                                None => [0.0, quad.glyph.top as f32 * logical_scale * scale_y],
+                                Some((x, y)) => [x * scale_x, y * scale_y],
+                            };
+                            TextInstance::with_transform(
+                                [
+                                    position[0] + base_x * scale_x,
+                                    position[1] + base_y * scale_y,
+                                ],
+                                [base_w * scale_x, base_h * scale_y],
+                                uv,
+                                [1.0, 1.0, 1.0, style.fill[3]],
+                                [transform.skew, transform.rotation, 1.0, 1.0],
+                                pivot,
+                            )
+                        }
                     };
-                    color_instances.push(TextInstance::with_transform(
-                        [glyph_x, glyph_y],
-                        [glyph_w, glyph_h],
-                        quad.glyph.location.uv(),
-                        [1.0, 1.0, 1.0, style.fill[3]],
-                        [transform.skew, transform.rotation, 1.0, 1.0],
-                        pivot,
-                    ));
+                    color_instances.push(instance);
                     continue;
                 }
 
@@ -286,71 +268,81 @@ impl TextRenderer {
                     continue;
                 };
                 let (uv, metrics) = (location.uv(), location.metrics);
-                let drawn_size = glyph_size * scale_mean;
-                let screen_px_range = (drawn_size / sdf_size) * sdf_range * 2.0;
-
-                // Position using plane_bounds (em units * glyph_size = pixels)
                 let pb = &metrics.plane_bounds;
                 let base_x = pen_x + pb.left * glyph_size;
                 let base_y = baseline_y - pb.top * glyph_size;
                 let base_w = pb.width() * glyph_size;
                 let base_h = pb.height() * glyph_size;
 
-                // Apply transform scale
-                let glyph_x = position[0] + base_x * scale_x;
-                let glyph_y = position[1] + base_y * scale_y;
-                let glyph_w = base_w * scale_x;
-                let glyph_h = base_h * scale_y;
+                let mut instance = match mode {
+                    SdfPrepareMode::Plain { .. } => {
+                        let screen_px_range = (glyph_size / sdf_size) * sdf_range * 2.0;
+                        SdfTextInstance::new(
+                            [position[0] + base_x, position[1] + base_y],
+                            [base_w, base_h],
+                            uv,
+                            screen_px_range,
+                        )
+                    }
+                    SdfPrepareMode::Styled(style) => {
+                        let transform = style.transform;
+                        let (scale_x, scale_y) = transform.scale;
+                        let scale_mean = (scale_x * scale_y).abs().sqrt();
+                        let screen_px_range =
+                            (glyph_size * scale_mean / sdf_size) * sdf_range * 2.0;
 
-                // The quad reaches past the glyph as far as its shadow or
-                // outline draws, and two pixels more for their anti-aliasing.
-                let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur + 2.0;
-                let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur + 2.0;
-                let pad_x = shadow_pad_x.max(style.outline_width + 2.0);
-                let pad_y = shadow_pad_y.max(style.outline_width + 2.0);
+                        let glyph_x = position[0] + base_x * scale_x;
+                        let glyph_y = position[1] + base_y * scale_y;
+                        let glyph_w = base_w * scale_x;
+                        let glyph_h = base_h * scale_y;
 
-                // Expanded quad position and size
-                let expanded_x = glyph_x - pad_x;
-                let expanded_y = glyph_y - pad_y;
-                let expanded_w = glyph_w + pad_x * 2.0;
-                let expanded_h = glyph_h + pad_y * 2.0;
+                        // Reach past the glyph as far as its shadow or outline draws,
+                        // plus two pixels for anti-aliasing.
+                        let shadow_pad_x = style.shadow_offset[0].abs() + style.shadow_blur + 2.0;
+                        let shadow_pad_y = style.shadow_offset[1].abs() + style.shadow_blur + 2.0;
+                        let pad_x = shadow_pad_x.max(style.outline_width + 2.0);
+                        let pad_y = shadow_pad_y.max(style.outline_width + 2.0);
 
-                // Calculate expanded UV coordinates
-                // UV per pixel for the original glyph
-                let [u0, v0, u1, v1] = uv;
-                let uv_per_px_x = (u1 - u0) / glyph_w;
-                let uv_per_px_y = (v1 - v0) / glyph_h;
+                        let [u0, v0, u1, v1] = uv;
+                        let uv_per_px_x = (u1 - u0) / glyph_w;
+                        let uv_per_px_y = (v1 - v0) / glyph_h;
 
-                let expanded_u0 = u0 - pad_x * uv_per_px_x;
-                let expanded_v0 = v0 - pad_y * uv_per_px_y;
-                let expanded_u1 = u1 + pad_x * uv_per_px_x;
-                let expanded_v1 = v1 + pad_y * uv_per_px_y;
+                        let pivot = match transform.origin {
+                            None => [pad_x, pb.top * glyph_size * scale_y + pad_y],
+                            Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
+                        };
 
-                // The pivot, from the padded quad's corner: by default the
-                // glyph's left edge on the baseline, which lies the plane
-                // bounds' top below the glyph's.
-                let origin = match transform.origin {
-                    None => [pad_x, pb.top * glyph_size * scale_y + pad_y],
-                    Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
+                        let mut inst = SdfTextInstance::with_transform(
+                            [glyph_x - pad_x, glyph_y - pad_y],
+                            [glyph_w + pad_x * 2.0, glyph_h + pad_y * 2.0],
+                            [
+                                u0 - pad_x * uv_per_px_x,
+                                v0 - pad_y * uv_per_px_y,
+                                u1 + pad_x * uv_per_px_x,
+                                v1 + pad_y * uv_per_px_y,
+                            ],
+                            screen_px_range,
+                            [transform.skew, transform.rotation, 1.0, 1.0],
+                            pivot,
+                        );
+                        inst.glyph_uv_bounds = uv;
+                        inst
+                    }
                 };
-
-                let mut instance = SdfTextInstance::with_transform(
-                    [expanded_x, expanded_y],
-                    [expanded_w, expanded_h],
-                    [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
-                    screen_px_range,
-                    [transform.skew, transform.rotation, 1.0, 1.0], // Scale applied above
-                    origin,
-                );
-                // Set the original glyph UV bounds for sampling bounds checking
-                instance.glyph_uv_bounds = uv;
                 instance.style = glyph.metadata as u32;
                 instances.push(instance);
             }
         }
 
+        let sdf = match mode {
+            SdfPrepareMode::Plain { .. } => instances,
+            SdfPrepareMode::Styled(style) => {
+                in_paint_order(&instances, &style, SdfTextInstance::on_layer)
+            }
+        };
+
         PreparedSdfText {
-            sdf: in_paint_order(&instances, &style, SdfTextInstance::on_layer),
+            sdf,
             color: color_instances,
         }
     }

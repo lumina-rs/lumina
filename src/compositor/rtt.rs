@@ -436,14 +436,14 @@ impl Compositor {
             let per_glyph_assumed_paper =
                 text.paper.is_none() && !text_blend.is_linear() && !resolved.is_empty();
 
-            let prepared = text_renderer.prepare_buffer_rich_spaced(
+            let prepared = text_renderer.prepare_buffer_rich(
                 &buffer,
                 glyph_atlas,
                 color_atlas,
                 queue,
                 text.position,
                 text.color.into(),
-                text.letter_spacing,
+                crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
                 &resolved,
             );
 

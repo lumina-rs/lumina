@@ -1,8 +1,74 @@
-//! Raster buffer preparation (plain, styled, rich, per-char) and measurement.
+//! Raster buffer preparation (plain, styled, rich) and measurement.
 
 use cosmic_text::Buffer;
 
 use super::*;
+
+/// Options controlling plain raster text preparation in
+/// [`TextRenderer::prepare_buffer_with_options`].
+///
+/// Combines letter spacing and affine transforms (skew, rotation, scale,
+/// pivot) so they compose cleanly in a single call.
+///
+/// # Example
+///
+/// ```ignore
+/// use lumina::text::{TextPrepareOptions, TextTransform};
+///
+/// let options = TextPrepareOptions::new()
+///     .letter_spacing(1.5)
+///     .transform(TextTransform::scaled(1.2, 1.2))
+///     .italic(-0.25);
+/// let instances = text_renderer.prepare_buffer_with_options(
+///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], options,
+/// );
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct TextPrepareOptions {
+    /// Additional horizontal advance after each glyph (spaces counted) in
+    /// logical pixels, matching layout measurement.
+    pub letter_spacing: f32,
+    /// Affine transform (skew, rotation, scale, and pivot) applied to glyphs.
+    pub transform: TextTransform,
+}
+
+impl Default for TextPrepareOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextPrepareOptions {
+    /// Creates default options with zero letter spacing and an identity
+    /// transform.
+    pub const fn new() -> Self {
+        Self {
+            letter_spacing: 0.0,
+            transform: TextTransform::new(),
+        }
+    }
+
+    /// Sets the letter spacing (tracking) in logical pixels.
+    #[inline]
+    pub const fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
+        self
+    }
+
+    /// Sets the affine transform (skew, rotation, scale, and pivot).
+    #[inline]
+    pub const fn transform(mut self, transform: TextTransform) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Sets italic skew on the transform, preserving other transform fields.
+    #[inline]
+    pub const fn italic(mut self, skew: f32) -> Self {
+        self.transform.skew = skew;
+        self
+    }
+}
 
 /// Result of preparing a plain raster text run: monochrome mask glyphs and
 /// RGBA color glyphs separated into their respective lanes.
@@ -30,6 +96,45 @@ pub(super) fn in_paint_order<T: Copy>(
         .layers()
         .flat_map(|layer| glyphs.iter().map(move |&glyph| on_layer(glyph, layer)))
         .collect()
+}
+
+/// Builds a [`TextInstance`] from a logical-pixel raster quad and optional
+/// affine transform.
+pub(super) fn build_plain_instance(
+    quad: RasterQuad,
+    origin: [f32; 2],
+    transform: TextTransform,
+    color: [f32; 4],
+) -> TextInstance {
+    if transform.is_identity() {
+        return TextInstance::new(quad.position, quad.size, quad.uv, color);
+    }
+
+    let (scale_x, scale_y) = transform.scale;
+    // Scale offsets from the snapped run origin rather than the page corner so
+    // kerning stays proportional as the run grows or shrinks.
+    let glyph_x = origin[0] + (quad.position[0] - origin[0]) * scale_x;
+    let glyph_y = origin[1] + (quad.position[1] - origin[1]) * scale_y;
+    let glyph_w = quad.size[0] * scale_x;
+    let glyph_h = quad.size[1] * scale_y;
+
+    // Default pivot is the glyph's left edge on the baseline (`quad.baseline`
+    // below the quad's top-left corner), so skew leans every glyph about the
+    // line it sits on, as an oblique face does.
+    let pivot = match transform.origin {
+        None => [0.0, quad.baseline * scale_y],
+        Some((x, y)) => [x * scale_x, y * scale_y],
+    };
+
+    // Scale is applied CPU-side above; pass only skew and rotation to the shader.
+    TextInstance::with_transform(
+        [glyph_x, glyph_y],
+        [glyph_w, glyph_h],
+        quad.uv,
+        color,
+        [transform.skew, transform.rotation, 1.0, 1.0],
+        pivot,
+    )
 }
 
 impl TextRenderer {
@@ -77,26 +182,14 @@ impl TextRenderer {
         position: [f32; 2],
         color: [f32; 4],
     ) -> Vec<TextInstance> {
-        self.prepare_buffer_spaced(buffer, atlas, queue, position, color, 0.0)
-    }
-
-    /// The glyph `key` in `atlas`, rasterized and inserted when the atlas does
-    /// not hold it.
-    ///
-    /// `None` for a glyph with no texels, such as a space, and for one the
-    /// atlas has no room for, which counts toward the skipped glyphs. A glyph
-    /// the atlas refused is not rasterized again while it has no room. A glyph
-    /// with no texels is rasterized again each time it is asked for: finding
-    /// it empty costs about what drawing a held glyph does.
-    pub(super) fn atlas_glyph(
-        &mut self,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        key: GlyphKey,
-    ) -> Option<AtlasGlyph> {
-        match self.resolve_glyph(atlas, None, queue, key)? {
-            ResolvedGlyph::Mask(glyph) | ResolvedGlyph::Color(glyph) => Some(glyph),
-        }
+        self.prepare_buffer_with_options(
+            buffer,
+            atlas,
+            queue,
+            position,
+            color,
+            TextPrepareOptions::default(),
+        )
     }
 
     /// Resolves `key` into either the mask atlas or (when `color_atlas` is
@@ -157,38 +250,50 @@ impl TextRenderer {
         }
     }
 
-    /// Prepares text for rendering with letter spacing applied.
+    /// Prepares plain raster text for rendering with [`TextPrepareOptions`]
+    /// (letter spacing and/or affine transforms).
     ///
-    /// Like [`prepare_buffer`](Self::prepare_buffer) but with an additional
-    /// `letter_spacing` (in logical pixels): each glyph moves right by its
-    /// index in the line times the spacing, spaces counted, as layout
-    /// measures a spaced line.
-    pub fn prepare_buffer_spaced(
+    /// Instances are returned in layout glyph order with coordinates in
+    /// **logical pixels**. See [`prepare_buffer`](Self::prepare_buffer) for
+    /// atlas residency and large-text behavior.
+    ///
+    /// # Example
+    /// ```ignore
+    /// use lumina::text::TextPrepareOptions;
+    ///
+    /// let options = TextPrepareOptions::new()
+    ///     .letter_spacing(1.5)
+    ///     .italic(-0.3);
+    /// let instances = text_renderer.prepare_buffer_with_options(
+    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], options,
+    /// );
+    /// ```
+    pub fn prepare_buffer_with_options(
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
-        letter_spacing: f32,
+        options: TextPrepareOptions,
     ) -> Vec<TextInstance> {
-        self.prepare_buffer_rich_spaced(
+        self.prepare_buffer_rich(
             buffer,
             atlas,
             None,
             queue,
             position,
             color,
-            letter_spacing,
+            options,
             &crate::text::spans::ResolvedSpans::default(),
         )
         .mask
     }
 
-    /// Prepares plain raster glyph instances, resolving per-glyph span colors
-    /// from `resolved` via each glyph's `metadata` slot and routing RGBA color
-    /// glyphs into `color_atlas` when provided.
-    pub(crate) fn prepare_buffer_rich_spaced(
+    /// Prepares plain raster glyph instances, applying `options`, resolving
+    /// per-glyph span colors from `resolved` via each glyph's `metadata` slot,
+    /// and routing RGBA color glyphs into `color_atlas` when provided.
+    pub(crate) fn prepare_buffer_rich(
         &mut self,
         buffer: &Buffer,
         atlas: &mut GlyphAtlas,
@@ -196,7 +301,7 @@ impl TextRenderer {
         queue: &wgpu::Queue,
         position: [f32; 2],
         color: [f32; 4],
-        letter_spacing: f32,
+        options: TextPrepareOptions,
         resolved: &crate::text::spans::ResolvedSpans,
     ) -> PreparedPlainText {
         let mut mask = Vec::new();
@@ -208,7 +313,7 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                let spacing_offset = glyph_index as f32 * letter_spacing;
+                let spacing_offset = glyph_index as f32 * options.letter_spacing;
                 let placement = place_on_grid(
                     glyph,
                     &run,
@@ -234,19 +339,19 @@ impl TextRenderer {
                 match routed {
                     RoutedQuad::Mask(quad) => {
                         let quad = quad.scaled(inv_scale);
-                        mask.push(TextInstance::new(
-                            quad.position,
-                            quad.size,
-                            quad.uv,
+                        mask.push(build_plain_instance(
+                            quad,
+                            origin,
+                            options.transform,
                             glyph_color,
                         ));
                     }
                     RoutedQuad::Color(quad) => {
                         let quad = quad.scaled(inv_scale);
-                        color_instances.push(TextInstance::new(
-                            quad.position,
-                            quad.size,
-                            quad.uv,
+                        color_instances.push(build_plain_instance(
+                            quad,
+                            origin,
+                            options.transform,
                             [1.0, 1.0, 1.0, glyph_color[3]],
                         ));
                     }
@@ -258,125 +363,6 @@ impl TextRenderer {
             mask,
             color: color_instances,
         }
-    }
-
-    /// Prepares text for rendering with affine transforms.
-    ///
-    /// Similar to [`prepare_buffer`](Self::prepare_buffer), but applies skew,
-    /// rotation, and/or scale transforms to each glyph for stylized effects.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `atlas` - The glyph atlas to upload glyphs to
-    /// * `queue` - The GPU command queue for texture uploads
-    /// * `position` - Base position [x, y] in logical pixels
-    /// * `color` - Text color [r, g, b, a]
-    /// * `transform` - Transform parameters (skew, rotation, scale)
-    ///
-    /// # Example
-    /// ```ignore
-    /// let transform = TextTransform::italic(-0.3);
-    /// let instances = text_renderer.prepare_buffer_with_transform(
-    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], transform,
-    /// );
-    /// ```
-    pub fn prepare_buffer_with_transform(
-        &mut self,
-        buffer: &Buffer,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        position: [f32; 2],
-        color: [f32; 4],
-        transform: TextTransform,
-    ) -> Vec<TextInstance> {
-        let mut instances = Vec::new();
-        let scale = self.scale_factor;
-        let inv_scale = 1.0 / scale;
-
-        // Extract transform scale - we apply this CPU-side to both positions AND sizes
-        // This ensures proper kerning when scaling text
-        let (scale_x, scale_y) = transform.scale;
-        let origin = snap_origin(position, scale).position;
-
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs.iter() {
-                let placement = place_on_grid(glyph, &run, origin, 0.0, scale, self.glyph_hinting);
-                let Some(quad) = self.raster_quad(atlas, queue, placement, color) else {
-                    continue;
-                };
-                let quad = quad.scaled(inv_scale);
-                let uv = quad.uv;
-
-                // Offsets from the snapped origin, so the scale (applied CPU-side
-                // to positions as well as sizes, which keeps kerning) grows the
-                // run from its origin rather than from the page corner.
-                let offset_x = quad.position[0] - origin[0];
-                let offset_y = quad.position[1] - origin[1];
-                let glyph_x = origin[0] + offset_x * scale_x;
-                let glyph_y = origin[1] + offset_y * scale_y;
-                let glyph_w = quad.size[0] * scale_x;
-                let glyph_h = quad.size[1] * scale_y;
-
-                // The pivot for skew and rotation, from the quad's corner. By
-                // default the glyph's left edge on the baseline, which lies
-                // `top` below the corner: a skew then leans every glyph about
-                // the line it sits on, as an oblique face does.
-                let origin = match transform.origin {
-                    None => [0.0, quad.baseline * scale_y],
-                    Some((x, y)) => [x * scale_x, y * scale_y],
-                };
-
-                // Pass skew/rotation to shader, but scale is already applied (use 1.0)
-                instances.push(TextInstance::with_transform(
-                    [glyph_x, glyph_y],
-                    [glyph_w, glyph_h],
-                    uv,
-                    color,
-                    [transform.skew, transform.rotation, 1.0, 1.0], // Scale already applied
-                    origin,
-                ));
-            }
-        }
-
-        instances
-    }
-
-    /// Convenience method: prepare buffer with italic skew.
-    ///
-    /// This is a shorthand for `prepare_buffer_with_transform` with just a skew value.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `atlas` - The glyph atlas to upload glyphs to
-    /// * `queue` - The GPU command queue for texture uploads
-    /// * `position` - Base position [x, y] in logical pixels
-    /// * `color` - Text color [r, g, b, a]
-    /// * `skew` - Skew factor (negative = italic left, e.g., -0.3)
-    ///
-    /// # Example
-    /// ```ignore
-    /// // Render italic text
-    /// let instances = text_renderer.prepare_buffer_italic(
-    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0], -0.35,
-    /// );
-    /// ```
-    pub fn prepare_buffer_italic(
-        &mut self,
-        buffer: &Buffer,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        position: [f32; 2],
-        color: [f32; 4],
-        skew: f32,
-    ) -> Vec<TextInstance> {
-        self.prepare_buffer_with_transform(
-            buffer,
-            atlas,
-            queue,
-            position,
-            color,
-            TextTransform::italic(skew),
-        )
     }
 
     /// Prepares styled text with outline and shadow effects.
@@ -481,23 +467,11 @@ impl TextRenderer {
                 match routed {
                     RoutedQuad::Color(quad) => {
                         let quad = quad.scaled(inv_scale);
-                        let offset_x = quad.position[0] - origin[0];
-                        let offset_y = quad.position[1] - origin[1];
-                        let glyph_x = origin[0] + offset_x * scale_x;
-                        let glyph_y = origin[1] + offset_y * scale_y;
-                        let glyph_w = quad.size[0] * scale_x;
-                        let glyph_h = quad.size[1] * scale_y;
-                        let pivot = match transform.origin {
-                            None => [0.0, quad.baseline * scale_y],
-                            Some((x, y)) => [x * scale_x, y * scale_y],
-                        };
-                        color_instances.push(TextInstance::with_transform(
-                            [glyph_x, glyph_y],
-                            [glyph_w, glyph_h],
-                            quad.uv,
+                        color_instances.push(build_plain_instance(
+                            quad,
+                            origin,
+                            transform,
                             [1.0, 1.0, 1.0, glyph_color[3]],
-                            [transform.skew, transform.rotation, 1.0, 1.0],
-                            pivot,
                         ));
                     }
                     RoutedQuad::Mask(quad) => {
@@ -540,7 +514,7 @@ impl TextRenderer {
 
                         // The pivot, from the padded quad's corner: by default the
                         // glyph's left edge on the baseline (see
-                        // `prepare_buffer_with_transform`).
+                        // `build_plain_instance`).
                         let origin = match transform.origin {
                             None => [pad_x, quad.baseline * scale_y + pad_y],
                             Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
@@ -566,47 +540,6 @@ impl TextRenderer {
             styled: in_paint_order(&instances, &style, StyledTextInstance::on_layer),
             color: color_instances,
         }
-    }
-
-    /// Prepares text with per-character instances for animation.
-    ///
-    /// Returns a vector of instances in character order. The index in the
-    /// returned vector corresponds to the character index, enabling staggered
-    /// animations (e.g., wave effects, typewriter reveals).
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `atlas` - The glyph atlas to upload glyphs to
-    /// * `queue` - The GPU command queue for texture uploads
-    /// * `position` - Base position [x, y] in logical pixels
-    /// * `color` - Text color [r, g, b, a]
-    ///
-    /// # Example
-    /// ```ignore
-    /// // Prepare once
-    /// let char_instances = text_renderer.prepare_buffer_per_char(
-    ///     &buffer, atlas, queue, [100.0, 200.0], [1.0, 1.0, 1.0, 1.0],
-    /// );
-    ///
-    /// // Each frame - animate by character index
-    /// for (i, inst) in char_instances.iter_mut().enumerate() {
-    ///     let delay = i as f32 * 0.05;
-    ///     let t = (time - delay).max(0.0).min(1.0);
-    ///     // Apply wave effect
-    ///     inst.position[1] += (t * std::f32::consts::PI).sin() * 5.0;
-    /// }
-    /// ```
-    pub fn prepare_buffer_per_char(
-        &mut self,
-        buffer: &Buffer,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        position: [f32; 2],
-        color: [f32; 4],
-    ) -> Vec<TextInstance> {
-        // This is the same as prepare_buffer, but guaranteed to be in character order
-        // (which prepare_buffer already does, but this method makes the contract explicit)
-        self.prepare_buffer(buffer, atlas, queue, position, color)
     }
 
     /// Measures the size of text without rendering.

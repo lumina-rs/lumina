@@ -1,7 +1,7 @@
 //! Text instance caching for GPU text rendering.
 //!
 //! Caches `Vec<TextInstance>` and `Vec<StyledTextInstance>` output from
-//! `prepare_buffer_spaced()` / `prepare_buffer_styled()`, keyed by a content
+//! `prepare_buffer_with_options()` / `prepare_buffer_styled()`, keyed by a content
 //! hash of the text and its styling parameters. On cache hit, cached instances
 //! are reused with a position delta applied, skipping the expensive glyph
 //! iteration and atlas lookup path entirely.

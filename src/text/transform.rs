@@ -80,9 +80,9 @@ impl TextTransform {
     ///
     /// // In render loop, animate with transform (spring value 0.8 to 1.2)
     /// let scale = spring.position().x;
-    /// let instances = text_renderer.prepare_buffer_with_transform(
+    /// let instances = text_renderer.prepare_buffer_with_options(
     ///     &buffer, atlas, queue, position, color,
-    ///     TextTransform::scaled(scale, scale),
+    ///     TextPrepareOptions::new().transform(TextTransform::scaled(scale, scale)),
     /// );
     /// ```
     ///
@@ -127,6 +127,17 @@ impl TextTransform {
     pub const fn with_origin(mut self, x: f32, y: f32) -> Self {
         self.origin = Some((x, y));
         self
+    }
+
+    /// Returns `true` when this transform has no skew, rotation, non-unit scale,
+    /// or custom pivot.
+    #[inline]
+    pub const fn is_identity(&self) -> bool {
+        self.skew == 0.0
+            && self.rotation == 0.0
+            && self.scale.0 == 1.0
+            && self.scale.1 == 1.0
+            && self.origin.is_none()
     }
 }
 

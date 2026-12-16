@@ -757,13 +757,13 @@ fn letter_spacing_counts_the_spaces_between_words() {
     let mut plain = Vec::new();
     let mut styled = Vec::new();
     for spacing in [0.0, 2.0] {
-        let glyphs = renderer.prepare_buffer_spaced(
+        let glyphs = renderer.prepare_buffer_with_options(
             &buffer,
             &mut atlas,
             ctx.queue(),
             position,
             [1.0; 4],
-            spacing,
+            TextPrepareOptions::new().letter_spacing(spacing),
         );
         plain.push(glyphs.iter().map(|g| g.position).collect::<Vec<_>>());
         let style = TextStyle::new()
@@ -811,13 +811,13 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
     let baseline =
         place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0, GlyphHinting::Hinted).pen[1];
     let raster_baseline = origin[1] + (baseline - origin[1]) * scale_y;
-    let plain = renderer.prepare_buffer_with_transform(
+    let plain = renderer.prepare_buffer_with_options(
         &buffer,
         &mut atlas,
         ctx.queue(),
         position,
         [1.0; 4],
-        transform,
+        TextPrepareOptions::new().transform(transform),
     );
     let style = TextStyle::new()
         .outline([0.0, 0.0, 0.0, 1.0], 2.0)
@@ -880,13 +880,13 @@ fn a_glyph_the_atlas_holds_draws_where_its_raster_did() {
     let transform = TextTransform::italic(-0.3);
     let prepare = |renderer: &mut TextRenderer, atlas: &mut GlyphAtlas| {
         let plain = renderer.prepare_buffer(&buffer, atlas, ctx.queue(), position, [1.0; 4]);
-        let skewed = renderer.prepare_buffer_with_transform(
+        let skewed = renderer.prepare_buffer_with_options(
             &buffer,
             atlas,
             ctx.queue(),
             position,
             [1.0; 4],
-            transform,
+            TextPrepareOptions::new().transform(transform),
         );
         let styled = renderer.prepare_buffer_styled(&buffer, atlas, ctx.queue(), position, style);
         let mut bytes = bytemuck::cast_slice::<_, u8>(&plain).to_vec();
@@ -1132,13 +1132,13 @@ fn a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster() {
     }
 
     // The other raster paths draw the same quads from the same texels.
-    let unmoved = renderer.prepare_buffer_with_transform(
+    let unmoved = renderer.prepare_buffer_with_options(
         &buffer,
         &mut atlas,
         ctx.queue(),
         position,
         [1.0; 4],
-        TextTransform::default(),
+        TextPrepareOptions::default(),
     );
     let styled = renderer.prepare_buffer_styled(
         &buffer,
@@ -2322,4 +2322,116 @@ fn cursor_and_selection_handle_crlf_line_endings() {
     assert_eq!(rects.len(), 1);
     assert!((rects[0].1 - y1).abs() < 0.01);
     assert!(rects[0].2 > 0.0);
+}
+
+#[test]
+fn text_prepare_options_builders_and_defaults() {
+    let default = TextPrepareOptions::default();
+    assert_eq!(default.letter_spacing, 0.0);
+    assert!(default.transform.is_identity());
+
+    let composed = TextPrepareOptions::new()
+        .letter_spacing(2.5)
+        .transform(TextTransform::scaled(1.5, 2.0).with_rotation(0.25))
+        .italic(-0.3);
+    assert_eq!(composed.letter_spacing, 2.5);
+    assert_eq!(composed.transform.scale, (1.5, 2.0));
+    assert!((composed.transform.rotation - 0.25).abs() < 1e-6);
+    assert_eq!(composed.transform.skew, -0.3);
+    assert!(!composed.transform.is_identity());
+
+    // `.italic` alone sets skew without altering scale or rotation.
+    let italic_only = TextPrepareOptions::new().italic(-0.2);
+    assert_eq!(italic_only.letter_spacing, 0.0);
+    assert_eq!(italic_only.transform.skew, -0.2);
+    assert_eq!(italic_only.transform.scale, (1.0, 1.0));
+    assert_eq!(italic_only.transform.rotation, 0.0);
+}
+
+#[test]
+fn build_plain_instance_identity_matches_new_and_non_identity_transforms() {
+    let quad = RasterQuad {
+        position: [30.0, 42.0],
+        size: [10.0, 14.0],
+        uv: [0.0, 0.0, 10.0, 14.0],
+        baseline: 11.0,
+    };
+    let origin = [20.0, 40.0];
+    let color = [0.2, 0.4, 0.6, 1.0];
+
+    let plain = prepare::build_plain_instance(quad, origin, TextTransform::new(), color);
+    assert_eq!(plain.position, [30.0, 42.0]);
+    assert_eq!(plain.size, [10.0, 14.0]);
+    assert_eq!(plain.transform, [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(plain.origin, [0.0, 0.0, 0.0, 0.0]);
+
+    let transform = TextTransform::scaled(2.0, 1.5).with_skew(-0.3);
+    let transformed = prepare::build_plain_instance(quad, origin, transform, color);
+    assert_eq!(transformed.position, [40.0, 43.0]);
+    assert_eq!(transformed.size, [20.0, 21.0]);
+    assert_eq!(transformed.transform, [-0.3, 0.0, 1.0, 1.0]);
+    assert_eq!(transformed.origin, [0.0, 16.5, 0.0, 0.0]);
+}
+
+/// `prepare_buffer_with_options` composes `letter_spacing` with affine
+/// transforms (`scale`, `italic`, `rotation`) in one call rather than forcing
+/// callers to pick one or the other.
+#[test]
+fn prepare_buffer_with_options_composes_letter_spacing_and_transform() {
+    let ctx = gpu();
+    let mut atlas = GlyphAtlas::new(ctx.device(), 256, 1024);
+    let mut renderer = TextRenderer::new();
+    let buffer = renderer.create_buffer("AB CD", 24.0, 30.0);
+    let position = [20.0, 40.0];
+    let spacing = 3.0;
+    let scale_x = 1.5;
+    let skew = -0.25;
+
+    let spaced_only = renderer.prepare_buffer_with_options(
+        &buffer,
+        &mut atlas,
+        ctx.queue(),
+        position,
+        [1.0; 4],
+        TextPrepareOptions::new().letter_spacing(spacing),
+    );
+    let unspaced_transformed = renderer.prepare_buffer_with_options(
+        &buffer,
+        &mut atlas,
+        ctx.queue(),
+        position,
+        [1.0; 4],
+        TextPrepareOptions::new()
+            .transform(TextTransform::scaled(scale_x, 1.0))
+            .italic(skew),
+    );
+    let composed = renderer.prepare_buffer_with_options(
+        &buffer,
+        &mut atlas,
+        ctx.queue(),
+        position,
+        [1.0; 4],
+        TextPrepareOptions::new()
+            .letter_spacing(spacing)
+            .transform(TextTransform::scaled(scale_x, 1.0))
+            .italic(skew),
+    );
+
+    // Space at index 2 has no ink; visible glyph indices are 0, 1, 3, 4.
+    let indices = [0, 1, 3, 4];
+    assert_eq!(composed.len(), 4);
+    assert_eq!(spaced_only.len(), 4);
+    assert_eq!(unspaced_transformed.len(), 4);
+    for ((base, both), idx) in unspaced_transformed.iter().zip(&composed).zip(indices) {
+        let expected_dx = idx as f32 * spacing * scale_x;
+        assert!(
+            (both.position[0] - base.position[0] - expected_dx).abs() < 1e-3,
+            "glyph {idx}: expected dx {expected_dx}, got {}",
+            both.position[0] - base.position[0]
+        );
+        assert_eq!(both.position[1], base.position[1]);
+        assert_eq!(both.size, base.size);
+        assert_eq!(both.transform, [skew, 0.0, 1.0, 1.0]);
+        assert_eq!(both.origin, base.origin);
+    }
 }

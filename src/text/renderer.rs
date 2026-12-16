@@ -556,6 +556,7 @@ mod sdf;
 mod tests;
 
 pub use cursor::{CursorAffinity, TextCursor, TextSelection};
+pub use prepare::TextPrepareOptions;
 
 /// Which atlas a resolved glyph was placed into.
 enum ResolvedGlyph {
@@ -1343,25 +1344,6 @@ impl TextRenderer {
         GlyphKey::new(glyph, self.glyph_dilation.px(raster_px_per_em, [r, g, b]))
     }
 
-    /// The quad, in device pixels, that draws a glyph placed as `placement`
-    /// in `ink`, its raster in `atlas`.
-    ///
-    /// `None` for a glyph with no texels and for one the atlas has no room
-    /// for, as [`atlas_glyph`](Self::atlas_glyph) has them. A glyph drawn
-    /// stretched counts toward the degraded glyphs.
-    fn raster_quad(
-        &mut self,
-        atlas: &mut GlyphAtlas,
-        queue: &wgpu::Queue,
-        placement: RasterPlacement,
-        ink: [f32; 4],
-    ) -> Option<RasterQuad> {
-        let key = self.glyph_key(placement.raster, ink);
-        let glyph = self.atlas_glyph(atlas, queue, key)?;
-        self.degraded_glyphs += usize::from(placement.is_stretched());
-        Some(placement.quad(glyph))
-    }
-
     /// Resolves a raster glyph into either the monochrome mask atlas or the
     /// RGBA color atlas, returning the device-pixel quad and its lane.
     fn raster_quad_routed(
@@ -1441,9 +1423,9 @@ impl TextRenderer {
     /// // CORRECT - single cached size, GPU-scaled animation
     /// let buffer = text_renderer.create_buffer("Menu", 24.0, 28.8);
     /// let scale = spring.position().x;
-    /// let instances = text_renderer.prepare_buffer_with_transform(
+    /// let instances = text_renderer.prepare_buffer_with_options(
     ///     &buffer, atlas, queue, pos, color,
-    ///     TextTransform::scaled(scale, scale),
+    ///     TextPrepareOptions::new().transform(TextTransform::scaled(scale, scale)),
     /// );
     /// ```
     pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
