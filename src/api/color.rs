@@ -423,6 +423,12 @@ impl Color {
     /// Not `const` — requires the sRGB transfer function (`powf`).
     /// For `const` contexts, use [`rgb`](Self::rgb) with u8 values or [`hex`](Self::hex).
     ///
+    /// **Do not pass another [`Color`]'s `.r`/`.g`/`.b` fields here** — those are
+    /// already linear, so passing them to `srgb` double-gamma-decodes them
+    /// (crushing dark colors to black). Use [`linear_rgb`](Self::linear_rgb),
+    /// [`darken`](Self::darken), [`lighten`](Self::lighten), or [`lerp`](Self::lerp)
+    /// when deriving from an existing `Color`.
+    ///
     /// ```
     /// use lumina::Color;
     ///
@@ -442,6 +448,11 @@ impl Color {
     ///
     /// Alpha is linear (not gamma-encoded), consistent with CSS and design tools.
     /// Not `const` — requires the sRGB transfer function (`powf`).
+    ///
+    /// **Do not pass another [`Color`]'s `.r`/`.g`/`.b` fields here** — those are
+    /// already linear. Use [`linear`](Self::linear), [`darken`](Self::darken),
+    /// [`lighten`](Self::lighten), or [`lerp`](Self::lerp) when deriving from an
+    /// existing `Color`.
     ///
     /// ```
     /// use lumina::Color;
@@ -495,6 +506,38 @@ impl Color {
     #[inline]
     pub const fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
+    }
+
+    /// Darkens this color by mixing its linear RGB channels toward black by
+    /// `amount` (`0.0` = unchanged, `1.0` = black), preserving alpha.
+    ///
+    /// `amount` is clamped to `0.0..=1.0`. Operates in linear space rather than
+    /// re-encoding through sRGB, avoiding double-gamma darkening.
+    #[inline]
+    pub fn darken(self, amount: f32) -> Self {
+        let factor = 1.0 - amount.clamp(0.0, 1.0);
+        Self {
+            r: self.r * factor,
+            g: self.g * factor,
+            b: self.b * factor,
+            a: self.a,
+        }
+    }
+
+    /// Lightens this color by mixing its linear RGB channels toward white by
+    /// `amount` (`0.0` = unchanged, `1.0` = white), preserving alpha.
+    ///
+    /// `amount` is clamped to `0.0..=1.0`. HDR channels already above `1.0`
+    /// are left untouched rather than pulled downward.
+    #[inline]
+    pub fn lighten(self, amount: f32) -> Self {
+        let t = amount.clamp(0.0, 1.0);
+        Self {
+            r: self.r + (1.0 - self.r).max(0.0) * t,
+            g: self.g + (1.0 - self.g).max(0.0) * t,
+            b: self.b + (1.0 - self.b).max(0.0) * t,
+            a: self.a,
+        }
     }
 
     // ── Queries ──────────────────────────────────────────────────────────
@@ -961,5 +1004,36 @@ mod tests {
         assert!((mid.r - 1.0 / 3.0).abs() < 1e-4);
         assert!(mid.g.abs() < 1e-6);
         assert!((mid.b - 2.0 / 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn darken_and_lighten_scale_linear_channels_and_preserve_alpha() {
+        let dark_bg = Color::hex(0x0E0E13);
+        let darkened = dark_bg.darken(0.35);
+        assert!((darkened.r - dark_bg.r * 0.65).abs() < 1e-6);
+        assert!((darkened.g - dark_bg.g * 0.65).abs() < 1e-6);
+        assert!((darkened.b - dark_bg.b * 0.65).abs() < 1e-6);
+        assert_eq!(darkened.a, 1.0);
+        // Must not crush dark sRGB colors to #010101 via double-gamma decode.
+        let [r8, g8, b8, _] = darkened.to_rgba8();
+        assert!(
+            r8 >= 8 && g8 >= 8 && b8 >= 11,
+            "darkened #0E0E13 should stay near #09090D, got ({r8}, {g8}, {b8})"
+        );
+
+        let translucent = Color::srgba(0.4, 0.6, 0.8, 0.35);
+        assert_eq!(translucent.darken(0.5).a, 0.35);
+        assert_eq!(translucent.lighten(0.5).a, 0.35);
+        assert_eq!(translucent.darken(0.0), translucent);
+        assert_eq!(translucent.lighten(0.0), translucent);
+        assert_eq!(translucent.darken(1.5), Color::BLACK.with_alpha(0.35));
+        assert_eq!(translucent.lighten(1.5), Color::WHITE.with_alpha(0.35));
+
+        // HDR channel stays >= its value under lighten.
+        let hdr = Color::linear(2.0, 0.5, 0.25, 1.0);
+        let lit = hdr.lighten(0.5);
+        assert_eq!(lit.r, 2.0);
+        assert!((lit.g - 0.75).abs() < 1e-6);
+        assert!((lit.b - 0.625).abs() < 1e-6);
     }
 }
