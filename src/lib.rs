@@ -460,20 +460,20 @@ macro_rules! clone {
     }};
     (@bind [$($bindings:tt)*] $body:expr; $ident:ident , $($rest:tt)*) => {
         $crate::clone!(
-            @bind [$($bindings)* let $ident = ::core::clone::Clone::clone(&$ident);]
+            @bind [$($bindings)* let $ident = ($ident).clone();]
             $body;
             $($rest)*
         )
     };
     (@bind [$($bindings:tt)*] $body:expr; $ident:ident) => {
         $crate::clone!(
-            @bind [$($bindings)* let $ident = ::core::clone::Clone::clone(&$ident);]
+            @bind [$($bindings)* let $ident = ($ident).clone();]
             $body;
         )
     };
     (@bind [$($bindings:tt)*] $body:expr; $src:expr => $alias:ident $(, $($rest:tt)*)?) => {
         $crate::clone!(
-            @bind [$($bindings)* let $alias = ::core::clone::Clone::clone(&$src);]
+            @bind [$($bindings)* let $alias = ($src).clone();]
             $body;
             $($($rest)*)?
         )
@@ -499,6 +499,24 @@ mod clone_macro_tests {
         assert_eq!(f(), 12);
         // Originals remain usable.
         assert_eq!(*a + *b + *pair.0, 12);
+    }
+
+    #[test]
+    fn clone_auto_derefs_references_and_self() {
+        #[derive(Clone)]
+        struct Handle(Rc<i32>);
+        impl Handle {
+            fn make_reader(&self, extra: &Rc<i32>) -> Box<dyn Fn() -> i32> {
+                Box::new(crate::clone!([self => h, extra], move || *h.0 + *extra))
+            }
+        }
+
+        let handle = Handle(Rc::new(10));
+        let extra = Rc::new(7);
+        let f = handle.make_reader(&extra);
+        drop(handle);
+        drop(extra);
+        assert_eq!(f(), 17);
     }
 
     #[test]
