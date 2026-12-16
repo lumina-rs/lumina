@@ -177,10 +177,12 @@ pub struct View {
 
     /// SVG source rasterized at the laid-out size by the post-layout resolve
     /// pass (None for most views to save memory).
+    #[cfg(feature = "svg")]
     pub(crate) svg_image: Option<SvgImageSource>,
 
     /// Encoded raster image decoded by the post-layout resolve pass (None for
     /// most views to save memory).
+    #[cfg(feature = "raster-images")]
     pub(crate) raster_image: Option<RasterImageSource>,
 
     /// Presence/layout animation configuration (boxed; `None` for the vast
@@ -201,6 +203,7 @@ pub struct ViewId(pub u64);
 /// rasterizes the SVG at the node's physical pixel size, caches the result by
 /// content and size, and writes the texture into the view's style — so the
 /// image is crisp at any display size and DPI.
+#[cfg(feature = "svg")]
 #[derive(Debug, Clone)]
 pub struct SvgImageSource {
     /// Raw SVG bytes (UTF-8 XML).
@@ -213,8 +216,7 @@ pub struct SvgImageSource {
     pub template: bool,
 }
 
-/// Encoded raster image bytes (PNG, JPEG, WebP, GIF, BMP, TIFF, ...) shown
-/// by a view.
+/// Encoded raster image bytes (PNG, JPEG, WebP, ...) shown by a view.
 ///
 /// Set by [`View::raster_image`]. After layout, the image resolve pass
 /// (`Renderer::resolve_images` / `HeadlessContext::resolve_images`) decodes
@@ -222,6 +224,7 @@ pub struct SvgImageSource {
 /// into the view's style. Unlike an SVG, a decoded bitmap is size-independent,
 /// so the cache key is the content alone and the texture carries mipmaps for
 /// display at any size.
+#[cfg(feature = "raster-images")]
 #[derive(Debug, Clone)]
 pub struct RasterImageSource {
     /// The encoded image file contents.
@@ -233,6 +236,7 @@ pub struct RasterImageSource {
 
 /// Content hash of an image source's bytes: the cache key for the texture the
 /// resolve pass produces from them.
+#[cfg(any(feature = "svg", feature = "raster-images"))]
 fn content_hash(data: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = crate::hash::FastHasher::default();
@@ -284,7 +288,9 @@ impl View {
             animation: None,
             foreign_texture_id: None,
             gpu_canvas: None,
+            #[cfg(feature = "svg")]
             svg_image: None,
+            #[cfg(feature = "raster-images")]
             raster_image: None,
             presence: None,
             hit_testable: false,
@@ -357,9 +363,7 @@ impl View {
         self.drag = None;
         self.animation = None;
         self.foreign_texture_id = None;
-        self.gpu_canvas = None;
-        self.svg_image = None;
-        self.raster_image = None;
+        self.clear_media_sources();
         self.presence = None;
         self.scroll_timeline = None;
         self.scroll_keyframes = None;
@@ -691,6 +695,32 @@ impl View {
         self
     }
 
+    /// Clears all mutually exclusive view-carried media sources (`gpu_canvas`,
+    /// `svg_image`, `raster_image`).
+    fn clear_media_sources(&mut self) {
+        self.gpu_canvas = None;
+        #[cfg(feature = "svg")]
+        {
+            self.svg_image = None;
+        }
+        #[cfg(feature = "raster-images")]
+        {
+            self.raster_image = None;
+        }
+    }
+
+    /// Whether this view carries a monochrome template SVG source.
+    pub(crate) fn is_svg_template(&self) -> bool {
+        #[cfg(feature = "svg")]
+        {
+            self.svg_image.as_ref().is_some_and(|s| s.template)
+        }
+        #[cfg(not(feature = "svg"))]
+        {
+            false
+        }
+    }
+
     /// Renders custom `wgpu` content directly into a layout-managed backing
     /// texture sized to this view's physical box.
     ///
@@ -702,16 +732,15 @@ impl View {
     /// once no view shows `canvas`.
     ///
     /// A view shows one primary texture source: this replaces any
-    /// [`foreign_texture`](Self::foreign_texture), [`svg_image`](Self::svg_image),
-    /// or [`raster_image`](Self::raster_image). Like [`foreign_texture`](Self::foreign_texture),
+    /// [`foreign_texture`](Self::foreign_texture), `svg_image`,
+    /// or `raster_image`. Like [`foreign_texture`](Self::foreign_texture),
     /// content caches never freeze a GPU canvas.
     #[inline]
     pub fn gpu_canvas(mut self, canvas: GpuCanvas) -> Self {
         self.style.image_fit = crate::api::ImageFit::Fill;
+        self.clear_media_sources();
         self.gpu_canvas = Some(canvas);
         self.foreign_texture_id = None;
-        self.svg_image = None;
-        self.raster_image = None;
         self
     }
 
@@ -795,15 +824,15 @@ impl View {
     ///     .svg_image(include_bytes!("icon.svg").as_slice(), true)
     ///     .with_style(|s| s.width(48.0).height(48.0).background(Color::RED))
     /// ```
+    #[cfg(feature = "svg")]
     pub fn svg_image(mut self, data: impl Into<std::sync::Arc<[u8]>>, template: bool) -> Self {
         let data: std::sync::Arc<[u8]> = data.into();
+        self.clear_media_sources();
         self.svg_image = Some(SvgImageSource {
             hash: content_hash(&data),
             data,
             template,
         });
-        self.raster_image = None;
-        self.gpu_canvas = None;
         self
     }
 
@@ -837,14 +866,14 @@ impl View {
     ///     .image_fit(ImageFit::Cover)
     ///     .with_style(|s| s.width(400.0).height(300.0))
     /// ```
+    #[cfg(feature = "raster-images")]
     pub fn raster_image(mut self, data: impl Into<std::sync::Arc<[u8]>>) -> Self {
         let data: std::sync::Arc<[u8]> = data.into();
+        self.clear_media_sources();
         self.raster_image = Some(RasterImageSource {
             hash: content_hash(&data),
             data,
         });
-        self.svg_image = None;
-        self.gpu_canvas = None;
         self
     }
 
@@ -1172,8 +1201,14 @@ impl View {
         view.animation = self.animation.clone();
         view.foreign_texture_id = self.foreign_texture_id;
         view.gpu_canvas = self.gpu_canvas.clone();
-        view.svg_image = self.svg_image.clone();
-        view.raster_image = self.raster_image.clone();
+        #[cfg(feature = "svg")]
+        {
+            view.svg_image = self.svg_image.clone();
+        }
+        #[cfg(feature = "raster-images")]
+        {
+            view.raster_image = self.raster_image.clone();
+        }
         view.presence = self.presence.clone();
         view.children = self.children.iter().map(View::clone_structural).collect();
         view

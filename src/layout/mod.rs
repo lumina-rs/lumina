@@ -113,8 +113,12 @@ pub use types::{
     RenderTransform, SceneOutput, ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;
+pub use view_tree_render::GpuCanvasRequest;
+#[cfg(feature = "raster-images")]
+pub use view_tree_render::RasterImageRequest;
+#[cfg(feature = "svg")]
+pub use view_tree_render::SvgImageRequest;
 pub(crate) use view_tree_render::intersect_clip_rects;
-pub use view_tree_render::{GpuCanvasRequest, RasterImageRequest, SvgImageRequest};
 pub use view_tree_winit::{EventResponse, FocusedIme, LONG_PRESS_DURATION};
 
 #[cfg(test)]

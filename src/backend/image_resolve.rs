@@ -55,18 +55,6 @@ pub(crate) fn resolve_images(
                 }
             }
         }
-        #[cfg(not(feature = "raster-images"))]
-        {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            static WARNED: AtomicBool = AtomicBool::new(false);
-            if !tree.collect_raster_image_requests(scale).is_empty()
-                && !WARNED.swap(true, Ordering::Relaxed)
-            {
-                tracing::warn!(
-                    "View::raster_image present but lumina's `raster-images` feature is disabled; enable `raster-images` to decode raster images"
-                );
-            }
-        }
         #[cfg(feature = "svg")]
         for request in tree.collect_svg_image_requests(scale) {
             match textures.load_svg_cached(

@@ -109,6 +109,7 @@ fn view_image_template_sets_texture_mix_and_template() {
     assert!(view.style.texture_is_template);
 }
 
+#[cfg(all(feature = "raster-images", feature = "svg"))]
 #[test]
 fn image_sources_are_exclusive_and_hash_by_content() {
     let png: &[u8] = b"not really a png";

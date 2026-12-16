@@ -257,11 +257,11 @@ mod tests {
     use super::*;
     use cosmic_text::{CacheKey, fontdb};
 
-    const INTER: &[u8] = include_bytes!("../../fonts/Inter-Regular.ttf");
+    const INTER: &[u8] = include_bytes!("../../fonts/Inter-Regular.woff2");
 
     fn inter() -> (FontSystem, fontdb::ID) {
         let mut db = fontdb::Database::new();
-        db.load_font_data(INTER.to_vec());
+        db.load_font_data(wuff::decompress_woff2(INTER).expect("bundled Inter WOFF2 must decode"));
         let id = db.faces().next().expect("Inter has a face").id;
         (FontSystem::new_with_locale_and_db("en-US".into(), db), id)
     }

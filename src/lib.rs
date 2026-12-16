@@ -187,7 +187,6 @@ pub use api::{
     Position,
     PreeditStyle,
     Quad,
-    RasterImageSource,
     RepeatCount,
     RichText,
     Rotation3D,
@@ -210,7 +209,6 @@ pub use api::{
     Style,
     StyleOverride,
     StyledSpan,
-    SvgImageSource,
     TextAlign,
     TextBody,
     TextContent,
@@ -345,6 +343,14 @@ pub use engine::{
     FramePacer, InterpolatedQuad, InterpolatedState, LateUniforms, Pace, QuadState,
 };
 
+#[cfg(feature = "raster-images")]
+pub use api::RasterImageSource;
+#[cfg(feature = "svg")]
+pub use api::SvgImageSource;
+#[cfg(feature = "raster-images")]
+pub use layout::RasterImageRequest;
+#[cfg(feature = "svg")]
+pub use layout::SvgImageRequest;
 // Layout re-exports (always available)
 pub use layout::{
     AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
@@ -352,11 +358,10 @@ pub use layout::{
     FocusDirection, FocusState, GpuCanvasRequest, INPUT_GRACE_PERIOD, InteractionContext,
     InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
     NodeTransform, OverlayFocus, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
-    RUBBER_BAND_COEFFICIENT, RasterImageRequest, Rect, RenderTransform,
-    SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
-    ScreenTransitionResolution, ScreenTransitionStyle, Scroller, SvgImageRequest, TextMeasurer,
-    TimerHandle, TransitionState, VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState,
-    ViewTree,
+    RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, SCREEN_TRANSITION_LAYER_SPAN,
+    SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
+    ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
+    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
 };
 
 // Ripple re-exports (always available)

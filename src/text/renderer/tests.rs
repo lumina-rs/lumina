@@ -1643,7 +1643,7 @@ fn renderer_without_system_fonts() -> TextRenderer {
     TextRenderer::from_font_system(FontSystem::new_with_locale_and_db("en-US".to_string(), db))
 }
 
-const INTER_REGULAR: &[u8] = include_bytes!("../../../fonts/Inter-Regular.ttf");
+const INTER_REGULAR: &[u8] = include_bytes!("../../../fonts/Inter-Regular.woff2");
 
 #[test]
 fn load_font_data_accepts_valid_font() {

@@ -7,10 +7,11 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
-use crate::api::{
-    ContinuousAnimation, GpuCanvas, ImageFit, Quad, RasterImageSource, Style, SvgImageSource, View,
-    ViewId,
-};
+#[cfg(feature = "raster-images")]
+use crate::api::RasterImageSource;
+#[cfg(feature = "svg")]
+use crate::api::SvgImageSource;
+use crate::api::{ContinuousAnimation, GpuCanvas, ImageFit, Quad, Style, View, ViewId};
 
 use std::borrow::Cow;
 
@@ -189,6 +190,7 @@ mod continuous_animation_tests {
 /// Produced by [`ViewTree::collect_svg_image_requests`]. The image resolve
 /// pass rasterizes each request (or hits its content+size cache) and writes
 /// the textures back via [`ViewTree::apply_image_textures`].
+#[cfg(feature = "svg")]
 #[derive(Debug, Clone)]
 pub struct SvgImageRequest {
     /// The view carrying the SVG source.
@@ -207,6 +209,7 @@ pub struct SvgImageRequest {
 /// pass decodes each request to the size its box needs (or hits its content
 /// cache) and writes the textures back via
 /// [`ViewTree::apply_image_textures`].
+#[cfg(feature = "raster-images")]
 #[derive(Debug, Clone)]
 pub struct RasterImageRequest {
     /// The view carrying the raster source.
@@ -275,6 +278,7 @@ impl ViewTree {
     /// Collects one decode request per view that has a raster image source,
     /// from the main tree, every overlay tree, and both screens of an
     /// in-flight [`ScreenTransition`](super::ScreenTransition).
+    #[cfg(feature = "raster-images")]
     pub fn collect_raster_image_requests(&self, scale: f32) -> Vec<RasterImageRequest> {
         let mut requests = Vec::new();
         self.for_each_active_tree(&mut |tree| {
@@ -316,6 +320,7 @@ impl ViewTree {
     /// [`ScreenTransition`](super::ScreenTransition). Sizes are physical
     /// pixels: the laid-out size scaled by ancestor `subtree_scale` and the
     /// given DPI `scale`.
+    #[cfg(feature = "svg")]
     pub fn collect_svg_image_requests(&self, scale: f32) -> Vec<SvgImageRequest> {
         let mut requests = Vec::new();
         self.for_each_active_tree(&mut |tree| {
@@ -476,10 +481,7 @@ fn apply_image_textures_recursive(
 ) -> bool {
     let mut changed = false;
     if let Some(&texture) = resolved.get(&view.id()) {
-        let template = view
-            .svg_image
-            .as_ref()
-            .is_some_and(|source| source.template);
+        let template = view.is_svg_template();
         let force_fill = view.gpu_canvas.is_some();
         changed = view.style.texture != texture
             || view.style.texture_mix != 1.0
@@ -2505,7 +2507,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "svg", feature = "raster-images"))]
 mod image_source_tests {
     use super::*;
     use crate::api::TextureId;

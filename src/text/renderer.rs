@@ -741,15 +741,24 @@ impl TextRenderer {
     /// database on WASM); tests supply a controlled database to get
     /// deterministic coverage regardless of the host's installed fonts.
     fn from_font_system(mut font_system: FontSystem) -> Self {
-        // Load bundled Inter on all platforms so apps get a guaranteed
-        // default font with full weight coverage.
+        // Load bundled Inter (WOFF2-compressed) on all platforms so apps get a
+        // guaranteed default font with full weight coverage at ~440 KB instead
+        // of ~1.66 MB of raw TTFs.
         #[cfg(feature = "default-fonts")]
         {
+            const BUNDLED_INTER: &[&[u8]] = &[
+                include_bytes!("../../fonts/Inter-Regular.woff2"),
+                include_bytes!("../../fonts/Inter-Medium.woff2"),
+                include_bytes!("../../fonts/Inter-SemiBold.woff2"),
+                include_bytes!("../../fonts/Inter-Bold.woff2"),
+            ];
             let db = font_system.db_mut();
-            db.load_font_data(include_bytes!("../../fonts/Inter-Regular.ttf").to_vec());
-            db.load_font_data(include_bytes!("../../fonts/Inter-Medium.ttf").to_vec());
-            db.load_font_data(include_bytes!("../../fonts/Inter-SemiBold.ttf").to_vec());
-            db.load_font_data(include_bytes!("../../fonts/Inter-Bold.ttf").to_vec());
+            for woff2 in BUNDLED_INTER {
+                match wuff::decompress_woff2(woff2) {
+                    Ok(ttf) => db.load_font_data(ttf),
+                    Err(e) => tracing::warn!("failed to decompress bundled Inter WOFF2: {e}"),
+                }
+            }
             db.set_sans_serif_family("Inter");
         }
 

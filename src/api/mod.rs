@@ -122,11 +122,14 @@ pub use text_content::{
 pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};
 pub use transition::{StateTransitions, Transition};
+#[cfg(feature = "raster-images")]
+pub use view::RasterImageSource;
+#[cfg(feature = "svg")]
+pub use view::SvgImageSource;
 pub use view::{
     ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
     InteractionState, InteractionStateSet, InteractiveStyles, KeyHandler, MagnifyHandler,
-    PointerHandler, RasterImageSource, ScrollHandler, SvgImageSource, TransitionContent, View,
-    ViewId,
+    PointerHandler, ScrollHandler, TransitionContent, View, ViewId,
 };
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 pub use view_transition::ViewTransition;
