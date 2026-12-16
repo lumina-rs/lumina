@@ -416,3 +416,263 @@ fn begin_glyph_pass<'e>(
     }
     pass
 }
+
+/// Pre-bound glyph run ready to encode into an existing `wgpu::RenderPass`,
+/// enabling quads and trailing text in the same z-band to share one render
+/// pass without a DRAM tile flush/reload round-trip.
+pub(crate) struct PreparedGlyphDraw {
+    pub(crate) lane: crate::compositor::clip_planning::GlyphLane,
+    pub(crate) instances: Range<u32>,
+    uniform_bg: wgpu::BindGroup,
+    atlas_bg: wgpu::BindGroup,
+    style_bg: Option<wgpu::BindGroup>,
+    scissor: Option<(u32, u32, u32, u32)>,
+}
+
+/// Prepares bind groups and pipeline inputs for one `GlyphSource::Frame` run
+/// so it can be encoded inside an already-open render pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_frame_glyph_run(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    run: crate::compositor::clip_planning::GlyphRun,
+    width: u32,
+    height: u32,
+    viewport_offset: [f32; 2],
+    scissor_rect: Option<[u32; 4]>,
+) -> Result<Option<PreparedGlyphDraw>, CompositorError> {
+    use crate::compositor::clip_planning::GlyphLane;
+
+    if run.count == 0 {
+        return Ok(None);
+    }
+    let scissor = match scissor_rect {
+        Some([x, y, sw, sh]) => {
+            match crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height) {
+                Some(sc) => Some(sc),
+                None => return Ok(None),
+            }
+        }
+        None => None,
+    };
+
+    let viewport = [width as f32, height as f32];
+    let blend_space = BlendSpace::of_format(resources.sdf_pipeline.surface_format());
+    let instances = run.start..run.start + run.count;
+
+    match run.lane {
+        GlyphLane::Plain => {
+            let pipeline = resources
+                .text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .text
+                .glyph_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let _ = resources
+                .text
+                .text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms = TextUniforms::new(viewport, viewport_offset)
+                .with_blend_space(blend_space)
+                .with_glyph_contrast(resources.text.glyph_contrast);
+            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            Ok(Some(PreparedGlyphDraw {
+                lane: run.lane,
+                instances,
+                uniform_bg,
+                atlas_bg,
+                style_bg: None,
+                scissor,
+            }))
+        }
+        GlyphLane::Color => {
+            let pipeline = resources
+                .color_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .text
+                .color_glyph_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let Some(atlas_view) = atlas.texture_view() else {
+                return Ok(None);
+            };
+            let _ = resources
+                .text
+                .color_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms =
+                TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
+            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bg = pipeline.atlas_bind_group(device, atlas_view);
+            Ok(Some(PreparedGlyphDraw {
+                lane: run.lane,
+                instances,
+                uniform_bg,
+                atlas_bg,
+                style_bg: None,
+                scissor,
+            }))
+        }
+        GlyphLane::Styled => {
+            let pipeline = resources
+                .styled_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .text
+                .glyph_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let _ = resources
+                .text
+                .styled_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_styles = resources
+                .text
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms = TextUniforms::new(viewport, viewport_offset)
+                .with_blend_space(blend_space)
+                .with_glyph_contrast(resources.text.glyph_contrast);
+            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
+            Ok(Some(PreparedGlyphDraw {
+                lane: run.lane,
+                instances,
+                uniform_bg,
+                atlas_bg,
+                style_bg: Some(style_bg),
+                scissor,
+            }))
+        }
+        #[cfg(feature = "text-sdf")]
+        GlyphLane::Scalable => {
+            let pipeline = resources
+                .text
+                .sdf_text_pipeline
+                .as_ref()
+                .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let atlas = resources
+                .text
+                .sdf_atlas
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let sdf_generator = resources
+                .text
+                .sdf_generator
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let _ = resources
+                .text
+                .sdf_text_instance_buffer
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let glyph_styles = resources
+                .text
+                .glyph_styles
+                .as_ref()
+                .ok_or(CompositorError::TextNotEnabled)?;
+            let uniforms = crate::backend::pipelines::SdfTextUniforms::new(
+                viewport,
+                [atlas.size() as f32, atlas.size() as f32],
+                sdf_generator.range(),
+            )
+            .with_blend_space(blend_space)
+            .with_glyph_contrast(resources.text.glyph_contrast)
+            .with_viewport_offset(viewport_offset);
+            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
+            Ok(Some(PreparedGlyphDraw {
+                lane: run.lane,
+                instances,
+                uniform_bg,
+                atlas_bg,
+                style_bg: Some(style_bg),
+                scissor,
+            }))
+        }
+    }
+}
+
+/// Encodes a [`PreparedGlyphDraw`] into an already-open render pass.
+pub(crate) fn encode_prepared_glyph_draw<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    resources: &'a CompositorResources,
+    prepared: &'a PreparedGlyphDraw,
+    target_dims: (u32, u32),
+) {
+    use crate::compositor::clip_planning::GlyphLane;
+
+    let (sx, sy, sw, sh) = prepared
+        .scissor
+        .unwrap_or((0, 0, target_dims.0, target_dims.1));
+    pass.set_scissor_rect(sx, sy, sw, sh);
+
+    match prepared.lane {
+        GlyphLane::Plain => {
+            if let (Some(pipeline), Some(buffer)) = (
+                resources.text_pipeline.as_ref(),
+                resources.text.text_instance_buffer.as_ref(),
+            ) {
+                pass.set_pipeline(pipeline.pipeline());
+                pass.set_bind_group(0, &prepared.uniform_bg, &[]);
+                pass.set_bind_group(1, &prepared.atlas_bg, &[]);
+                pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                buffer.draw(pass, prepared.instances.clone());
+            }
+        }
+        GlyphLane::Color => {
+            if let (Some(pipeline), Some(buffer)) = (
+                resources.color_text_pipeline.as_ref(),
+                resources.text.color_text_instance_buffer.as_ref(),
+            ) {
+                pass.set_pipeline(pipeline.pipeline());
+                pass.set_bind_group(0, &prepared.uniform_bg, &[]);
+                pass.set_bind_group(1, &prepared.atlas_bg, &[]);
+                pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                buffer.draw(pass, prepared.instances.clone());
+            }
+        }
+        GlyphLane::Styled => {
+            if let (Some(pipeline), Some(buffer), Some(style_bg)) = (
+                resources.styled_text_pipeline.as_ref(),
+                resources.text.styled_text_instance_buffer.as_ref(),
+                prepared.style_bg.as_ref(),
+            ) {
+                pass.set_pipeline(pipeline.pipeline());
+                pass.set_bind_group(0, &prepared.uniform_bg, &[]);
+                pass.set_bind_group(1, &prepared.atlas_bg, &[]);
+                pass.set_bind_group(2, style_bg, &[]);
+                pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                buffer.draw(pass, prepared.instances.clone());
+            }
+        }
+        #[cfg(feature = "text-sdf")]
+        GlyphLane::Scalable => {
+            if let (Some(pipeline), Some(buffer), Some(style_bg)) = (
+                resources.text.sdf_text_pipeline.as_ref(),
+                resources.text.sdf_text_instance_buffer.as_ref(),
+                prepared.style_bg.as_ref(),
+            ) {
+                pass.set_pipeline(pipeline.pipeline());
+                pass.set_bind_group(0, &prepared.uniform_bg, &[]);
+                pass.set_bind_group(1, &prepared.atlas_bg, &[]);
+                pass.set_bind_group(2, style_bg, &[]);
+                pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                buffer.draw(pass, prepared.instances.clone());
+            }
+        }
+    }
+}

@@ -110,7 +110,9 @@ impl Compositor {
         tracing::debug!(width, height, "Compositor resized");
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
-            resources.render_targets.resize(device, width, height)?;
+            resources
+                .render_targets
+                .resize_deferred(device, width, height)?;
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
             if let Some(ref mut pool) = resources.region_blur_pool {

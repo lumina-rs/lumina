@@ -160,6 +160,16 @@ pub struct InteractionContext {
     /// key does not invalidate caches.
     state_changed: bool,
 
+    /// Keys whose style-affecting state flipped since the last
+    /// [`clear_state_changed`](Self::clear_state_changed). Enables per-subtree
+    /// content-layer quiescence so interaction flips in one panel do not
+    /// invalidate cached scroll containers in untouched panels.
+    changed_keys: HashSet<Cow<'static, str>>,
+
+    /// True when a bulk reset (such as [`clear`](Self::clear)) changed state
+    /// without a bounded per-key set, requiring a global content-layer bypass.
+    global_state_changed: bool,
+
     /// Unique monotonic epoch minted on [`new`](Self::new) and bumped on
     /// [`clear`](Self::clear) so `ViewTree` layout-frame sync caches can skip
     /// redundant full-tree walks while remaining sound across contexts and resets.
@@ -207,6 +217,8 @@ impl InteractionContext {
             scroll_progress: HashMap::new(),
             time: 0.0,
             state_changed: false,
+            changed_keys: HashSet::new(),
+            global_state_changed: false,
             instance_epoch: next_interaction_epoch(),
         }
     }
@@ -231,6 +243,8 @@ impl InteractionContext {
         self.cursor_override = None;
         self.scroll_progress.clear();
         self.state_changed = true;
+        self.global_state_changed = true;
+        self.changed_keys.clear();
         self.instance_epoch = next_interaction_epoch();
     }
 
@@ -250,6 +264,16 @@ impl InteractionContext {
     pub fn set_hover_path(&mut self, path: impl IntoIterator<Item = Cow<'static, str>>) {
         let path: Vec<_> = path.into_iter().collect();
         if self.hovered != path {
+            for k in &self.hovered {
+                if !path.iter().any(|p| p == k) {
+                    self.changed_keys.insert(k.clone());
+                }
+            }
+            for k in &path {
+                if !self.hovered.iter().any(|h| h == k) {
+                    self.changed_keys.insert(k.clone());
+                }
+            }
             self.hovered = path;
             self.state_changed = true;
         }
@@ -292,6 +316,12 @@ impl InteractionContext {
     pub fn set_focused(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
         let key = key.map(Into::into);
         if self.focused != key {
+            if let Some(prev) = self.focused.as_ref() {
+                self.changed_keys.insert(prev.clone());
+            }
+            if let Some(next) = key.as_ref() {
+                self.changed_keys.insert(next.clone());
+            }
             self.focused = key;
             self.state_changed = true;
         }
@@ -340,6 +370,9 @@ impl InteractionContext {
         if self.focus_visible != visible {
             self.focus_visible = visible;
             self.state_changed = true;
+            if let Some(focused) = self.focused.as_ref() {
+                self.changed_keys.insert(focused.clone());
+            }
         }
     }
 
@@ -351,11 +384,14 @@ impl InteractionContext {
     pub fn set_pressed(&mut self, key: impl Into<Cow<'static, str>>, pressed: bool) {
         let key = key.into();
         let changed = if pressed {
-            self.pressed.insert(key)
+            self.pressed.insert(key.clone())
         } else {
             self.pressed.remove(&key)
         };
-        self.state_changed |= changed;
+        if changed {
+            self.state_changed = true;
+            self.changed_keys.insert(key);
+        }
     }
 
     /// Checks if a view is in pressed state.
@@ -366,8 +402,10 @@ impl InteractionContext {
 
     /// Clears all pressed states.
     pub fn clear_pressed(&mut self) {
-        self.state_changed |= !self.pressed.is_empty();
-        self.pressed.clear();
+        if !self.pressed.is_empty() {
+            self.state_changed = true;
+            self.changed_keys.extend(self.pressed.drain());
+        }
     }
 
     /// Returns an iterator over all pressed view keys.
@@ -393,6 +431,12 @@ impl InteractionContext {
     pub fn set_drag_over(&mut self, key: Option<impl Into<Cow<'static, str>>>) {
         let key = key.map(Into::into);
         if self.drag_over != key {
+            if let Some(prev) = self.drag_over.as_ref() {
+                self.changed_keys.insert(prev.clone());
+            }
+            if let Some(next) = key.as_ref() {
+                self.changed_keys.insert(next.clone());
+            }
             self.drag_over = key;
             self.state_changed = true;
         }
@@ -466,10 +510,14 @@ impl InteractionContext {
     /// Typically called from a `register_post_build` callback to sync
     /// a signal value with the animation system each frame.
     pub fn set_value(&mut self, key: impl Into<Cow<'static, str>>, target: f32) {
-        let previous = self.values.insert(key.into(), target);
+        let key = key.into();
+        let previous = self.values.insert(key.clone(), target);
         // Called every frame by post-build sync callbacks, so only a real
         // target change may count as a state change.
-        self.state_changed |= previous != Some(target);
+        if previous != Some(target) {
+            self.state_changed = true;
+            self.changed_keys.insert(key);
+        }
     }
 
     // =========================================================================
@@ -485,12 +533,14 @@ impl InteractionContext {
             Some(current) => {
                 *current = progress;
                 self.state_changed = true;
+                self.changed_keys.insert(Cow::Owned(key.to_owned()));
                 true
             }
             None => {
                 self.scroll_progress
                     .insert(Cow::Owned(key.to_owned()), progress);
                 self.state_changed = true;
+                self.changed_keys.insert(Cow::Owned(key.to_owned()));
                 true
             }
         }
@@ -501,7 +551,10 @@ impl InteractionContext {
     /// gone renders the built style, as an inactive CSS timeline does.
     pub fn clear_scroll_progress(&mut self, key: &str) -> bool {
         let removed = self.scroll_progress.remove(key).is_some();
-        self.state_changed |= removed;
+        if removed {
+            self.state_changed = true;
+            self.changed_keys.insert(Cow::Owned(key.to_owned()));
+        }
         removed
     }
 
@@ -521,11 +574,14 @@ impl InteractionContext {
     pub fn set_selected(&mut self, key: impl Into<Cow<'static, str>>, selected: bool) {
         let key = key.into();
         let changed = if selected {
-            self.selected.insert(key)
+            self.selected.insert(key.clone())
         } else {
             self.selected.remove(&key)
         };
-        self.state_changed |= changed;
+        if changed {
+            self.state_changed = true;
+            self.changed_keys.insert(key);
+        }
     }
 
     /// Checks if a view is in selected state.
@@ -540,15 +596,18 @@ impl InteractionContext {
         if self.selected.contains(&key) {
             self.selected.remove(&key);
         } else {
-            self.selected.insert(key);
+            self.selected.insert(key.clone());
         }
         self.state_changed = true;
+        self.changed_keys.insert(key);
     }
 
     /// Clears all selected states.
     pub fn clear_selected(&mut self) {
-        self.state_changed |= !self.selected.is_empty();
-        self.selected.clear();
+        if !self.selected.is_empty() {
+            self.state_changed = true;
+            self.changed_keys.extend(self.selected.drain());
+        }
     }
 
     /// Returns an iterator over all selected view keys.
@@ -571,11 +630,14 @@ impl InteractionContext {
     pub fn set_disabled(&mut self, key: impl Into<Cow<'static, str>>, disabled: bool) {
         let key = key.into();
         let changed = if disabled {
-            self.disabled.insert(key)
+            self.disabled.insert(key.clone())
         } else {
             self.disabled.remove(&key)
         };
-        self.state_changed |= changed;
+        if changed {
+            self.state_changed = true;
+            self.changed_keys.insert(key);
+        }
     }
 
     /// Checks if a view is disabled.
@@ -753,6 +815,65 @@ impl InteractionContext {
     /// the change is guaranteed to have been rendered before the flag resets.
     pub fn clear_state_changed(&mut self) {
         self.state_changed = false;
+        self.global_state_changed = false;
+        self.changed_keys.clear();
+    }
+
+    /// Collects every view key whose interaction state changed, is animating,
+    /// or has active ripples/reveals this frame (including interaction-group
+    /// followers of those keys).
+    ///
+    /// Returns `false` when a global state reset occurred and every content
+    /// layer must bypass its cache.
+    pub(crate) fn collect_dirty_content_keys(&self, out: &mut HashSet<String>) -> bool {
+        if self.global_state_changed {
+            return false;
+        }
+        for key in &self.changed_keys {
+            out.insert(key.as_ref().to_owned());
+        }
+        for (key, anim) in &self.animations {
+            if anim.is_animating() {
+                out.insert(key.as_ref().to_owned());
+            }
+        }
+        for (key, st) in &self.style_transitions {
+            if st.is_animating() {
+                out.insert(key.as_ref().to_owned());
+            }
+        }
+        for key in self.ripples.keys() {
+            out.insert(key.as_ref().to_owned());
+        }
+        for key in self.reveals.keys() {
+            out.insert(key.as_ref().to_owned());
+        }
+        if !out.is_empty() && !self.group_followers.is_empty() {
+            let followers: Vec<String> = self
+                .group_followers
+                .iter()
+                .filter_map(|(follower_key, follower)| {
+                    follower
+                        .group_key()
+                        .filter(|g| out.contains(*g))
+                        .map(|_| follower_key.as_ref().to_owned())
+                })
+                .collect();
+            out.extend(followers);
+        }
+        true
+    }
+
+    /// Returns true if `key` has tracked interaction animations, base-style
+    /// transitions, scroll-timeline progress, or ripple/reveal effects that
+    /// could visually cascade to descendant scroll containers.
+    #[inline]
+    pub(crate) fn key_has_visual_state(&self, key: &str) -> bool {
+        self.animations.contains_key(key)
+            || self.style_transitions.contains_key(key)
+            || self.scroll_progress.contains_key(key)
+            || self.ripples.contains_key(key)
+            || self.reveals.contains_key(key)
     }
 
     /// Returns true if any ripple or reveal effect is in flight.
@@ -824,6 +945,7 @@ impl InteractionContext {
                         Some(entry) => {
                             if entry.sync(snapshot, transition, reduce_motion) {
                                 self.state_changed = true;
+                                self.changed_keys.insert(Cow::Owned(key.to_owned()));
                             }
                         }
                         None => {
@@ -835,6 +957,7 @@ impl InteractionContext {
                     }
                 } else if self.style_transitions.remove(key).is_some() {
                     self.state_changed = true;
+                    self.changed_keys.insert(Cow::Owned(key.to_owned()));
                 }
             }
         });

@@ -171,7 +171,8 @@ impl Compositor {
                     .max(phase_cuts.scroll.get(key).map(|c| c.len() + 1).unwrap_or(1));
                 for band in 0..num_container_bands {
                     let band_marker = band as u32;
-                    self.render_clipped_quad_groups(
+                    let band_text = container_text_bands.get(band);
+                    let consumed = self.render_clipped_quad_groups(
                         encoder,
                         scene_view,
                         group_ranges,
@@ -184,13 +185,15 @@ impl Compositor {
                         textures,
                         needs_stencil,
                         Some(scene_backdrop_cache),
+                        band_text,
+                        text_scissor_rect,
                         |gr| {
                             gr.scroll_container_key.as_deref() == Some(key.as_str())
                                 && gr.z_band == band_marker
                         },
                     )?;
-                    if let Some(band_text) = container_text_bands.get(band) {
-                        self.draw_clipped_text_phase(
+                    if let Some(band_text) = band_text {
+                        self.draw_clipped_text_phase_from(
                             device,
                             encoder,
                             scene_view,
@@ -198,6 +201,7 @@ impl Compositor {
                             width,
                             height,
                             text_scissor_rect,
+                            consumed,
                         )?;
                     }
                 }
@@ -444,6 +448,8 @@ impl Compositor {
                 textures,
                 prepared.phases.needs_stencil,
                 Some(scene_backdrop_cache),
+                None,
+                None,
                 |gr| {
                     gr.overlay_index.is_none()
                         && gr.screen_layer.is_none()
@@ -735,8 +741,9 @@ impl Compositor {
                         && gr.z_band == band_marker
                 });
 
-                if has_band_quads {
-                    self.render_groups_to_layer_target(
+                let band_text = container_text_bands.get(band);
+                let consumed = if has_band_quads {
+                    let c = self.render_groups_to_layer_target(
                         encoder,
                         target,
                         |gr| {
@@ -752,31 +759,36 @@ impl Compositor {
                         &prepared.frame_uniforms,
                         prepared.scale,
                         Some(layer_backdrop_cache),
+                        band_text,
                     )?;
                     rtt_cleared = true;
-                } else if !rtt_cleared {
-                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Content Layer RTT Clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &target.view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    rtt_cleared = true;
-                }
+                    c
+                } else {
+                    if !rtt_cleared {
+                        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Lumina Content Layer RTT Clear"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &target.view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rtt_cleared = true;
+                    }
+                    0
+                };
 
                 #[cfg(feature = "text")]
-                if let Some(band_text) = container_text_bands.get(band) {
-                    self.draw_text_runs(
+                if let Some(band_text) = band_text {
+                    self.draw_text_runs_from(
                         &prepared.device,
                         &prepared.queue,
                         encoder,
@@ -786,11 +798,15 @@ impl Compositor {
                         target.height,
                         *origin,
                         None,
+                        consumed,
                     )?;
                 }
+                #[cfg(not(feature = "text"))]
+                let _ = consumed;
             }
 
             let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
+            let container_quiescent = self.content_layer_cache.is_frame_quiescent(key, quiescent);
             let entry = self.content_layer_cache.get_or_create(key);
             entry.target = Some(Arc::clone(target));
             let (rendered_offset, bounds_origin, bounds_size, coverage) = prepared
@@ -812,7 +828,7 @@ impl Compositor {
                 bounds_origin,
                 coverage,
                 container_epoch,
-                quiescent && !prepared.single_use_scroll.contains(key.as_str()),
+                container_quiescent && !prepared.single_use_scroll.contains(key.as_str()),
             );
             #[cfg(feature = "text")]
             {
@@ -1024,7 +1040,10 @@ impl Compositor {
         )?;
 
         for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[0]).skip(1) {
-            self.render_clipped_quad_groups(
+            let has_band_scroll = scroll_keys
+                .iter()
+                .any(|key| container_band(key) == band_marker);
+            let consumed = self.render_clipped_quad_groups(
                 encoder,
                 &prepared.scene_view,
                 &prepared.group_ranges,
@@ -1037,6 +1056,8 @@ impl Compositor {
                 textures,
                 prepared.phases.needs_stencil,
                 Some(scene_backdrop_cache),
+                (!has_band_scroll).then_some(band_text),
+                text_scissor_rect,
                 |gr| {
                     gr.overlay_index.is_none()
                         && gr.screen_layer.is_none()
@@ -1045,30 +1066,32 @@ impl Compositor {
                         && gr.z_band == band_marker
                 },
             )?;
-            self.render_or_blit_scroll_containers(
-                encoder,
-                &prepared.device,
-                &prepared.scene_view,
-                scroll_keys
-                    .iter()
-                    .filter(|key| container_band(key) == band_marker),
-                &prepared.direct_scroll_keys,
-                &prepared.group_ranges,
-                &prepared.text_plan,
-                &prepared.phases.phase_cuts,
-                &prepared.frame_bind_group,
-                &prepared.fitted_scroll_infos,
-                prepared.scale,
-                prepared.width,
-                prepared.height,
-                &prepared.frame_uniforms,
-                textures,
-                prepared.phases.needs_stencil,
-                scene_backdrop_cache,
-                scene_scissor,
-                text_scissor_rect,
-            )?;
-            self.draw_clipped_text_phase(
+            if has_band_scroll {
+                self.render_or_blit_scroll_containers(
+                    encoder,
+                    &prepared.device,
+                    &prepared.scene_view,
+                    scroll_keys
+                        .iter()
+                        .filter(|key| container_band(key) == band_marker),
+                    &prepared.direct_scroll_keys,
+                    &prepared.group_ranges,
+                    &prepared.text_plan,
+                    &prepared.phases.phase_cuts,
+                    &prepared.frame_bind_group,
+                    &prepared.fitted_scroll_infos,
+                    prepared.scale,
+                    prepared.width,
+                    prepared.height,
+                    &prepared.frame_uniforms,
+                    textures,
+                    prepared.phases.needs_stencil,
+                    scene_backdrop_cache,
+                    scene_scissor,
+                    text_scissor_rect,
+                )?;
+            }
+            self.draw_clipped_text_phase_from(
                 &prepared.device,
                 encoder,
                 &prepared.scene_view,
@@ -1076,6 +1099,7 @@ impl Compositor {
                 prepared.width,
                 prepared.height,
                 text_scissor_rect,
+                consumed,
             )?;
         }
 
@@ -1147,8 +1171,8 @@ impl Compositor {
                     .iter()
                     .any(|gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker);
 
-                if has_band_quads {
-                    self.render_groups_to_layer_target(
+                let consumed = if has_band_quads {
+                    let c = self.render_groups_to_layer_target(
                         encoder,
                         target,
                         |gr| gr.screen_layer == Some(layer_marker) && gr.z_band == band_marker,
@@ -1161,30 +1185,35 @@ impl Compositor {
                         &prepared.frame_uniforms,
                         prepared.scale,
                         Some(layer_backdrop_cache),
+                        Some(band_text),
                     )?;
                     cleared = true;
-                } else if !cleared {
-                    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Screen Layer Clear"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &target.view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    cleared = true;
-                }
+                    c
+                } else {
+                    if !cleared {
+                        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Lumina Screen Layer Clear"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &target.view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        cleared = true;
+                    }
+                    0
+                };
 
                 #[cfg(feature = "text")]
-                self.draw_text_runs(
+                self.draw_text_runs_from(
                     &prepared.device,
                     &prepared.queue,
                     encoder,
@@ -1194,7 +1223,10 @@ impl Compositor {
                     tex_h,
                     origin,
                     None,
+                    consumed,
                 )?;
+                #[cfg(not(feature = "text"))]
+                let _ = consumed;
             }
 
             if composite.cacheable {
@@ -1234,7 +1266,7 @@ impl Compositor {
         if prepared.phases.has_shared_phase {
             let phase = 1 + prepared.phases.num_screen_layers;
             for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[phase]) {
-                self.render_clipped_quad_groups(
+                let consumed = self.render_clipped_quad_groups(
                     encoder,
                     &prepared.scene_view,
                     &prepared.group_ranges,
@@ -1247,9 +1279,11 @@ impl Compositor {
                     textures,
                     prepared.phases.needs_stencil,
                     Some(scene_backdrop_cache),
+                    Some(band_text),
+                    text_scissor_rect,
                     |gr| gr.shared_element && gr.z_band == band_marker,
                 )?;
-                self.draw_clipped_text_phase(
+                self.draw_clipped_text_phase_from(
                     &prepared.device,
                     encoder,
                     &prepared.scene_view,
@@ -1257,6 +1291,7 @@ impl Compositor {
                     prepared.width,
                     prepared.height,
                     text_scissor_rect,
+                    consumed,
                 )?;
             }
         }
@@ -1267,7 +1302,7 @@ impl Compositor {
                 + prepared.phases.num_shared_phases
                 + overlay_idx;
             for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[phase]) {
-                self.render_clipped_quad_groups(
+                let consumed = self.render_clipped_quad_groups(
                     encoder,
                     &prepared.scene_view,
                     &prepared.group_ranges,
@@ -1280,9 +1315,11 @@ impl Compositor {
                     textures,
                     prepared.phases.needs_stencil,
                     Some(scene_backdrop_cache),
+                    Some(band_text),
+                    text_scissor_rect,
                     |gr| gr.overlay_index == Some(overlay_idx) && gr.z_band == band_marker,
                 )?;
-                self.draw_clipped_text_phase(
+                self.draw_clipped_text_phase_from(
                     &prepared.device,
                     encoder,
                     &prepared.scene_view,
@@ -1290,6 +1327,7 @@ impl Compositor {
                     prepared.width,
                     prepared.height,
                     text_scissor_rect,
+                    consumed,
                 )?;
             }
         }

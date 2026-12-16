@@ -839,8 +839,14 @@ impl ViewTree {
         &mut self,
         dirtied_keys: impl IntoIterator<Item = &'a str>,
     ) {
+        let mut any = false;
         for key in dirtied_keys {
             self.scene_cache.invalidate_key(key);
+            self.content_changed_keys.insert(key.to_owned());
+            any = true;
+        }
+        if !any {
+            self.content_changed_global = true;
         }
         self.content_changed_after_rebuild = true;
     }
@@ -856,6 +862,9 @@ impl ViewTree {
     /// Returns `true` if the key resolved to a live node, `false` otherwise.
     pub fn set_node_transform_by_key(&mut self, key: &str, transform: NodeTransform) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
+            if self.node_transforms.get(&id) == Some(&transform) {
+                return true;
+            }
             self.node_transforms.insert(id, transform);
             // The transform changes the subtree's rendered position/scale/opacity,
             // none of which are part of the scene-cache validity key beyond

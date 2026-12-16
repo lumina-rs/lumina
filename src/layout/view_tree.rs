@@ -471,6 +471,13 @@ pub struct ViewTree {
     /// cached content layer cannot see these changes on its own.
     pub(super) content_changed_after_rebuild: bool,
 
+    /// Keys changed after rebuild via [`record_content_change_after_rebuild`],
+    /// used for per-subtree content-layer quiescence.
+    pub(super) content_changed_keys: HashSet<String>,
+
+    /// True when a post-rebuild content change cannot be scoped to specific keys.
+    pub(super) content_changed_global: bool,
+
     // === DevTools Live Overrides ===
     /// Keyed runtime style/text overrides applied by DevTools live editing.
     /// Persists across `set_root` and `patch_subtree` rebuilds; zero-cost fast
@@ -648,6 +655,8 @@ impl ViewTree {
             live_content: initial_live_content,
             scroll_offsets_changed: false,
             content_changed_after_rebuild: false,
+            content_changed_keys: HashSet::new(),
+            content_changed_global: false,
             #[cfg(feature = "devtools")]
             live_overrides: super::live_override::LiveOverrideMap::default(),
             presence_ghosts: Vec::new(),
@@ -1662,6 +1671,7 @@ impl ViewTree {
 }
 
 mod animated_scene;
+pub(crate) use animated_scene::ContentCacheQuiescence;
 mod layers;
 mod layout_and_transforms;
 mod queries;

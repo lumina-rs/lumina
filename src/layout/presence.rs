@@ -558,6 +558,18 @@ impl InteractionContext {
     pub fn has_animating_presence(&self) -> bool {
         self.presence.values().any(PresenceState::is_animating)
     }
+
+    /// Inserts the stable key of every currently-animating presence spring into `out`.
+    pub(crate) fn collect_animating_presence_keys(
+        &self,
+        out: &mut std::collections::HashSet<String>,
+    ) {
+        for (key, state) in &self.presence {
+            if state.is_animating() {
+                out.insert(key.as_ref().to_owned());
+            }
+        }
+    }
 }
 
 impl ViewTree {

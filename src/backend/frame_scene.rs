@@ -79,6 +79,10 @@ struct ClippedScene {
     /// reused. False wherever it is not computed, so no path can validate an
     /// in-motion snapshot.
     content_quiescent: bool,
+    /// Per-container non-quiescent set when keyed interaction/content changes
+    /// are active without a global bypass, allowing untouched sibling scroll
+    /// containers to stay quiescent.
+    non_quiescent_scroll_containers: Option<std::collections::HashSet<String>>,
 }
 
 /// How a clipped frame's tree is walked.
@@ -281,20 +285,82 @@ impl<'r> FrameScene<'r> {
 
         // Overlays are walked like their tree, and only those that draw this
         // frame: a cached walk warms fragments that exit ghosts later freeze.
-        let (tree, scene, poses, overlay_scenes, content_quiescent) = match source {
+        let (
+            tree,
+            scene,
+            poses,
+            overlay_scenes,
+            content_quiescent,
+            non_quiescent_scroll_containers,
+        ) = match source {
             ClippedTree::Cached { tree, alpha } => {
-                let quiescent = !tree.should_bypass_content_caches(interaction);
-                let cached_keys = if quiescent {
-                    compositor.valid_content_layer_keys_for_frame(
-                        tree,
-                        alpha,
-                        tree.rebuild_counter(),
-                    )
-                } else {
-                    std::collections::HashSet::new()
+                use crate::layout::ContentCacheQuiescence;
+                let quiescence = tree.content_cache_quiescence(interaction);
+                let all_quiescent = matches!(quiescence, ContentCacheQuiescence::AllQuiescent);
+                let cached_keys = match &quiescence {
+                    ContentCacheQuiescence::NoneQuiescent => std::collections::HashSet::new(),
+                    ContentCacheQuiescence::AllQuiescent => compositor
+                        .valid_content_layer_keys_for_frame(tree, alpha, tree.rebuild_counter()),
+                    ContentCacheQuiescence::DirtyKeys { .. } => {
+                        let mut keys = compositor.valid_content_layer_keys_for_frame(
+                            tree,
+                            alpha,
+                            tree.rebuild_counter(),
+                        );
+                        let rejected: Vec<String> = keys
+                            .iter()
+                            .filter(|k| {
+                                !tree.is_scroll_container_quiescent(k, &quiescence, interaction)
+                            })
+                            .cloned()
+                            .collect();
+                        for k in &rejected {
+                            keys.remove(k);
+                        }
+                        if !rejected.is_empty() && !keys.is_empty() {
+                            // An outer cached container cannot skip if a nested
+                            // scroll container inside it must re-render this frame.
+                            keys.retain(|outer| {
+                                !rejected
+                                    .iter()
+                                    .any(|inner| tree.key_is_strict_descendant_of(inner, outer))
+                            });
+                        }
+                        keys
+                    }
                 };
                 let scene =
                     tree.generate_clipped_scene_with_cache(interaction, alpha, &cached_keys);
+                let non_quiescent_containers = match &quiescence {
+                    ContentCacheQuiescence::DirtyKeys { .. } => {
+                        let mut dirty = std::collections::HashSet::new();
+                        for sc in &scene.scroll_containers {
+                            if !tree.is_scroll_container_quiescent(
+                                &sc.key,
+                                &quiescence,
+                                interaction,
+                            ) {
+                                dirty.insert(sc.key.clone());
+                            }
+                        }
+                        // Propagate to outer containers wrapping a non-quiescent inner container.
+                        if !dirty.is_empty() {
+                            let dirty_snapshot: Vec<String> = dirty.iter().cloned().collect();
+                            for sc in &scene.scroll_containers {
+                                if !dirty.contains(&sc.key)
+                                    && dirty_snapshot
+                                        .iter()
+                                        .any(|inner| tree.key_is_strict_descendant_of(inner, &sc.key))
+                                {
+                                    dirty.insert(sc.key.clone());
+                                }
+                            }
+                        }
+                        Some(dirty)
+                    }
+                    ContentCacheQuiescence::AllQuiescent
+                    | ContentCacheQuiescence::NoneQuiescent => None,
+                };
                 // The scene reflects any interaction flip; acknowledging the
                 // edge lets steady frames serve the content caches again.
                 interaction.clear_state_changed();
@@ -310,7 +376,14 @@ impl<'r> FrameScene<'r> {
                         })
                     })
                     .collect();
-                (&*tree, scene, poses, overlay_scenes, quiescent)
+                (
+                    &*tree,
+                    scene,
+                    poses,
+                    overlay_scenes,
+                    all_quiescent,
+                    non_quiescent_containers,
+                )
             }
             ClippedTree::Uncached { tree, alpha } => {
                 let scene = tree.generate_clipped_scene_uncached(interaction, alpha);
@@ -326,7 +399,7 @@ impl<'r> FrameScene<'r> {
                         })
                     })
                     .collect();
-                (tree, scene, poses, overlay_scenes, false)
+                (tree, scene, poses, overlay_scenes, false, None)
             }
         };
 
@@ -340,6 +413,7 @@ impl<'r> FrameScene<'r> {
             rebuild_counter: scene.rebuild_counter,
             scroll_container_epochs: scene.scroll_container_epochs,
             content_quiescent,
+            non_quiescent_scroll_containers,
         };
 
         // Each screen renders into a target of its own and composites
@@ -529,6 +603,9 @@ impl<'r> FrameScene<'r> {
             compositor
                 .content_layer_cache
                 .set_frame_epochs(clipped.scroll_container_epochs);
+            compositor
+                .content_layer_cache
+                .set_frame_non_quiescent(clipped.non_quiescent_scroll_containers);
             let drawn = compositor.render_clipped_quads(
                 encoder,
                 output,
@@ -1099,6 +1176,123 @@ mod tests {
             .expect("cached steady clipped scene");
         assert!(!clipped_steady.groups.is_empty());
         assert!(clipped_steady.content_quiescent);
+    }
+
+    #[test]
+    fn per_subtree_quiescence_isolates_sibling_scroll_containers() {
+        let mut comp = Compositor::create_empty(400, 300, 1.0);
+        let root = View::new()
+            .key("workspace")
+            .style(Style::new().size(400.0, 300.0).row())
+            .child(
+                View::new()
+                    .key("toolbar-btn")
+                    .style(Style::new().size(40.0, 30.0))
+                    .background(Color::BLUE)
+                    .hover_style(crate::api::StyleOverride::new().background(Color::RED)),
+            )
+            .child(
+                View::new()
+                    .key("scroll-a")
+                    .style(
+                        Style::new()
+                            .size(160.0, 200.0)
+                            .column()
+                            .overflow(crate::api::Overflow::Scroll)
+                            .cache_scroll_content(true),
+                    )
+                    .child(
+                        View::new()
+                            .key("item-a")
+                            .style(Style::new().size(150.0, 400.0).flex_shrink(0.0))
+                            .background(Color::GREEN)
+                            .hover_style(crate::api::StyleOverride::new().background(Color::BLUE)),
+                    ),
+            )
+            .child(
+                View::new()
+                    .key("scroll-b")
+                    .style(
+                        Style::new()
+                            .size(160.0, 200.0)
+                            .column()
+                            .overflow(crate::api::Overflow::Scroll)
+                            .cache_scroll_content(true),
+                    )
+                    .child(
+                        View::new()
+                            .key("item-b")
+                            .style(Style::new().size(150.0, 400.0).flex_shrink(0.0))
+                            .background(Color::WHITE),
+                    ),
+            );
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let mut interaction = InteractionContext::new();
+        interaction.init_animations_from_tree(&tree, crate::api::Transition::default());
+
+        // Prime scene_cache ancestor chains with one steady walk.
+        let mut warm = FrameScene::default();
+        warm.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let warm_clipped = warm.clipped.as_ref().unwrap();
+        assert!(warm_clipped.content_quiescent);
+        assert_eq!(warm_clipped.scroll_containers.len(), 2);
+
+        // Hovering a toolbar button outside both scroll containers keeps both quiescent.
+        interaction.set_hover_path([
+            std::borrow::Cow::Borrowed("toolbar-btn"),
+            std::borrow::Cow::Borrowed("workspace"),
+        ]);
+        let mut toolbar_hover = FrameScene::default();
+        toolbar_hover.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let dirty = toolbar_hover
+            .clipped
+            .as_ref()
+            .unwrap()
+            .non_quiescent_scroll_containers
+            .as_ref()
+            .expect("per-container quiescence active");
+        assert!(!dirty.contains("scroll-a"));
+        assert!(!dirty.contains("scroll-b"));
+
+        // Hovering an item inside `scroll-a` dirties ONLY `scroll-a`, not `scroll-b`.
+        interaction.set_hover_path([
+            std::borrow::Cow::Borrowed("item-a"),
+            std::borrow::Cow::Borrowed("scroll-a"),
+            std::borrow::Cow::Borrowed("workspace"),
+        ]);
+        let mut scroll_a_hover = FrameScene::default();
+        scroll_a_hover.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let dirty_a = scroll_a_hover
+            .clipped
+            .as_ref()
+            .unwrap()
+            .non_quiescent_scroll_containers
+            .as_ref()
+            .expect("per-container quiescence active");
+        assert!(dirty_a.contains("scroll-a"));
+        assert!(!dirty_a.contains("scroll-b"));
     }
 
     #[test]

@@ -549,6 +549,59 @@ impl RenderTargetManager {
         Ok(())
     }
 
+    /// Updates tracked dimensions and resizes any active auxiliary targets
+    /// without eagerly reallocating [`scene`](Self::scene). Callers on the
+    /// flat-frame path call [`ensure_scene_sized`](Self::ensure_scene_sized)
+    /// before reading `scene`; clipped-path frames use `clipped_scene_target`
+    /// and avoid allocating an unused full-resolution scene texture on every
+    /// interactive resize frame.
+    pub(crate) fn resize_deferred(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), OverDeviceLimit> {
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        allocate::check_texture_side(device, Some("Scene Target"), width, height)?;
+
+        self.width = width;
+        self.height = height;
+        if let Some(ds) = self.depth_stencil.as_mut() {
+            ds.resize(device, width, height)?;
+        }
+        if self.normal_target.is_some() {
+            self.normal_target = Some(normal_target(device, (width, height))?);
+        }
+        Ok(())
+    }
+
+    /// Reallocates [`scene`](Self::scene) to match `(self.width, self.height)`
+    /// if a prior [`resize_deferred`](Self::resize_deferred) updated the size.
+    pub(crate) fn ensure_scene_sized(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Result<(), OverDeviceLimit> {
+        if self.scene.width == self.width && self.scene.height == self.height {
+            return Ok(());
+        }
+        if self.width == 0 || self.height == 0 {
+            return Ok(());
+        }
+        self.scene = RenderTarget::new(
+            device,
+            self.width,
+            self.height,
+            self.format,
+            Some("Scene Target"),
+        )?;
+        Ok(())
+    }
+
     /// Returns the current full resolution dimensions.
     #[inline]
     pub fn size(&self) -> (u32, u32) {
@@ -592,8 +645,8 @@ impl RenderTargetManager {
         }
         if let Some(ref ds) = self.depth_stencil
             && ds.mode == mode
-            && ds.width == self.scene.width
-            && ds.height == self.scene.height
+            && ds.width == self.width
+            && ds.height == self.height
         {
             return Ok(());
         }
@@ -603,8 +656,8 @@ impl RenderTargetManager {
         // expected, and the first is passed on rather than hidden.
         self.depth_stencil = match DepthStencilBuffer::new(
             device,
-            self.scene.width,
-            self.scene.height,
+            self.width,
+            self.height,
             mode,
             Some("Depth/Stencil Buffer"),
         ) {
@@ -660,10 +713,7 @@ impl RenderTargetManager {
     /// ```
     pub fn ensure_normal_target(&mut self, device: &wgpu::Device) -> Result<(), OverDeviceLimit> {
         if self.normal_target.is_none() {
-            self.normal_target = Some(normal_target(
-                device,
-                (self.scene.width, self.scene.height),
-            )?);
+            self.normal_target = Some(normal_target(device, (self.width, self.height))?);
         }
         Ok(())
     }

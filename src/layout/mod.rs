@@ -61,6 +61,7 @@ mod timer;
 pub(crate) mod tree_helpers;
 mod types;
 mod view_tree;
+pub(crate) use view_tree::ContentCacheQuiescence;
 mod view_tree_accessibility;
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 mod view_tree_evdev;

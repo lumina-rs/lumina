@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Per-frame quiescence classification for scroll-container content-layer caching.
+pub(crate) enum ContentCacheQuiescence {
+    /// No animation, interaction flip, or post-rebuild content change is active.
+    AllQuiescent,
+    /// A global condition requires every scroll container to bypass its cache.
+    NoneQuiescent,
+    /// Only scroll containers intersecting these keys are non-quiescent.
+    DirtyKeys {
+        interaction_keys: std::collections::HashSet<String>,
+        content_keys: std::collections::HashSet<String>,
+    },
+}
+
 impl ViewTree {
     // ==========================================================================
     // Overlay Animation Updates
@@ -259,6 +272,8 @@ impl ViewTree {
         self.scene_cache = scene_cache;
         self.scroll_offsets_changed = false;
         self.content_changed_after_rebuild = false;
+        self.content_changed_keys.clear();
+        self.content_changed_global = false;
         result
     }
 
@@ -477,6 +492,117 @@ impl ViewTree {
             || self.has_foreign_textures()
             || self.has_active_presence(state)
             || self.content_changed_after_rebuild
+    }
+
+    /// Computes per-container content-layer cache quiescence for this frame.
+    ///
+    /// Unlike [`should_bypass_content_caches`](Self::should_bypass_content_caches),
+    /// keyed interaction animations, state flips, ripples/reveals, and
+    /// post-rebuild node transforms only mark the scroll container(s) that
+    /// intersect those keys as non-quiescent, allowing untouched sibling scroll
+    /// containers to keep serving from their cached textures.
+    pub(crate) fn content_cache_quiescence(
+        &self,
+        state: &crate::layout::InteractionContext,
+    ) -> ContentCacheQuiescence {
+        // Overlay-only size animations and overlay presence ghosts render in
+        // separate overlay trees and never modify main-tree scroll containers.
+        if self.sizes_in_motion
+            || self.has_continuous_animations()
+            || self.has_foreign_textures()
+            || !self.presence_ghosts.is_empty()
+            || self.content_changed_global
+        {
+            return ContentCacheQuiescence::NoneQuiescent;
+        }
+        let mut interaction_keys = std::collections::HashSet::new();
+        if !state.collect_dirty_content_keys(&mut interaction_keys) {
+            return ContentCacheQuiescence::NoneQuiescent;
+        }
+        let mut content_keys = self.content_changed_keys.clone();
+        if state.has_animating_presence() {
+            let mut presence_keys = std::collections::HashSet::new();
+            state.collect_animating_presence_keys(&mut presence_keys);
+            for key in presence_keys {
+                if self.find_view_by_key(&key).is_some() {
+                    content_keys.insert(key);
+                }
+            }
+        }
+        if interaction_keys.is_empty() && content_keys.is_empty() {
+            return ContentCacheQuiescence::AllQuiescent;
+        }
+        ContentCacheQuiescence::DirtyKeys {
+            interaction_keys,
+            content_keys,
+        }
+    }
+
+    /// Returns whether scroll container `container_key` is quiescent on this
+    /// frame under `quiescence`.
+    pub(crate) fn is_scroll_container_quiescent(
+        &self,
+        container_key: &str,
+        quiescence: &ContentCacheQuiescence,
+        state: &crate::layout::InteractionContext,
+    ) -> bool {
+        match quiescence {
+            ContentCacheQuiescence::AllQuiescent => true,
+            ContentCacheQuiescence::NoneQuiescent => false,
+            ContentCacheQuiescence::DirtyKeys {
+                interaction_keys,
+                content_keys,
+            } => {
+                for key in content_keys {
+                    if key == container_key
+                        || self.key_is_strict_descendant_of(key, container_key)
+                        || self.key_is_strict_descendant_of(container_key, key)
+                    {
+                        return false;
+                    }
+                }
+                for key in interaction_keys {
+                    if key == container_key || self.key_is_strict_descendant_of(key, container_key)
+                    {
+                        return false;
+                    }
+                    if self.key_is_strict_descendant_of(container_key, key)
+                        && (state.key_has_visual_state(key)
+                            || self.key_has_interactive_or_keyframes(key))
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Returns true if the view keyed `key` sits strictly inside the subtree of
+    /// `ancestor_key`, using exact `view_paths` prefix matching (independent of
+    /// whether `scene_cache` cached the leaf) with a `scene_cache` fallback for
+    /// keys removed from the current tree.
+    pub(crate) fn key_is_strict_descendant_of(&self, key: &str, ancestor_key: &str) -> bool {
+        if let (Some(id), Some(anc_id)) = (
+            self.find_view_by_key(key),
+            self.find_view_by_key(ancestor_key),
+        ) && let (Some(path), Some(anc_path)) =
+            (self.view_paths.get(&id), self.view_paths.get(&anc_id))
+        {
+            return path.len() > anc_path.len() && path.starts_with(anc_path);
+        }
+        self.scene_cache.key_has_strict_ancestor(key, ancestor_key)
+    }
+
+    /// Returns true if the view keyed `key` declares interactive styles or
+    /// scroll keyframes (so a state flip on it could cascade opacity/scale
+    /// into a descendant scroll container).
+    fn key_has_interactive_or_keyframes(&self, key: &str) -> bool {
+        let Some(id) = self.find_view_by_key(key) else {
+            return false;
+        };
+        view_at_in(&self.root, &self.view_paths, id)
+            .is_some_and(|v| v.interactive_styles().is_some() || v.has_scroll_timeline())
     }
 
     /// Returns the views whose scroll offsets differ from what the last

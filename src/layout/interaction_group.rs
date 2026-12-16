@@ -25,6 +25,14 @@ pub(super) struct GroupFollower {
     states: InteractionStateSet,
 }
 
+impl GroupFollower {
+    /// Returns the interaction group key this view follows, if any.
+    #[inline]
+    pub(super) fn group_key(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+}
+
 impl InteractionContext {
     /// Records that the view keyed `key` takes `states` from `group`, the
     /// nearest interaction group above it. An empty `states` forgets the view.

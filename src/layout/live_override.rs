@@ -453,6 +453,7 @@ impl ViewTree {
         self.global_content_epoch = self.rebuild_counter;
         self.key_content_epochs.clear();
         self.content_changed_after_rebuild = true;
+        self.content_changed_global = true;
     }
 
     /// Returns the total number of active live property overrides across this
@@ -516,6 +517,7 @@ impl ViewTree {
         for layer in &mut self.overlays {
             if layer.tree.set_live_property(view_id, sanitized.clone()) {
                 self.content_changed_after_rebuild = true;
+                self.content_changed_global = true;
                 return true;
             }
         }
@@ -575,6 +577,7 @@ impl ViewTree {
         for layer in &mut self.overlays {
             if layer.tree.clear_live_property(view_id, field) {
                 self.content_changed_after_rebuild = true;
+                self.content_changed_global = true;
                 return true;
             }
         }
@@ -636,6 +639,7 @@ impl ViewTree {
             if layer.tree.clear_all_live_properties() {
                 cleared = true;
                 self.content_changed_after_rebuild = true;
+                self.content_changed_global = true;
             }
         }
         cleared

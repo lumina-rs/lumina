@@ -679,6 +679,22 @@ impl Compositor {
         Ok(())
     }
 
+    #[cfg(not(feature = "text"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_clipped_text_phase_from(
+        &mut self,
+        _device: &wgpu::Device,
+        _encoder: &mut wgpu::CommandEncoder,
+        _target: &wgpu::TextureView,
+        _band: &BandText,
+        _width: u32,
+        _height: u32,
+        _scissor_rect: Option<[u32; 4]>,
+        _skip_runs: usize,
+    ) -> Result<(), CompositorError> {
+        Ok(())
+    }
+
     /// Draws one band of a clipped phase's pre-accumulated text into the
     /// frame's target.
     ///
@@ -696,12 +712,42 @@ impl Compositor {
         height: u32,
         scissor_rect: Option<[u32; 4]>,
     ) -> Result<(), CompositorError> {
+        self.draw_clipped_text_phase_from(
+            device,
+            encoder,
+            target,
+            band,
+            width,
+            height,
+            scissor_rect,
+            0,
+        )
+    }
+
+    /// Draws a band's remaining text runs starting at `skip_runs` (after any
+    /// leading glyph runs already fused into the preceding quad render pass).
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_clipped_text_phase_from(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        band: &BandText,
+        width: u32,
+        height: u32,
+        scissor_rect: Option<[u32; 4]>,
+        skip_runs: usize,
+    ) -> Result<(), CompositorError> {
+        if skip_runs >= band.runs().len() {
+            return Ok(());
+        }
         let queue = self
             .state
             .stored_queue
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
-        self.draw_text_runs(
+        self.draw_text_runs_from(
             device,
             &queue,
             encoder,
@@ -711,18 +757,19 @@ impl Compositor {
             height,
             [0.0, 0.0],
             scissor_rect,
+            skip_runs,
         )?;
         Ok(())
     }
 
-    /// Draws a band's text runs, in order, into `target`, projected onto
-    /// `width` × `height` with `viewport_offset` subtracted from positions.
-    /// A glyph run draws in a pass of its lane's pipeline; a vibrant line
-    /// draws after a copy of the target as it stands, so it adapts to all
-    /// that was drawn before it.
+    /// Draws a band's remaining text runs starting at `skip_runs`, in order,
+    /// into `target`, projected onto `width` × `height` with `viewport_offset`
+    /// subtracted from positions. Consecutive non-vibrant glyph runs share a
+    /// single render pass to avoid redundant DRAM tile load/store round-trips;
+    /// a vibrant line draws after a copy of the target as it stands.
     #[cfg(feature = "text")]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_text_runs(
+    pub(super) fn draw_text_runs_from(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -733,39 +780,89 @@ impl Compositor {
         height: u32,
         viewport_offset: [f32; 2],
         scissor_rect: Option<[u32; 4]>,
+        skip_runs: usize,
     ) -> Result<(), CompositorError> {
-        for run in band.runs() {
-            match run {
-                TextRun::Glyphs(glyphs) => {
+        use crate::compositor::render::glyph_draw::{
+            PreparedGlyphDraw, encode_prepared_glyph_draw, prepare_frame_glyph_run,
+        };
+
+        let runs = band.runs();
+        let mut idx = skip_runs;
+        while idx < runs.len() {
+            match &runs[idx] {
+                TextRun::Glyphs(_) => {
+                    let run_start = idx;
+                    while idx < runs.len() && matches!(runs[idx], TextRun::Glyphs(_)) {
+                        idx += 1;
+                    }
                     let resources = self
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    crate::compositor::gpu_timestamps::with_timestamped_pass(
-                        self.gpu_timestamps.as_ref(),
-                        glyphs.lane.label(),
-                        encoder,
-                        |encoder, timestamp_writes| {
-                            draw_glyph_run(
+                    let mut prepared_runs: Vec<PreparedGlyphDraw> = Vec::new();
+                    let mut pass_label = "Lumina Plain Text";
+                    for run in &runs[run_start..idx] {
+                        if let TextRun::Glyphs(glyphs) = *run {
+                            if prepared_runs.is_empty() {
+                                pass_label = glyphs.lane.label();
+                            }
+                            if let Some(p) = prepare_frame_glyph_run(
                                 resources,
                                 device,
-                                encoder,
-                                target,
-                                *glyphs,
+                                glyphs,
                                 width,
                                 height,
                                 viewport_offset,
                                 scissor_rect,
-                                timestamp_writes,
-                            )
-                        },
-                    )?;
-                    self.record_capture_phase(
-                        glyphs.lane.label(),
-                        1,
-                        glyphs.count,
-                        (width, height),
-                    );
+                            )? {
+                                prepared_runs.push(p);
+                            }
+                        }
+                    }
+                    if !prepared_runs.is_empty() {
+                        crate::compositor::gpu_timestamps::with_timestamped_pass(
+                            self.gpu_timestamps.as_ref(),
+                            pass_label,
+                            encoder,
+                            |encoder, timestamp_writes| {
+                                let mut pass =
+                                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                        label: Some(pass_label),
+                                        color_attachments: &[Some(
+                                            wgpu::RenderPassColorAttachment {
+                                                view: target,
+                                                resolve_target: None,
+                                                ops: wgpu::Operations {
+                                                    load: wgpu::LoadOp::Load,
+                                                    store: wgpu::StoreOp::Store,
+                                                },
+                                                depth_slice: None,
+                                            },
+                                        )],
+                                        depth_stencil_attachment: None,
+                                        timestamp_writes,
+                                        occlusion_query_set: None,
+                                        multiview_mask: None,
+                                    });
+                                for prepared in &prepared_runs {
+                                    encode_prepared_glyph_draw(
+                                        &mut pass,
+                                        resources,
+                                        prepared,
+                                        (width, height),
+                                    );
+                                }
+                            },
+                        );
+                        for prepared in &prepared_runs {
+                            self.record_capture_phase(
+                                prepared.lane.label(),
+                                1,
+                                prepared.instances.len() as u32,
+                                (width, height),
+                            );
+                        }
+                    }
                 }
                 TextRun::Vibrant(lines) => {
                     for &(start, count, ref config) in lines {
@@ -811,11 +908,57 @@ impl Compositor {
                             scissor_rect,
                         )?;
                     }
+                    idx += 1;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Pre-prepares all leading non-vibrant glyph runs of `band` so they can be
+/// encoded directly inside the preceding quad render pass.
+#[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_leading_glyph_runs(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    band: &BandText,
+    width: u32,
+    height: u32,
+    viewport_offset: [f32; 2],
+    scissor_rect: Option<[u32; 4]>,
+) -> Result<
+    (
+        Vec<crate::compositor::render::glyph_draw::PreparedGlyphDraw>,
+        usize,
+    ),
+    CompositorError,
+> {
+    use crate::compositor::render::glyph_draw::prepare_frame_glyph_run;
+
+    let mut prepared = Vec::new();
+    let mut consumed = 0usize;
+    for run in band.runs() {
+        match *run {
+            TextRun::Glyphs(glyphs) => {
+                if let Some(p) = prepare_frame_glyph_run(
+                    resources,
+                    device,
+                    glyphs,
+                    width,
+                    height,
+                    viewport_offset,
+                    scissor_rect,
+                )? {
+                    prepared.push(p);
+                }
+                consumed += 1;
+            }
+            TextRun::Vibrant(_) => break,
+        }
+    }
+    Ok((prepared, consumed))
 }
 
 /// Draws one run of glyphs into `target`, over what it holds, in a pass of

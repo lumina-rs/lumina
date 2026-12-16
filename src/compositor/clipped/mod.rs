@@ -498,8 +498,10 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
         needs_stencil: bool,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
+        trailing_text: Option<&crate::compositor::clip_planning::BandText>,
+        text_scissor: Option<[u32; 4]>,
         filter: impl Fn(&ClippedGroupRange) -> bool,
-    ) -> Result<(), CompositorError> {
+    ) -> Result<usize, CompositorError> {
         let surface = ClippedSurface::Scene {
             view: target,
             width,
@@ -519,6 +521,7 @@ impl Compositor {
         let mut pending_load = load_op;
         let mut rendered_coalesced: HashSet<usize> = HashSet::new();
         let mut open_sum: Option<OpenSum> = None;
+        let mut consumed_text_runs = 0usize;
         let mut gi = 0;
 
         while gi < group_ranges.len() {
@@ -640,10 +643,38 @@ impl Compositor {
                 let pass_load_op = pending_load;
                 pending_load = wgpu::LoadOp::Load;
 
+                let is_final_matching_pass = !group_ranges[gi..].iter().any(&filter);
                 let resources = self
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
+
+                #[cfg(feature = "text")]
+                let fused_text = if is_final_matching_pass
+                    && consumed_text_runs == 0
+                    && let Some(band_text) = trailing_text
+                {
+                    let device = self
+                        .state
+                        .stored_device
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let (prepared, consumed) = self::text::prepare_leading_glyph_runs(
+                        resources,
+                        device,
+                        band_text,
+                        width,
+                        height,
+                        [0.0, 0.0],
+                        text_scissor,
+                    )?;
+                    consumed_text_runs = consumed;
+                    prepared
+                } else {
+                    Vec::new()
+                };
+                #[cfg(not(feature = "text"))]
+                let _ = (is_final_matching_pass, trailing_text, text_scissor);
 
                 let (batch_draws, batch_instances) =
                     crate::compositor::gpu_timestamps::with_timestamped_pass(
@@ -739,6 +770,15 @@ impl Compositor {
                                         resources.sdf_pipeline.dummy_texture_bind_group(),
                                     );
                             }
+                            #[cfg(feature = "text")]
+                            for glyph in &fused_text {
+                                crate::compositor::render::glyph_draw::encode_prepared_glyph_draw(
+                                    &mut render_pass,
+                                    resources,
+                                    glyph,
+                                    (width, height),
+                                );
+                            }
                             (batch_draws, batch_instances)
                         },
                     );
@@ -749,6 +789,15 @@ impl Compositor {
                     batch_instances,
                     self.state.physical_size,
                 );
+                #[cfg(feature = "text")]
+                for glyph in &fused_text {
+                    self.record_capture_phase(
+                        glyph.lane.label(),
+                        1,
+                        glyph.instances.len() as u32,
+                        (width, height),
+                    );
+                }
             } else {
                 // Stencil group with needs_stencil=false or stencil_count=0: skip
                 gi += 1;
@@ -758,7 +807,7 @@ impl Compositor {
         // If the surface was never touched and load_op was Clear, emit a clear pass.
         ensure_surface_cleared(encoder, target, &mut pending_load);
 
-        Ok(())
+        Ok(consumed_text_runs)
     }
 
     /// Renders the quad groups `matches` selects into an offscreen target, in
@@ -786,7 +835,8 @@ impl Compositor {
         frame_uniforms: &SdfFrameUniforms,
         scale: f32,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
-    ) -> Result<(), CompositorError> {
+        trailing_text: Option<&crate::compositor::clip_planning::BandText>,
+    ) -> Result<usize, CompositorError> {
         let device = self
             .state
             .stored_device
@@ -828,6 +878,7 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
+        let mut consumed_text_runs = 0usize;
         let mut gi = 0;
         while gi < group_ranges.len() {
             let gr = &group_ranges[gi];
@@ -929,10 +980,34 @@ impl Compositor {
                 let pass_load_op = pending_load;
                 pending_load = wgpu::LoadOp::Load;
 
+                let is_final_matching_pass = !group_ranges[gi..].iter().any(&matches);
                 let resources = self
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
+
+                #[cfg(feature = "text")]
+                let fused_text = if is_final_matching_pass
+                    && consumed_text_runs == 0
+                    && let Some(band_text) = trailing_text
+                {
+                    let (prepared, consumed) = self::text::prepare_leading_glyph_runs(
+                        resources,
+                        &device,
+                        band_text,
+                        target.width,
+                        target.height,
+                        origin,
+                        None,
+                    )?;
+                    consumed_text_runs = consumed;
+                    prepared
+                } else {
+                    Vec::new()
+                };
+                #[cfg(not(feature = "text"))]
+                let _ = (is_final_matching_pass, trailing_text);
+
                 let (draws, instances) = crate::compositor::gpu_timestamps::with_timestamped_pass(
                     self.gpu_timestamps.as_ref(),
                     "content_layer_rtt",
@@ -1015,6 +1090,15 @@ impl Compositor {
                                     resources.sdf_pipeline.dummy_texture_bind_group(),
                                 );
                         }
+                        #[cfg(feature = "text")]
+                        for glyph in &fused_text {
+                            crate::compositor::render::glyph_draw::encode_prepared_glyph_draw(
+                                &mut render_pass,
+                                resources,
+                                glyph,
+                                (target.width, target.height),
+                            );
+                        }
                         (batch_draws, batch_instances)
                     },
                 );
@@ -1025,6 +1109,15 @@ impl Compositor {
                     instances,
                     (target.width, target.height),
                 );
+                #[cfg(feature = "text")]
+                for glyph in &fused_text {
+                    self.record_capture_phase(
+                        glyph.lane.label(),
+                        1,
+                        glyph.instances.len() as u32,
+                        (target.width, target.height),
+                    );
+                }
                 continue;
             }
             gi += 1;
@@ -1033,6 +1126,6 @@ impl Compositor {
         // A container whose only matching groups were skipped (stencil
         // pipelines unavailable) must still start from a cleared texture.
         ensure_surface_cleared(encoder, &target.view, &mut pending_load);
-        Ok(())
+        Ok(consumed_text_runs)
     }
 }

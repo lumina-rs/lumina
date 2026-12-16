@@ -373,6 +373,10 @@ pub struct ContentLayerCache {
     /// Per-container epochs supplied by the current frame's `ViewTree`, falling
     /// back to the global `rebuild_counter` for callers that don't set them.
     frame_epochs: std::collections::HashMap<String, u64>,
+    /// Per-container non-quiescent override set for the current frame.
+    /// When `Some(dirty)`, a container is quiescent iff `!dirty.contains(key)`.
+    /// When `None`, the global `quiescent` parameter governs every container.
+    frame_non_quiescent: Option<std::collections::HashSet<String>>,
 }
 
 impl ContentLayerCache {
@@ -386,9 +390,27 @@ impl ContentLayerCache {
         self.frame_epochs = epochs;
     }
 
-    /// Clears transient per-frame epochs after a render call completes.
+    /// Sets the per-container non-quiescent override for the upcoming render call.
+    pub(crate) fn set_frame_non_quiescent(
+        &mut self,
+        non_quiescent: Option<std::collections::HashSet<String>>,
+    ) {
+        self.frame_non_quiescent = non_quiescent;
+    }
+
+    /// Clears transient per-frame epochs and quiescence overrides after a render call completes.
     pub(crate) fn clear_frame_epochs(&mut self) {
         self.frame_epochs.clear();
+        self.frame_non_quiescent = None;
+    }
+
+    /// Returns whether scroll container `key` is quiescent on the current frame.
+    #[inline]
+    pub(crate) fn is_frame_quiescent(&self, key: &str, fallback_quiescent: bool) -> bool {
+        match &self.frame_non_quiescent {
+            Some(dirty) => !dirty.contains(key),
+            None => fallback_quiescent,
+        }
     }
 
     /// Returns the content epoch for `key` on the current frame, falling back

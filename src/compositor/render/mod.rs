@@ -659,8 +659,9 @@ impl Compositor {
         let (frame_bind_group, scene_frame_bind_group) = {
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
+            resources.render_targets.ensure_scene_sized(device)?;
             let sdf = &resources.sdf_pipeline;
             let frame_bg = sdf.create_frame_bind_group(device, &frame_uniforms, None);
             let scene_bg = with_scene_frame.then(|| {
