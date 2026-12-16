@@ -345,6 +345,9 @@ impl Style {
         self.texture_mix.to_bits().hash(hasher);
         self.texture_scale[0].to_bits().hash(hasher);
         self.texture_scale[1].to_bits().hash(hasher);
+        for v in self.texture_uv_rect {
+            v.to_bits().hash(hasher);
+        }
         self.texture_layer.hash(hasher);
         self.texture_is_template.hash(hasher);
         self.texture_is_render_target.hash(hasher);

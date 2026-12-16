@@ -181,6 +181,55 @@ pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(
     })
 }
 
+/// Per-frame pool of `(Buffer, BindGroup)` uniform slots.
+///
+/// Each pass within a single submission acquires its own disjoint slot (so
+/// `queue.write_buffer` calls never overwrite an earlier pass's uniforms in the
+/// same submit), and [`reset`](Self::reset) rewinds the cursor at the start of
+/// the next frame so buffers and bind groups are reused with zero GPU
+/// allocations in steady state.
+#[derive(Default)]
+pub(crate) struct UniformSlotPool {
+    slots: std::cell::RefCell<Vec<(wgpu::Buffer, wgpu::BindGroup)>>,
+    cursor: std::cell::Cell<usize>,
+}
+
+impl UniformSlotPool {
+    /// Rewinds the pool cursor to slot 0 for a new frame submission.
+    pub(crate) fn reset(&self) {
+        self.cursor.set(0);
+    }
+
+    /// Acquires the next slot, writes `uniforms` into its buffer via `queue`,
+    /// and returns a clone of its bind group (creating a new slot only when the
+    /// frame exceeds the pool's high-water mark).
+    pub(crate) fn acquire<T: bytemuck::Pod>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        uniforms: &T,
+        build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
+    ) -> wgpu::BindGroup {
+        let idx = self.cursor.get();
+        self.cursor.set(idx + 1);
+        let mut slots = self.slots.borrow_mut();
+        if let Some((buffer, bind_group)) = slots.get(idx) {
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(uniforms));
+            return bind_group.clone();
+        }
+        let buffer = allocate::buffer_for::<T>(
+            device,
+            label,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(uniforms));
+        let bind_group = build_bind_group(&buffer);
+        slots.push((buffer, bind_group.clone()));
+        bind_group
+    }
+}
+
 /// Single-binding uniform buffer bind group layout (binding 0, no dynamic offset).
 pub(crate) fn uniform_layout(
     device: &wgpu::Device,

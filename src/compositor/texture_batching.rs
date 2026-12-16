@@ -77,7 +77,15 @@ fn build_texture_batches_with(
     for (i, instance) in instances[(start + 1)..end].iter().enumerate() {
         let abs_idx = (start + 1 + i) as u32;
         let tex_id = texture_id_fn(instance);
-        if tex_id != current_tex_id {
+        // Untextured quads (texture_id == 0) never sample `texture_atlas` in
+        // sdf.wgsl (`if texture_id > 0u`), so they are compatible with any
+        // bound texture and do not need to split a batch.
+        if tex_id == 0 {
+            continue;
+        }
+        if current_tex_id == 0 {
+            current_tex_id = tex_id;
+        } else if tex_id != current_tex_id {
             batches.push(TextureBatch {
                 texture_id: current_tex_id,
                 start: batch_start,
@@ -330,25 +338,15 @@ mod tests {
 
     #[test]
     fn consecutive_grouping() {
-        // [0, 0, 5, 5, 0, 7]
+        // [0, 0, 5, 5, 0, 7] — untextured quads (0) merge with surrounding texture batches
         let instances = vec![inst(0), inst(0), inst(5), inst(5), inst(0), inst(7)];
         let batches = build_texture_batches_with(&instances, 0, 6, identity_lookup);
         assert_eq!(
             batches,
             vec![
                 TextureBatch {
-                    texture_id: 0,
-                    start: 0,
-                    end: 2
-                },
-                TextureBatch {
                     texture_id: 5,
-                    start: 2,
-                    end: 4
-                },
-                TextureBatch {
-                    texture_id: 0,
-                    start: 4,
+                    start: 0,
                     end: 5
                 },
                 TextureBatch {
@@ -361,14 +359,29 @@ mod tests {
     }
 
     #[test]
-    fn does_not_merge_non_consecutive() {
-        // Same texture_id at positions 0 and 2, but different in between
-        let instances = vec![inst(5), inst(0), inst(5)];
+    fn does_not_merge_non_consecutive_distinct_textures() {
+        // Same texture_id at positions 0 and 2, with a different real texture in between
+        let instances = vec![inst(5), inst(2), inst(5)];
         let batches = build_texture_batches_with(&instances, 0, 3, identity_lookup);
         assert_eq!(batches.len(), 3);
         assert_eq!(batches[0].texture_id, 5);
-        assert_eq!(batches[1].texture_id, 0);
+        assert_eq!(batches[1].texture_id, 2);
         assert_eq!(batches[2].texture_id, 5);
+    }
+
+    #[test]
+    fn merges_same_texture_across_untextured_quads() {
+        // Untextured quads (0) do not sample the texture binding, so [5, 0, 5] stays one draw
+        let instances = vec![inst(5), inst(0), inst(5)];
+        let batches = build_texture_batches_with(&instances, 0, 3, identity_lookup);
+        assert_eq!(
+            batches,
+            vec![TextureBatch {
+                texture_id: 5,
+                start: 0,
+                end: 3
+            }]
+        );
     }
 
     #[test]
@@ -461,8 +474,8 @@ mod tests {
 
     #[test]
     fn typical_ui_pattern() {
-        // Typical widget scene: mostly untextured quads with a few icon quads
-        // [bg, panel, label, label, icon, label, icon, panel]
+        // Typical widget scene: mostly untextured quads with icon quads sharing an atlas texture
+        // [bg, panel, label, label, icon, label, icon, panel] -> single draw call
         let instances = vec![
             inst(0),
             inst(0),
@@ -476,33 +489,11 @@ mod tests {
         let batches = build_texture_batches_with(&instances, 0, 8, identity_lookup);
         assert_eq!(
             batches,
-            vec![
-                TextureBatch {
-                    texture_id: 0,
-                    start: 0,
-                    end: 4
-                },
-                TextureBatch {
-                    texture_id: 42,
-                    start: 4,
-                    end: 5
-                },
-                TextureBatch {
-                    texture_id: 0,
-                    start: 5,
-                    end: 6
-                },
-                TextureBatch {
-                    texture_id: 42,
-                    start: 6,
-                    end: 7
-                },
-                TextureBatch {
-                    texture_id: 0,
-                    start: 7,
-                    end: 8
-                },
-            ]
+            vec![TextureBatch {
+                texture_id: 42,
+                start: 0,
+                end: 8
+            }]
         );
     }
 }

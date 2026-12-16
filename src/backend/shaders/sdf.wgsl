@@ -148,6 +148,7 @@ struct QuadMaterial {
     backdrop_rim: vec4<f32>,               // colour-stage rim: x = width (logical px), y = brightness
     backdrop_rim_fill_color: vec4<f32>,    // rim fill, in place of glass fill inside the band
     backdrop_sample: vec4<f32>,            // magnifier sampling: [offset_x, offset_y, sample_scale, 0]
+    texture_uv_rect: vec4<f32>,            // atlas sub-rect [u0, v0, u_span, v_span]; [0,0,1,1] = full texture
 }
 
 // Per-instance style data stored in GPU storage buffer (Phase 15: style-indexed instancing).
@@ -2020,7 +2021,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         discard;
     }
 
-    // Borrow material via storage pointer instead of copying the 672-byte
+    // Borrow material via storage pointer instead of copying the 688-byte
     // QuadMaterial struct into thread-local registers on every pixel.
     let mat = &materials[in.material_id];
 
@@ -2030,26 +2031,30 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     let local_dy = dpdy(in.local_pos);
 
     // Apply inverse skew transform to sample coordinates.
-    // This creates the visual effect of a skewed shape.
-    // Inverse shear matrix: [1, -skew_x; -skew_y, 1]
-    let skew_x = (*mat).skew_x;
-    let skew_y = (*mat).skew_y;
+    // Default material (id == 0) has zero skew, no texture, and zero corner
+    // smoothing, so skip storage loads entirely for plain solid quads.
+    var skew_x = 0.0;
+    var skew_y = 0.0;
     var skewed_pos = in.local_pos;
     var px_dx = local_dx;
     var px_dy = local_dy;
-    if skew_x != 0.0 || skew_y != 0.0 {
-        skewed_pos = vec2<f32>(
-            in.local_pos.x - skew_x * in.local_pos.y,
-            in.local_pos.y - skew_y * in.local_pos.x
-        );
-        px_dx = vec2<f32>(
-            local_dx.x - skew_x * local_dx.y,
-            local_dx.y - skew_y * local_dx.x
-        );
-        px_dy = vec2<f32>(
-            local_dy.x - skew_x * local_dy.y,
-            local_dy.y - skew_y * local_dy.x
-        );
+    if in.material_id != 0u {
+        skew_x = (*mat).skew_x;
+        skew_y = (*mat).skew_y;
+        if skew_x != 0.0 || skew_y != 0.0 {
+            skewed_pos = vec2<f32>(
+                in.local_pos.x - skew_x * in.local_pos.y,
+                in.local_pos.y - skew_y * in.local_pos.x
+            );
+            px_dx = vec2<f32>(
+                local_dx.x - skew_x * local_dx.y,
+                local_dx.y - skew_y * local_dx.x
+            );
+            px_dy = vec2<f32>(
+                local_dy.x - skew_x * local_dy.y,
+                local_dy.y - skew_y * local_dy.x
+            );
+        }
     }
 
     let half_size = in.size * 0.5;
@@ -2064,19 +2069,37 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // -------------------------------------------------------------------------
     var tex_color = vec4<f32>(0.0);
     var tex_inside = 0.0;
-    let texture_id = (*mat).texture_id;
+    var texture_id = 0u;
+    if in.material_id != 0u {
+        texture_id = (*mat).texture_id;
+    }
     if texture_id > 0u {
         let inv_size = 1.0 / max(in.size, vec2<f32>(1e-3));
         let quad_uv = in.local_pos * inv_size + 0.5;
+        let full_tex_dims = vec2<f32>(textureDimensions(texture_atlas));
+        let uv_rect = (*mat).texture_uv_rect;
+        let is_subrect = uv_rect.z > 0.0 && uv_rect.w > 0.0
+            && (uv_rect.x != 0.0 || uv_rect.y != 0.0 || uv_rect.z != 1.0 || uv_rect.w != 1.0);
+        let effective_tex_dims = select(full_tex_dims, full_tex_dims * uv_rect.zw, is_subrect);
         let fit_k = image_fit_scale(
             in.size,
-            vec2<f32>(textureDimensions(texture_atlas)),
+            effective_tex_dims,
             (*mat).image_fit
         );
         let fit_uv = 0.5 + (quad_uv - 0.5) * fit_k;
         let uv_scale = vec2<f32>((*mat).texture_scale_x, (*mat).texture_scale_y);
-        let tex_uv = fit_uv * uv_scale;
-        let d_factor = inv_size * fit_k * uv_scale;
+        let raw_uv = fit_uv * uv_scale;
+        var tex_uv = raw_uv;
+        var d_factor = inv_size * fit_k * uv_scale;
+        if is_subrect {
+            // Clamp inside the slot's texel centers to emulate ClampToEdge
+            // without bleeding across adjacent atlas icons.
+            let half_texel = vec2<f32>(0.5) / max(full_tex_dims, vec2<f32>(1.0));
+            let uv_min = uv_rect.xy + min(half_texel, uv_rect.zw * 0.5);
+            let uv_max = uv_rect.xy + uv_rect.zw - min(half_texel, uv_rect.zw * 0.5);
+            tex_uv = clamp(uv_rect.xy + raw_uv * uv_rect.zw, uv_min, uv_max);
+            d_factor = d_factor * uv_rect.zw;
+        }
         let tex_texel = textureSampleGrad(
             texture_atlas,
             texture_sampler,
@@ -2106,7 +2129,10 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     }
 
     // Main shape SDF - dispatches to appropriate SDF based on shape_type
-    let corner_smoothing = (*mat).corner_smoothing;
+    var corner_smoothing = 0.0;
+    if in.material_id != 0u {
+        corner_smoothing = (*mat).corner_smoothing;
+    }
     let dist = calculate_shape_sdf(
         skewed_pos,
         half_size,
@@ -2135,6 +2161,21 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         in.vertex_count,
         corner_smoothing,
     );
+
+    // Fast path for default material (id == 0): solid-colour shape with no
+    // border, shadow, gradient, texture, or optical effects.
+    if in.material_id == 0u && in.outline_params.z == 0.0 && frame.debug_mode == 0u {
+        let cov = shape_coverage(probe, 0.0);
+        let cov_a = in.color.a * cov;
+        if cov_a < 0.001 {
+            return vec4<f32>(0.0);
+        }
+        var rgb = in.color.rgb;
+        if in.exposure_opacity.x != 0.0 {
+            rgb = rgb * exp2(in.exposure_opacity.x);
+        }
+        return vec4<f32>(rgb, cov_a * in.exposure_opacity.y);
+    }
 
     // -------------------------------------------------------------------------
     // Outline band. An outline clone paints the shape grown by

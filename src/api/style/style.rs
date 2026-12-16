@@ -424,6 +424,9 @@ pub struct Style {
     pub texture_mix: f32,
     /// Texture tiling scale [x, y]. Default is [1.0, 1.0].
     pub texture_scale: [f32; 2],
+    /// Normalized sub-rectangle `[u0, v0, u_span, v_span]` for atlas-packed
+    /// textures (such as the SVG icon atlas). Default is `[0.0, 0.0, 1.0, 1.0]`.
+    pub(crate) texture_uv_rect: [f32; 4],
     /// Texture array layer index for use with [`TextureArray`].
     ///
     /// When using a texture array (multiple same-sized textures packed into layers),
@@ -697,6 +700,7 @@ impl Style {
             texture: TextureId::NONE,
             texture_mix: 0.0,
             texture_scale: [1.0, 1.0],
+            texture_uv_rect: [0.0, 0.0, 1.0, 1.0],
             texture_layer: 0,
             texture_is_template: false,
             texture_is_render_target: false,

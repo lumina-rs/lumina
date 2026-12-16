@@ -325,6 +325,13 @@ impl Material {
         self
     }
 
+    /// Sets the normalized sub-rectangle `[u0, v0, u_span, v_span]` for an
+    /// atlas-packed texture.
+    pub(crate) fn texture_uv_rect(mut self, uv_rect: [f32; 4]) -> Self {
+        self.inner.texture_uv_rect = uv_rect;
+        self
+    }
+
     /// Sets how the texture maps onto the quad's box.
     ///
     /// The fit is computed in the shader from the quad size and the bound

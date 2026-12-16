@@ -399,6 +399,10 @@ pub struct QuadMaterial {
     /// sampled center. Carried for `BackdropConfig::from_material`; the
     /// shader never reads it directly.
     pub backdrop_sample: [f32; 4],
+    /// Normalized sub-rectangle `[u0, v0, u_span, v_span]` within the bound
+    /// texture for atlas-packed textures (such as the SVG icon atlas).
+    /// `[0.0, 0.0, 1.0, 1.0]` samples the entire texture.
+    pub texture_uv_rect: [f32; 4],
 }
 
 /// Backdrop flag bits carried on [`QuadMaterial::backdrop_flags`].
@@ -465,8 +469,9 @@ impl Default for QuadMaterial {
 /// + 16 (adaptive blend mode + pad) + 16 (backdrop ramp)
 /// + 16 (edge-band displacement) + 32 (colour-stage rim)
 /// + 64 (per-edge border widths + 4 edge colours)
-/// + 16 (backdrop_sample: offset + uniform zoom) = 672
-pub const QUAD_MATERIAL_WGSL_SIZE: usize = 672;
+/// + 16 (backdrop_sample: offset + uniform zoom)
+/// + 16 (texture_uv_rect: atlas sub-rectangle) = 688
+pub const QUAD_MATERIAL_WGSL_SIZE: usize = 688;
 
 const _QUAD_MATERIAL_SIZE_CHECK: () = {
     // Verify struct size matches WGSL layout
@@ -712,6 +717,7 @@ impl QuadMaterial {
         backdrop_rim: [0.0; 4],
         backdrop_rim_fill_color: [0.0; 4],
         backdrop_sample: [0.0; 4],
+        texture_uv_rect: [0.0, 0.0, 1.0, 1.0],
     };
 
     /// Returns true if any edge has a non-zero border width.
@@ -785,6 +791,9 @@ impl QuadMaterial {
         self.texture_is_render_target.hash(&mut hasher);
         self.texture_blend.to_bits().hash(&mut hasher);
         for v in &self.texture_scale {
+            v.to_bits().hash(&mut hasher);
+        }
+        for v in &self.texture_uv_rect {
             v.to_bits().hash(&mut hasher);
         }
         self.backdrop_blur_enabled.hash(&mut hasher);

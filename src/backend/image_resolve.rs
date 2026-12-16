@@ -51,13 +51,13 @@ pub(crate) fn resolve_images(
                     (request.width, request.height),
                     request.fit,
                 ) {
-                    resolved.insert(request.view_id, id);
+                    resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
                 }
             }
         }
         #[cfg(feature = "svg")]
         for request in tree.collect_svg_image_requests(scale) {
-            match textures.load_svg_cached(
+            match textures.load_svg_cached_atlas(
                 device,
                 queue,
                 layout,
@@ -66,8 +66,8 @@ pub(crate) fn resolve_images(
                 request.width,
                 request.height,
             ) {
-                Ok(id) => {
-                    resolved.insert(request.view_id, id);
+                Ok(entry) => {
+                    resolved.insert(request.view_id, entry);
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -80,11 +80,11 @@ pub(crate) fn resolve_images(
         }
         for request in tree.collect_gpu_canvas_requests(scale) {
             if let Some(id) = textures.prepare_canvas(device, layout, &request) {
-                resolved.insert(request.view_id, id);
+                resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
             }
         }
         textures.mark_canvas_resolve_ran();
-        tree.apply_image_textures(&resolved);
+        tree.apply_resolved_image_textures(&resolved);
     }
     textures.finish_image_resolve();
 }

@@ -622,6 +622,7 @@ impl Quad {
                     self.style.texture_mix,
                     self.style.texture_scale,
                 )
+                .texture_uv_rect(self.style.texture_uv_rect)
                 .texture_fit(self.style.image_fit);
             if self.style.texture_is_template {
                 mat = mat.texture_template(true);

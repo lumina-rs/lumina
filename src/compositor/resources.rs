@@ -1941,6 +1941,13 @@ impl CompositorResources {
         self.solid_region_buffer.begin_frame();
         self.rtt_buffer.begin_frame();
         self.text.begin_frame();
+        self.sdf_pipeline.reset_uniform_pool();
+        if let Some(ref p) = self.text_pipeline {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.styled_text_pipeline {
+            p.reset_uniform_pool();
+        }
     }
 
     /// Checks if a specific pipeline is available.

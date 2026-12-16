@@ -404,18 +404,38 @@ impl ViewTree {
         if resolved.is_empty() {
             return false;
         }
+        self.apply_image_textures_with(&|id| {
+            resolved.get(&id).map(|&tex| (tex, [0.0, 0.0, 1.0, 1.0]))
+        })
+    }
+
+    /// Applies resolved textures together with optional atlas UV sub-rects.
+    pub(crate) fn apply_resolved_image_textures(
+        &mut self,
+        resolved: &std::collections::HashMap<ViewId, (crate::api::TextureId, [f32; 4])>,
+    ) -> bool {
+        if resolved.is_empty() {
+            return false;
+        }
+        self.apply_image_textures_with(&|id| resolved.get(&id).copied())
+    }
+
+    fn apply_image_textures_with<F>(&mut self, lookup: &F) -> bool
+    where
+        F: Fn(ViewId) -> Option<(crate::api::TextureId, [f32; 4])>,
+    {
         // Keys whose cached scene fragment was drawn before this texture
         // existed.
         let mut dirtied = Vec::new();
         let mut changed =
-            apply_image_textures_recursive(self.root_mut(), resolved, None, &mut dirtied);
+            apply_image_textures_recursive(self.root_mut(), lookup, None, &mut dirtied);
         for layer in self.overlays_mut() {
-            changed |= layer.tree.apply_image_textures(resolved);
+            changed |= layer.tree.apply_image_textures_with(lookup);
         }
         let screens_changed = match self.screen_transition.as_deref_mut() {
             Some(screens) => {
-                let changed = screens.outgoing.apply_image_textures(resolved)
-                    | screens.incoming.apply_image_textures(resolved);
+                let changed = screens.outgoing.apply_image_textures_with(lookup)
+                    | screens.incoming.apply_image_textures_with(lookup);
                 // The screens' pixels just changed, so anything cached from
                 // them (a snapshot of a screen's rendered image) is stale.
                 if changed {
@@ -473,21 +493,26 @@ fn walk_views_with_scale(
 /// The nearest *keyed* ancestor rather than the view itself: an unkeyed image
 /// is drawn into the fragment its closest keyed ancestor owns, and that is the
 /// entry that would replay without it.
-fn apply_image_textures_recursive(
+fn apply_image_textures_recursive<F>(
     view: &mut View,
-    resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
+    lookup: &F,
     nearest_key: Option<&std::borrow::Cow<'static, str>>,
     dirtied: &mut Vec<std::borrow::Cow<'static, str>>,
-) -> bool {
+) -> bool
+where
+    F: Fn(ViewId) -> Option<(crate::api::TextureId, [f32; 4])>,
+{
     let mut changed = false;
-    if let Some(&texture) = resolved.get(&view.id()) {
+    if let Some((texture, uv_rect)) = lookup(view.id()) {
         let template = view.is_svg_template();
         let force_fill = view.gpu_canvas.is_some();
         changed = view.style.texture != texture
+            || view.style.texture_uv_rect != uv_rect
             || view.style.texture_mix != 1.0
             || view.style.texture_is_template != template
             || (force_fill && view.style.image_fit != ImageFit::Fill);
         view.style.texture = texture;
+        view.style.texture_uv_rect = uv_rect;
         view.style.texture_mix = 1.0;
         view.style.texture_is_template = template;
         if force_fill {
@@ -500,7 +525,7 @@ fn apply_image_textures_recursive(
         dirtied.push(key.clone());
     }
     for child in &mut view.children {
-        changed |= apply_image_textures_recursive(child, resolved, key, dirtied);
+        changed |= apply_image_textures_recursive(child, lookup, key, dirtied);
     }
     changed
 }
@@ -1083,6 +1108,7 @@ pub(super) fn inject_interaction_effects(
         if style.shows_texture() {
             m = m
                 .texture_scaled(style.texture, style.texture_mix, style.texture_scale)
+                .texture_uv_rect(style.texture_uv_rect)
                 .texture_fit(style.image_fit);
             if style.texture_is_template {
                 m = m.texture_template(true);

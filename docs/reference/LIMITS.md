@@ -664,6 +664,33 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `svg_cache_evicts_stale_lru_within_budget`,
   `svg_cache_keeps_stale_entries_however_much_is_in_use` (at test budgets)
 
+### `SVG_ATLAS_MAX_SIDE`
+
+`src/backend/textures.rs`
+
+- **Value:** `1024`
+- **Unit:** texels (atlas side)
+- **Bounds:** the side length of the shared RGBA8 SVG icon atlas (4 MiB at 1024², clamped to the
+  device's max texture side)
+- **Derived from:** 4 MiB fits 600+ 36×36 HiDPI UI icons with 1px gutters in one texture while
+  staying well inside `SVG_CACHE_DEFAULT_BUDGET` (16 MiB) and every device's texture limit
+- **Past it:** once the atlas shelves are full, subsequent icons fall back to standalone
+  `load_svg_cached` textures without dropping any icon
+- **Tested by:** `svg_atlas_packs_shelves_and_returns_none_when_full`
+
+### `SVG_ATLAS_MAX_ICON_SIDE`
+
+`src/backend/textures.rs`
+
+- **Value:** `128`
+- **Unit:** physical pixels (longest SVG side)
+- **Bounds:** the largest SVG side eligible for packing into the shared icon atlas
+- **Derived from:** covers UI icons up to 64×64 logical pixels at 2× HiDPI while preventing large
+  illustrations from consuming whole atlas shelves
+- **Past it:** SVGs larger than 128 physical pixels on either side bypass the atlas and allocate a
+  standalone texture managed by `svg_cache`
+- **Tested by:** `svg_atlas_rejects_slot_larger_than_atlas`
+
 ### `RASTER_CACHE_DEFAULT_BUDGET`
 
 `src/backend/textures.rs`

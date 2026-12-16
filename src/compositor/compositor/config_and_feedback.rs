@@ -132,10 +132,16 @@ impl Compositor {
         // Blur pool textures changed — cached results are invalid
         self.state.blur_cache.clear();
         self.state.scene_damage.resize(width, height);
-        // Content layer RTT textures are allocated at the old viewport size.
-        // Rendering with new viewport_size uniform into old-sized textures
-        // causes stretching. Drop them so fresh textures are allocated.
-        self.content_layer_cache.clear();
+        // Content layer cache metadata is invalidated on resize, but recycle
+        // the backing bucketed textures into a short-lived pool so interactive
+        // resize drags avoid reallocating GPU textures when buckets match.
+        let drained = self.content_layer_cache.drain_targets_and_clear();
+        for target in drained {
+            if self.recycled_scroll_targets.len() >= 8 {
+                break;
+            }
+            self.recycled_scroll_targets.push(target);
+        }
         // Cached filtered layers were rasterised at the old size/format; drop them.
         self.layer_filter_cache.clear();
         // Clear bind group caches since texture views have changed

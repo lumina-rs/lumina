@@ -240,6 +240,11 @@ pub struct TextureManager {
     /// working set larger than the budget stays fully resident.
     #[cfg(feature = "svg")]
     svg_cache_budget: u64,
+    /// Shared shelf-packed RGBA8 atlas for small rasterized SVG icons
+    /// (`<= SVG_ATLAS_MAX_ICON_SIDE` px per side) so icons share one
+    /// [`TextureId`] and bind group across draw calls.
+    #[cfg(feature = "svg")]
+    svg_atlas: Option<SvgIconAtlas>,
     /// Decoded raster images keyed by content hash. A bitmap is
     /// size-independent, so one mipmapped texture serves every display size.
     /// Bounded by [`raster_cache_budget`](Self::set_raster_cache_budget)
@@ -325,6 +330,57 @@ impl Stamped for ImageCacheEntry {
 /// over a large SVG from staying resident forever.
 #[cfg(feature = "svg")]
 const SVG_CACHE_DEFAULT_BUDGET: u64 = 16 * 1024 * 1024;
+
+/// Side length in texels of the shared RGBA8 SVG icon atlas (4 MiB at 1024²).
+#[cfg(feature = "svg")]
+const SVG_ATLAS_MAX_SIDE: u32 = 1024;
+
+/// Maximum physical side length of an SVG eligible for packing into the shared
+/// icon atlas. Larger SVGs allocate standalone textures managed by `svg_cache`.
+#[cfg(feature = "svg")]
+const SVG_ATLAS_MAX_ICON_SIDE: u32 = 128;
+
+/// Shelf-packed GPU atlas storing small rasterized SVG icons in one texture.
+#[cfg(feature = "svg")]
+struct SvgIconAtlas {
+    texture_id: TextureId,
+    width: u32,
+    height: u32,
+    cursor_x: u32,
+    cursor_y: u32,
+    shelf_height: u32,
+    entries: HashMap<(u64, u32, u32), [f32; 4]>,
+}
+
+#[cfg(feature = "svg")]
+impl SvgIconAtlas {
+    fn allocate_slot(&mut self, w: u32, h: u32) -> Option<(u32, u32, [f32; 4])> {
+        let padded_w = w.checked_add(2)?;
+        let padded_h = h.checked_add(2)?;
+        if padded_w > self.width || padded_h > self.height {
+            return None;
+        }
+        if self.cursor_x + padded_w > self.width {
+            self.cursor_x = 0;
+            self.cursor_y = self.cursor_y.checked_add(self.shelf_height)?;
+            self.shelf_height = 0;
+        }
+        if self.cursor_y + padded_h > self.height {
+            return None;
+        }
+        let slot_x = self.cursor_x + 1;
+        let slot_y = self.cursor_y + 1;
+        self.cursor_x += padded_w;
+        self.shelf_height = self.shelf_height.max(padded_h);
+        let uv_rect = [
+            slot_x as f32 / self.width as f32,
+            slot_y as f32 / self.height as f32,
+            w as f32 / self.width as f32,
+            h as f32 / self.height as f32,
+        ];
+        Some((slot_x, slot_y, uv_rect))
+    }
+}
 
 /// Default [`raster_cache`](TextureManager) eviction budget. One photo is
 /// tens of megabytes where an icon is tens of kilobytes (a 12 MP image is
@@ -424,6 +480,8 @@ impl TextureManager {
             svg_cache: HashMap::new(),
             #[cfg(feature = "svg")]
             svg_cache_budget: SVG_CACHE_DEFAULT_BUDGET,
+            #[cfg(feature = "svg")]
+            svg_atlas: None,
             #[cfg(feature = "raster-images")]
             raster_cache: HashMap::new(),
             #[cfg(feature = "raster-images")]
@@ -954,6 +1012,152 @@ impl TextureManager {
             },
         );
         Ok(id)
+    }
+
+    /// Rasterizes a small SVG into the shared icon atlas when it fits, falling
+    /// back to a standalone [`load_svg_cached`](Self::load_svg_cached) texture
+    /// for oversized icons or once the atlas is full.
+    ///
+    /// Returns `(texture_id, uv_rect)` where `uv_rect` is `[u0, v0, u_span, v_span]`.
+    #[cfg(feature = "svg")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_svg_cached_atlas(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        svg_data: &[u8],
+        content_hash: u64,
+        physical_width: u32,
+        physical_height: u32,
+    ) -> Result<(TextureId, [f32; 4]), TextureError> {
+        let key = (content_hash, physical_width, physical_height);
+        if let Some(atlas) = self.svg_atlas.as_ref()
+            && let Some(&uv_rect) = atlas.entries.get(&key)
+        {
+            return Ok((atlas.texture_id, uv_rect));
+        }
+
+        if physical_width > 0
+            && physical_height > 0
+            && physical_width <= SVG_ATLAS_MAX_ICON_SIDE
+            && physical_height <= SVG_ATLAS_MAX_ICON_SIDE
+        {
+            // Lazily allocate the shared atlas texture on first eligible icon.
+            if self.svg_atlas.is_none() {
+                let side = allocate::max_texture_side(device).min(SVG_ATLAS_MAX_SIDE);
+                if side >= physical_width + 2 && side >= physical_height + 2 {
+                    let texture = allocate::texture(
+                        device,
+                        &wgpu::TextureDescriptor {
+                            label: Some("SVG Icon Atlas"),
+                            size: wgpu::Extent3d {
+                                width: side,
+                                height: side,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::COPY_DST,
+                            view_formats: &[],
+                        },
+                    )?;
+                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("SVG Icon Atlas Bind Group"),
+                        layout: bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                        ],
+                    });
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    self.textures.insert(
+                        id,
+                        ManagedTexture {
+                            texture,
+                            view,
+                            width: side,
+                            height: side,
+                            mip_levels: 1,
+                            mipmaps: Mipmaps::None,
+                            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                            generation: AtomicU64::new(1),
+                        },
+                    );
+                    self.bind_groups.insert(id, bind_group);
+                    self.svg_atlas = Some(SvgIconAtlas {
+                        texture_id: TextureId(id),
+                        width: side,
+                        height: side,
+                        cursor_x: 0,
+                        cursor_y: 0,
+                        shelf_height: 0,
+                        entries: HashMap::new(),
+                    });
+                }
+            }
+
+            if let Some(atlas) = self.svg_atlas.as_mut() {
+                let pixels = rasterize_svg_to_straight_alpha(
+                    svg_data,
+                    physical_width,
+                    physical_height,
+                    1.0,
+                )?;
+                if let Some((slot_x, slot_y, uv_rect)) =
+                    atlas.allocate_slot(physical_width, physical_height)
+                    && let Some(managed) = self.textures.get(&atlas.texture_id.0)
+                {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &managed.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: slot_x,
+                                y: slot_y,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &pixels,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(physical_width * 4),
+                            rows_per_image: Some(physical_height),
+                        },
+                        wgpu::Extent3d {
+                            width: physical_width,
+                            height: physical_height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    atlas.entries.insert(key, uv_rect);
+                    return Ok((atlas.texture_id, uv_rect));
+                }
+            }
+        }
+
+        let id = self.load_svg_cached(
+            device,
+            queue,
+            bind_group_layout,
+            svg_data,
+            content_hash,
+            physical_width,
+            physical_height,
+        )?;
+        Ok((id, [0.0, 0.0, 1.0, 1.0]))
     }
 
     /// Installs the hook that wakes the host when a deferred decode lands,
@@ -1785,7 +1989,16 @@ impl TextureManager {
         }
         self.bind_groups.remove(&id.0);
         #[cfg(feature = "svg")]
-        self.svg_cache.retain(|_, entry| entry.texture != id);
+        {
+            self.svg_cache.retain(|_, entry| entry.texture != id);
+            if self
+                .svg_atlas
+                .as_ref()
+                .is_some_and(|atlas| atlas.texture_id == id)
+            {
+                self.svg_atlas = None;
+            }
+        }
         #[cfg(feature = "raster-images")]
         self.raster_cache.retain(|_, entry| entry.texture != id);
         Ok(())

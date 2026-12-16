@@ -285,6 +285,10 @@ pub struct Renderer<'window> {
     profiler_overlay: Option<ProfilerOverlay>,
     /// What the last presented frame dropped or drew approximately.
     last_fidelity: crate::compositor::FidelityReport,
+    /// Deferred resize from `WindowEvent::Resized`, coalesced until the next
+    /// frame begins so rapid OS resize events trigger at most one swapchain
+    /// configure and target resize per rendered frame.
+    pending_resize: Option<(u32, u32)>,
 }
 
 /// One frame's pushed developer-tool overlay: drawn above the app's own
@@ -877,6 +881,7 @@ impl<'window> Renderer<'window> {
             #[cfg(feature = "profiler")]
             profiler_overlay: None,
             last_fidelity: crate::compositor::FidelityReport::default(),
+            pending_resize: None,
         })
     }
 
@@ -1191,6 +1196,7 @@ impl<'window> Renderer<'window> {
     /// second resize per event is a caller handling the event twice, not
     /// something to skip here.
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.pending_resize = None;
         if width > 0 && height > 0 {
             let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&self.device));
             tracing::info!(width, height, render_fit = fit.factor, "Renderer resized");
@@ -1375,6 +1381,10 @@ impl<'window> Renderer<'window> {
     /// HiDPI scaling automatically.
     #[inline]
     pub fn size(&self) -> (f32, f32) {
+        if let Some((w, h)) = self.pending_resize {
+            let scale = self.scale_factor.max(f32::EPSILON);
+            return (w as f32 / scale, h as f32 / scale);
+        }
         self.compositor.logical_size()
     }
 
@@ -1974,8 +1984,13 @@ impl<'window> Renderer<'window> {
 
         match event {
             winit::event::WindowEvent::Resized(size) => {
-                if (size.width, size.height) != self.window_size || self.resize_refusal.is_some() {
-                    self.resize(size.width, size.height);
+                if size.width > 0
+                    && size.height > 0
+                    && ((size.width, size.height) != self.window_size
+                        || self.resize_refusal.is_some())
+                {
+                    self.window_size = (size.width, size.height);
+                    self.pending_resize = Some((size.width, size.height));
                 }
                 true
             }
@@ -2825,6 +2840,9 @@ impl<'window> Renderer<'window> {
         clear_color: wgpu::Color,
         time: f64,
     ) -> Result<Frame<'_, 'window>, RenderError> {
+        if let Some((w, h)) = self.pending_resize.take() {
+            self.resize(w, h);
+        }
         if let Some(refusal) = &self.resize_refusal {
             return Err(CompositorError::OverDeviceLimit(refusal.clone()).into());
         }

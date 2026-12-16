@@ -521,6 +521,7 @@ impl Compositor {
             prepared.height,
         )?;
 
+        self.recycled_scroll_targets.clear();
         self.finish_clipped_frame(&scroll_keys);
         Ok(())
     }
@@ -528,7 +529,7 @@ impl Compositor {
     /// Collects all scroll container keys sorted outer-to-inner by unfitted
     /// area and allocates (or reuses) RTT targets for those with fresh content.
     fn collect_scroll_keys_and_targets(
-        &self,
+        &mut self,
         prepared: &PreparedClippedFrame,
         unfitted_scroll_containers: &[ScrollContainerInfo],
         rebuild_counter: u64,
@@ -580,7 +581,14 @@ impl Compositor {
                     .content_layer_cache
                     .get(key)
                     .and_then(|entry| entry.target.clone())
-                    .filter(|t| t.width == tex_w && t.height == tex_h);
+                    .filter(|t| t.width == tex_w && t.height == tex_h)
+                    .or_else(|| {
+                        let idx = self
+                            .recycled_scroll_targets
+                            .iter()
+                            .position(|t| t.width == tex_w && t.height == tex_h)?;
+                        Some(self.recycled_scroll_targets.swap_remove(idx))
+                    });
                 let target = match target {
                     Some(target) => target,
                     None => Arc::new(

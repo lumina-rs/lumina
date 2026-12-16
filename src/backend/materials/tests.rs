@@ -268,7 +268,7 @@ fn test_quad_material_size_alignment() {
         "QuadMaterial size {size} is not 16-byte aligned"
     );
     // Field-by-field breakdown: QUAD_MATERIAL_WGSL_SIZE.
-    assert_eq!(size, 672, "QuadMaterial size changed unexpectedly");
+    assert_eq!(size, 688, "QuadMaterial size changed unexpectedly");
     // Also verify compile-time constant matches
     assert_eq!(size, super::QUAD_MATERIAL_WGSL_SIZE);
 }
@@ -442,8 +442,11 @@ fn test_quad_material_field_offsets() {
     // Row 41: magnifier / offset sampling transform (16 bytes)
     assert_eq!(offset_of!(QuadMaterial, backdrop_sample), 656);
 
-    // Final size check (42 rows × 16 bytes = 672 bytes)
-    assert_eq!(std::mem::size_of::<QuadMaterial>(), 672);
+    // Row 42: atlas sub-rectangle UV bounds (16 bytes)
+    assert_eq!(offset_of!(QuadMaterial, texture_uv_rect), 672);
+
+    // Final size check (43 rows × 16 bytes = 688 bytes)
+    assert_eq!(std::mem::size_of::<QuadMaterial>(), 688);
 }
 
 #[test]

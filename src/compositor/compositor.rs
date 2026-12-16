@@ -121,6 +121,10 @@ pub struct Compositor {
     /// Cache of content layers for scroll container RTT caching.
     /// Persists across frames — the rebuild counter determines validity.
     pub(crate) content_layer_cache: super::content_layer::ContentLayerCache,
+    /// Scroll container RTT textures drained on viewport resize and recycled on
+    /// the next frame if their bucketed dimensions still match, eliminating
+    /// per-frame GPU texture allocations during interactive resize drags.
+    pub(crate) recycled_scroll_targets: Vec<std::sync::Arc<super::resources::ViewTreeTarget>>,
 
     /// One rendered screen per layer of an in-flight transition, reused while
     /// the screen's content and geometry hold. Emptied the frame no transition
@@ -313,6 +317,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            recycled_scroll_targets: Vec::new(),
             screen_snapshots: super::screen_snapshot::ScreenSnapshotCache::new(),
             layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             gpu_timestamps: None,
@@ -663,6 +668,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            recycled_scroll_targets: Vec::new(),
             screen_snapshots: super::screen_snapshot::ScreenSnapshotCache::new(),
             layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             gpu_timestamps,
@@ -1257,6 +1263,7 @@ impl Compositor {
             frame_capture_callback: None,
             frame_number: 0,
             content_layer_cache: super::content_layer::ContentLayerCache::new(),
+            recycled_scroll_targets: Vec::new(),
             screen_snapshots: super::screen_snapshot::ScreenSnapshotCache::new(),
             layer_filter_cache: super::layer_filter_cache::LayerFilterCache::new(),
             gpu_timestamps,

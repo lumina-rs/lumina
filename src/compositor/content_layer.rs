@@ -503,6 +503,16 @@ impl ContentLayerCache {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
+
+    /// Drains owned RTT targets from all entries and clears the cache,
+    /// allowing the compositor to recycle matching bucketed textures across a
+    /// viewport resize without keeping stale cache metadata.
+    pub(crate) fn drain_targets_and_clear(&mut self) -> Vec<Arc<ViewTreeTarget>> {
+        self.entries
+            .drain()
+            .filter_map(|(_, entry)| entry.target)
+            .collect()
+    }
 }
 
 #[cfg(test)]

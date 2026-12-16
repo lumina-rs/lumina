@@ -96,13 +96,15 @@ pub struct TextPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
+    queue: wgpu::Queue,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl TextPipeline {
     /// Creates a new text pipeline.
     pub fn new(
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -150,6 +152,8 @@ impl TextPipeline {
             pipeline,
             uniform_bind_group_layout,
             common,
+            queue: queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
         }
     }
 
@@ -205,12 +209,22 @@ impl TextPipeline {
         device: &wgpu::Device,
         uniforms: &TextUniforms,
     ) -> wgpu::BindGroup {
-        super::uniform_bind_group(
-            device,
-            &self.uniform_bind_group_layout,
-            "TextUniforms",
-            uniforms,
-        )
+        self.uniform_pool
+            .acquire(device, &self.queue, "TextUniforms", uniforms, |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("TextUniforms"),
+                    layout: &self.uniform_bind_group_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            })
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 }
 
@@ -229,13 +243,15 @@ pub struct StyledTextPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     style_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
+    queue: wgpu::Queue,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl StyledTextPipeline {
     /// Creates a new styled text pipeline.
     pub fn new(
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -287,6 +303,8 @@ impl StyledTextPipeline {
             uniform_bind_group_layout,
             style_bind_group_layout,
             common,
+            queue: queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
         }
     }
 
@@ -342,12 +360,22 @@ impl StyledTextPipeline {
         device: &wgpu::Device,
         uniforms: &TextUniforms,
     ) -> wgpu::BindGroup {
-        super::uniform_bind_group(
-            device,
-            &self.uniform_bind_group_layout,
-            "TextUniforms",
-            uniforms,
-        )
+        self.uniform_pool
+            .acquire(device, &self.queue, "TextUniforms", uniforms, |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("TextUniforms"),
+                    layout: &self.uniform_bind_group_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            })
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// A bind group (group 2) over the frame's glyph style `table`.

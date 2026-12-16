@@ -420,6 +420,13 @@ impl Compositor {
             .map(|fitted| fitted.info)
             .collect();
 
+        let bucket_scroll_dim = |n: u32| -> u32 {
+            // Quantize to 128px buckets (clamped to device max) so small
+            // window resizes reuse existing scroll RTT textures without
+            // GPU reallocation churn.
+            let bucketed = n.div_ceil(128).saturating_mul(128);
+            bucketed.min(max_texture_dim).max(n)
+        };
         let scroll_coverage_geometry: HashMap<String, RttGeometry> = fitted_scroll_infos
             .iter()
             .map(|sc| {
@@ -429,8 +436,8 @@ impl Compositor {
                 let (ew, eh) = (cw + ml + mr, ch + mt + mb);
                 let ox = (ex * scale).floor();
                 let oy = (ey * scale).floor();
-                let tw = (((ex + ew) * scale).ceil() - ox).max(1.0) as u32;
-                let th = (((ey + eh) * scale).ceil() - oy).max(1.0) as u32;
+                let tw = bucket_scroll_dim((((ex + ew) * scale).ceil() - ox).max(1.0) as u32);
+                let th = bucket_scroll_dim((((ey + eh) * scale).ceil() - oy).max(1.0) as u32);
                 (sc.key.clone(), ([ox, oy], (tw, th)))
             })
             .collect();

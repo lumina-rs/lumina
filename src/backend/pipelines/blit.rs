@@ -2,7 +2,7 @@
 //!
 //! Used for copying textures between render targets and final compositing.
 
-use super::view_bind_group::ViewBindGroup;
+use super::view_bind_group::ViewBindGroupPool;
 use crate::backend::allocate;
 
 use bytemuck::{Pod, Zeroable};
@@ -216,8 +216,9 @@ pub struct BlitPipeline {
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Cached bind group keyed by `TextureView` identity.
-    cached_bind_groups: ViewBindGroup,
+    /// Cached bind groups keyed by `TextureView` identity (holds multiple
+    /// concurrent scroll/layer targets without thrashing on every blit).
+    cached_bind_groups: ViewBindGroupPool,
 }
 
 impl BlitPipeline {
@@ -313,7 +314,7 @@ impl BlitPipeline {
             uniform_bind_group,
             texture_bind_group_layout,
             sampler,
-            cached_bind_groups: ViewBindGroup::default(),
+            cached_bind_groups: ViewBindGroupPool::new(16),
         }
     }
 

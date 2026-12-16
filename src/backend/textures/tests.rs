@@ -474,3 +474,42 @@ mod hdr_tests {
         assert!(result.is_err());
     }
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_atlas_packs_shelves_and_returns_none_when_full() {
+    let mut atlas = SvgIconAtlas {
+        texture_id: TextureId(1),
+        width: 72,
+        height: 72,
+        cursor_x: 0,
+        cursor_y: 0,
+        shelf_height: 0,
+        entries: HashMap::new(),
+    };
+    // Each 32x32 icon needs 34x34 with 1px gutters -> 2x2 = 4 icons fit in 72x72.
+    for _ in 0..4 {
+        let slot = atlas.allocate_slot(32, 32);
+        assert!(slot.is_some());
+    }
+    assert!(atlas.allocate_slot(32, 32).is_none());
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_atlas_rejects_slot_larger_than_atlas() {
+    let mut atlas = SvgIconAtlas {
+        texture_id: TextureId(1),
+        width: 64,
+        height: 64,
+        cursor_x: 0,
+        cursor_y: 0,
+        shelf_height: 0,
+        entries: HashMap::new(),
+    };
+    assert!(
+        atlas
+            .allocate_slot(SVG_ATLAS_MAX_ICON_SIDE + 1, 32)
+            .is_none()
+    );
+}
