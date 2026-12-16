@@ -393,6 +393,11 @@ impl ViewTree {
     {
         let view = self.view_at(view_id)?;
         let handlers = view.handlers.as_ref()?;
+        let filter = handlers.event_filter.as_ref();
+        let handler = get_handler(handlers);
+        if filter.is_none() && handler.is_none() {
+            return None;
+        }
 
         // Compute local coordinates, view dimensions, and parent dimensions.
         // Rendered bounds, not layout bounds: the box the point is made local
@@ -425,13 +430,13 @@ impl ViewTree {
         };
 
         // Check event filter before handler
-        if let Some(ref filter) = handlers.event_filter
+        if let Some(filter) = filter
             && filter(&Event::Pointer(&event, kind)) == FilterResult::Consume
         {
             return Some(EventResult::Consume);
         }
 
-        let handler = get_handler(handlers)?;
+        let handler = handler?;
         Some(handler(&event))
     }
 

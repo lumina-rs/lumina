@@ -39,24 +39,25 @@ pub(crate) fn resolve_images(
         // Pixels that landed while the last frame was in flight belong on the
         // GPU before this frame's views go looking for them.
         #[cfg(feature = "raster-images")]
-        {
-            textures.apply_finished_decodes(device, queue, layout);
-            for request in tree.collect_raster_image_requests(scale) {
-                if let Some(id) = textures.request_raster(
-                    device,
-                    queue,
-                    layout,
-                    &request.source.data,
-                    request.source.hash,
-                    (request.width, request.height),
-                    request.fit,
-                ) {
-                    resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
-                }
+        textures.apply_finished_decodes(device, queue, layout);
+
+        let requests = tree.collect_all_image_requests(scale);
+        #[cfg(feature = "raster-images")]
+        for request in requests.raster {
+            if let Some(id) = textures.request_raster(
+                device,
+                queue,
+                layout,
+                &request.source.data,
+                request.source.hash,
+                (request.width, request.height),
+                request.fit,
+            ) {
+                resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
             }
         }
         #[cfg(feature = "svg")]
-        for request in tree.collect_svg_image_requests(scale) {
+        for request in requests.svg {
             match textures.load_svg_cached_atlas(
                 device,
                 queue,
@@ -78,7 +79,7 @@ pub(crate) fn resolve_images(
                 }
             }
         }
-        for request in tree.collect_gpu_canvas_requests(scale) {
+        for request in requests.canvases {
             if let Some(id) = textures.prepare_canvas(device, layout, &request) {
                 resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
             }

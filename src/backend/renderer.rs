@@ -2122,14 +2122,25 @@ impl<'window> Renderer<'window> {
             }
         }
 
-        // Mark accessibility tree dirty on events that can change the tree
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let Some(bridge) = &mut self.a11y_bridge {
-            bridge.mark_dirty();
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(bridge) = &mut self.web_a11y {
-            bridge.mark_dirty();
+        // Mark accessibility tree dirty on events that can change the tree.
+        // Skip passive RedrawRequested and unconsumed CursorMoved: rebuilds
+        // already bump `tree.rebuild_counter` (which ResendGate detects), so
+        // forcing a full a11y rebuild on every cursor motion or redraw wastes
+        // CPU without changing accessibility state.
+        let can_affect_a11y = !matches!(
+            event,
+            winit::event::WindowEvent::RedrawRequested
+                | winit::event::WindowEvent::CursorMoved { .. }
+        ) || response.consumed;
+        if can_affect_a11y {
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            if let Some(bridge) = &mut self.a11y_bridge {
+                bridge.mark_dirty();
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(bridge) = &mut self.web_a11y {
+                bridge.mark_dirty();
+            }
         }
 
         response.consumed

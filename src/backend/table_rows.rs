@@ -81,15 +81,30 @@ impl<T: TableRow> TableRows<T> {
     /// needed and the table is as long as the device binds, with none free.
     pub(crate) fn intern(&mut self, data: T, pin: bool) -> Option<u32> {
         let key = data.key();
-        if let Some(id) = self.find_keyed(&data, key)
-            && let Some(Slot::Live {
-                last_used, pinned, ..
-            }) = self.slots.get_mut(id as usize)
+        if let Some(id) = self.find_and_touch_keyed(&data, key, pin) {
+            return Some(id);
+        }
+        self.insert_keyed(data, key, pin)
+    }
+
+    /// Looks up a live row matching `data` under pre-computed `key`, bumping
+    /// its liveness timestamp and pin flag on hit without cloning `data`.
+    pub(crate) fn find_and_touch_keyed(&mut self, data: &T, key: u64, pin: bool) -> Option<u32> {
+        let id = self.find_keyed(data, key)?;
+        if let Some(Slot::Live {
+            last_used, pinned, ..
+        }) = self.slots.get_mut(id as usize)
         {
             *last_used = self.call;
             *pinned |= pin;
             return Some(id);
         }
+        None
+    }
+
+    /// Inserts a new row under pre-computed `key` (caller already checked
+    /// [`find_and_touch_keyed`](Self::find_and_touch_keyed)).
+    pub(crate) fn insert_keyed(&mut self, data: T, key: u64, pin: bool) -> Option<u32> {
         let id = self.insert(data, Some(key), pin)?;
         // A colliding key keeps the row it already names; this one is then
         // found by no later intern and only costs a duplicate if it recurs.

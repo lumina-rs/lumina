@@ -578,7 +578,12 @@ fn finish_node_with_text_with_reuse(
 
     // The style hash covers everything `text_taffy_style` reads beyond the
     // view's style: whether the text truncates, and the height it pins.
-    let style_hash = {
+    // For views without text content or measurement context, use the exact
+    // `layout_hash()` directly so hashes agree with `build_tree_with_reuse`
+    // and unchanged keyed nodes don't redundantly dirty Taffy.
+    let style_hash = if view.text_content.is_none() && context.is_none() {
+        view.style.layout_hash()
+    } else {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
         view.style.layout_hash().hash(&mut hasher);

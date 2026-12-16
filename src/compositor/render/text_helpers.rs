@@ -85,19 +85,21 @@ pub(crate) fn accumulate_text_instances(
         text.paper.is_none() && !state.text.text_blend_space.is_linear() && !resolved.is_empty();
     // A styled text's glyphs name the row of its appearance; plain glyphs
     // carry their own colour and paper.
-    let style_rows = if text.style.is_some() {
+    let owned_style_rows: Vec<u32>;
+    let style_rows: &[u32] = if text.style.is_some() {
         let has_scale = (scale - 1.0).abs() >= 0.001;
         let enlarged = if has_ts { ts } else { 1.0 } * if has_scale { scale } else { 1.0 };
-        intern_span_glyph_styles(
+        owned_style_rows = intern_span_glyph_styles(
             resources,
             text,
             &resolved,
             state.text.text_blend_space,
             enlarged,
             crate::text::GlyphDilation::Undilated,
-        )
+        );
+        &owned_style_rows
     } else {
-        vec![0]
+        &[0]
     };
 
     let glyph_atlas = resources
@@ -107,9 +109,21 @@ pub(crate) fn accumulate_text_instances(
         .ok_or(CompositorError::TextNotEnabled)?;
     let color_atlas = resources.text.color_glyph_atlas.as_mut();
 
-    if let Some((cached_instances, cached_color, base_pos)) =
-        cached_run(state, glyph_atlas, color_atlas, content_hash, font_gen)
-    {
+    let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
+    if let Some(run) = state.text.text_instance_cache.get(
+        content_hash,
+        glyph_atlas.generation(),
+        color_gen,
+        font_gen,
+    ) {
+        glyph_atlas.keep(run.rows);
+        if let Some(ca) = color_atlas
+            && !run.color_instances.is_empty()
+        {
+            ca.keep(run.color_rows);
+        }
+        let base_pos = run.base_position;
+        let stretched = run.degraded_glyphs;
         // Same phase, so the delta is a whole number of physical pixels and
         // the reused quads stay on the grid.
         let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
@@ -120,7 +134,7 @@ pub(crate) fn accumulate_text_instances(
             clip_rect,
             paper,
             per_glyph_assumed_paper,
-            style_rows: &style_rows,
+            style_rows,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -128,25 +142,28 @@ pub(crate) fn accumulate_text_instances(
             compositor_scale: scale,
         };
 
-        match cached_instances {
+        match run.instances {
             CachedInstances::Plain(instances) => {
-                append_plain_instances(&mut state.text.scaled_text_buffer, &instances, &params);
+                append_plain_instances(&mut state.text.scaled_text_buffer, instances, &params);
             }
             CachedInstances::Styled(instances) => {
                 append_styled_instances(
                     &mut state.text.scaled_styled_text_buffer,
-                    &instances,
+                    instances,
                     &params,
                 );
             }
         }
-        if !cached_color.is_empty() {
+        if !run.color_instances.is_empty() {
             append_plain_instances(
                 &mut state.text.scaled_color_text_buffer,
-                &cached_color,
+                run.color_instances,
                 &params,
             );
         }
+        state
+            .fidelity
+            .note_degraded(crate::compositor::Degraded::Glyph, stretched);
 
         return Ok(());
     }
@@ -207,7 +224,7 @@ pub(crate) fn accumulate_text_instances(
             clip_rect,
             paper,
             per_glyph_assumed_paper,
-            style_rows: &style_rows,
+            style_rows,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -258,7 +275,7 @@ pub(crate) fn accumulate_text_instances(
             clip_rect,
             paper,
             per_glyph_assumed_paper,
-            style_rows: &style_rows,
+            style_rows,
             text_scale: ts,
             has_text_scale: has_ts,
             origin,
@@ -300,7 +317,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         .glyph_atlas
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let mut color_atlas = resources.text.color_glyph_atlas.as_mut();
+    let color_atlas = resources.text.color_glyph_atlas.as_mut();
 
     let scale_factor = text_renderer.scale_factor();
     let font_gen = text_renderer.font_generation();
@@ -332,19 +349,27 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let origin = snapped.position;
     let no_styles = [0u32];
 
-    if let Some((cached_instances, cached_color, base_pos)) = cached_run(
-        state,
-        glyph_atlas,
-        color_atlas.as_deref_mut(),
+    let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
+    if let Some(run) = state.text.text_instance_cache.get(
         content_hash,
+        glyph_atlas.generation(),
+        color_gen,
         font_gen,
     ) {
+        glyph_atlas.keep(run.rows);
+        if let Some(ca) = color_atlas
+            && !run.color_instances.is_empty()
+        {
+            ca.keep(run.color_rows);
+        }
+        let base_pos = run.base_position;
+        let stretched = run.degraded_glyphs;
         // Same phase, so the delta is a whole number of physical pixels and
         // the reused quads stay on the grid.
         let delta = [origin[0] - base_pos[0], origin[1] - base_pos[1]];
         let has_delta = delta[0].abs() > f32::EPSILON || delta[1].abs() > f32::EPSILON;
 
-        if let CachedInstances::Plain(instances) = cached_instances {
+        if let CachedInstances::Plain(instances) = run.instances {
             let params = TextTransformParams {
                 delta: if has_delta { Some(delta) } else { None },
                 z_index: z,
@@ -360,17 +385,20 @@ pub(crate) fn accumulate_vibrant_text_instances(
             };
             append_plain_instances(
                 &mut state.text.scaled_vibrant_text_buffer,
-                &instances,
+                instances,
                 &params,
             );
-            if !cached_color.is_empty() {
+            if !run.color_instances.is_empty() {
                 append_plain_instances(
                     &mut state.text.scaled_color_text_buffer,
-                    &cached_color,
+                    run.color_instances,
                     &params,
                 );
             }
         }
+        state
+            .fidelity
+            .note_degraded(crate::compositor::Degraded::Glyph, stretched);
 
         return Ok(());
     }
@@ -524,52 +552,6 @@ fn upload_glyphs<T: bytemuck::Pod>(
     let buffer = buffer.ok_or(CompositorError::TextNotEnabled)?;
     let (_, stats, _) = buffer.upload_delta(device, queue, instances);
     Ok(stats.bytes_uploaded)
-}
-
-/// A run's cached instances and the position they were made at, their glyphs
-/// kept resident for this frame: a hit draws them without looking them up, so
-/// the atlas would otherwise see them as unused and could evict them while
-/// this frame samples them.
-///
-/// Runs reach the cache only whole, so a miss is also how a run that lost
-/// glyphs to a full atlas retries them — and reports the loss — every frame.
-/// A run with stretched glyphs is whole and is cached; a hit never reaches
-/// the renderer that counts them, so they are counted here.
-#[cfg(feature = "text")]
-fn cached_run(
-    state: &mut CompositorState,
-    glyph_atlas: &mut crate::text::GlyphAtlas,
-    color_atlas: Option<&mut crate::text::ColorGlyphAtlas>,
-    content_hash: u64,
-    font_generation: u64,
-) -> Option<(
-    CachedInstances,
-    Vec<crate::backend::buffers::TextInstance>,
-    [f32; 2],
-)> {
-    let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
-    let run = state.text.text_instance_cache.get(
-        content_hash,
-        glyph_atlas.generation(),
-        color_gen,
-        font_generation,
-    )?;
-    glyph_atlas.keep(run.rows);
-    if let Some(ca) = color_atlas
-        && !run.color_instances.is_empty()
-    {
-        ca.keep(run.color_rows);
-    }
-    let hit = (
-        run.instances.clone(),
-        run.color_instances.to_vec(),
-        run.base_position,
-    );
-    let stretched = run.degraded_glyphs;
-    state
-        .fidelity
-        .note_degraded(crate::compositor::Degraded::Glyph, stretched);
-    Some(hit)
 }
 
 /// Transform parameters applied to cached text instances.

@@ -389,6 +389,94 @@ impl ViewTree {
         requests
     }
 
+    /// Collects raster, SVG, and GPU-canvas resolve requests in a single pass
+    /// over active trees, avoiding Taffy layout lookups on views without images.
+    pub(crate) fn collect_all_image_requests(&self, scale: f32) -> CollectedImageRequests {
+        let mut out = CollectedImageRequests {
+            #[cfg(feature = "raster-images")]
+            raster: Vec::new(),
+            #[cfg(feature = "svg")]
+            svg: Vec::new(),
+            canvases: Vec::new(),
+        };
+        self.for_each_active_tree(&mut |tree| {
+            if !tree.has_root_node() {
+                return;
+            }
+            walk_views_with_eff_scale(
+                tree,
+                tree.root(),
+                1.0,
+                scale,
+                &mut |tree, view, eff_scale| {
+                    #[cfg(feature = "raster-images")]
+                    let has_raster = view.raster_image.is_some();
+                    #[cfg(not(feature = "raster-images"))]
+                    let has_raster = false;
+                    #[cfg(feature = "svg")]
+                    let has_svg = view.svg_image.is_some();
+                    #[cfg(not(feature = "svg"))]
+                    let has_svg = false;
+                    let has_canvas = view.gpu_canvas.is_some();
+                    if !has_raster && !has_svg && !has_canvas {
+                        return;
+                    }
+                    let layout = tree
+                        .get_node_for_view(view.id())
+                        .and_then(|node| tree.get_layout(node).ok());
+                    #[cfg(feature = "raster-images")]
+                    if let Some(source) = view.raster_image.as_ref() {
+                        let (width, height) = layout.map_or((0, 0), |l| {
+                            (
+                                (l.size.width * eff_scale).round() as u32,
+                                (l.size.height * eff_scale).round() as u32,
+                            )
+                        });
+                        out.raster.push(RasterImageRequest {
+                            view_id: view.id(),
+                            source: source.clone(),
+                            width,
+                            height,
+                            fit: view.style.image_fit,
+                        });
+                    }
+                    #[cfg(feature = "svg")]
+                    if let Some(source) = view.svg_image.as_ref()
+                        && let Some(layout) = layout
+                    {
+                        let width = (layout.size.width * eff_scale).round() as u32;
+                        let height = (layout.size.height * eff_scale).round() as u32;
+                        if width > 0 && height > 0 {
+                            out.svg.push(SvgImageRequest {
+                                view_id: view.id(),
+                                source: source.clone(),
+                                width,
+                                height,
+                            });
+                        }
+                    }
+                    if let Some(canvas) = view.gpu_canvas.as_ref()
+                        && let Some(layout) = layout
+                    {
+                        let width = (layout.size.width * eff_scale).round() as u32;
+                        let height = (layout.size.height * eff_scale).round() as u32;
+                        if width > 0 && height > 0 {
+                            out.canvases.push(GpuCanvasRequest {
+                                view_id: view.id(),
+                                canvas: canvas.clone(),
+                                width,
+                                height,
+                                logical_size: [layout.size.width, layout.size.height],
+                                scale_factor: eff_scale,
+                            });
+                        }
+                    }
+                },
+            );
+        });
+        out
+    }
+
     /// Writes resolved image textures (SVG or raster) into their views' styles
     /// (`texture`, `texture_mix = 1`, and the SVG source's template flag) so
     /// the normal image quad path renders them. Walks the main tree, every
@@ -461,6 +549,33 @@ impl ViewTree {
             self.record_content_change_after_rebuild(dirtied.iter().map(|k| k.as_ref()));
         }
         changed
+    }
+}
+
+/// All image/canvas resolve requests collected in a single walk of the active
+/// view trees.
+pub(crate) struct CollectedImageRequests {
+    #[cfg(feature = "raster-images")]
+    pub(crate) raster: Vec<RasterImageRequest>,
+    #[cfg(feature = "svg")]
+    pub(crate) svg: Vec<SvgImageRequest>,
+    pub(crate) canvases: Vec<GpuCanvasRequest>,
+}
+
+/// Walks every view in `tree`, accumulating ancestor `subtree_scale * dpi_scale`
+/// and invoking `visit` without performing a layout lookup upfront (callers
+/// look up layout only for views that actually carry an image or canvas).
+fn walk_views_with_eff_scale(
+    tree: &ViewTree,
+    view: &View,
+    accumulated_scale: f32,
+    dpi_scale: f32,
+    visit: &mut impl FnMut(&ViewTree, &View, f32),
+) {
+    visit(tree, view, accumulated_scale * dpi_scale);
+    let child_scale = accumulated_scale * view.style.subtree_scale;
+    for child in &view.children {
+        walk_views_with_eff_scale(tree, child, child_scale, dpi_scale, visit);
     }
 }
 

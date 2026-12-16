@@ -593,6 +593,9 @@ impl ViewTree {
                 );
             let mut adjustments = Adjustments::NONE;
             for (over, t) in overrides {
+                if t == 0.0 {
+                    continue;
+                }
                 if let Some(over) = over {
                     style = Some(
                         style

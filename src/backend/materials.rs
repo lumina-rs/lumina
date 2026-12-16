@@ -1050,25 +1050,29 @@ impl MaterialCache {
         if inner.gradient_id == super::NO_ROW || inner.border_gradient_id == super::NO_ROW {
             return super::NO_ROW;
         }
-        let shadows = material.shadows.iter().map(Shadow::to_instance).collect();
+        let shadows: std::sync::Arc<[ShadowInstance]> = if material.shadows.is_empty() {
+            std::sync::Arc::from([])
+        } else {
+            material.shadows.iter().map(Shadow::to_instance).collect()
+        };
         let row = MaterialRow::new(inner, shadows);
-        let new = self.rows.find(&row).is_none();
-        if new
-            && let Some(key) = row.shadow_key()
-            && !self.shadows.has_room(key, row.shadows.len())
+        let key = row.key();
+        if let Some(id) = self.rows.find_and_touch_keyed(&row, key, pin) {
+            self.hits += 1;
+            return id;
+        }
+        let shadow_info = row.shadow_key().map(|sk| (sk, row.shadows.len()));
+        if let Some((sk, len)) = shadow_info
+            && !self.shadows.has_room(sk, len)
         {
             return super::NO_ROW;
         }
-        let Some(id) = self.rows.intern(row.clone(), pin) else {
+        let Some(id) = self.rows.insert_keyed(row, key, pin) else {
             return super::NO_ROW;
         };
-        if new {
-            self.misses += 1;
-            if let Some(key) = row.shadow_key() {
-                self.shadows.add_user(key, row.shadows.len());
-            }
-        } else {
-            self.hits += 1;
+        self.misses += 1;
+        if let Some((sk, len)) = shadow_info {
+            self.shadows.add_user(sk, len);
         }
         id
     }
