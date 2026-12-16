@@ -12,7 +12,7 @@ use super::frame::{Frame, over};
 use lumina::api::{CapStyle, Shape};
 use lumina::math::normalize_corner_radii;
 use lumina::math::sdf::{
-    sd_arc, sd_box_2d, sd_ellipse, sd_line, sd_polygon_rounded, sd_rounded_box,
+    sd_arc_capped, sd_box_2d, sd_ellipse, sd_line, sd_polygon_rounded, sd_rounded_box,
 };
 
 /// How far the coverage a silhouette's pixels add up to may stray from its
@@ -118,14 +118,16 @@ impl Placed {
                 sweep_angle,
                 inner_radius,
                 outer_radius,
+                cap,
             } => {
                 let half_min = half[0].min(half[1]);
-                sd_arc(
+                sd_arc_capped(
                     p,
                     start_angle,
                     sweep_angle,
                     inner_radius * half_min,
                     outer_radius * half_min,
+                    matches!(cap, lumina::api::CapStyle::Round),
                 )
             }
         }

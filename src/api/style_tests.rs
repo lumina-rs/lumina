@@ -1825,8 +1825,9 @@ fn srgb_gradient_promotes_to_equivalent_two_stop_definition() {
 fn conic_promotion_shifts_start_angle_a_quarter_turn() {
     use crate::backend::gradients::{ColorSpace, GradientType};
 
-    // The simple conic path measures clockwise from the top; the multi-stop
-    // sampler measures from +x. Equal rendering requires start + PI/2.
+    // The simple conic path measures clockwise from 12 o'clock (-y); the
+    // multi-stop sampler measures clockwise from +x. Equal rendering requires
+    // start - PI/2.
     let style = Style::new()
         .conic_gradient(Color::RED, Color::BLUE)
         .gradient_angle(0.0)
@@ -1841,7 +1842,7 @@ fn conic_promotion_shifts_start_angle_a_quarter_turn() {
     // params0 = [center_x, center_y, start_angle, 0]
     assert_eq!(def.params0[0], 0.5);
     assert_eq!(def.params0[1], 0.5);
-    assert!((def.params0[2] - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!((def.params0[2] - (-std::f32::consts::FRAC_PI_2)).abs() < 1e-5);
 }
 
 #[test]

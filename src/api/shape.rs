@@ -575,6 +575,9 @@ pub enum Shape {
         inner_radius: f32,
         /// Outer radius as fraction of half the minimum dimension (1.0 = full).
         outer_radius: f32,
+        /// Endpoint cap style (`CapStyle::Flat` for radial cuts, `CapStyle::Round`
+        /// for semicircular end caps).
+        cap: CapStyle,
     },
 }
 
@@ -712,6 +715,43 @@ impl Shape {
         }
     }
 
+    /// Sets the endpoint cap style for [`Shape::Line`] or [`Shape::Arc`].
+    ///
+    /// For [`Shape::Arc`], [`CapStyle::Round`] adds semicircular end caps of
+    /// radius `(outer - inner) / 2` centered on the arc endpoints, while
+    /// [`CapStyle::Flat`] (and [`CapStyle::Square`]) uses radial cuts.
+    /// Has no effect on other shapes.
+    #[inline]
+    pub fn cap(self, cap: CapStyle) -> Self {
+        match self {
+            Self::Line {
+                start,
+                end,
+                cap: _,
+                thickness,
+            } => Self::Line {
+                start,
+                end,
+                cap,
+                thickness,
+            },
+            Self::Arc {
+                start_angle,
+                sweep_angle,
+                inner_radius,
+                outer_radius,
+                cap: _,
+            } => Self::Arc {
+                start_angle,
+                sweep_angle,
+                inner_radius,
+                outer_radius,
+                cap,
+            },
+            other => other,
+        }
+    }
+
     // ========================================================================
     // Arc Constructors
     // ========================================================================
@@ -745,6 +785,7 @@ impl Shape {
             sweep_angle: sweep_clamped,
             inner_radius: inner_clamped,
             outer_radius: outer_clamped,
+            cap: CapStyle::Flat,
         }
     }
 
@@ -2708,12 +2749,21 @@ mod tests {
             sweep_angle,
             inner_radius,
             outer_radius,
+            cap,
         } = arc
         {
             assert!((start_angle - 0.0).abs() < 0.001);
             assert!((sweep_angle - TAU * 0.75).abs() < 0.001);
             assert!((inner_radius - 0.8).abs() < 0.001);
             assert!((outer_radius - 1.0).abs() < 0.001);
+            assert_eq!(cap, CapStyle::Flat);
+        } else {
+            panic!("Expected Arc variant");
+        }
+
+        let rounded = Shape::arc(0.0, TAU * 0.75, 0.8, 1.0).cap(CapStyle::Round);
+        if let Shape::Arc { cap, .. } = rounded {
+            assert_eq!(cap, CapStyle::Round);
         } else {
             panic!("Expected Arc variant");
         }
@@ -2768,6 +2818,7 @@ mod tests {
             sweep_angle,
             inner_radius,
             outer_radius,
+            ..
         } = ring
         {
             assert!((start_angle - 0.0).abs() < 0.001);
@@ -2833,6 +2884,7 @@ mod tests {
             sweep_angle,
             inner_radius,
             outer_radius,
+            ..
         } = pie
         {
             assert!((start_angle - 0.5).abs() < 0.001);

@@ -235,7 +235,8 @@ struct ArcCase {
     sweep_angle: f32,
     inner_r: f32,
     outer_r: f32,
-    _pad: [f32; 2],
+    round_caps: f32,
+    _pad: f32,
 }
 
 fn point_on_arc(angle: f32, radius: f32) -> [f32; 2] {
@@ -245,15 +246,18 @@ fn point_on_arc(angle: f32, radius: f32) -> [f32; 2] {
 fn build_arc_cases() -> (Vec<ArcCase>, Vec<f32>) {
     let mut cases = Vec::new();
     let mut add = |p: [f32; 2], start: f32, sweep: f32, inner: f32, outer: f32| {
-        cases.push(ArcCase {
-            point_x: p[0],
-            point_y: p[1],
-            start_angle: start,
-            sweep_angle: sweep,
-            inner_r: inner,
-            outer_r: outer,
-            _pad: [0.0; 2],
-        });
+        for round in [0.0_f32, 1.0_f32] {
+            cases.push(ArcCase {
+                point_x: p[0],
+                point_y: p[1],
+                start_angle: start,
+                sweep_angle: sweep,
+                inner_r: inner,
+                outer_r: outer,
+                round_caps: round,
+                _pad: 0.0,
+            });
+        }
     };
 
     // Boundary, inside, outside, angular boundaries, full circle, non-zero start
@@ -332,12 +336,13 @@ fn build_arc_cases() -> (Vec<ArcCase>, Vec<f32>) {
     let refs: Vec<f32> = cases
         .iter()
         .map(|c| {
-            reference::sd_arc(
+            reference::sd_arc_capped(
                 [c.point_x, c.point_y],
                 c.start_angle,
                 c.sweep_angle,
                 c.inner_r,
                 c.outer_r,
+                c.round_caps > 0.5,
             )
         })
         .collect();
@@ -349,7 +354,7 @@ fn check_sd_arc(device: &wgpu::Device, queue: &wgpu::Queue) {
     let fns = extract_fn(SDF_WGSL, "sd_arc");
     let shader = format!(
         r#"
-struct ArcCase {{ point_x: f32, point_y: f32, start_angle: f32, sweep_angle: f32, inner_r: f32, outer_r: f32, _p0: f32, _p1: f32, }};
+struct ArcCase {{ point_x: f32, point_y: f32, start_angle: f32, sweep_angle: f32, inner_r: f32, outer_r: f32, round_caps: f32, _p1: f32, }};
 @group(0) @binding(0) var<storage, read> cases: array<ArcCase>;
 @group(0) @binding(1) var<storage, read_write> results: array<f32>;
 {fns}
@@ -358,7 +363,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let i = gid.x;
     if i >= {n}u {{ return; }}
     let c = cases[i];
-    results[i] = sd_arc(vec2<f32>(c.point_x, c.point_y), c.start_angle, c.sweep_angle, c.inner_r, c.outer_r);
+    results[i] = sd_arc(vec2<f32>(c.point_x, c.point_y), c.start_angle, c.sweep_angle, c.inner_r, c.outer_r, c.round_caps > 0.5);
 }}"#,
         n = cases.len()
     );

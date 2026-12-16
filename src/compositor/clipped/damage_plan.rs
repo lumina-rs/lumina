@@ -1687,11 +1687,13 @@ fn hash_alpha_mask(mask: &crate::layout::AlphaMaskRegion) -> u64 {
             sweep_angle,
             inner_radius,
             outer_radius,
+            cap,
         } => {
             hash_f32_slice(
                 &mut h,
                 &[*start_angle, *sweep_angle, *inner_radius, *outer_radius],
             );
+            (*cap as u8).hash(&mut h);
         }
     }
     h.finish()
@@ -1823,6 +1825,7 @@ mod tests {
                 sweep_angle: 1.5,
                 inner_radius: 0.2,
                 outer_radius: 0.8,
+                cap: crate::api::CapStyle::Flat,
             },
             ..base.clone()
         };
@@ -1832,6 +1835,7 @@ mod tests {
                 sweep_angle: 2.0,
                 inner_radius: 0.2,
                 outer_radius: 0.8,
+                cap: crate::api::CapStyle::Flat,
             },
             ..base
         };

@@ -13,15 +13,17 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::common::area::{CLEAR_OF_EDGE, shoelace};
-use crate::common::frame::{Frame, linear_rgb, stores};
+use crate::common::area::{shoelace, CLEAR_OF_EDGE};
+use crate::common::frame::{linear_rgb, stores, Frame};
 use crate::common::silhouette::{
-    Placed, Region, area, assert_coverage_is_area, assert_silhouette, blend_of, pixels,
+    area, assert_coverage_is_area, assert_silhouette, blend_of, pixels, Placed, Region,
 };
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;
-use lumina::{CLASSIC_STAR_RATIO, CalloutConfig, Edge, JoinStyle, Shape, TriangleDirection};
+use lumina::{
+    CalloutConfig, CapStyle, Edge, JoinStyle, Shape, TriangleDirection, CLASSIC_STAR_RATIO,
+};
 
 const WHITE: [f32; 3] = [1.0; 3];
 
@@ -118,8 +120,8 @@ fn assert_mirror_symmetric(frame: &Frame, region: Region, mirror: Mirror, what: 
         worst.0 <= 2,
         "{what}: not symmetric across {mirror:?}; ({}, {}) differs from its mirror image by \
          {} levels",
-        worst.1.0,
-        worst.1.1,
+        worst.1 .0,
+        worst.1 .1,
         worst.0
     );
 }
@@ -974,4 +976,36 @@ fn check_arcs_sweep_clockwise_from_twelve(scene: &mut Scene) {
             assert_pixels_store(&frame, &[at(open)], WHITE, &format!("{what} at {open}°"));
         }
     }
+
+    // Round-capped arc: covers the annular sector plus two semicircular caps
+    // (one full circle of radius half_thickness), so a point just past the
+    // nominal endpoint along the centerline is inside while the gap stays clear.
+    let rounded = Placed::new(
+        Shape::arc(0.0, 0.75 * TAU, 0.7, 1.0).cap(CapStyle::Round),
+        [50.0, 30.0, 100.0, 100.0],
+    );
+    let color = Color::rgb(10, 116, 230);
+    let fill = linear_rgb(color);
+    let frame = draw(scene, [(&rounded, color)]);
+    let (inner, outer) = (35.0_f32, 50.0_f32);
+    let half_t = (outer - inner) / 2.0;
+    let expected_area = (0.75 * TAU) / 2.0 * (outer * outer - inner * inner) + PI * half_t * half_t;
+    assert_shape(
+        &frame,
+        &rounded,
+        fill,
+        expected_area,
+        "round-capped 75% arc",
+    );
+
+    let mid_r = (inner + outer) / 2.0;
+    let at_round = |degrees: f32| {
+        let angle = degrees.to_radians();
+        (100.0 + mid_r * angle.sin(), 80.0 - mid_r * angle.cos())
+    };
+    // Endpoint (270°) and 4° into the cap (274°, well inside asin(7.5/42.5) ≈ 10.2°)
+    // are solidly filled; midpoint of the gap (315°) stays white.
+    assert_pixels_store(&frame, &[at_round(270.0)], fill, "round cap at endpoint");
+    assert_pixels_store(&frame, &[at_round(274.0)], fill, "round cap past endpoint");
+    assert_pixels_store(&frame, &[at_round(315.0)], WHITE, "round cap gap");
 }

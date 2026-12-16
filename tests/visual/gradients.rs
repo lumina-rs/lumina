@@ -462,11 +462,11 @@ fn linear_gradients_run_corner_to_corner_at_every_angle() {
             );
         }
 
-        // Simple 2-colour conic path (starts at 6 o'clock when angle = 0)
+        // Simple 2-colour conic path (starts at 12 o'clock when angle = 0)
         // matches its promoted multi-stop equivalent on a non-square box.
         let promoted = Gradient::conic()
             .center(0.5, 0.5)
-            .start_angle(90.0 + 30.0)
+            .start_angle(-90.0 + 30.0)
             .stop(Color::rgb(255, 0, 0), 0.0)
             .stop(Color::rgb(0, 0, 255), 1.0)
             .build();

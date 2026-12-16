@@ -802,11 +802,13 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
             sweep_angle,
             inner_radius,
             outer_radius,
+            cap,
         } => {
             start_angle.to_bits().hash(hasher);
             sweep_angle.to_bits().hash(hasher);
             inner_radius.to_bits().hash(hasher);
             outer_radius.to_bits().hash(hasher);
+            (*cap as u8).hash(hasher);
         }
     }
 }

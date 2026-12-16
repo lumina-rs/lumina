@@ -234,11 +234,11 @@ impl Style {
         }
 
         let base = if self.gradient_conic {
-            // The simple conic path sweeps clockwise from the top, while the
-            // multi-stop sampler measures from the +x axis: shift the start
-            // by a quarter turn so both render identically.
+            // The simple conic path sweeps clockwise from 12 o'clock (-y),
+            // while the multi-stop sampler measures clockwise from +x:
+            // shift by -PI/2 so angle 0 lands at 12 o'clock on both paths.
             Gradient::conic()
-                .start_angle((self.gradient_angle + std::f32::consts::FRAC_PI_2).to_degrees())
+                .start_angle((self.gradient_angle - std::f32::consts::FRAC_PI_2).to_degrees())
         } else {
             Gradient::linear(self.gradient_angle.to_degrees())
         };

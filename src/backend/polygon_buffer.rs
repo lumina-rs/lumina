@@ -183,26 +183,34 @@ impl PolygonData {
                 sweep_angle,
                 inner_radius,
                 outer_radius,
-            } => Some(Self {
-                verts_01: [*start_angle, *sweep_angle, *inner_radius, *outer_radius],
-                verts_23: [0.0; 4],
-                verts_45: [0.0; 4],
-                verts_67: [0.0; 4],
-                verts_89: [0.0; 4],
-                verts_ab: [0.0; 4],
-                verts_cd: [0.0; 4],
-                verts_ef: [0.0; 4],
-                verts_gh: [0.0; 4],
-                verts_ij: [0.0; 4],
-                verts_kl: [0.0; 4],
-                verts_mn: [0.0; 4],
-                radii_0: [0.0; 4],
-                radii_1: [0.0; 4],
-                radii_2: [0.0; 4],
-                radii_3: [0.0; 4],
-                radii_4: [0.0; 4],
-                radii_5: [0.0; 4],
-            }),
+                cap,
+            } => {
+                let cap_value = if matches!(cap, CapStyle::Round) {
+                    1.0
+                } else {
+                    0.0
+                };
+                Some(Self {
+                    verts_01: [*start_angle, *sweep_angle, *inner_radius, *outer_radius],
+                    verts_23: [cap_value, 0.0, 0.0, 0.0],
+                    verts_45: [0.0; 4],
+                    verts_67: [0.0; 4],
+                    verts_89: [0.0; 4],
+                    verts_ab: [0.0; 4],
+                    verts_cd: [0.0; 4],
+                    verts_ef: [0.0; 4],
+                    verts_gh: [0.0; 4],
+                    verts_ij: [0.0; 4],
+                    verts_kl: [0.0; 4],
+                    verts_mn: [0.0; 4],
+                    radii_0: [0.0; 4],
+                    radii_1: [0.0; 4],
+                    radii_2: [0.0; 4],
+                    radii_3: [0.0; 4],
+                    radii_4: [0.0; 4],
+                    radii_5: [0.0; 4],
+                })
+            }
 
             Shape::Line {
                 start,

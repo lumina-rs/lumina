@@ -960,6 +960,7 @@ fn sd_arc(
     sweep_angle: f32,
     inner_r: f32,
     outer_r: f32,
+    round_caps: bool,
 ) -> f32 {
     let PI = 3.14159265359;
     let TAU = 6.28318530718;
@@ -970,6 +971,10 @@ fn sd_arc(
         let mid_r = (inner_r + outer_r) * 0.5;
         let half_thickness = (outer_r - inner_r) * 0.5;
         return abs(dist_from_center - mid_r) - half_thickness;
+    }
+
+    if sweep_angle <= 0.0001 {
+        return 1e10;
     }
 
     // Convert from "clockwise from top" to standard math angle.
@@ -1026,6 +1031,14 @@ fn sd_arc(
     // This is cross(arc_dir, q) mapped from IQ's +Y-centered coordinate system.
     // Verified: at q = arc_dir * R, cross_val = cc*sc*R + sc*(-cc)*R = 0 (boundary).
     let cross_val = q.x * cc + q.y * sc;
+
+    if round_caps {
+        if cross_val < 0.0 {
+            return abs(dist_from_center - mid_r) - half_thickness;
+        } else {
+            return length(q - arc_dir * mid_r) - half_thickness;
+        }
+    }
 
     if cross_val <= 0.0 {
         // Within angular span: distance is the MAX of radial and angular constraints.
@@ -1207,11 +1220,12 @@ fn calculate_shape_sdf(
             let sweep_angle = poly.verts_01.y;
             let inner_frac = poly.verts_01.z;
             let outer_frac = poly.verts_01.w;
+            let round_caps = poly.verts_23.x > 0.5;
             // Scale radii to pixel space (fraction of half the min dimension)
             let half_min = min(half_size.x, half_size.y);
             let inner_r = inner_frac * half_min;
             let outer_r = outer_frac * half_min;
-            return sd_arc(p, start_angle, sweep_angle, inner_r, outer_r);
+            return sd_arc(p, start_angle, sweep_angle, inner_r, outer_r, round_caps);
         }
         default: {
             return sd_rounded_box_smooth(p, half_size, rect_radii, corner_smoothing);
@@ -1538,13 +1552,13 @@ fn gradient_compute_conic_t(
 }
 
 fn compute_conic_gradient_t(local_pos: vec2<f32>, size: vec2<f32>, start_angle: f32) -> f32 {
-    // Simple conic sweeps clockwise from 6 o'clock at angle 0, matching
-    // Style::promoted_simple_gradient.
+    // Simple conic sweeps clockwise from 12 o'clock (-y) at angle 0, matching
+    // Style::promoted_simple_gradient and Shape::arc.
     return gradient_compute_conic_t(
         local_pos,
         size,
         vec2<f32>(0.5, 0.5),
-        start_angle + 1.57079632679,
+        start_angle - 1.57079632679,
     );
 }
 

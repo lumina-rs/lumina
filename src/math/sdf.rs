@@ -14,21 +14,40 @@
 
 use std::f32::consts::TAU;
 
-/// Signed distance to an annular sector (thick arc).
+/// Signed distance to an annular sector (thick arc) with flat radial caps.
 ///
-/// Mirror of `sd_arc` in `sdf.wgsl`. Parameters:
+/// Mirror of `sd_arc(..., false)` in `sdf.wgsl`. Parameters:
 /// - `p`: point relative to element center (screen coords: x right, y down)
 /// - `start_angle`: start angle in radians, clockwise from top (12 o'clock)
 /// - `sweep_angle`: sweep in radians (0 to TAU)
 /// - `inner_r`: inner radius in pixels
 /// - `outer_r`: outer radius in pixels
 pub fn sd_arc(p: [f32; 2], start_angle: f32, sweep_angle: f32, inner_r: f32, outer_r: f32) -> f32 {
+    sd_arc_capped(p, start_angle, sweep_angle, inner_r, outer_r, false)
+}
+
+/// Signed distance to an annular sector (thick arc) with selectable flat or
+/// semicircular round caps.
+///
+/// Mirror of `sd_arc` in `sdf.wgsl`.
+pub fn sd_arc_capped(
+    p: [f32; 2],
+    start_angle: f32,
+    sweep_angle: f32,
+    inner_r: f32,
+    outer_r: f32,
+    round_caps: bool,
+) -> f32 {
     // Full circle: annular ring distance
     if sweep_angle >= TAU - 0.001 {
         let dist = (p[0] * p[0] + p[1] * p[1]).sqrt();
         let mid_r = (inner_r + outer_r) * 0.5;
         let half_t = (outer_r - inner_r) * 0.5;
         return (dist - mid_r).abs() - half_t;
+    }
+
+    if sweep_angle <= 0.0001 {
+        return 1e10;
     }
 
     let mid_angle = start_angle + sweep_angle * 0.5;
@@ -50,6 +69,15 @@ pub fn sd_arc(p: [f32; 2], start_angle: f32, sweep_angle: f32, inner_r: f32, out
 
     // Angular boundary test (IQ's arc SDF adapted to -Y center)
     let cross_val = qx * cc + qy * sc;
+
+    if round_caps {
+        if cross_val < 0.0 {
+            return (dist_from_center - mid_r).abs() - half_t;
+        }
+        let dx = qx - arc_dir[0] * mid_r;
+        let dy = qy - arc_dir[1] * mid_r;
+        return (dx * dx + dy * dy).sqrt() - half_t;
+    }
 
     if cross_val <= 0.0 {
         // Inside angular span: intersection of annular ring + angular wedge
@@ -1053,6 +1081,72 @@ mod tests {
         let d2 = sd_arc(p2, start, sweep, 0.0, 50.0);
 
         assert_approx(d1, d2, 0.01, "symmetric points should have equal SDF");
+    }
+
+    #[test]
+    fn arc_round_caps_extend_endpoints_smoothly() {
+        let start = 0.0_f32;
+        let sweep = 0.75 * TAU;
+        let inner_r = 35.0;
+        let outer_r = 50.0;
+        let mid_r = (inner_r + outer_r) * 0.5;
+        let half_t = (outer_r - inner_r) * 0.5;
+
+        // With flat caps, the endpoint at mid_r is on the boundary (d == 0).
+        // With round caps, it is the center of the semicircular cap (d == -half_t).
+        let endpoint = point_on_arc(sweep, mid_r);
+        assert_boundary(
+            sd_arc_capped(endpoint, start, sweep, inner_r, outer_r, false),
+            "flat cap endpoint",
+        );
+        assert_approx(
+            sd_arc_capped(endpoint, start, sweep, inner_r, outer_r, true),
+            -half_t,
+            0.01,
+            "round cap center",
+        );
+
+        // Tip of the semicircular cap (half_t past the endpoint along the tangent)
+        // must sit on the boundary (d == 0).
+        // At angle = 270° (-X axis), clockwise tangent is -Y (upward).
+        let tip = [endpoint[0], endpoint[1] - half_t];
+        assert_boundary(
+            sd_arc_capped(tip, start, sweep, inner_r, outer_r, true),
+            "round cap tip",
+        );
+
+        // Continuity across the angular boundary ray at sweep (1-Lipschitz:
+        // moving `mid_r * eps` past the cap center raises SDF by `mid_r * eps`).
+        let eps = 0.002_f32;
+        let just_in = sd_arc_capped(
+            point_on_arc(sweep - eps, mid_r),
+            start,
+            sweep,
+            inner_r,
+            outer_r,
+            true,
+        );
+        let just_out = sd_arc_capped(
+            point_on_arc(sweep + eps, mid_r),
+            start,
+            sweep,
+            inner_r,
+            outer_r,
+            true,
+        );
+        assert_approx(just_in, -half_t, 0.01, "round cap just inside endpoint");
+        assert_approx(
+            just_out,
+            mid_r * eps - half_t,
+            0.01,
+            "round cap just outside endpoint",
+        );
+
+        // Zero sweep must stay outside everywhere (no phantom opposite-pole dot).
+        assert_outside(
+            sd_arc_capped([0.0, mid_r], 0.0, 0.0, inner_r, outer_r, true),
+            "zero sweep opposite pole",
+        );
     }
 
     // ====================================================================
@@ -2163,6 +2257,26 @@ mod proptests {
             prop_assert!(
                 d < 0.0,
                 "arc midpoint should be inside, got {d:.4} at start={start:.2} sweep={sweep:.2} r=({inner:.1},{outer:.1})"
+            );
+        }
+
+        /// Round-capped arcs never return NaN/Inf and contain the flat-capped arc.
+        #[test]
+        fn arc_round_caps_superset_of_flat(
+            px in -200.0_f32..200.0,
+            py in -200.0_f32..200.0,
+            start in 0.0_f32..TAU,
+            sweep in 0.1_f32..TAU,
+            inner in 0.1_f32..50.0,
+            thickness in 0.1_f32..50.0,
+        ) {
+            let outer = inner + thickness;
+            let d_flat = sd_arc_capped([px, py], start, sweep, inner, outer, false);
+            let d_round = sd_arc_capped([px, py], start, sweep, inner, outer, true);
+            prop_assert!(!d_round.is_nan() && !d_round.is_infinite());
+            prop_assert!(
+                d_round <= d_flat + 1e-3,
+                "round cap ({d_round:.4}) should not shrink past flat ({d_flat:.4})"
             );
         }
 
