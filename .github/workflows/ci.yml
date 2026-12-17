@@ -65,7 +65,7 @@ jobs:
       - run: cargo check --all-features --all-targets
       # Clippy before the test build: a lint failure then aborts after the
       # cheap metadata pass instead of after the ~19-minute cold test build.
-      - run: cargo clippy --all-features --all-targets -- -D warnings
+      - run: cargo lint
       # `--all-targets` leaves out `test = false` targets: the glass fit,
       # text calibration, and windowed surface lifecycle targets.
       - run: cargo clippy --all-features --test glass_fit --test text_calibration --test surface_lifecycle_windowed -- -D warnings

@@ -11,6 +11,9 @@
 #   cargo ex liquid_glass_demo
 #   cargo ex hdr_demo --features hdr
 ex = "run --example"
+# CI's primary clippy gate over all features and targets (called by ci.yml so
+# local and CI cannot drift).
+lint = "clippy --all-features --all-targets -- -D warnings"
 
 # A version published less than a week ago is not resolved to. Cargo.lock is
 # not tracked here, so a fresh checkout (every CI run among them) resolves the
