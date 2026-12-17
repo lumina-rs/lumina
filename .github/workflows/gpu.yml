@@ -24,8 +24,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Repo layout: lumina reaches fontdf via `path = "../fontdf"`, so fontdf
-# checks out beside lumina inside the workspace (see ci.yml).
+# Repo layout: lumina reaches fontdf via `path = "../fontdf"` and
+# android-text-input via `path = "../android-text-input"`, so both siblings
+# check out beside lumina inside the workspace (see ci.yml).
 
 jobs:
   lavapipe:
@@ -48,6 +49,11 @@ jobs:
           repository: lumina-rs/fontdf
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/android-text-input
+          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
+          path: android-text-input
       # Build dependencies of the default features, and lavapipe itself
       # (mesa-vulkan-drivers). Mesa's version goes in the log: a tolerance
       # derived here is this lavapipe's precision.

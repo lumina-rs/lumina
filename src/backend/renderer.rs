@@ -1026,11 +1026,12 @@ impl<'window> Renderer<'window> {
     /// Window regions obscured by platform UI, in logical pixels.
     ///
     /// On web this tracks the on-screen keyboard through `visualViewport`
-    /// (see [`web::viewport`](crate::web::viewport)); on Android this derives
-    /// system-bar and cutout insets from the activity's `content_rect()`;
-    /// runners use it to keep content clear of status/gesture bars and scroll
-    /// focused fields out of keyboard occlusion. Zero on desktop targets —
-    /// nothing overlays the window there.
+    /// (see [`web::viewport`](crate::web::viewport)); on Android this queries
+    /// `DecorView.getRootWindowInsets()` for `systemBars() | displayCutout() |
+    /// ime()` (falling back to `NativeActivity`'s `content_rect()` before the
+    /// root view attaches); runners use it to keep content clear of
+    /// status/gesture bars and scroll focused fields out of keyboard occlusion.
+    /// Zero on desktop targets — nothing overlays the window there.
     pub fn safe_area_insets(&self) -> crate::api::SafeAreaInsets {
         #[cfg(target_arch = "wasm32")]
         {
@@ -2257,6 +2258,20 @@ impl<'window> Renderer<'window> {
         }
         #[cfg(target_os = "android")]
         self.apply_android_ime(output);
+    }
+
+    /// Moves the Android activity's task to the background (`moveTaskToBack(true)`).
+    ///
+    /// Runners call this when a system Back press is unconsumed at the root
+    /// screen (or on `request_close()`) instead of exiting the winit event
+    /// loop: exiting `android_main` finishes `NativeActivity` while keeping
+    /// the Linux process warm, which trips winit's one-shot
+    /// `EVENT_LOOP_CREATED` guard on relaunch.
+    #[cfg(target_os = "android")]
+    pub fn move_android_task_to_back(&self) -> bool {
+        self.android_app
+            .as_ref()
+            .is_some_and(lumina_android_insets::move_task_to_back)
     }
 
     /// Captures the Android `AndroidApp` handle from the active event loop and

@@ -18,13 +18,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Repo layout: lumina reaches fontdf via `path = "../fontdf"`. Cargo loads
+# Repo layout: lumina reaches fontdf via `path = "../fontdf"` and
+# android-text-input via `path = "../android-text-input"`. Cargo loads
 # path-dependency manifests during resolution even when the dependency is
-# optional and its feature is off, so *every* job needs fontdf present —
+# optional or target-gated, so *every* job needs both siblings present —
 # and actions/checkout can't write outside the workspace, so lumina checks
-# out into a subdirectory with fontdf beside it. fontdf is private;
-# FONTDF_DEPLOY_KEY holds the private half of a read-only deploy key
-# registered on lumina-rs/fontdf.
+# out into a subdirectory with its siblings beside it. Both are private;
+# FONTDF_DEPLOY_KEY and ANDROID_TEXT_INPUT_DEPLOY_KEY hold the private halves
+# of read-only deploy keys registered on lumina-rs/fontdf and
+# lumina-rs/android-text-input.
 
 jobs:
   # Every job in ci.yml runs on Linux, so a `#[cfg(target_os = "windows")]` arm is
@@ -46,6 +48,11 @@ jobs:
           repository: lumina-rs/fontdf
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/android-text-input
+          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
+          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -74,6 +81,11 @@ jobs:
           repository: lumina-rs/fontdf
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/android-text-input
+          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
+          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -147,6 +159,11 @@ jobs:
           repository: lumina-rs/fontdf
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/android-text-input
+          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
+          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -200,6 +217,11 @@ jobs:
           repository: lumina-rs/fontdf
           ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
           path: fontdf
+      - uses: actions/checkout@v4
+        with:
+          repository: lumina-rs/android-text-input
+          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
+          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android

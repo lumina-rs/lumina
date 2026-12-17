@@ -840,6 +840,24 @@ impl ViewTree {
         state.set_hovered(None::<&str>);
     }
 
+    /// Clears the active hover path and delivers `on_mouse_leave` to every
+    /// hovered view (main tree or overlays).
+    ///
+    /// Touch has no resting pointer after a finger lifts: clearing hover on
+    /// `TouchPhase::Ended` / `Cancelled` prevents the last-touched widget from
+    /// staying visually hovered.
+    pub(super) fn clear_hover(
+        &mut self,
+        state: &mut super::InteractionContext,
+        event: &PointerEvent,
+    ) {
+        let path = state.hover_path().to_vec();
+        if !path.is_empty() {
+            self.leave_hover_path(state, &path, event);
+            state.set_hovered(None::<&str>);
+        }
+    }
+
     /// Fires the leaves of a hover path in whichever tree — this one or an
     /// overlay at any depth — owns its deepest key. Returns whether one did.
     fn leave_hover_path(

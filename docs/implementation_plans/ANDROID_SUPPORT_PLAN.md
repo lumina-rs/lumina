@@ -1,12 +1,12 @@
 # Android Support Plan
 
-> **Status:** IN PROGRESS — Phases 1, 2, 3, and 4 (bootstrap/APK packaging, surface
-> release/resume lifecycle, touch dispatch, touch text-selection handles/magnifier/edit
-> toolbar, Android `WindowInsets`, `AndroidIme` driver onto `android-text-input`, and
-> Android `/system/fonts` + CJK/emoji `AndroidFallback`) are LANDED on `main` and
-> verified on Pixel 9 Pro (Android 15, Arm Mali Vulkan). Remaining work is Phase 5
-> polish (back button, accessibility/TalkBack check, cfg audit) and wider keyboard
-> matrix testing.
+> **Status:** LANDED (Phases 1–5 on `main`, verified on Pixel 9 Pro / Android 15 / Arm Mali Vulkan).
+> Bootstrap/APK packaging, surface release/resume lifecycle, touch dispatch + touch hover clearing,
+> touch text-selection handles/magnifier/edit toolbar, Android `WindowInsets`, `AndroidIme` driver
+> onto `android-text-input`, Android `/system/fonts` + CJK/emoji `AndroidFallback`, system Back
+> button + `moveTaskToBack(true)`, desktop `cfg` audit, and CI sibling checkouts are all in place.
+> Remaining follow-ups are non-blocking: wider keyboard matrix rows (Samsung, SwiftKey, Japanese
+> inline compose, Korean) and upstream `accesskit_winit` TalkBack support for `NativeActivity`.
 >
 > **Problem:** Lumina targets desktop (macOS/Linux/Windows) and web, but not Android. The
 > dependency stack is already Android-capable — winit 0.30 and wgpu 29 both ship Android
@@ -122,7 +122,7 @@ Goal: app survives background/foreground cycles, device rotation, and fold/unfol
 Deliverable: backgrounding, task-switching, rotating, and folding never crash or blank
 the app.
 
-### Phase 3: Touch input dispatch — LANDED (hover audit outstanding)
+### Phase 3: Touch input dispatch — LANDED (Pixel 9 Pro verified)
 
 Touch dispatch lives in lumina's winit layer, not the lumina-ui runner:
 `ViewTree::handle_window_event` translates `WindowEvent::Touch`
@@ -140,12 +140,9 @@ and any native embedder can drive it directly). The semantics:
 - Single-pointer model: first active touch ID wins, additional fingers ignored.
   Multi-touch (pinch zoom) is a future primitive.
 
-Device-verified via mobile web (tap + drag-to-scroll). Remaining:
+Device-verified on mobile web and Pixel 9 Pro (Android 15):
 
-- **Hover audit:** touch has no hover; hover currently sticks on the last-touched
-  widget (visual only). Widgets must not gate any *capability* behind hover;
-  `InteractionFeedback::Ripple` provides press-time feedback on touch-first themes.
-- On-device verification under the Android runner once Phase 1 lands.
+- **Hover audit (closed):** `ViewTree::handle_touch_batched` clears the synthetic touch hover path (`clear_hover` → `on_mouse_leave` + `set_hovered(None)`) on `TouchPhase::Ended` and `TouchPhase::Cancelled`, so tapped controls never stay visually hovered after finger lift. `InteractionFeedback::Ripple` provides press-time feedback on touch-first themes.
 
 ### Phase 4: Soft keyboard and IME — LANDED (Pixel 9 Pro verified)
 
@@ -155,7 +152,7 @@ Device-verified via mobile web (tap + drag-to-scroll). Remaining:
 - `lumina`: added Android `/system/fonts` scanning (`load_android_system_fonts`) and locale-aware `AndroidFallback` (`Noto Sans CJK SC/TC/HK/JP/KR`, `Noto Color Emoji`, and Noto script families) in `src/text/renderer.rs`, closing the `fontdb` no-op and empty `cosmic-text` Android fallback gap.
 - `lumina-ui`: seeded `safe_area_insets()` in `finish_init()` and re-entrant `resumed()`, removed the Phase 4 deferred warning, and enabled `color-fonts` in `examples/form_demo_android/`.
 
-Remaining verification for full matrix sign-off: on-device visual check of CJK/emoji glyph rendering with the `/system/fonts` build, plus Samsung Keyboard / SwiftKey / Japanese inline compose / Korean rows in `android-text-input`'s keyboard matrix.
+Device-verified on Pixel 9 Pro (Android 15): edge-to-edge safe-area insets, Gboard English and Pinyin Chinese entry (`244` `/system/fonts` faces loaded in ~7 ms; Hanzi renders cleanly without tofu), and soft-keyboard clearance all verified live. Remaining keyboard matrix rows: Samsung Keyboard, SwiftKey, Gboard Japanese inline compose, and Korean in `android-text-input`.
 
 Goal: text_input works with the soft keyboard, including CJK composition.
 
@@ -216,22 +213,13 @@ selectable by touch.
 Deliverable: on-device text entry in `widgets_demo`, verified with English autocorrect,
 swipe typing, and a CJK keyboard (Japanese flick/romaji at minimum).
 
-### Phase 5: Platform polish
+### Phase 5: Platform polish — LANDED (Pixel 9 Pro verified)
 
-- **Back button:** winit delivers it as a key event (`KeyCode::GoBack` /
-  `NamedKey::BrowserBack` — verify which). Feed the existing back dispatcher
-  (lumina-ui `src/back.rs`: overlay dismiss → `NavigationStack` pop → default), which
-  desktop Escape/mouse-back already drive.
-- **Insets / display cutout:** `src/api/safe_area.rs` and lumina-ui's
-  `safe_area_insets()` consumer both exist; the work is an Android driver that
-  publishes the window insets (cutout, gesture bar, and keyboard height).
-- **cfg gates:** audit `dirs` usage, `std::process::exit`, quit shortcuts — same
-  checklist as the wasm pitfalls, gated for Android.
-- **Accessibility:** an AccessKit Android adapter (TalkBack) exists upstream; verify
-  whether `accesskit_winit` 0.32 wires it on Android. If not, file it as a known gap in
-  this doc — do not ship a hand-rolled bridge.
-- **Theme:** a Material-leaning theme (Ripple feedback, Glow overscroll, 48dp density)
-  is pure assembly of existing abstractions; belongs in lumina-ui once Phases 1–2 land.
+- **Back button (landed):** Verified from `winit` 0.30.13 (`platform_impl/android/keycodes.rs`) that `Keycode::Back` arrives as `logical_key = NamedKey::BrowserBack` with `physical_key = PhysicalKey::Unidentified(NativeKeyCode::Android(4))`, and winit marks it `InputStatus::Handled`. `lumina-ui` (`src/app.rs`: `is_system_back_key`) routes `BrowserBack` / `GoBack` through `crate::back::dispatch_back` (topmost overlay first, then innermost `BackHandlerRegistration` / `NavigationStack`). When unconsumed at the root screen on Android (and gated by `on_close`), `Renderer::move_android_task_to_back` calls `Activity.moveTaskToBack(true)` via `lumina-android-insets` instead of `event_loop.exit()`, matching Android 12+ root-back behavior and avoiding winit's one-shot `EVENT_LOOP_CREATED` relaunch error.
+- **Insets / display cutout (landed):** `crates/lumina-android-insets` reads `DecorView.getRootWindowInsets()` (`systemBars() | displayCutout() | ime()` on API 30+, `getSystemWindowInset*` on API 26–29), seeded in `finish_init()` and re-entrant `resumed()`, with `content_rect()` fallback before window attachment.
+- **cfg gates audit (landed):** Audited `lumina` and `lumina-ui` for desktop-only APIs: zero `std::process::exit` or `dirs` usages; `arboard`, `rfd`, `tray-icon`, `muda`, and desktop clipboard/file-dialog helpers are excluded on `target_os = "android"`; `lumina::platform::password_echo()` returns Android's 1500 ms echo delay; `request_close()` on Android routes through `moveTaskToBack(true)` rather than `event_loop.exit()`; CI workflows in both repos check out `../android-text-input` alongside `../fontdf`.
+- **Accessibility / TalkBack (known upstream gap):** Verified in `accesskit_winit` 0.33.2 (`src/platform_impl/android.rs`) that its optional `accesskit_android` feature (`accesskit_android 0.7.5`, `embedded-dex`) hardcodes `GameActivity.mSurfaceView` (`Lcom/google/androidgamesdk/GameActivity$InputEnabledSurfaceView;`) and panics on `NativeActivity`. With that feature disabled, `accesskit_winit` compiles its `null` no-op adapter cleanly on Android. TalkBack on `NativeActivity` waits on upstream `accesskit_winit` (or passing `NativeActivity`'s content/decor `View` to `accesskit_android::InjectingAdapter` once prioritized) rather than a hand-rolled bridge.
+- **Theme:** Touch-first theme tokens (`Density`, `InteractionFeedback::Ripple`, `ScrollOverscroll::Glow`) and shared touch text-selection chrome (handles, magnifier loupe, floating Cut/Copy/Paste/Select All bar) are already in `lumina-ui`.
 
 ---
 

@@ -54,6 +54,29 @@ pub fn window_insets(app: &android_activity::AndroidApp) -> Option<PhysicalInset
     }
 }
 
+/// Moves the activity's task to the background (`Activity.moveTaskToBack(true)`).
+///
+/// Used on Android when a system Back press is unconsumed at the root screen
+/// (or when an app calls `request_close()`): calling `event_loop.exit()` would
+/// finish `NativeActivity` while Android keeps the process alive, causing
+/// winit's one-shot `EVENT_LOOP_CREATED` guard to reject a subsequent relaunch.
+/// Moving the task to the background matches Android 12+'s root-back behavior
+/// and drives the normal `suspended()` / `resumed()` surface lifecycle instead.
+///
+/// Returns `true` if `moveTaskToBack(true)` succeeded, or `false` if the
+/// activity handle was unavailable or JNI raised an error (logged via
+/// `tracing::warn!`, never panics and always clears pending Java exceptions).
+#[cfg(target_os = "android")]
+pub fn move_task_to_back(app: &android_activity::AndroidApp) -> bool {
+    match android_impl::move_task_to_back(app) {
+        Ok(moved) => moved,
+        Err(err) => {
+            tracing::warn!("failed to call Activity.moveTaskToBack(true): {err}");
+            false
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android_impl {
     use android_activity::AndroidApp;
@@ -63,39 +86,58 @@ mod android_impl {
 
     use super::PhysicalInsets;
 
+    /// Borrows `app`'s JNI Activity global reference inside an attached JNI
+    /// thread and clears any pending Java exception if `f` raises one.
+    fn with_activity<T>(
+        app: &AndroidApp,
+        default: T,
+        f: impl FnOnce(&mut Env, &JObject<'_>) -> Result<T, jni::errors::Error>,
+    ) -> Result<T, jni::errors::Error> {
+        let raw = app.activity_as_ptr() as jni::sys::jobject;
+        if raw.is_null() {
+            return Ok(default);
+        }
+        let vm = JavaVM::singleton()?;
+        vm.attach_current_thread(|env| -> Result<T, jni::errors::Error> {
+            // SAFETY: android-activity documents `activity_as_ptr` as a valid
+            // JNI global reference owned by `AndroidApp` for the lifetime of
+            // `app`. `app` is borrowed for this whole call and `activity` is
+            // dropped before returning.
+            #[allow(unsafe_code)]
+            let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw) }?;
+            let result = f(env, &activity);
+            if matches!(result, Err(jni::errors::Error::JavaException)) {
+                env.exception_clear();
+            }
+            result
+        })
+    }
+
+    pub(super) fn move_task_to_back(app: &AndroidApp) -> Result<bool, jni::errors::Error> {
+        with_activity(app, false, |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("moveTaskToBack"),
+                jni_sig!("(Z)Z"),
+                &[JValue::Bool(true)],
+            )?
+            .z()
+        })
+    }
+
     pub(super) fn read_window_insets(
         app: &AndroidApp,
     ) -> Result<Option<PhysicalInsets>, jni::errors::Error> {
-        let vm = JavaVM::singleton()?;
-        vm.attach_current_thread(
-            |env| -> Result<Option<PhysicalInsets>, jni::errors::Error> {
-                let result = read_with_env(env, app);
-                if matches!(result, Err(jni::errors::Error::JavaException)) {
-                    env.exception_clear();
-                }
-                result
-            },
-        )
+        with_activity(app, None, read_with_env)
     }
 
     fn read_with_env(
         env: &mut Env,
-        app: &AndroidApp,
+        activity: &JObject<'_>,
     ) -> Result<Option<PhysicalInsets>, jni::errors::Error> {
-        let raw = app.activity_as_ptr() as jni::sys::jobject;
-        if raw.is_null() {
-            return Ok(None);
-        }
-        // SAFETY: android-activity documents `activity_as_ptr` as a valid JNI
-        // global reference owned by `AndroidApp` for the lifetime of `app`.
-        // `app` is borrowed for this whole call and `activity` is dropped before
-        // returning.
-        #[allow(unsafe_code)]
-        let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw) }?;
-
         let window = env
             .call_method(
-                &*activity,
+                activity,
                 jni_str!("getWindow"),
                 jni_sig!("()Landroid/view/Window;"),
                 &[],

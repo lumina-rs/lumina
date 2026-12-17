@@ -855,6 +855,11 @@ impl ViewTree {
                         self.handle_pointer_event(state, event, PointerEventKind::Up);
                     }
                 }
+                // Touch has no hover once the finger lifts; clear the synthetic
+                // hover seated on `Started` so the last-tapped widget does not
+                // stay visually stuck in its hover state.
+                let leave_event = self.touch_pointer_event(x, y);
+                self.clear_hover(state, &leave_event);
             }
 
             TouchPhase::Cancelled => {
@@ -874,6 +879,8 @@ impl ViewTree {
                         self.handle_pointer_event(state, event, PointerEventKind::Cancel);
                     }
                 }
+                let leave_event = self.touch_pointer_event(x, y);
+                self.clear_hover(state, &leave_event);
             }
         }
     }
@@ -1490,7 +1497,39 @@ mod touch_tests {
         tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 52.0, 27.0);
         tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 52.0, 27.0);
         assert!(!ctx.is_pressed("btn"), "release must clear the press");
+        assert!(!ctx.is_hovered("btn"), "touch lift must clear hover");
         assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn touch_lift_and_cancel_clear_hover_and_fire_leave() {
+        let leaves = Arc::new(AtomicU32::new(0));
+        let leaves_in = leaves.clone();
+        let btn = View::new()
+            .key("btn")
+            .style(Style::new().width(100.0).height(50.0))
+            .on_mouse_leave(move |_| {
+                leaves_in.fetch_add(1, Ordering::SeqCst);
+                EventResult::Consume
+            });
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0))
+            .child(btn);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut ctx = InteractionContext::new();
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        assert!(ctx.is_hovered("btn"), "touch-down seats hover");
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 25.0);
+        assert!(!ctx.is_hovered("btn"), "touch-up clears hover");
+        assert_eq!(leaves.load(Ordering::SeqCst), 1);
+
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Started, 50.0, 25.0);
+        assert!(ctx.is_hovered("btn"));
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Cancelled, 50.0, 25.0);
+        assert!(!ctx.is_hovered("btn"), "touch-cancel clears hover");
+        assert_eq!(leaves.load(Ordering::SeqCst), 2);
     }
 
     #[test]
