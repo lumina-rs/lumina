@@ -1980,4 +1980,401 @@ mod tests {
             );
         }
     }
+
+    /// Verifies that marking a nested scrollbar overlay with
+    /// `exclude_from_scroll_cache(true)` keeps the outer cached scroll
+    /// container valid and quiescent across inner scroll, thumb motion, and
+    /// bar fade ticks while preserving pixel parity with uncached rendering —
+    /// including when the overlay scrollbar (`z_index = 10.0`) paints directly
+    /// over the inner scroll container's right edge.
+    #[test]
+    #[cfg(all(feature = "text", feature = "default-fonts"))]
+    fn nested_cached_scroll_excluded_scrollbar_preserves_outer_cache_and_pixel_parity() {
+        use crate::api::{Overflow, Position, Radius, Space};
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::layout::NodeTransform;
+
+        let logical_w = 560u32;
+        let logical_h = 340u32;
+        let scale = 2.0_f32;
+        let phys_w = (logical_w as f32 * scale) as u32;
+        let phys_h = (logical_h as f32 * scale) as u32;
+
+        let mut ctx_cached = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(phys_w, phys_h)
+                .software()
+                .scale_factor(scale)
+                .with_text()
+                .bundled_fonts_only(),
+        ))
+        .expect("headless cached");
+        let ctx_ref = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(phys_w, phys_h)
+                .software()
+                .scale_factor(scale)
+                .with_text()
+                .bundled_fonts_only(),
+        ))
+        .expect("headless ref");
+
+        let mut comp_cached = Compositor::builder()
+            .size(phys_w, phys_h)
+            .scale(scale)
+            .with_text()
+            .bundled_fonts_only()
+            .build(
+                ctx_cached.device_arc(),
+                ctx_cached.queue_arc(),
+                ctx_cached.format(),
+            )
+            .expect("comp cached");
+        let mut comp_ref = Compositor::builder()
+            .size(phys_w, phys_h)
+            .scale(scale)
+            .with_text()
+            .bundled_fonts_only()
+            .build(ctx_ref.device_arc(), ctx_ref.queue_arc(), ctx_ref.format())
+            .expect("comp ref");
+        let mut textures_cached = TextureManager::new(ctx_cached.device());
+        let mut textures_ref = TextureManager::new(ctx_ref.device());
+
+        let lines: Vec<View> = (0..60)
+            .map(|i| {
+                View::new()
+                    .key(format!("ex-log-line-{i}"))
+                    .style(
+                        Style::new()
+                            .width_percent(100.0)
+                            .height(22.0)
+                            .padding_left(Space::Px(8.0))
+                            .flex_shrink(0.0)
+                            .background(if i % 2 == 0 {
+                                Color::srgb(0.08, 0.09, 0.12)
+                            } else {
+                                Color::srgb(0.11, 0.12, 0.16)
+                            }),
+                    )
+                    .text(format!("2026-12-16 line {i:03} build output"))
+                    .font_size(12.0)
+                    .line_height(18.0)
+                    .text_color(Color::srgb(0.9, 0.92, 0.96))
+            })
+            .collect();
+
+        let inner_viewport = View::new()
+            .key("inner-vp")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(0.0)
+                    .min_height(0.0)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+                    .position(Position::Relative),
+            )
+            .child(
+                View::new()
+                    .key("inner-content")
+                    .style(Style::new().column().width_percent(100.0).flex_shrink(0.0))
+                    .children(lines),
+            );
+
+        // Overlay scrollbar (sits directly over `inner-vp`'s right edge at z=10).
+        let inner_bar = View::new()
+            .key("inner-bar-v")
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .right(2.0)
+                    .top(0.0)
+                    .width(8.0)
+                    .height(160.0)
+                    .z_index(10.0),
+            )
+            .child(
+                View::new()
+                    .key("inner-thumb-v")
+                    .style(
+                        Style::new()
+                            .position(Position::Absolute)
+                            .left(0.0)
+                            .top(4.0)
+                            .width(8.0)
+                            .height(36.0),
+                    )
+                    .child(
+                        View::new().key("inner-thumb-vis").style(
+                            Style::new()
+                                .width_percent(100.0)
+                                .height_percent(100.0)
+                                .background(Color::srgb(0.85, 0.9, 1.0))
+                                .corner_radius(Radius::Px(4.0)),
+                        ),
+                    ),
+            );
+
+        let inner_bars = View::new()
+            .key("inner-bars")
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .top(0.0)
+                    .left(0.0)
+                    .right(0.0)
+                    .bottom(0.0)
+                    .exclude_from_scroll_cache(true),
+            )
+            .child(inner_bar);
+
+        let inner_wrap = View::new()
+            .key("inner-wrap")
+            .style(
+                Style::new()
+                    .column()
+                    .width_percent(100.0)
+                    .height(160.0)
+                    .flex_shrink(0.0)
+                    .overflow(Overflow::Hidden)
+                    .position(Position::Relative)
+                    .background(Color::srgb(0.06, 0.07, 0.09))
+                    .border(1.0, Color::srgb(0.25, 0.28, 0.34))
+                    .corner_radius(Radius::Px(6.0)),
+            )
+            .children(vec![inner_viewport, inner_bars]);
+
+        let outer_viewport = View::new()
+            .key("outer-vp")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(0.0)
+                    .min_height(0.0)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+                    .position(Position::Relative),
+            )
+            .child(
+                View::new()
+                    .key("outer-body")
+                    .style(
+                        Style::new()
+                            .column()
+                            .width_percent(100.0)
+                            .padding(Space::Px(12.0))
+                            .gap(Space::Px(12.0))
+                            .flex_shrink(0.0),
+                    )
+                    .children(vec![
+                        View::new()
+                            .key("outer-top")
+                            .style(
+                                Style::new()
+                                    .width_percent(100.0)
+                                    .height(120.0)
+                                    .flex_shrink(0.0)
+                                    .background(Color::srgb(0.14, 0.15, 0.19)),
+                            )
+                            .text("Outer Header Card")
+                            .font_size(14.0)
+                            .line_height(20.0)
+                            .text_color(Color::WHITE),
+                        inner_wrap,
+                        View::new()
+                            .key("outer-bottom")
+                            .style(
+                                Style::new()
+                                    .width_percent(100.0)
+                                    .height(400.0)
+                                    .flex_shrink(0.0)
+                                    .background(Color::srgb(0.12, 0.13, 0.17)),
+                            )
+                            .text("Outer Footer Card")
+                            .font_size(14.0)
+                            .line_height(20.0)
+                            .text_color(Color::WHITE),
+                    ]),
+            );
+
+        let root = View::new()
+            .key("root")
+            .style(
+                Style::new()
+                    .column()
+                    .width_percent(100.0)
+                    .height_percent(100.0)
+                    .background(Color::srgb(0.09, 0.09, 0.11))
+                    .overflow(Overflow::Hidden),
+            )
+            .children(vec![
+                View::new().key("app-header").style(
+                    Style::new()
+                        .width_percent(100.0)
+                        .height(40.0)
+                        .flex_shrink(0.0)
+                        .background(Color::srgb(0.15, 0.16, 0.2)),
+                ),
+                outer_viewport,
+            ]);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        ctx_cached
+            .layout_view_tree(&mut tree, logical_w as f32, logical_h as f32, 0.0)
+            .expect("layout");
+        tree.set_scale_factor(scale);
+        let mut interaction = InteractionContext::new();
+
+        // Step 0 seeds both caches; steps 1..=3 scroll `inner-vp` within its
+        // overscan while moving `inner-thumb-v` and fading `inner-bar-v` — `outer-vp`
+        // MUST stay cached and quiescent on steps 1..=3! Steps 4..=5 scroll `outer-vp`
+        // to clip `inner-bars` at the top viewport edge.
+        let steps: &[(&str, f32, f32, f32, bool)] = &[
+            ("seed", -60.0, 0.0, 1.0, false),
+            ("inner_scroll_1_fade", -60.0, -30.0, 0.8, true),
+            ("inner_scroll_2_fade", -60.0, -70.0, 0.5, true),
+            ("inner_scroll_3_fade", -60.0, -110.0, 1.0, true),
+            ("outer_scroll_top_clip", -180.0, -110.0, 0.7, true),
+            ("outer_scroll_return", -60.0, -40.0, 0.4, true),
+        ];
+
+        for (idx, &(label, outer_y, inner_y, bar_op, expect_outer_cached)) in
+            steps.iter().enumerate()
+        {
+            tree.tick_scroll_offsets();
+            tree.set_scroll_offset_by_key("outer-vp", 0.0, outer_y);
+            tree.set_scroll_offset_by_key("inner-vp", 0.0, inner_y);
+            let thumb_y = ((-inner_y) / 1160.0).clamp(0.0, 1.0) * 116.0;
+            tree.set_scroll_offset_by_key("inner-thumb-v", 0.0, thumb_y);
+            tree.set_node_transform_by_key(
+                "inner-bar-v",
+                NodeTransform {
+                    opacity: bar_op,
+                    ..NodeTransform::default()
+                },
+            );
+
+            if expect_outer_cached {
+                let valid = comp_cached.valid_content_layer_keys_for_frame(
+                    &tree,
+                    1.0,
+                    tree.rebuild_counter(),
+                );
+                let quiescence = tree.content_cache_quiescence(&interaction);
+                assert!(
+                    valid.contains("outer-vp"),
+                    "step {label}: outer-vp should remain valid in ContentLayerCache"
+                );
+                assert!(
+                    tree.is_scroll_container_quiescent("outer-vp", &quiescence, &interaction),
+                    "step {label}: outer-vp should remain quiescent across inner scrollbar updates"
+                );
+            }
+
+            {
+                let mut scene = FrameScene::default();
+                scene.clipped_tree(
+                    &mut comp_cached,
+                    &mut interaction,
+                    ClippedTree::Cached {
+                        tree: &mut tree,
+                        alpha: 1.0,
+                    },
+                );
+                let mut encoder = ctx_cached
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                scene
+                    .draw(SceneTarget {
+                        device: ctx_cached.device(),
+                        queue: ctx_cached.queue(),
+                        compositor: &mut comp_cached,
+                        textures: &mut textures_cached,
+                        encoder: &mut encoder,
+                        output: &ctx_cached.render_target().view,
+                        clear_color: wgpu::Color::BLACK,
+                        time: idx as f64 * 0.016,
+                        texture: None,
+                        texture_id: None,
+                        cursor: None,
+                    })
+                    .expect("draw cached");
+                ctx_cached.queue().submit(std::iter::once(encoder.finish()));
+                release_frame_targets(&mut comp_cached, &mut textures_cached);
+            }
+
+            {
+                let mut scene = FrameScene::default();
+                scene.clipped_tree(
+                    &mut comp_ref,
+                    &mut interaction,
+                    ClippedTree::Uncached {
+                        tree: &tree,
+                        alpha: 1.0,
+                    },
+                );
+                let mut encoder = ctx_ref
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                scene
+                    .draw(SceneTarget {
+                        device: ctx_ref.device(),
+                        queue: ctx_ref.queue(),
+                        compositor: &mut comp_ref,
+                        textures: &mut textures_ref,
+                        encoder: &mut encoder,
+                        output: &ctx_ref.render_target().view,
+                        clear_color: wgpu::Color::BLACK,
+                        time: idx as f64 * 0.016,
+                        texture: None,
+                        texture_id: None,
+                        cursor: None,
+                    })
+                    .expect("draw ref");
+                ctx_ref.queue().submit(std::iter::once(encoder.finish()));
+                release_frame_targets(&mut comp_ref, &mut textures_ref);
+            }
+
+            let px_cached = ctx_cached.read_pixels().expect("read cached");
+            let px_ref = ctx_ref.read_pixels().expect("read ref");
+            let mut diff_pixels = 0usize;
+            let mut max_diff = 0u8;
+            let mut min_dx = u32::MAX;
+            let mut min_dy = u32::MAX;
+            let mut max_dx = 0u32;
+            let mut max_dy = 0u32;
+            let mut sample = None;
+            for y in 0..phys_h {
+                for x in 0..phys_w {
+                    let i = ((y * phys_w + x) * 4) as usize;
+                    let d = px_cached[i]
+                        .abs_diff(px_ref[i])
+                        .max(px_cached[i + 1].abs_diff(px_ref[i + 1]))
+                        .max(px_cached[i + 2].abs_diff(px_ref[i + 2]));
+                    if d > 8 {
+                        diff_pixels += 1;
+                        max_diff = max_diff.max(d);
+                        min_dx = min_dx.min(x);
+                        min_dy = min_dy.min(y);
+                        max_dx = max_dx.max(x);
+                        max_dy = max_dy.max(y);
+                        if sample.is_none() {
+                            sample = Some((
+                                x,
+                                y,
+                                [px_cached[i], px_cached[i + 1], px_cached[i + 2]],
+                                [px_ref[i], px_ref[i + 1], px_ref[i + 2]],
+                            ));
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                diff_pixels, 0,
+                "step {label}: cached nested scroll with excluded scrollbar diverged from uncached ({diff_pixels} pixels, max_diff={max_diff}, bbox=({min_dx}..={max_dx}, {min_dy}..={max_dy}), sample={sample:?})"
+            );
+        }
+    }
 }

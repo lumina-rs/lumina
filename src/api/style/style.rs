@@ -257,6 +257,19 @@ pub struct Style {
     /// Default: `false` (direct rendering every frame).
     pub cache_scroll_content: bool,
 
+    /// When true, this view and its subtree render directly in the main scene
+    /// pass (clipped to ancestor scroll viewports) rather than being baked into
+    /// an ancestor [`cache_scroll_content`](Self::cache_scroll_content) texture.
+    ///
+    /// Changes inside an excluded subtree — scroll offsets, `NodeTransform`
+    /// fades/offsets, interaction state, or out-of-flow `patch_subtree` updates
+    /// — never invalidate ancestor cached scroll containers, and the subtree's
+    /// `z_index` orders it directly in the main pass (e.g. above nested cached
+    /// scroll blits).
+    ///
+    /// Default: `false`.
+    pub exclude_from_scroll_cache: bool,
+
     /// Whether to apply backdrop blur effect
     pub backdrop: bool,
     /// Where the backdrop blur ramps from sharp to `backdrop_blur` across the
@@ -664,6 +677,7 @@ impl Style {
             padding: neutral_spaces([Space::None; 4]),
             overflow: Overflow::Visible,
             cache_scroll_content: false,
+            exclude_from_scroll_cache: false,
             backdrop: false,
             backdrop_ramp: None,
             backdrop_blur: 0.0,

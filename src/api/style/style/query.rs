@@ -285,6 +285,7 @@ impl Style {
         self.transform_origin[1].to_bits().hash(hasher);
         self.subtree_scale.to_bits().hash(hasher);
         self.subtree_opacity.to_bits().hash(hasher);
+        self.exclude_from_scroll_cache.hash(hasher);
 
         // Text color and font family
         match &self.text_color {

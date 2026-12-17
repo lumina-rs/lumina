@@ -544,7 +544,7 @@ impl ContentLayerCache {
                     && !resting_inexact
                     && !uncached_stale_scrolled
                         .iter()
-                        .any(|&vid| vid != id && tree.view_is_strict_descendant_of(vid, key))
+                        .any(|&vid| vid != id && tree.view_bakes_into_scroll_container(vid, key))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1316,6 +1316,7 @@ mod tests {
             offset: (0.0, 0.0),
             overscan,
             z: 0.0,
+            clip_rounded_rect: None,
         }
     }
 

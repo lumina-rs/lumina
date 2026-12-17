@@ -376,6 +376,12 @@ pub struct ScrollContainerInfo {
     /// content lifted above the container paints over the blit and content
     /// at or below its z stays beneath it.
     pub z: f32,
+    /// Optional unfeathered rounded-rectangle mask `(bounds, corner_radii)` in
+    /// logical pixels inherited from the container or a rounded ancestor
+    /// wrapper. Applied at blit time via SDF corner masking rather than baked
+    /// into the overscanned RTT (where a fixed window-space mask would erase
+    /// overscan and scroll with the content).
+    pub clip_rounded_rect: Option<([f32; 4], [f32; 4])>,
 }
 
 /// A group of quads sharing a clip region.

@@ -1107,6 +1107,7 @@ fn lifted_quad_covers_a_cached_container_in_a_scene_without_text() {
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
         z: 0.0,
+        clip_rounded_rect: None,
     }];
 
     let pixels = harness

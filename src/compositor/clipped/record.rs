@@ -104,6 +104,24 @@ impl Compositor {
             scale,
         );
 
+        let (sdf_clip_rect, corner_radii) = match info.clip_rounded_rect {
+            Some((mask_bounds, mask_radii)) => (
+                Some([
+                    mask_bounds[0] * scale,
+                    mask_bounds[1] * scale,
+                    mask_bounds[2] * scale,
+                    mask_bounds[3] * scale,
+                ]),
+                [
+                    mask_radii[0] * scale,
+                    mask_radii[1] * scale,
+                    mask_radii[2] * scale,
+                    mask_radii[3] * scale,
+                ],
+            ),
+            None => (None, [0.0; 4]),
+        };
+
         resources.blit_pipeline.encode_positioned(
             encoder,
             device,
@@ -125,7 +143,8 @@ impl Compositor {
                 dest_rect: [px, py, pw, ph],
                 viewport_size: [width as f32, height as f32],
                 opacity: 1.0,
-                corner_radii: [0.0; 4],
+                corner_radii,
+                sdf_clip_rect,
                 clear: false,
                 scissor_rect,
             },
@@ -1478,6 +1497,7 @@ impl Compositor {
                 viewport_size: [width as f32, height as f32],
                 opacity: composite.opacity,
                 corner_radii: [0.0; 4],
+                sdf_clip_rect: None,
                 clear: false,
                 scissor_rect,
             },

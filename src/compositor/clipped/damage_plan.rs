@@ -667,6 +667,11 @@ impl Compositor {
             entry.rtt_generation.hash(&mut h);
             hash_f32_slice(&mut h, &src);
             hash_f32_slice(&mut h, &[px, py, pw, ph]);
+            info.clip_rounded_rect.is_some().hash(&mut h);
+            if let Some((mb, mr)) = info.clip_rounded_rect {
+                hash_f32_slice(&mut h, &mb);
+                hash_f32_slice(&mut h, &mr);
+            }
 
             self.state.scene_damage.push_item(composite_painted_item(
                 TAG_SCROLL_BLIT,

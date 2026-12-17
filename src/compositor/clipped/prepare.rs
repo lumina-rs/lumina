@@ -948,6 +948,17 @@ impl Compositor {
                 };
                 let clipped = super::intersect_logical_clip(gr.clip_rect, sc.clip);
                 gr.clip_rect = Some(clipped);
+                if gr.alpha_mask.is_none()
+                    && let Some((bounds, corner_radii)) = sc.clip_rounded_rect
+                {
+                    gr.alpha_mask = Some(crate::layout::AlphaMaskRegion {
+                        shape: crate::api::Shape::RoundedRect,
+                        bounds,
+                        corner_radii,
+                        feather: 0.0,
+                    });
+                    gr.has_alpha_mask = true;
+                }
                 if let Some(fl) = gr.filter.as_mut() {
                     fl.ancestor_clip =
                         Some(super::intersect_logical_clip(fl.ancestor_clip, sc.clip));

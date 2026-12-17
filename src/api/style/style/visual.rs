@@ -648,6 +648,16 @@ impl Style {
         self
     }
 
+    /// Excludes this view and its subtree from being baked into an ancestor
+    /// cached scroll container's offscreen texture.
+    ///
+    /// See [`Style::exclude_from_scroll_cache`](Self::exclude_from_scroll_cache).
+    #[inline]
+    pub const fn exclude_from_scroll_cache(mut self, excluded: bool) -> Self {
+        self.exclude_from_scroll_cache = excluded;
+        self
+    }
+
     /// Sets a clip shape for children of this view.
     ///
     /// Children are clipped to the specified shape using GPU stencil operations.

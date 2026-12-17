@@ -701,6 +701,7 @@ struct EnteredSceneNode<'a> {
     #[expect(clippy::box_collection)]
     child_clip_shapes_owned: Option<Box<Vec<ClipRegion>>>,
     child_alpha_mask_owned: Option<Box<AlphaMaskRegion>>,
+    clears_alpha_mask: bool,
     effective_filter_owned: Option<Box<FilterRegion>>,
     child_text_color: Option<Color>,
     paper: Option<[f32; 3]>,
@@ -714,7 +715,7 @@ struct EnteredSceneNode<'a> {
 #[allow(clippy::large_enum_variant)]
 enum EnterOutcome<'a> {
     Done,
-    SkippedCachedScroll,
+    SkippedCachedScroll(EnteredSceneNode<'a>),
     FadeCapture(f32),
     Descend(EnteredSceneNode<'a>),
 }
@@ -732,7 +733,7 @@ fn generate_clipped_scene_recursive<'a>(
     tree: &ViewTree,
     state: Option<&InteractionContext>,
     view: &'a View,
-    ctx: TraversalContext<'_>,
+    mut ctx: TraversalContext<'_>,
     cached_scroll_keys: &std::collections::HashSet<String>,
     quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
@@ -741,7 +742,19 @@ fn generate_clipped_scene_recursive<'a>(
     mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
     scope: Option<&'a ScopedTarget>,
 ) -> bool {
-    let entered = match enter_scene_node(
+    // A view opted out of ancestor scroll caching renders directly in the main
+    // scene pass clipped to the ancestor's live visible viewport rather than
+    // baking into an enclosing cached scroll container's RTT.
+    if !ctx.flat
+        && ctx.scroll_content == ScrollContent::Layered
+        && view.style.exclude_from_scroll_cache
+        && ctx.scroll_key.is_some()
+    {
+        ctx.scroll_key = None;
+        ctx.clip = ctx.viewport_clip;
+    }
+
+    let (entered, skipped_self) = match enter_scene_node(
         tree,
         state,
         view,
@@ -755,7 +768,7 @@ fn generate_clipped_scene_recursive<'a>(
         scope,
     ) {
         EnterOutcome::Done => return false,
-        EnterOutcome::SkippedCachedScroll => return true,
+        EnterOutcome::SkippedCachedScroll(entered) => (entered, true),
         EnterOutcome::FadeCapture(opacity) => {
             return capture_fade_subtree(
                 tree,
@@ -772,15 +785,18 @@ fn generate_clipped_scene_recursive<'a>(
                 scope,
             );
         }
-        EnterOutcome::Descend(entered) => entered,
+        EnterOutcome::Descend(entered) => (entered, false),
     };
 
     let child_clip_shapes_ref: &[ClipRegion] = entered
         .child_clip_shapes_owned
         .as_deref()
         .map_or(ctx.clip_shapes, Vec::as_slice);
-    let child_alpha_mask: Option<&AlphaMaskRegion> =
-        entered.child_alpha_mask_owned.as_deref().or(ctx.alpha_mask);
+    let child_alpha_mask: Option<&AlphaMaskRegion> = if entered.clears_alpha_mask {
+        None
+    } else {
+        entered.child_alpha_mask_owned.as_deref().or(ctx.alpha_mask)
+    };
     let effective_filter: Option<&FilterRegion> =
         entered.effective_filter_owned.as_deref().or(ctx.filter);
     let child_fade_capture = match ctx.fade_capture {
@@ -799,6 +815,59 @@ fn generate_clipped_scene_recursive<'a>(
         scale: entered.child_pos.accumulated_scale,
         rotation: entered.child_pos.accumulated_rotation,
     };
+
+    if skipped_self {
+        let child_font_family = view
+            .style
+            .font_family
+            .as_deref()
+            .or(ctx.inherited_font_family);
+        for child in &view.children {
+            if entered.child_pos.camera.is_none()
+                && is_child_outside_clip(tree, cull, child, frame, entered.child_viewport_clip)
+            {
+                continue;
+            }
+            walk_skipped_cached_scroll_subtree(
+                tree,
+                state,
+                child,
+                TraversalContext {
+                    pos: entered.child_pos,
+                    clip: entered.child_viewport_clip,
+                    viewport_clip: entered.child_viewport_clip,
+                    clip_shapes: child_clip_shapes_ref,
+                    alpha_mask: child_alpha_mask,
+                    filter: effective_filter,
+                    inherited_text_color: entered.child_text_color,
+                    inherited_font_family: child_font_family,
+                    paper: entered.paper,
+                    scroll_key: None,
+                    apply_transform: ctx.apply_transform,
+                    alpha: ctx.alpha,
+                    accumulated_opacity: entered.child_opacity,
+                    fade_capture: child_fade_capture,
+                    dynamic: entered.child_dynamic,
+                    flat: ctx.flat,
+                    scroll_content: ctx.scroll_content,
+                },
+                cached_scroll_keys,
+                quads,
+                text_items,
+                scroll_containers,
+                drops,
+                scene_cache.as_deref_mut(),
+            );
+        }
+        if let Some(ref key) = view.key
+            && !entered.scoped_ancestor
+            && let Some(cache) = scene_cache
+        {
+            cache.remove(key);
+        }
+        return true;
+    }
+
     let mut skipped_cached_scroll = false;
     for child in &view.children {
         if entered.child_pos.camera.is_none()
@@ -1297,26 +1366,26 @@ fn enter_scene_node<'a>(
         );
     }
 
-    let (child_scroll_key, cached_container_overscan_margins) = match enter_cached_scroll_container(
-        tree,
-        state,
-        view,
-        ctx,
-        effective_filter.is_some(),
-        layout,
-        (x, y, width, height),
-        padding_box,
-        (tree_frame_x, tree_frame_y),
-        (accumulated_scale, total_rot, effective_z),
-        cached_scroll_keys,
-        scroll_containers,
-    ) {
-        ScrollEntryOutcome::SkippedCached => return EnterOutcome::SkippedCachedScroll,
-        ScrollEntryOutcome::Continue {
-            child_scroll_key,
-            overscan_margins,
-        } => (child_scroll_key, overscan_margins),
-    };
+    let (skipped_cached, child_scroll_key, cached_container_overscan_margins) =
+        match enter_cached_scroll_container(
+            tree,
+            view,
+            ctx,
+            effective_filter.is_some(),
+            layout,
+            (x, y, width, height),
+            padding_box,
+            padding_corner_radii,
+            effective_z,
+            cached_scroll_keys,
+            scroll_containers,
+        ) {
+            ScrollEntryOutcome::SkippedCached => (true, None, None),
+            ScrollEntryOutcome::Continue {
+                child_scroll_key,
+                overscan_margins,
+            } => (false, child_scroll_key, overscan_margins),
+        };
 
     let (child_clip, child_viewport_clip, child_clip_shapes_owned, child_alpha_mask_owned) =
         build_child_clip_and_mask(
@@ -1364,7 +1433,7 @@ fn enter_scene_node<'a>(
         || (child_scale - 1.0).abs() > 1e-4
         || total_rot != 0.0;
 
-    EnterOutcome::Descend(EnteredSceneNode {
+    let entered = EnteredSceneNode {
         scoped_ancestor,
         child_scope: scope,
         quads_start,
@@ -1388,13 +1457,19 @@ fn enter_scene_node<'a>(
         child_viewport_clip,
         child_clip_shapes_owned,
         child_alpha_mask_owned,
+        clears_alpha_mask: cached_container_overscan_margins.is_some(),
         effective_filter_owned,
         child_text_color,
         paper,
         child_scroll_key,
         child_opacity,
         child_dynamic,
-    })
+    };
+    if skipped_cached {
+        EnterOutcome::SkippedCachedScroll(entered)
+    } else {
+        EnterOutcome::Descend(entered)
+    }
 }
 
 /// Geometry and transform state computed for a node before emitting its text.
@@ -1783,21 +1858,67 @@ fn emit_node_text(
     });
 }
 
+/// Resolves whether a cached scroll container's inherited / own clip mask can
+/// be hoisted to its blit destination (`BlitPositionedParams` SDF rounded
+/// corners).
+///
+/// Returns `None` when an ancestor or the container itself carries stencil
+/// `clip_shapes`, a feathered/non-`RoundedRect` alpha mask, or two distinct
+/// rounded masks — in those cases the container must render inline rather than
+/// baking a fixed window-space mask into an overscanned RTT.
+fn hoistable_scroll_rounded_clip(
+    view: &View,
+    ctx: &TraversalContext<'_>,
+    padding_box: [f32; 4],
+    padding_corner_radii: [f32; 4],
+) -> Option<Option<([f32; 4], [f32; 4])>> {
+    if !ctx.clip_shapes.is_empty() || view.style.clip_shape.is_some() {
+        return None;
+    }
+    let own_mask: Option<([f32; 4], [f32; 4])> = if let Some(ref mask_shape) = view.style.alpha_mask
+    {
+        if matches!(mask_shape, Shape::RoundedRect) && view.style.alpha_mask_feather == 0.0 {
+            Some((padding_box, padding_corner_radii))
+        } else {
+            return None;
+        }
+    } else if padding_corner_radii.iter().any(|&r| r > 0.0) {
+        Some((padding_box, padding_corner_radii))
+    } else {
+        None
+    };
+
+    let ancestor_mask: Option<([f32; 4], [f32; 4])> = match ctx.alpha_mask {
+        None => None,
+        Some(m) if matches!(m.shape, Shape::RoundedRect) && m.feather == 0.0 => {
+            Some((m.bounds, m.corner_radii))
+        }
+        Some(_) => return None,
+    };
+
+    match (own_mask, ancestor_mask) {
+        (None, None) => Some(None),
+        (Some(m), None) | (None, Some(m)) => Some(Some(m)),
+        (Some(a), Some(b)) if a == b => Some(Some(a)),
+        (Some(_), Some(_)) => None,
+    }
+}
+
 /// Registers an opt-in cached scroll container (`cache_scroll_content`), and
-/// short-circuits the subtree walk when a valid cached RTT exists (still
-/// collecting nested descendant scroll containers so Phase 0c blits them).
+/// signals the caller to short-circuit the subtree walk when a valid cached
+/// RTT exists (the caller then walks visible children lightly to collect nested
+/// scroll containers and emit any `exclude_from_scroll_cache` subtrees).
 #[allow(clippy::too_many_arguments)]
 fn enter_cached_scroll_container<'a>(
     tree: &ViewTree,
-    state: Option<&InteractionContext>,
     view: &'a View,
     ctx: &TraversalContext<'_>,
     in_filter: bool,
     layout: &taffy::Layout,
     (x, y, width, height): (f32, f32, f32, f32),
     padding_box: [f32; 4],
-    (tree_frame_x, tree_frame_y): (f32, f32),
-    (accumulated_scale, total_rot, effective_z): (f32, f32, f32),
+    padding_corner_radii: [f32; 4],
+    effective_z: f32,
     cached_scroll_keys: &std::collections::HashSet<String>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
 ) -> ScrollEntryOutcome<'a> {
@@ -1812,6 +1933,14 @@ fn enter_cached_scroll_container<'a>(
             overscan_margins: None,
         };
     }
+    let Some(clip_rounded_rect) =
+        hoistable_scroll_rounded_clip(view, ctx, padding_box, padding_corner_radii)
+    else {
+        return ScrollEntryOutcome::Continue {
+            child_scroll_key: None,
+            overscan_margins: None,
+        };
+    };
     let Some(ref key) = view.key else {
         return ScrollEntryOutcome::Continue {
             child_scroll_key: None,
@@ -1837,49 +1966,10 @@ fn enter_cached_scroll_container<'a>(
             .unwrap_or((0.0, 0.0)),
         overscan,
         z: effective_z,
+        clip_rounded_rect,
     });
 
     if cached_scroll_keys.contains(&key_str) {
-        let inner_clip = Some(visible_clip);
-        let inner_scale = accumulated_scale * view.style.subtree_scale;
-        let (inner_x, inner_y) = tree
-            .get_scroll_offset_interpolated(view.id(), ctx.alpha)
-            .map(|(sx, sy)| {
-                let (sdx, sdy) =
-                    rotate_vec(sx * accumulated_scale, sy * accumulated_scale, total_rot);
-                (tree_frame_x + sdx, tree_frame_y + sdy)
-            })
-            .unwrap_or((tree_frame_x, tree_frame_y));
-        let cull = CullContext {
-            state,
-            alpha: ctx.alpha,
-            apply_transform: ctx.apply_transform,
-        };
-        let frame = PaintFrame {
-            x: inner_x,
-            y: inner_y,
-            scale: inner_scale,
-            rotation: total_rot,
-        };
-        for child in &view.children {
-            if is_child_outside_clip(tree, cull, child, frame, inner_clip) {
-                continue;
-            }
-            collect_descendant_scroll_containers(
-                tree,
-                state,
-                child,
-                inner_x,
-                inner_y,
-                inner_scale,
-                total_rot,
-                effective_z,
-                inner_clip,
-                ctx.apply_transform,
-                ctx.alpha,
-                scroll_containers,
-            );
-        }
         return ScrollEntryOutcome::SkippedCached;
     }
 
@@ -1946,7 +2036,7 @@ fn build_child_clip_and_mask(
                 Box::new(shapes)
             });
 
-    let child_alpha_mask_owned = if flat {
+    let child_alpha_mask_owned = if flat || cached_container_overscan_margins.is_some() {
         None
     } else if let Some(ref mask_shape) = view.style.alpha_mask {
         Some(Box::new(AlphaMaskRegion {
@@ -2119,39 +2209,66 @@ fn cached_container_overscan(
     [left * kx, top * ky, right * kx, bottom * ky]
 }
 
-/// Collect-only walk: pushes a [`ScrollContainerInfo`] for every
-/// `cache_scroll_content` scroll container in `view`'s subtree, without
-/// emitting quads, text, or clip work.
+/// Lightweight walk of a skipped cached scroll container's visible descendants:
 ///
-/// Used by the direct-walk skip of a cached container: the compositor's
-/// Phase 0c needs each *descendant* cached container's bounds and visible clip
-/// to find its blit rect. The position and padding-box clip math mirrors the
-/// main walk — layout location, per-node transforms, the root render
-/// transform, effective-style translation (a held hover state can translate
-/// a settled subtree), border-inset padding boxes, interpolated scroll
-/// offsets, and visibility culling — and continues into nested cached scroll
-/// containers so arbitrarily deep nesting is collected.
+/// 1. Collects a [`ScrollContainerInfo`] for every nested `cache_scroll_content`
+///    scroll container so Phase 0c blits them with their live bounds and clip.
+/// 2. Emits any descendant subtree marked `exclude_from_scroll_cache` via the
+///    normal [`generate_clipped_scene_recursive`] walk in the main pass
+///    (`scroll_key: None`), clipped to the ancestor's live visible viewport.
+///
+/// Geometry, clip-shape, opacity, camera, paper, and inherited text context
+/// mirror `enter_scene_node` so excluded subtrees produce identical output
+/// whether the enclosing cached scroll container was walked fresh or skipped.
 #[allow(clippy::too_many_arguments)]
-fn collect_descendant_scroll_containers(
+fn walk_skipped_cached_scroll_subtree(
     tree: &ViewTree,
     state: Option<&InteractionContext>,
     view: &View,
-    parent_x: f32,
-    parent_y: f32,
-    accumulated_scale: f32,
-    parent_rot: f32,
-    parent_z: f32,
-    clip: Option<[f32; 4]>,
-    apply_transform: bool,
-    alpha: f32,
-    out: &mut Vec<ScrollContainerInfo>,
+    ctx: TraversalContext<'_>,
+    cached_scroll_keys: &std::collections::HashSet<String>,
+    quads: &mut Vec<RawQuad>,
+    text_items: &mut Vec<PositionedText>,
+    scroll_containers: &mut Vec<ScrollContainerInfo>,
+    drops: &mut SceneDrops,
+    mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
 ) {
+    if view.style.exclude_from_scroll_cache {
+        generate_clipped_scene_recursive(
+            tree,
+            state,
+            view,
+            TraversalContext {
+                clip: ctx.viewport_clip,
+                scroll_key: None,
+                ..ctx
+            },
+            cached_scroll_keys,
+            quads,
+            text_items,
+            scroll_containers,
+            drops,
+            scene_cache,
+            None,
+        );
+        return;
+    }
+
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return;
     };
     let Ok(layout) = tree.get_layout(node) else {
         return;
     };
+
+    let TraversalPosition {
+        parent_x,
+        parent_y,
+        parent_z,
+        mut accumulated_scale,
+        accumulated_rotation: parent_rot,
+        ..
+    } = ctx.pos;
 
     let (loc_x, loc_y) = rotate_vec(
         layout.location.x * accumulated_scale,
@@ -2160,8 +2277,11 @@ fn collect_descendant_scroll_containers(
     );
     let mut base_x = parent_x + loc_x;
     let mut base_y = parent_y + loc_y;
-    let mut accumulated_scale = accumulated_scale;
-    if let Some(nt) = tree.get_node_transform(view.id()) {
+    let mut incoming_opacity = ctx.accumulated_opacity;
+    if let Some(nt) = tree.render_node_transform(view) {
+        if nt.opacity <= FADE_OPACITY_MIN {
+            return;
+        }
         let (nt_dx, nt_dy) = rotate_vec(
             nt.offset.0 * accumulated_scale,
             nt.offset.1 * accumulated_scale,
@@ -2170,29 +2290,34 @@ fn collect_descendant_scroll_containers(
         base_x += nt_dx;
         base_y += nt_dy;
         accumulated_scale *= nt.scale;
+        incoming_opacity *= nt.opacity;
     }
     let base_width = layout.size.width * accumulated_scale;
     let base_height = layout.size.height * accumulated_scale;
 
-    let (x, y, width, height, transform_scale) =
-        if apply_transform && let Some(transform) = tree.effective_render_transform() {
-            let bounds =
-                tree.cached_root_bounds()
-                    .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
-            let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
-            (
-                tx,
-                ty,
-                base_width * transform.scale,
-                base_height * transform.scale,
-                transform.scale,
-            )
-        } else {
-            (base_x, base_y, base_width, base_height, 1.0)
-        };
+    let (x, y, width, height, opacity_mult, transform_scale) = if ctx.apply_transform
+        && let Some(transform) = tree.effective_render_transform()
+    {
+        let bounds =
+            tree.cached_root_bounds()
+                .unwrap_or(Rect::new(0.0, 0.0, base_width, base_height));
+        let (tx, ty) = transform.apply_scale(base_x, base_y, &bounds);
+        (
+            tx,
+            ty,
+            base_width * transform.scale,
+            base_height * transform.scale,
+            transform.opacity,
+            transform.scale,
+        )
+    } else {
+        (base_x, base_y, base_width, base_height, 1.0, 1.0)
+    };
 
     let combined_scale = transform_scale * accumulated_scale;
     let mut effective_style = effective_style(tree, view, state);
+    let child_opacity = incoming_opacity * effective_style.subtree_opacity;
+    effective_style.opacity *= opacity_mult * child_opacity;
     let (tx, ty) = rotate_vec(
         effective_style.translation[0] * combined_scale,
         effective_style.translation[1] * combined_scale,
@@ -2215,9 +2340,15 @@ fn collect_descendant_scroll_containers(
     } else {
         (base_x + tx_tree, base_y + ty_tree)
     };
+    let child_camera = ctx
+        .pos
+        .child_camera(&effective_style, x, y, width, height, combined_scale);
     let effective_z = parent_z + effective_style.z_index;
 
     effective_style.scale_borders(combined_scale);
+    effective_style.scale_corner_radii(combined_scale);
+    let clip_corner_radii =
+        crate::math::normalize_corner_radii(effective_style.corner_radii_px(), width, height);
     let [bt, br, bb, bl] = effective_style.border_widths();
     let padding_box = [
         x + bl,
@@ -2225,37 +2356,70 @@ fn collect_descendant_scroll_containers(
         (width - bl - br).max(0.0),
         (height - bt - bb).max(0.0),
     ];
+    let padding_corner_radii = [
+        (clip_corner_radii[0] - bl.max(bt)).max(0.0),
+        (clip_corner_radii[1] - br.max(bt)).max(0.0),
+        (clip_corner_radii[2] - br.max(bb)).max(0.0),
+        (clip_corner_radii[3] - bl.max(bb)).max(0.0),
+    ];
 
     if view.style.overflow == Overflow::Scroll
         && view.style.cache_scroll_content
         && let Some(ref key) = view.key
+        && let Some(clip_rounded_rect) =
+            hoistable_scroll_rounded_clip(view, &ctx, padding_box, padding_corner_radii)
     {
-        out.push(ScrollContainerInfo {
+        scroll_containers.push(ScrollContainerInfo {
             key: key.to_string(),
             bounds: [x, y, width, height],
-            clip: intersect_clip_rects(clip, padding_box),
+            clip: intersect_clip_rects(ctx.viewport_clip, padding_box),
             offset: tree
-                .get_scroll_offset_interpolated(view.id(), alpha)
+                .get_scroll_offset_interpolated(view.id(), ctx.alpha)
                 .unwrap_or((0.0, 0.0)),
             overscan: cached_container_overscan(
                 tree,
                 view,
                 (layout.size.width, layout.size.height),
                 (width, height),
-                alpha,
+                ctx.alpha,
             ),
             z: effective_z,
+            clip_rounded_rect,
         });
     }
 
-    let child_clip = if view.style.overflow.clips() {
-        Some(intersect_clip_rects(clip, padding_box))
-    } else {
-        clip
-    };
+    let (_, child_viewport_clip, child_clip_shapes_owned, child_alpha_mask_owned) =
+        build_child_clip_and_mask(
+            view,
+            ctx.flat,
+            ctx.viewport_clip,
+            ctx.viewport_clip,
+            ctx.clip_shapes,
+            [x, y, width, height],
+            clip_corner_radii,
+            padding_box,
+            padding_corner_radii,
+            None,
+        );
+    let child_clip_shapes_ref: &[ClipRegion] = child_clip_shapes_owned
+        .as_deref()
+        .map_or(ctx.clip_shapes, Vec::as_slice);
+    let child_alpha_mask: Option<&AlphaMaskRegion> =
+        child_alpha_mask_owned.as_deref().or(ctx.alpha_mask);
+    let child_text_color = effective_style
+        .text_color
+        .or(view.style.text_color)
+        .or(ctx.inherited_text_color);
+    let child_font_family = view
+        .style
+        .font_family
+        .as_deref()
+        .or(ctx.inherited_font_family);
+    let paper = super::paper::paper_over(&effective_style, ctx.paper);
+
     let child_scale = accumulated_scale * view.style.subtree_scale;
     let (child_x, child_y) = tree
-        .get_scroll_offset_interpolated(view.id(), alpha)
+        .get_scroll_offset_interpolated(view.id(), ctx.alpha)
         .map(|(sx, sy)| {
             let (sdx, sdy) = rotate_vec(sx * accumulated_scale, sy * accumulated_scale, total_rot);
             (tree_frame_x + sdx, tree_frame_y + sdy)
@@ -2264,8 +2428,8 @@ fn collect_descendant_scroll_containers(
 
     let cull = CullContext {
         state,
-        alpha,
-        apply_transform,
+        alpha: ctx.alpha,
+        apply_transform: ctx.apply_transform,
     };
     let frame = PaintFrame {
         x: child_x,
@@ -2274,22 +2438,47 @@ fn collect_descendant_scroll_containers(
         rotation: total_rot,
     };
     for child in &view.children {
-        if is_child_outside_clip(tree, cull, child, frame, child_clip) {
+        if child_camera.is_none()
+            && is_child_outside_clip(tree, cull, child, frame, child_viewport_clip)
+        {
             continue;
         }
-        collect_descendant_scroll_containers(
+        walk_skipped_cached_scroll_subtree(
             tree,
             state,
             child,
-            child_x,
-            child_y,
-            child_scale,
-            total_rot,
-            effective_z,
-            child_clip,
-            apply_transform,
-            alpha,
-            out,
+            TraversalContext {
+                pos: TraversalPosition {
+                    parent_x: child_x,
+                    parent_y: child_y,
+                    parent_z: effective_z,
+                    accumulated_scale: child_scale,
+                    accumulated_rotation: total_rot,
+                    camera: child_camera,
+                },
+                clip: child_viewport_clip,
+                viewport_clip: child_viewport_clip,
+                clip_shapes: child_clip_shapes_ref,
+                alpha_mask: child_alpha_mask,
+                filter: ctx.filter,
+                inherited_text_color: child_text_color,
+                inherited_font_family: child_font_family,
+                paper,
+                scroll_key: None,
+                apply_transform: ctx.apply_transform,
+                alpha: ctx.alpha,
+                accumulated_opacity: child_opacity,
+                fade_capture: ctx.fade_capture,
+                dynamic: true,
+                flat: ctx.flat,
+                scroll_content: ctx.scroll_content,
+            },
+            cached_scroll_keys,
+            quads,
+            text_items,
+            scroll_containers,
+            drops,
+            scene_cache.as_deref_mut(),
         );
     }
 }

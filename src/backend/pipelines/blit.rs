@@ -113,6 +113,12 @@ pub struct BlitPositionedParams<'a> {
     /// Corner radii for SDF masking in physical pixels.
     /// Set to [0.0; 4] for sharp corners.
     pub corner_radii: [f32; 4],
+    /// Optional explicit SDF rounded-corner clip bounds `[x, y, width, height]`
+    /// in physical pixels. When `Some`, overrides `dest_rect` for SDF corner
+    /// masking so a scroll container clipped by an ancestor viewport keeps its
+    /// rounded corners anchored to the container/wrapper rather than shifting
+    /// onto the cropped edge.
+    pub sdf_clip_rect: Option<[f32; 4]>,
     /// Whether to clear the target before blitting.
     pub clear: bool,
     /// Whether the source texture holds premultiplied alpha (an RTT rendered
@@ -664,9 +670,9 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitPositionedParams<'_>,
     ) {
-        // Build clip rect from dest_rect for SDF corner masking
+        // Build clip rect from explicit SDF bounds (or dest_rect) for SDF corner masking
         let clip_rect = if params.corner_radii != [0.0; 4] {
-            params.dest_rect
+            params.sdf_clip_rect.unwrap_or(params.dest_rect)
         } else {
             [0.0, 0.0, 0.0, 0.0]
         };

@@ -1113,6 +1113,7 @@ impl ViewTree {
         let old_view = view_at_in(&self.root, &self.view_paths, target_id)
             .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
         let old_layout_hash = old_view.style.layout_hash();
+        let old_excluded_from_scroll_cache = old_view.style.exclude_from_scroll_cache;
         let old_children_count = old_view.children.len();
         let old_key = old_view.key.clone();
         let old_subtree_live_content = LiveContent::of(old_view);
@@ -1239,12 +1240,13 @@ impl ViewTree {
         //    subtree, and snapshot old key→node for Taffy reuse. We do one
         //    immutable descent to the installed subtree and reuse the
         //    reference for both the layout-change check and the walk.
-        let (layout_changed, new_root_node) = {
+        let (layout_changed, root_style_layout_unchanged, new_root_node) = {
             let subtree = view_at_path(&self.root, &target_path)
                 .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
 
-            let layout_changed = subtree.style.layout_hash() != old_layout_hash
-                || subtree.children.len() != old_children_count;
+            let root_style_layout_unchanged = subtree.style.layout_hash() == old_layout_hash;
+            let layout_changed =
+                !root_style_layout_unchanged || subtree.children.len() != old_children_count;
 
             // Populate view_paths for every id in the new subtree, with
             // target_path as the prefix. O(component size).
@@ -1287,7 +1289,7 @@ impl ViewTree {
                 parent_overflow,
             )?;
 
-            (layout_changed, new_root_node)
+            (layout_changed, root_style_layout_unchanged, new_root_node)
         };
 
         // 9. Update parent's Taffy children list, its text leaf first if it
@@ -1433,21 +1435,37 @@ impl ViewTree {
         let epoch = self.rebuild_counter;
         // Stamp ancestors along `target_path` (including the patched target)
         // plus all old and new descendant keys so untouched sibling scroll
-        // containers keep their cached content-layer textures.
+        // containers keep their cached content-layer textures. When an
+        // out-of-flow (`Position::Absolute`) `exclude_from_scroll_cache`
+        // boundary lies along the path, neither visual content nor layout can
+        // escape upward into an enclosing cached scroll container, so stamping
+        // starts at that boundary instead of invalidating outer RTTs.
         {
+            let mut ancestor_keys: Vec<Cow<'static, str>> = Vec::new();
             let mut cursor = &self.root;
             if let Some(ref k) = cursor.key {
-                self.key_content_epochs.insert(k.clone(), epoch);
+                ancestor_keys.push(k.clone());
             }
-            for &idx in &target_path {
+            for (depth, &idx) in target_path.iter().enumerate() {
                 if let Some(child) = cursor.children.get(idx) {
                     cursor = child;
+                    let is_target = depth + 1 == target_path.len();
+                    let isolates_outer_scroll = cursor.style.exclude_from_scroll_cache
+                        && cursor.style.position == crate::api::Position::Absolute
+                        && (!is_target
+                            || (old_excluded_from_scroll_cache && root_style_layout_unchanged));
+                    if isolates_outer_scroll {
+                        ancestor_keys.clear();
+                    }
                     if let Some(ref k) = cursor.key {
-                        self.key_content_epochs.insert(k.clone(), epoch);
+                        ancestor_keys.push(k.clone());
                     }
                 } else {
                     break;
                 }
+            }
+            for k in ancestor_keys {
+                self.key_content_epochs.insert(k, epoch);
             }
             let mut new_subtree_keys = Vec::new();
             Self::collect_keys_recursive(cursor, &mut new_subtree_keys);

@@ -561,7 +561,8 @@ impl ViewTree {
             return;
         };
         let mut cursor = &self.root;
-        let record_if_scroll = |view: &View, out: &mut std::collections::HashSet<String>| {
+        let mut pending: Vec<String> = Vec::new();
+        let record_if_scroll = |view: &View, list: &mut Vec<String>| {
             if view.style.overflow == crate::api::Overflow::Scroll
                 && view.style.cache_scroll_content
                 && let Some(key) = view
@@ -569,21 +570,32 @@ impl ViewTree {
                     .as_deref()
                     .or_else(|| self.key_for_view_id(view.id()))
             {
-                out.insert(key.to_string());
+                list.push(key.to_string());
             }
         };
-        record_if_scroll(cursor, out);
+        record_if_scroll(cursor, &mut pending);
         for &idx in path {
             let Some(next) = cursor.children.get(idx) else {
                 return;
             };
             cursor = next;
-            record_if_scroll(cursor, out);
+            if cursor.style.exclude_from_scroll_cache {
+                // Live content inside an excluded subtree renders in the main
+                // pass, not inside any ancestor scroll container's RTT.
+                pending.clear();
+            }
+            record_if_scroll(cursor, &mut pending);
         }
+        out.extend(pending);
         if !cursor.children.is_empty() {
             let mut stack: Vec<&View> = cursor.children.iter().collect();
             while let Some(v) = stack.pop() {
-                record_if_scroll(v, out);
+                if v.style.overflow == crate::api::Overflow::Scroll
+                    && v.style.cache_scroll_content
+                    && let Some(key) = v.key.as_deref().or_else(|| self.key_for_view_id(v.id()))
+                {
+                    out.insert(key.to_string());
+                }
                 stack.extend(v.children.iter());
             }
         }
@@ -610,14 +622,15 @@ impl ViewTree {
                 }
                 for key in content_keys {
                     if key == container_key
-                        || self.key_is_strict_descendant_of(key, container_key)
+                        || self.key_bakes_into_scroll_container(key, container_key)
                         || self.key_is_strict_descendant_of(container_key, key)
                     {
                         return false;
                     }
                 }
                 for key in interaction_keys {
-                    if key == container_key || self.key_is_strict_descendant_of(key, container_key)
+                    if key == container_key
+                        || self.key_bakes_into_scroll_container(key, container_key)
                     {
                         return false;
                     }
@@ -647,6 +660,44 @@ impl ViewTree {
             return path.len() > anc_path.len() && path.starts_with(anc_path);
         }
         self.scene_cache.key_has_strict_ancestor(key, ancestor_key)
+    }
+
+    /// Returns true if `id` sits strictly inside `container_key`'s subtree and
+    /// no view from `container_key`'s child down to `id` (inclusive) opts out
+    /// of ancestor scroll caching via [`Style::exclude_from_scroll_cache`].
+    pub(crate) fn view_bakes_into_scroll_container(&self, id: ViewId, container_key: &str) -> bool {
+        let Some(anc_id) = self.find_view_by_key(container_key) else {
+            return false;
+        };
+        let (Some(path), Some(anc_path)) = (self.view_paths.get(&id), self.view_paths.get(&anc_id))
+        else {
+            return self.view_is_strict_descendant_of(id, container_key);
+        };
+        if path.len() <= anc_path.len() || !path.starts_with(anc_path) {
+            return false;
+        }
+        let Some(mut cursor) = view_at_in(&self.root, &self.view_paths, anc_id) else {
+            return false;
+        };
+        for &idx in &path[anc_path.len()..] {
+            let Some(child) = cursor.children.get(idx) else {
+                return false;
+            };
+            if child.style.exclude_from_scroll_cache {
+                return false;
+            }
+            cursor = child;
+        }
+        true
+    }
+
+    /// Keyed counterpart of [`view_bakes_into_scroll_container`](Self::view_bakes_into_scroll_container),
+    /// falling back to `scene_cache` ancestry when `key` is no longer in the tree.
+    pub(crate) fn key_bakes_into_scroll_container(&self, key: &str, container_key: &str) -> bool {
+        match self.find_view_by_key(key) {
+            Some(id) => self.view_bakes_into_scroll_container(id, container_key),
+            None => self.scene_cache.key_has_strict_ancestor(key, container_key),
+        }
     }
 
     /// Returns true if the view keyed `key` declares interactive styles or

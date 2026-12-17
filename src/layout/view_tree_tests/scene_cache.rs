@@ -2053,3 +2053,225 @@ fn scene_cache_invalidates_keyed_label_when_ancestor_text_color_changes() {
         "clean keyed label must not replay stale inherited text color after theme switch"
     );
 }
+
+/// A nested `scroll_view`'s scrollbar chrome marked `exclude_from_scroll_cache(true)`
+/// must:
+/// 1. Render in the main pass (`scroll_container_key == None`) clipped to `outer`'s
+///    live visible viewport, on both fresh and cached-skip walks of `outer`.
+/// 2. Track `outer`'s live scroll offset and `inner-thumb`'s scroll offset while
+///    `outer` and `inner` are both skipped via `cached_scroll_keys`.
+/// 3. Never mark `outer` non-quiescent on `NodeTransform` fades or hover interactions,
+///    and never advance `outer`'s `content_epoch` on out-of-flow `patch_subtree`.
+#[test]
+fn exclude_from_scroll_cache_decouples_nested_scrollbar_from_outer_cache() {
+    use crate::api::Position;
+    use crate::layout::NodeTransform;
+
+    let make_bars = |with_bar: bool| {
+        let mut bars = View::new().key("inner-bars").style(
+            Style::new()
+                .position(Position::Absolute)
+                .top(0.0)
+                .left(0.0)
+                .right(0.0)
+                .bottom(0.0)
+                .exclude_from_scroll_cache(true),
+        );
+        if with_bar {
+            let thumb_holder = View::new()
+                .key("inner-thumb-holder")
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .right(2.0)
+                        .top(2.0)
+                        .width(6.0)
+                        .height(30.0),
+                )
+                .child(
+                    View::new().key("inner-thumb-quad").style(
+                        Style::new()
+                            .width_percent(100.0)
+                            .height_percent(100.0)
+                            .background(Color::srgb(0.8, 0.85, 0.95)),
+                    ),
+                );
+            let bar = View::new()
+                .key("inner-bar")
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .right(0.0)
+                        .top(0.0)
+                        .width(10.0)
+                        .height(100.0)
+                        .z_index(10.0),
+                )
+                .child(thumb_holder);
+            bars = bars.child(bar);
+        }
+        bars
+    };
+
+    let inner = View::new()
+        .key("inner")
+        .style(
+            Style::new()
+                .width(180.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().key("inner-content").style(
+                Style::new()
+                    .width(180.0)
+                    .height(500.0)
+                    .background(Color::srgb(0.1, 0.2, 0.3)),
+            ),
+        );
+
+    let inner_wrap = View::new()
+        .key("inner-wrap")
+        .style(
+            Style::new()
+                .position(Position::Relative)
+                .width(180.0)
+                .height(100.0)
+                .overflow(Overflow::Hidden),
+        )
+        .children(vec![inner, make_bars(true)]);
+
+    let outer = View::new()
+        .key("outer")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(160.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new()
+                .key("outer-body")
+                .style(Style::new().width(200.0).height(400.0).column())
+                .children(vec![
+                    View::new().key("outer-spacer").style(
+                        Style::new()
+                            .width(200.0)
+                            .height(40.0)
+                            .background(Color::srgb(0.2, 0.2, 0.2)),
+                    ),
+                    inner_wrap,
+                ]),
+        );
+
+    let root = View::new()
+        .key("root")
+        .style(Style::new().width(200.0).height(160.0))
+        .child(outer);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 160.0).unwrap();
+    let mut state = InteractionContext::new();
+
+    // Ancestry check: excluded chrome does not bake into `outer`, while normal
+    // content like `outer-spacer` does.
+    assert!(tree.key_bakes_into_scroll_container("outer-spacer", "outer"));
+    assert!(!tree.key_bakes_into_scroll_container("inner-bars", "outer"));
+    assert!(!tree.key_bakes_into_scroll_container("inner-bar", "outer"));
+    assert!(!tree.key_bakes_into_scroll_container("inner-thumb-holder", "outer"));
+
+    // Frame 1 (fresh walk): thumb renders in main pass (`scroll_container_key == None`)
+    // at z = 10.0, y = 40 (spacer) + 2 (top) = 42, clipped to outer [0, 0, 200, 160].
+    let fresh = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    fn find_thumb(
+        scene: &crate::layout::SceneOutput,
+    ) -> (Option<[f32; 4]>, Option<f32>, crate::api::Quad) {
+        scene
+            .quad_groups
+            .iter()
+            .filter(|g| g.scroll_container_key.is_none())
+            .flat_map(|g| {
+                let fade_op = g.filter.as_ref().map(|f| f.opacity);
+                g.quads
+                    .iter()
+                    .map(move |q| (g.clip_rect, fade_op, q.clone()))
+            })
+            .find(|(_, _, q)| (q.position[2] - 10.0).abs() < 1e-3 && (q.size[0] - 6.0).abs() < 1e-3)
+            .expect("main-pass scrollbar thumb emitted")
+    }
+    let (fresh_clip, _, fresh_thumb) = find_thumb(&fresh);
+    assert!((fresh_thumb.position[1] - 42.0).abs() < 1e-3);
+    assert_eq!(fresh_clip, Some([0.0, 40.0, 180.0, 100.0]));
+
+    // Frame 2: inner scrolls + thumb shifts by +25px + bar fades to 0.6 + hover on bar.
+    // `outer` must remain quiescent!
+    tree.set_scroll_offset_by_key("inner", 0.0, -80.0);
+    tree.set_scroll_offset_by_key("inner-thumb-holder", 0.0, 25.0);
+    assert!(tree.set_node_transform_by_key(
+        "inner-bar",
+        NodeTransform {
+            opacity: 0.6,
+            ..NodeTransform::default()
+        }
+    ));
+    state.set_hovered(Some("inner-bar"));
+
+    let quiescence = tree.content_cache_quiescence(&state);
+    assert!(
+        tree.is_scroll_container_quiescent("outer", &quiescence, &state),
+        "inner scrollbar fade/hover must not mark outer cached scroll container non-quiescent"
+    );
+
+    // Frame 2 scene with BOTH `outer` and `inner` skipped via `cached_scroll_keys`:
+    // thumb still emits in main pass at y = 42 + 25 = 67 with alpha ~0.6, and both
+    // ScrollContainerInfos are collected.
+    let both_cached: HashSet<String> = ["outer", "inner"].into_iter().map(String::from).collect();
+    let skipped = tree.generate_clipped_scene_with_cache(&state, 1.0, &both_cached);
+    assert!(skipped.scroll_containers.iter().any(|sc| sc.key == "outer"));
+    assert!(skipped.scroll_containers.iter().any(|sc| sc.key == "inner"));
+    let (_, skipped_layer_op, skipped_thumb) = find_thumb(&skipped);
+    assert!(
+        (skipped_thumb.position[1] - 67.0).abs() < 1e-3,
+        "thumb should shift +25px while outer is skipped, got {}",
+        skipped_thumb.position[1]
+    );
+    let effective_opacity = skipped_thumb.style.opacity * skipped_layer_op.unwrap_or(1.0);
+    assert!(
+        (effective_opacity - 0.6).abs() < 1e-3,
+        "bar NodeTransform opacity should apply while outer is skipped, got {effective_opacity} (quad={}, layer={skipped_layer_op:?})",
+        skipped_thumb.style.opacity
+    );
+
+    // Frame 3: `outer` scrolls by -20px while still cached; thumb tracks outer scroll
+    // cleanly to y = 67 - 20 = 47.
+    tree.set_scroll_offset_by_key("outer", 0.0, -20.0);
+    let scrolled_outer = tree.generate_clipped_scene_with_cache(&state, 1.0, &both_cached);
+    let (_, _, outer_moved_thumb) = find_thumb(&scrolled_outer);
+    assert!(
+        (outer_moved_thumb.position[1] - 47.0).abs() < 1e-3,
+        "thumb must track outer scroll offset while outer is skipped, got {}",
+        outer_moved_thumb.position[1]
+    );
+
+    // Frame 4: out-of-flow `patch_subtree` on `inner-bars` (hiding/showing bar)
+    // must NOT advance `outer`'s content epoch.
+    let outer_epoch_before = tree.content_epoch_for_key("outer");
+    tree.patch_subtree("inner-bars", make_bars(false))
+        .expect("patch inner-bars hidden");
+    assert_eq!(
+        tree.content_epoch_for_key("outer"),
+        outer_epoch_before,
+        "patching excluded absolute scrollbar overlay must not invalidate outer content epoch"
+    );
+    tree.patch_subtree("inner-bars", make_bars(true))
+        .expect("patch inner-bars shown");
+    assert_eq!(
+        tree.content_epoch_for_key("outer"),
+        outer_epoch_before,
+        "re-showing excluded absolute scrollbar overlay must not invalidate outer content epoch"
+    );
+}
