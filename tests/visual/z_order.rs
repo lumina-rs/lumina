@@ -220,6 +220,7 @@ fn render_cover_over_container(
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
         z: 0.0,
+        clip_rounded_rect: None,
     }];
 
     harness
@@ -320,6 +321,7 @@ fn clipped_z_order_contract() {
             offset: (0.0, 0.0),
             overscan: [0.0; 4],
             z: 0.0,
+            clip_rounded_rect: None,
         }];
         let pixels = harness
             .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &infos, true)

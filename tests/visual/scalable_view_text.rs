@@ -258,6 +258,7 @@ fn scalable_view_text_rendering() {
                     offset: (0.0, 0.0),
                     overscan: [0.0; 4],
                     z: 0.0,
+                    clip_rounded_rect: None,
                 }],
                 true,
             )

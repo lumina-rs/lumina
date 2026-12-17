@@ -694,6 +694,7 @@ fn cursor_lighting_tracks_pointer_across_paths() {
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
         z: 0.0,
+        clip_rounded_rect: None,
     };
     let render_scroll = |ctx: &mut HeadlessContext, cursor: &CursorPosition| {
         let device = ctx.device().clone();

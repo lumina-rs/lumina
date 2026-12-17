@@ -37,6 +37,7 @@ pub(crate) fn check_scroll_panel(harness: &mut CompositorTestHarness) {
                 offset: (0.0, 0.0),
                 overscan: [0.0; 4],
                 z: 0.0,
+                clip_rounded_rect: None,
             }],
             true,
         )
@@ -103,6 +104,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                     offset: (0.0, 0.0),
                     overscan: [100.0, 60.0, 160.0, 120.0],
                     z: 0.0,
+                    clip_rounded_rect: None,
                 }],
                 true,
             )
@@ -177,6 +179,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                         offset: (0.0, 0.0),
                         overscan: [0.0; 4],
                         z: 0.0,
+                        clip_rounded_rect: None,
                     },
                     ScrollContainerInfo {
                         key: inner_key,
@@ -185,6 +188,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                         offset: (0.0, 0.0),
                         overscan: [0.0; 4],
                         z: 0.5,
+                        clip_rounded_rect: None,
                     },
                 ],
                 true,
@@ -260,6 +264,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                     offset: (0.0, 0.0),
                     overscan: [100.0, 70.0, 100.0, 130.0],
                     z: 0.0,
+                    clip_rounded_rect: None,
                 }],
                 true,
             )
@@ -343,6 +348,7 @@ pub(crate) fn check_scroll_text(harness: &mut CompositorTestHarness) {
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
         z: 0.0,
+        clip_rounded_rect: None,
     }];
 
     let text = PositionedText {

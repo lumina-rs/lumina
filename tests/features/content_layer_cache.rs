@@ -1237,6 +1237,7 @@ fn vibrant_text_renders_inside_cached_container() {
         offset: (0.0, 0.0),
         overscan: [0.0; 4],
         z: 0.0,
+        clip_rounded_rect: None,
     }];
 
     let device = ctx.device().clone();
@@ -1489,6 +1490,7 @@ fn text_renders_inside_cached_container() {
                 offset: (0.0, 0.0),
                 overscan: [0.0; 4],
                 z: 0.0,
+                clip_rounded_rect: None,
             })
             .collect();
         let device = ctx.device().clone();
