@@ -89,15 +89,22 @@ pub fn apply_cursor(window: &Window, cursor: Option<CursorStyle>) {
 #[inline]
 pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
     apply_cursor(window, output.cursor);
-    window.set_ime_allowed(output.ime_allowed);
-    if let Some(rect) = output.ime_cursor_rect {
-        apply_ime_cursor_rect(window, &rect);
+    // On Android, `AndroidIme` (`android-text-input`) owns the hidden input
+    // view and `InputMethodManager`; calling winit's `set_ime_allowed` would
+    // pop the keyboard against NativeActivity's own view and fight it.
+    #[cfg(not(target_os = "android"))]
+    {
+        window.set_ime_allowed(output.ime_allowed);
+        if let Some(rect) = output.ime_cursor_rect {
+            apply_ime_cursor_rect(window, &rect);
+        }
     }
 }
 
 /// Anchors the IME candidate window at the given caret rectangle.
 ///
 /// The rect is logical; winit converts to physical at the platform boundary.
+#[cfg(not(target_os = "android"))]
 #[inline]
 fn apply_ime_cursor_rect(window: &Window, rect: &crate::layout::Rect) {
     window.set_ime_cursor_area(
@@ -264,7 +271,9 @@ mod identity {
 #[derive(Debug, Clone, Default)]
 pub struct WinitState {
     last_cursor: Option<CursorStyle>,
+    #[cfg(not(target_os = "android"))]
     last_ime_allowed: bool,
+    #[cfg(not(target_os = "android"))]
     last_ime_cursor_rect: Option<crate::layout::Rect>,
 }
 
@@ -281,18 +290,21 @@ impl WinitState {
             apply_cursor(window, output.cursor);
             self.last_cursor = output.cursor;
         }
-        if output.ime_allowed != self.last_ime_allowed {
-            window.set_ime_allowed(output.ime_allowed);
-            self.last_ime_allowed = output.ime_allowed;
-        }
-        if output.ime_cursor_rect != self.last_ime_cursor_rect {
-            if let Some(rect) = output.ime_cursor_rect {
-                apply_ime_cursor_rect(window, &rect);
+        #[cfg(not(target_os = "android"))]
+        {
+            if output.ime_allowed != self.last_ime_allowed {
+                window.set_ime_allowed(output.ime_allowed);
+                self.last_ime_allowed = output.ime_allowed;
             }
-            // A caret that disappeared needs no window call: the candidate
-            // window only shows while IME is allowed, which the edge above
-            // already retracts.
-            self.last_ime_cursor_rect = output.ime_cursor_rect;
+            if output.ime_cursor_rect != self.last_ime_cursor_rect {
+                if let Some(rect) = output.ime_cursor_rect {
+                    apply_ime_cursor_rect(window, &rect);
+                }
+                // A caret that disappeared needs no window call: the candidate
+                // window only shows while IME is allowed, which the edge above
+                // already retracts.
+                self.last_ime_cursor_rect = output.ime_cursor_rect;
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "crates/lumina-android-insets"]
 
 [package]
 name = "lumina-engine"
@@ -214,6 +214,8 @@ proptest = "1.11"
 # Reads published text the way every platform adapter does, so a test sees
 # a caret AccessKit would drop. Already built as the adapters' dependency.
 accesskit_consumer = "0.38"
+# Host unit tests for `platform::android::ime::AndroidImeTranslator`.
+android-text-input = { version = "0.1", path = "../android-text-input" }
 
 # The portal reader's tests serve a fake portal over a socket pair, a
 # peer-to-peer connection with no bus between them.
@@ -261,9 +263,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 windows = { version = "0.62.2", features = ["Foundation", "UI", "UI_ViewManagement"] }
 
 # Android activity glue — gradle-free NativeActivity path (paired with
-# `android-text-input` for IME). Zero cost on non-Android targets.
+# `android-text-input` for IME and `lumina-android-insets` for edge-to-edge
+# WindowInsets). Zero cost on non-Android targets.
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
+lumina-android-insets = { version = "0.1", path = "crates/lumina-android-insets" }
+android-text-input = { version = "0.1", path = "../android-text-input" }
 
 # Native non-web runtime dependency (synchronous GPU init on desktop and Android)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

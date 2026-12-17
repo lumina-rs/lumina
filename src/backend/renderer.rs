@@ -232,6 +232,14 @@ pub struct Renderer<'window> {
     #[cfg(target_arch = "wasm32")]
     web_ime_allowed: bool,
 
+    // Android activity handle (for WindowInsets) and soft-keyboard IME driver
+    // built on `android-text-input`. Attached in `create_window_with_config`,
+    // `resume_window`, and `from_arc_window`.
+    #[cfg(target_os = "android")]
+    android_app: Option<winit::platform::android::activity::AndroidApp>,
+    #[cfg(target_os = "android")]
+    android_ime: Option<crate::platform::android::ime::AndroidIme>,
+
     // Web accessibility bridge (ARIA elements laid over the canvas). Created
     // in `set_window`; drained and published from `sync_accessibility`, as
     // the desktop bridge is.
@@ -865,6 +873,10 @@ impl<'window> Renderer<'window> {
             font_fallback: None,
             #[cfg(target_arch = "wasm32")]
             web_ime_allowed: false,
+            #[cfg(target_os = "android")]
+            android_app: None,
+            #[cfg(target_os = "android")]
+            android_ime: None,
             #[cfg(target_arch = "wasm32")]
             web_a11y: None,
             #[cfg(target_arch = "wasm32")]
@@ -899,6 +911,11 @@ impl<'window> Renderer<'window> {
             let wake = Arc::clone(&window);
             self.textures
                 .set_redraw_waker(Arc::new(move || wake.request_redraw()));
+        }
+        #[cfg(target_os = "android")]
+        if let Some(ime) = &mut self.android_ime {
+            let wake = Arc::clone(&window);
+            ime.set_wake(move || wake.request_redraw());
         }
         if let Some(source) = self.preference_source.as_mut() {
             source.watch(&window);
@@ -1024,12 +1041,28 @@ impl<'window> Renderer<'window> {
         }
         #[cfg(target_os = "android")]
         {
+            let scale = self
+                .window
+                .as_ref()
+                .map(|w| w.scale_factor() as f32)
+                .unwrap_or(self.scale_factor);
+            if let Some(app) = &self.android_app
+                && let Some(insets) = lumina_android_insets::window_insets(app)
+                && scale.is_finite()
+                && scale > 0.0
+            {
+                return crate::api::SafeAreaInsets {
+                    top: insets.top.max(0) as f32 / scale,
+                    right: insets.right.max(0) as f32 / scale,
+                    bottom: insets.bottom.max(0) as f32 / scale,
+                    left: insets.left.max(0) as f32 / scale,
+                };
+            }
             use winit::platform::android::WindowExtAndroid;
             let Some(window) = self.window.as_ref() else {
                 return crate::api::SafeAreaInsets::ZERO;
             };
             let size = window.inner_size();
-            let scale = window.scale_factor() as f32;
             let rect = window.content_rect();
             android_content_rect_insets(
                 size.width,
@@ -1677,6 +1710,10 @@ impl<'window> Renderer<'window> {
             self.web_a11y = None;
             self.web_viewport = None;
         }
+        #[cfg(target_os = "android")]
+        if let Some(ime) = &mut self.android_ime {
+            ime.end_session();
+        }
     }
 
     /// Attaches a new presentation surface on the existing GPU device without
@@ -2088,10 +2125,12 @@ impl<'window> Renderer<'window> {
         tree: &mut crate::layout::ViewTree,
         event: &winit::event::WindowEvent,
     ) -> bool {
-        // Deliver text input queued by the web driver before this event, so
-        // ordering between committed text and subsequent keystrokes holds.
+        // Deliver text input queued by the web or Android driver before this
+        // event, so ordering between committed text and subsequent input holds.
         #[cfg(target_arch = "wasm32")]
         self.pump_web_input(tree);
+        #[cfg(target_os = "android")]
+        self.pump_android_input(tree);
 
         let response = tree.handle_window_event(&mut self.interaction_state, event);
         if let Some(mut output) = response.output {
@@ -2215,6 +2254,45 @@ impl<'window> Renderer<'window> {
             if let Some(bridge) = &mut self.web_a11y {
                 bridge.set_cursor(output.cursor.unwrap_or_default());
             }
+        }
+        #[cfg(target_os = "android")]
+        self.apply_android_ime(output);
+    }
+
+    /// Captures the Android `AndroidApp` handle from the active event loop and
+    /// initializes the `AndroidIme` driver if not yet created.
+    #[cfg(target_os = "android")]
+    fn attach_android_app(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        use winit::platform::android::ActiveEventLoopExtAndroid;
+        let app = event_loop.android_app().clone();
+        if self.android_ime.is_none() {
+            self.android_ime = Some(crate::platform::android::ime::AndroidIme::new(app.clone()));
+        }
+        self.android_app = Some(app);
+    }
+
+    /// Drains the Android soft-keyboard driver's queue into the tree.
+    #[cfg(target_os = "android")]
+    fn pump_android_input(&mut self, tree: &mut crate::layout::ViewTree) {
+        let events = match &mut self.android_ime {
+            Some(ime) => ime.drain_events(),
+            None => return,
+        };
+        for event in events {
+            self.dispatch_text_input(tree, event);
+        }
+    }
+
+    /// Applies IME-related platform output to the Android soft-keyboard driver.
+    #[cfg(target_os = "android")]
+    fn apply_android_ime(&mut self, output: &crate::api::PlatformOutput) {
+        let scale = self
+            .window
+            .as_ref()
+            .map(|w| w.scale_factor() as f32)
+            .unwrap_or(self.scale_factor);
+        if let Some(ime) = &mut self.android_ime {
+            ime.apply(output, scale);
         }
     }
 
@@ -3437,6 +3515,8 @@ impl Renderer<'static> {
                 renderer.resize(visible_size.width, visible_size.height);
             }
         }
+        #[cfg(target_os = "android")]
+        renderer.attach_android_app(event_loop);
         renderer.set_window(Arc::clone(&window));
         Ok((renderer, window))
     }
@@ -3491,6 +3571,8 @@ impl Renderer<'static> {
                 self.resize(visible_size.width, visible_size.height);
             }
         }
+        #[cfg(target_os = "android")]
+        self.attach_android_app(event_loop);
         self.set_window(Arc::clone(&window));
         Ok(window)
     }
@@ -3539,6 +3621,8 @@ impl Renderer<'static> {
             }
         }
 
+        #[cfg(target_os = "android")]
+        renderer.attach_android_app(event_loop);
         renderer.set_window(window);
         Ok(renderer)
     }

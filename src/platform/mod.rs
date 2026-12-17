@@ -91,6 +91,10 @@
 // Winit integration (always available since winit is a core dependency)
 pub mod winit;
 
+// Android soft-keyboard IME driver (translator also compiled for host tests).
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+pub(crate) mod android;
+
 // The user's display preferences, read from the system on every target.
 pub(crate) mod preferences;
 
