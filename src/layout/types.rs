@@ -1539,8 +1539,14 @@ impl TraversalPosition {
 pub struct TraversalContext<'a> {
     /// Core position and scale state.
     pub pos: TraversalPosition,
-    /// Active clip rect from `Overflow::Hidden` ancestors `[x, y, width, height]`.
+    /// Active clip rect from `Overflow::Hidden` / `Overflow::Scroll` ancestors `[x, y, width, height]`.
+    /// For children of a walked cached scroll container, this is expanded to the container's overscan
+    /// coverage window so off-viewport content renders into its RTT.
     pub clip: Option<[f32; 4]>,
+    /// True visible viewport clip rect from all clipping ancestors `[x, y, width, height]`,
+    /// never expanded by a cached scroll container's overscan margins. Nested cached scroll
+    /// containers intersect their padding box with this rect to compute [`ScrollContainerInfo::clip`].
+    pub viewport_clip: Option<[f32; 4]>,
     /// Stack of explicit clip shapes for stencil-based clipping.
     pub clip_shapes: &'a [ClipRegion],
     /// Alpha mask for antialiased rounded clipping.

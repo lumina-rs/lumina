@@ -1567,4 +1567,417 @@ mod tests {
         assert_eq!(report.dropped(Dropped::NestedFilter), 2);
         assert_eq!(report.dropped(Dropped::FlatPathFilter), 3);
     }
+
+    #[cfg(all(feature = "text", feature = "default-fonts"))]
+    #[test]
+    fn nested_cached_scroll_matches_uncached_across_clip_and_scroll() {
+        use crate::api::{Color, Overflow, Position, Radius, Space, Style, View};
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::layout::{InteractionContext, NodeTransform, ViewTree};
+
+        let scale = 2.0_f32;
+        let logical_w = 600_u32;
+        let logical_h = 480_u32;
+        let phys_w = (logical_w as f32 * scale) as u32;
+        let phys_h = (logical_h as f32 * scale) as u32;
+
+        let mut ctx_cached = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(phys_w, phys_h)
+                .software()
+                .scale_factor(scale)
+                .with_text()
+                .bundled_fonts_only(),
+        ))
+        .expect("cached headless GPU");
+        let ctx_ref = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(phys_w, phys_h)
+                .software()
+                .scale_factor(scale)
+                .with_text()
+                .bundled_fonts_only(),
+        ))
+        .expect("ref headless GPU");
+
+        let mut comp_cached = Compositor::builder()
+            .size(phys_w, phys_h)
+            .scale(scale)
+            .with_text()
+            .bundled_fonts_only()
+            .build(
+                ctx_cached.device_arc(),
+                ctx_cached.queue_arc(),
+                ctx_cached.format(),
+            )
+            .expect("cached compositor");
+        let mut comp_ref = Compositor::builder()
+            .size(phys_w, phys_h)
+            .scale(scale)
+            .with_text()
+            .bundled_fonts_only()
+            .build(ctx_ref.device_arc(), ctx_ref.queue_arc(), ctx_ref.format())
+            .expect("ref compositor");
+        let mut textures_cached = TextureManager::new(ctx_cached.device());
+        let mut textures_ref = TextureManager::new(ctx_ref.device());
+
+        let mut log_text = String::new();
+        for i in 1..=120 {
+            log_text.push_str(&format!(
+                "Build & Test\tRun cargo test\t2026-12-17T06:00:{:02}Z [LINE {:03}] src/widgets/panel_{:03}.rs\n",
+                i % 60,
+                i,
+                i
+            ));
+        }
+
+        let header = View::new()
+            .key("header")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height(60.0)
+                    .flex_shrink(0.0)
+                    .background(Color::srgb(0.14, 0.14, 0.17))
+                    .padding(Space::Px(16.0)),
+            )
+            .text("HEADER: lumina-rs/lumina-ui")
+            .font_size(16.0)
+            .line_height(22.0)
+            .text_color(Color::WHITE);
+
+        let footer = View::new()
+            .key("footer")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height(40.0)
+                    .flex_shrink(0.0)
+                    .background(Color::srgb(0.14, 0.14, 0.17))
+                    .padding(Space::Px(10.0)),
+            )
+            .text("FOOTER: Auto-refresh in 60s")
+            .font_size(12.0)
+            .line_height(16.0)
+            .text_color(Color::srgb(0.8, 0.8, 0.85));
+
+        let log_label = View::new()
+            .style(Style::new().width_percent(100.0).padding(Space::Px(10.0)))
+            .text(log_text)
+            .font_size(12.0)
+            .line_height(16.0)
+            .text_color(Color::srgb(0.92, 0.92, 0.96));
+        let inner_content = View::new()
+            .key("run-log-scroll-content")
+            .style(
+                Style::new()
+                    .position(Position::Relative)
+                    .column()
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .flex_shrink(0.0),
+            )
+            .child(log_label);
+        let inner_viewport = View::new()
+            .key("run-log-scroll-viewport")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(0.0)
+                    .min_height(0.0)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+                    .position(Position::Relative),
+            )
+            .child(inner_content);
+        let inner_bar = View::new()
+            .key("run-log-scroll-bar-v")
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .top(0.0)
+                    .right(2.0)
+                    .width(6.0)
+                    .height(180.0),
+            )
+            .child(
+                View::new()
+                    .key("run-log-scroll-thumb-v-holder")
+                    .style(Style::new().width(6.0).height(180.0))
+                    .child(
+                        View::new().style(
+                            Style::new()
+                                .width(6.0)
+                                .height(40.0)
+                                .corner_radius(Radius::Px(3.0))
+                                .background(Color::srgb(0.6, 0.6, 0.65)),
+                        ),
+                    ),
+            );
+        let inner_bars = View::new()
+            .key("run-log-scroll-bars")
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .top(0.0)
+                    .left(0.0)
+                    .right(0.0)
+                    .bottom(0.0)
+                    .pointer_events(false),
+            )
+            .child(inner_bar);
+        let log_box = View::new()
+            .key("run-log-scroll-with-scrollbar")
+            .style(
+                Style::new()
+                    .column()
+                    .width_percent(100.0)
+                    .height(180.0)
+                    .flex_shrink(0.0)
+                    .overflow(Overflow::Hidden)
+                    .position(Position::Relative)
+                    .padding_right(Space::Px(10.0))
+                    .background(Color::srgb(0.07, 0.07, 0.09))
+                    .border(1.0, Color::srgb(0.25, 0.25, 0.3))
+                    .corner_radius(Radius::Px(6.0)),
+            )
+            .children(vec![inner_viewport, inner_bars]);
+
+        let run_card = View::new()
+            .key("run-card")
+            .style(
+                Style::new()
+                    .column()
+                    .width_percent(100.0)
+                    .flex_shrink(0.0)
+                    .background(Color::srgb(0.11, 0.12, 0.15))
+                    .border(1.0, Color::srgb(0.22, 0.22, 0.28))
+                    .corner_radius(Radius::Px(8.0))
+                    .overflow(Overflow::Hidden)
+                    .padding(Space::Px(12.0))
+                    .gap(Space::Px(8.0)),
+            )
+            .children(vec![
+                View::new()
+                    .key("run-card-title")
+                    .style(Style::new().width_percent(100.0))
+                    .text("Build & Test — Failed step #11")
+                    .font_size(13.0)
+                    .line_height(18.0)
+                    .text_color(Color::srgb(0.95, 0.4, 0.4)),
+                log_box,
+            ]);
+
+        let top_card = View::new()
+            .key("top-card")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height(140.0)
+                    .flex_shrink(0.0)
+                    .background(Color::srgb(0.11, 0.12, 0.15))
+                    .border(1.0, Color::srgb(0.22, 0.22, 0.28))
+                    .corner_radius(Radius::Px(6.0))
+                    .padding(Space::Px(12.0)),
+            )
+            .text("Workflows / Run Header Card")
+            .font_size(14.0)
+            .line_height(20.0)
+            .text_color(Color::WHITE);
+
+        let bottom_card = View::new()
+            .key("bottom-card")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height(500.0)
+                    .flex_shrink(0.0)
+                    .background(Color::srgb(0.11, 0.12, 0.15))
+                    .border(1.0, Color::srgb(0.22, 0.22, 0.28))
+                    .corner_radius(Radius::Px(6.0))
+                    .padding(Space::Px(12.0)),
+            )
+            .text("More Recent Runs Below")
+            .font_size(14.0)
+            .line_height(20.0)
+            .text_color(Color::WHITE);
+
+        let outer_body = View::new()
+            .key("repo-detail-scroll-content")
+            .style(
+                Style::new()
+                    .position(Position::Relative)
+                    .column()
+                    .width_percent(100.0)
+                    .padding(Space::Px(12.0))
+                    .gap(Space::Px(12.0))
+                    .flex_shrink(0.0),
+            )
+            .children(vec![top_card, run_card, bottom_card]);
+
+        let outer_viewport = View::new()
+            .key("repo-detail-scroll-viewport")
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .min_width(0.0)
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(0.0)
+                    .min_height(0.0)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+                    .position(Position::Relative),
+            )
+            .child(outer_body);
+
+        let outer_wrap = View::new()
+            .key("repo-detail-scroll-with-scrollbar")
+            .style(
+                Style::new()
+                    .column()
+                    .width_percent(100.0)
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(0.0)
+                    .min_height(0.0)
+                    .overflow(Overflow::Hidden)
+                    .position(Position::Relative),
+            )
+            .child(outer_viewport);
+
+        let root = View::new()
+            .key("root")
+            .style(
+                Style::new()
+                    .column()
+                    .width_percent(100.0)
+                    .height_percent(100.0)
+                    .background(Color::srgb(0.09, 0.09, 0.11))
+                    .overflow(Overflow::Hidden),
+            )
+            .children(vec![header, outer_wrap, footer]);
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        ctx_cached
+            .layout_view_tree(&mut tree, logical_w as f32, logical_h as f32, 0.0)
+            .expect("layout");
+        tree.set_scale_factor(scale);
+        let mut interaction = InteractionContext::new();
+
+        // Covers: bottom-edge straddle, scrolled into view, inner scroll with
+        // scrollbar fade + thumb motion, overscan miss, fractional settle,
+        // top-edge clipping, and scrolled completely past top into outer overscan.
+        let steps: &[(&str, f32, f32, f32, f32)] = &[
+            ("bottom_straddle_init", 0.0, 0.0, 1.0, 0.0),
+            ("bottom_straddle_steady", 0.0, 0.0, 1.0, 0.0),
+            ("inner_scroll_fade", -150.0, -40.0, 0.5, 0.5),
+            ("inner_scroll_hit", -150.0, -90.0, 0.7, 1.0),
+            ("inner_scroll_overscan_miss", -150.0, -260.0, 1.0, 1.0),
+            ("top_edge_clipped_walked", -220.0, -120.0, 1.0, 0.6),
+            ("top_edge_clipped_skipped", -220.0, -120.0, 1.0, 0.6),
+            ("past_top_in_overscan", -380.0, -40.0, 1.0, 0.5),
+            ("return_to_view", -150.0, -40.0, 1.0, 0.0),
+        ];
+
+        let mut prev_bar = -1.0_f32;
+        for (idx, &(label, outer_y, inner_y, alpha, bar_op)) in steps.iter().enumerate() {
+            tree.tick_scroll_offsets();
+            tree.set_scroll_offset_current_by_key("repo-detail-scroll-viewport", 0.0, outer_y);
+            tree.set_scroll_offset_current_by_key("run-log-scroll-viewport", 0.0, inner_y);
+            let thumb_y = ((-inner_y) / 1500.0).clamp(0.0, 1.0) * 140.0;
+            tree.set_scroll_offset_current_by_key("run-log-scroll-thumb-v-holder", 0.0, thumb_y);
+            if (bar_op - prev_bar).abs() > 1e-4 {
+                tree.set_node_transform_by_key(
+                    "run-log-scroll-bar-v",
+                    NodeTransform {
+                        opacity: bar_op,
+                        ..NodeTransform::default()
+                    },
+                );
+                prev_bar = bar_op;
+            }
+
+            {
+                let mut scene = FrameScene::default();
+                scene.clipped_tree(
+                    &mut comp_cached,
+                    &mut interaction,
+                    ClippedTree::Cached {
+                        tree: &mut tree,
+                        alpha,
+                    },
+                );
+                let mut encoder = ctx_cached
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                scene
+                    .draw(SceneTarget {
+                        device: ctx_cached.device(),
+                        queue: ctx_cached.queue(),
+                        compositor: &mut comp_cached,
+                        textures: &mut textures_cached,
+                        encoder: &mut encoder,
+                        output: &ctx_cached.render_target().view,
+                        clear_color: wgpu::Color::BLACK,
+                        time: idx as f64 * 0.016,
+                        texture: None,
+                        texture_id: None,
+                        cursor: None,
+                    })
+                    .expect("draw cached");
+                ctx_cached.queue().submit(std::iter::once(encoder.finish()));
+                release_frame_targets(&mut comp_cached, &mut textures_cached);
+            }
+
+            {
+                let mut scene = FrameScene::default();
+                scene.clipped_tree(
+                    &mut comp_ref,
+                    &mut interaction,
+                    ClippedTree::Uncached { tree: &tree, alpha },
+                );
+                let mut encoder = ctx_ref
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                scene
+                    .draw(SceneTarget {
+                        device: ctx_ref.device(),
+                        queue: ctx_ref.queue(),
+                        compositor: &mut comp_ref,
+                        textures: &mut textures_ref,
+                        encoder: &mut encoder,
+                        output: &ctx_ref.render_target().view,
+                        clear_color: wgpu::Color::BLACK,
+                        time: idx as f64 * 0.016,
+                        texture: None,
+                        texture_id: None,
+                        cursor: None,
+                    })
+                    .expect("draw ref");
+                ctx_ref.queue().submit(std::iter::once(encoder.finish()));
+                release_frame_targets(&mut comp_ref, &mut textures_ref);
+            }
+
+            let px_cached = ctx_cached.read_pixels().expect("read cached");
+            let px_ref = ctx_ref.read_pixels().expect("read ref");
+            let mut diff_pixels = 0usize;
+            let mut max_diff = 0u8;
+            for i in (0..px_cached.len()).step_by(4) {
+                let d = px_cached[i]
+                    .abs_diff(px_ref[i])
+                    .max(px_cached[i + 1].abs_diff(px_ref[i + 1]))
+                    .max(px_cached[i + 2].abs_diff(px_ref[i + 2]));
+                if d > 8 {
+                    diff_pixels += 1;
+                    max_diff = max_diff.max(d);
+                }
+            }
+            assert_eq!(
+                diff_pixels, 0,
+                "step {label}: cached nested scroll diverged from uncached reference ({diff_pixels} pixels, max_diff={max_diff})"
+            );
+        }
+    }
 }

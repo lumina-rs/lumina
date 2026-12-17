@@ -70,6 +70,9 @@ impl Compositor {
         };
 
         let [cx, cy, cw, ch] = info.clip;
+        if cw <= 0.0 || ch <= 0.0 {
+            return;
+        }
         let px = cx * scale;
         let py = cy * scale;
         let pw = cw * scale;
@@ -586,19 +589,14 @@ impl Compositor {
                 .valid_keys_for_render(rebuild_counter),
         );
         let mut scroll_keys: Vec<String> = keys.into_iter().collect();
-        scroll_keys.sort_by(|a, b| {
-            // The bounds as laid out: fitting can cut an outer container
-            // below an inner one.
-            let area = |key: &str| -> f32 {
-                unfitted_scroll_containers
-                    .iter()
-                    .find(|sc| sc.key == key)
-                    .map(|sc| sc.bounds[2] * sc.bounds[3])
-                    .unwrap_or(0.0)
-            };
-            area(b)
-                .partial_cmp(&area(a))
-                .unwrap_or(std::cmp::Ordering::Equal)
+        scroll_keys.sort_by_key(|key| {
+            // Preserve tree pre-order (outer ancestors before nested
+            // descendants) as emitted by scene generation, independent of
+            // viewport area when a window shrinks below a fixed inner height.
+            unfitted_scroll_containers
+                .iter()
+                .position(|sc| sc.key == *key)
+                .unwrap_or(usize::MAX)
         });
 
         let mut scroll_rtt_targets: Vec<ScrollRttTarget> = Vec::new();

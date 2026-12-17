@@ -126,6 +126,7 @@ pub(super) struct InheritedRegions {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hash_traversal_context(
     current_clip: Option<[f32; 4]>,
+    current_viewport_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
     current_filter: Option<&FilterRegion>,
@@ -143,6 +144,13 @@ pub(super) fn hash_traversal_context(
 
     current_clip.is_some().hash(&mut hasher);
     if let Some(rect) = current_clip {
+        for v in rect {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+
+    current_viewport_clip.is_some().hash(&mut hasher);
+    if let Some(rect) = current_viewport_clip {
         for v in rect {
             v.to_bits().hash(&mut hasher);
         }
@@ -353,6 +361,13 @@ impl SceneCache {
         self.generation_counter += 1;
         fragment.generation = self.generation_counter;
         self.fragments.insert(key, fragment);
+    }
+
+    /// Removes any cached fragment for `key` (used when a walk skipped a
+    /// descendant cached scroll container and therefore produced an incomplete
+    /// fragment that must not be stored or left stale).
+    pub(super) fn remove(&mut self, key: &str) {
+        self.fragments.remove(key);
     }
 
     /// The stamp of the most recently inserted fragment (`0` before any
@@ -726,6 +741,7 @@ mod tests {
 
         let none = hash_traversal_context(
             None,
+            None,
             &[],
             None,
             None,
@@ -738,6 +754,7 @@ mod tests {
             None,
         );
         let cam_a = hash_traversal_context(
+            None,
             None,
             &[],
             None,
@@ -754,6 +771,7 @@ mod tests {
             None,
         );
         let cam_b = hash_traversal_context(
+            None,
             None,
             &[],
             None,
@@ -785,6 +803,7 @@ mod tests {
 
         let none = hash_traversal_context(
             None,
+            None,
             &[],
             None,
             None,
@@ -798,6 +817,7 @@ mod tests {
         );
         let with_a = hash_traversal_context(
             None,
+            None,
             &[],
             None,
             Some(&region_a),
@@ -810,6 +830,7 @@ mod tests {
             None,
         );
         let with_b = hash_traversal_context(
+            None,
             None,
             &[],
             None,
@@ -831,6 +852,7 @@ mod tests {
         assert_eq!(
             with_a,
             hash_traversal_context(
+                None,
                 None,
                 &[],
                 None,
@@ -856,6 +878,7 @@ mod tests {
 
         let layered = hash_traversal_context(
             None,
+            None,
             &[],
             None,
             None,
@@ -868,6 +891,7 @@ mod tests {
             None,
         );
         let inline = hash_traversal_context(
+            None,
             None,
             &[],
             None,
@@ -890,6 +914,7 @@ mod tests {
 
         let on = |paper| {
             hash_traversal_context(
+                None,
                 None,
                 &[],
                 None,
@@ -915,6 +940,7 @@ mod tests {
 
         let with_family = |family| {
             hash_traversal_context(
+                None,
                 None,
                 &[],
                 None,
@@ -944,6 +970,7 @@ mod tests {
         let at = |rot| {
             hash_traversal_context(
                 None,
+                None,
                 &[],
                 None,
                 None,
@@ -959,6 +986,37 @@ mod tests {
         assert_ne!(at(0.0), at(0.5));
         assert_ne!(at(0.5), at(1.0));
         assert_eq!(at(0.5), at(0.5));
+    }
+
+    #[test]
+    fn context_hash_tracks_viewport_clip() {
+        use crate::layout::types::ScrollContent::Layered;
+
+        let with_vp = |vp| {
+            hash_traversal_context(
+                Some([0.0, -100.0, 200.0, 400.0]),
+                vp,
+                &[],
+                None,
+                None,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                None,
+                None,
+            )
+        };
+        assert_ne!(with_vp(None), with_vp(Some([0.0, 0.0, 200.0, 100.0])));
+        assert_ne!(
+            with_vp(Some([0.0, 0.0, 200.0, 100.0])),
+            with_vp(Some([0.0, 20.0, 200.0, 80.0]))
+        );
+        assert_eq!(
+            with_vp(Some([0.0, 0.0, 200.0, 100.0])),
+            with_vp(Some([0.0, 0.0, 200.0, 100.0]))
+        );
     }
 
     // =========================================================================

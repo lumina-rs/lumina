@@ -1685,3 +1685,301 @@ fn scene_cache_stale_clip_rect_when_flex_sibling_grows() {
         }
     }
 }
+
+#[test]
+fn nested_cached_scroll_clip_tracks_outer_viewport_when_walked_and_skipped() {
+    use std::collections::HashSet;
+
+    // Outer viewport: y=50..250 (height=200), overscan extends up to 200px beyond.
+    // Inner viewport sits inside a bordered Overflow::Hidden wrapper at y=170..290
+    // (straddling outer's bottom at y=250 initially).
+    let inner = View::new()
+        .key("inner")
+        .style(
+            Style::new()
+                .width(160.0)
+                .height(118.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(160.0)
+                    .height(600.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let inner_wrap = View::new()
+        .key("inner-wrap")
+        .style(
+            Style::new()
+                .width(162.0)
+                .height(120.0)
+                .column()
+                .border(1.0, Color::WHITE)
+                .overflow(Overflow::Hidden),
+        )
+        .child(inner);
+    let top_spacer = View::new().style(Style::new().width(200.0).height(120.0));
+    let bottom_spacer = View::new().style(Style::new().width(200.0).height(400.0));
+    let outer = View::new()
+        .key("outer")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(200.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .children(vec![top_spacer, inner_wrap, bottom_spacer]);
+    let header = View::new().style(Style::new().width(200.0).height(50.0));
+    let root = View::new()
+        .style(Style::new().width(200.0).height(300.0).column())
+        .children(vec![header, outer]);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 300.0).unwrap();
+    let state = InteractionContext::new();
+    let both_cached: HashSet<String> = ["outer", "inner"].into_iter().map(String::from).collect();
+
+    // 1. Initially straddling outer's bottom edge (y=170..290 vs outer y=50..250):
+    //    inner clip must stop at y=250 (height=79 after 1px top border), never bleed to 290.
+    let walked = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    let skipped = tree.generate_clipped_scene_with_cache(&state, 1.0, &both_cached);
+    let w_inner = walked
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("walked inner");
+    let s_inner = skipped
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("skipped inner");
+    assert_eq!(w_inner.clip, [1.0, 171.0, 160.0, 79.0]);
+    assert_eq!(s_inner.clip, w_inner.clip);
+
+    // 2. Scroll outer down 160px so inner straddles outer's top edge (y=10..130 vs outer y=50..250):
+    //    inner clip must start at y=50, never bleed into the header above y=50.
+    tree.set_scroll_offset_by_key("outer", 0.0, -160.0);
+    let walked = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    let skipped = tree.generate_clipped_scene_with_cache(&state, 1.0, &both_cached);
+    let w_inner = walked
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("walked inner");
+    let s_inner = skipped
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("skipped inner");
+    assert_eq!(w_inner.clip, [1.0, 50.0, 160.0, 79.0]);
+    assert_eq!(s_inner.clip, w_inner.clip);
+
+    // 3. Scroll outer down 280px so inner is completely above outer's viewport (y=-110..10),
+    //    still within outer's 200px top overscan: walked inner clip must collapse to height 0.
+    tree.set_scroll_offset_by_key("outer", 0.0, -280.0);
+    let walked = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    if let Some(w_inner) = walked.scroll_containers.iter().find(|sc| sc.key == "inner") {
+        assert_eq!(
+            w_inner.clip[3], 0.0,
+            "off-viewport nested scroll container inside outer overscan must have empty clip, got {:?}",
+            w_inner.clip
+        );
+    }
+}
+
+#[test]
+fn three_level_nested_cached_scroll_collects_innermost_when_ancestors_skipped() {
+    use std::collections::HashSet;
+
+    let inner = View::new()
+        .key("inner")
+        .style(
+            Style::new()
+                .width(120.0)
+                .height(80.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(120.0)
+                    .height(400.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let middle = View::new()
+        .key("middle")
+        .style(
+            Style::new()
+                .width(160.0)
+                .height(60.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(inner);
+    let outer = View::new()
+        .key("outer")
+        .style(
+            Style::new()
+                .width(200.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(middle);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(100.0))
+        .child(outer);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 100.0).unwrap();
+    let state = InteractionContext::new();
+
+    let all_cached: HashSet<String> = ["outer", "middle", "inner"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &all_cached);
+    let innermost = scene
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("3-level nested cached scroll container must be collected when outer+middle skip");
+    assert_eq!(innermost.clip, [0.0, 0.0, 120.0, 60.0]);
+}
+
+#[test]
+fn scene_cache_never_stores_partial_fragment_when_descendant_scroll_skipped() {
+    use std::collections::HashSet;
+
+    let inner = View::new()
+        .key("inner")
+        .style(
+            Style::new()
+                .width(160.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(160.0)
+                    .height(400.0)
+                    .background(Color::GREEN),
+            ),
+        );
+    let wrapper = View::new()
+        .key("wrapper")
+        .style(
+            Style::new()
+                .width(180.0)
+                .height(120.0)
+                .background(Color::RED),
+        )
+        .child(inner);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(wrapper);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Frame 1: `wrapper` walks while `inner` is served from RTT (`cached_scroll_keys`).
+    let inner_cached: HashSet<String> = std::iter::once("inner".to_string()).collect();
+    let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &inner_cached);
+
+    // Frame 2: `cached_scroll_keys` is empty (e.g. global bypass) without dirtying `wrapper`.
+    // `wrapper` must NOT replay an incomplete fragment missing `inner`'s quads.
+    let full_scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    let inner_quads: usize = full_scene
+        .quad_groups
+        .iter()
+        .filter(|g| g.scroll_container_key.as_deref() == Some("inner"))
+        .map(|g| g.quads.len())
+        .sum();
+    assert_eq!(
+        inner_quads, 1,
+        "inner scroll content must not vanish after a prior frame cached its ancestor while inner skipped"
+    );
+}
+
+#[test]
+fn scene_cache_replay_misses_when_descendant_scroll_alpha_advances() {
+    use std::collections::HashSet;
+
+    let inner = View::new()
+        .key("inner")
+        .style(
+            Style::new()
+                .width(160.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(160.0)
+                    .height(400.0)
+                    .background(Color::BLUE),
+            ),
+        );
+    let wrapper = View::new()
+        .key("wrapper")
+        .style(Style::new().width(180.0).height(120.0))
+        .child(inner);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(wrapper);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Seed an existing scroll entry at -10, then start interpolation to -50.
+    tree.set_scroll_offset_by_key("inner", 0.0, -10.0);
+    tree.tick_scroll_offsets();
+    tree.set_scroll_offset_current_by_key("inner", 0.0, -50.0);
+
+    // Sub-tick render frame 1 at alpha=0.25 (populates `wrapper`'s SceneCache fragment
+    // with `inner` at offset -20 and clears dirty keys).
+    let scene_a = tree.generate_clipped_scene_with_cache(&state, 0.25, &HashSet::new());
+    let off_a = scene_a
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("inner at 0.25")
+        .offset;
+    assert!((off_a.1 - (-20.0)).abs() < 1e-3);
+
+    // Sub-tick render frame 2 at alpha=0.75 before the next physics tick:
+    // `inner` is now in `cached_scroll_keys` (so `stale_scrolled` won't dirty `wrapper`),
+    // yet `wrapper` must not replay the stale -20 offset from alpha=0.25.
+    let inner_cached: HashSet<String> = std::iter::once("inner".to_string()).collect();
+    let scene_b = tree.generate_clipped_scene_with_cache(&state, 0.75, &inner_cached);
+    let off_b = scene_b
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "inner")
+        .expect("inner at 0.75")
+        .offset;
+    assert!(
+        (off_b.1 - (-40.0)).abs() < 1e-3,
+        "expected interpolated offset -40.0 at alpha=0.75, got {:?}",
+        off_b
+    );
+}
