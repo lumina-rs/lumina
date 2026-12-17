@@ -216,6 +216,8 @@ proptest = "1.11"
 accesskit_consumer = "0.38"
 # Host unit tests for `platform::android::ime::AndroidImeTranslator`.
 android-text-input = { version = "0.1", path = "../android-text-input" }
+# Host unit tests for `text::renderer::AndroidFallback`.
+unicode-script = "0.5"
 
 # The portal reader's tests serve a fake portal over a socket pair, a
 # peer-to-peer connection with no bus between them.
@@ -269,6 +271,8 @@ windows = { version = "0.62.2", features = ["Foundation", "UI", "UI_ViewManageme
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 lumina-android-insets = { version = "0.1", path = "crates/lumina-android-insets" }
 android-text-input = { version = "0.1", path = "../android-text-input" }
+# Already transitive via cosmic-text; direct for `AndroidFallback`'s script table.
+unicode-script = { version = "0.5", optional = true }
 
 # Native non-web runtime dependency (synchronous GPU init on desktop and Android)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -326,7 +330,7 @@ a11y = ["accesskit", "accesskit_winit"]
 
 # Text rendering via cosmic-text
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash"]
+text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash", "dep:unicode-script"]
 
 # Bundled Inter font (WOFF2-compressed) — provides a guaranteed default on all
 # platforms. Adds ~440 KB to the binary. Disable if you load your own fonts.

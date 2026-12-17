@@ -715,7 +715,16 @@ impl TextRenderer {
                 .unwrap_or_else(|| "en-US".to_string());
             FontSystem::new_with_locale_and_db(locale, db)
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "android")]
+        let font_system = {
+            let locale = locale
+                .map(str::to_owned)
+                .unwrap_or_else(|| FontSystem::new().locale().to_string());
+            let mut db = cosmic_text::fontdb::Database::new();
+            load_android_system_fonts(&mut db);
+            FontSystem::new_with_locale_and_db_and_fallback(locale, db, AndroidFallback)
+        };
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let font_system = match locale {
             Some(locale) => {
                 let mut db = cosmic_text::fontdb::Database::new();
@@ -1696,4 +1705,197 @@ fn place_on_grid(
         ),
     );
     RasterPlacement::on_grid(physical, hinting)
+}
+
+/// Scans Android's system font directories into `db`.
+///
+/// `fontdb::Database::load_system_fonts()` is a no-op on Android, leaving only
+/// the bundled Latin Inter font and rendering CJK, emoji, and other scripts as
+/// tofu. Android exposes its system Noto/Roboto faces directly under
+/// `/system/fonts` (and optionally `/product/fonts` / `/system_ext/fonts`).
+#[cfg(target_os = "android")]
+fn load_android_system_fonts(db: &mut cosmic_text::fontdb::Database) {
+    for dir in ["/system/fonts", "/product/fonts", "/system_ext/fonts"] {
+        let path = std::path::Path::new(dir);
+        if path.is_dir() {
+            db.load_fonts_dir(path);
+        }
+    }
+    tracing::info!(
+        faces = db.len(),
+        "loaded Android system font faces from /system/fonts"
+    );
+}
+
+/// Script-aware fallback list for Android's `/system/fonts` Noto/Roboto stack.
+///
+/// `cosmic-text` uses an empty `PlatformFallback` on `target_os = "android"`,
+/// so without a custom [`cosmic_text::Fallback`] implementation, shaping never
+/// resolves CJK, emoji, or non-Latin system fonts even after they are loaded.
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+#[derive(Debug)]
+struct AndroidFallback;
+
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+impl AndroidFallback {
+    fn han_unification(locale: &str) -> &'static [&'static str] {
+        let lower = locale.to_ascii_lowercase();
+        if lower.starts_with("ja") {
+            &[
+                "Noto Sans CJK JP",
+                "Noto Sans CJK SC",
+                "Droid Sans Fallback",
+            ]
+        } else if lower.starts_with("ko") {
+            &[
+                "Noto Sans CJK KR",
+                "Noto Sans CJK SC",
+                "Droid Sans Fallback",
+            ]
+        } else if lower.starts_with("zh-hk") || lower.starts_with("zh-hant-hk") {
+            &[
+                "Noto Sans CJK HK",
+                "Noto Sans CJK TC",
+                "Noto Sans CJK SC",
+                "Droid Sans Fallback",
+            ]
+        } else if lower.starts_with("zh-tw")
+            || lower.starts_with("zh-mo")
+            || lower.starts_with("zh-hant")
+        {
+            &[
+                "Noto Sans CJK TC",
+                "Noto Sans CJK SC",
+                "Droid Sans Fallback",
+            ]
+        } else {
+            &[
+                "Noto Sans CJK SC",
+                "Noto Sans CJK TC",
+                "Noto Sans CJK JP",
+                "Droid Sans Fallback",
+            ]
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+impl cosmic_text::Fallback for AndroidFallback {
+    fn common_fallback(&self) -> &'static [&'static str] {
+        &[
+            "Roboto",
+            "Noto Sans",
+            "Noto Sans CJK SC",
+            "Noto Sans Symbols",
+            "Noto Sans Symbols2",
+            "Noto Color Emoji",
+            "Droid Sans Fallback",
+        ]
+    }
+
+    fn forbidden_fallback(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn script_fallback(
+        &self,
+        script: unicode_script::Script,
+        locale: &str,
+    ) -> &'static [&'static str] {
+        use unicode_script::Script;
+        match script {
+            Script::Adlam => &["Noto Sans Adlam"],
+            Script::Arabic => &["Noto Sans Arabic", "Noto Naskh Arabic"],
+            Script::Armenian => &["Noto Sans Armenian"],
+            Script::Bengali => &["Noto Sans Bengali"],
+            Script::Bopomofo | Script::Han => Self::han_unification(locale),
+            Script::Cherokee => &["Noto Sans Cherokee"],
+            Script::Devanagari => &["Noto Sans Devanagari"],
+            Script::Ethiopic => &["Noto Sans Ethiopic"],
+            Script::Georgian => &["Noto Sans Georgian"],
+            Script::Gujarati => &["Noto Sans Gujarati"],
+            Script::Gurmukhi => &["Noto Sans Gurmukhi"],
+            Script::Hangul => &["Noto Sans CJK KR", "Noto Sans CJK SC"],
+            Script::Hebrew => &["Noto Sans Hebrew"],
+            Script::Hiragana | Script::Katakana => &["Noto Sans CJK JP", "Noto Sans CJK SC"],
+            Script::Javanese => &["Noto Sans Javanese"],
+            Script::Kannada => &["Noto Sans Kannada"],
+            Script::Khmer => &["Noto Sans Khmer"],
+            Script::Lao => &["Noto Sans Lao"],
+            Script::Malayalam => &["Noto Sans Malayalam"],
+            Script::Mongolian => &["Noto Sans Mongolian"],
+            Script::Myanmar => &["Noto Sans Myanmar"],
+            Script::Oriya => &["Noto Sans Oriya"],
+            Script::Sinhala => &["Noto Sans Sinhala"],
+            Script::Syriac => &["Noto Sans Syriac"],
+            Script::Tamil => &["Noto Sans Tamil"],
+            Script::Telugu => &["Noto Sans Telugu"],
+            Script::Thaana => &["Noto Sans Thaana"],
+            Script::Thai => &["Noto Sans Thai"],
+            Script::Tibetan => &["Noto Serif Tibetan"],
+            Script::Yi => &["Noto Sans Yi", "Noto Sans CJK SC"],
+            _ => &[],
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod android_fallback_tests {
+    use super::AndroidFallback;
+    use cosmic_text::Fallback;
+    use unicode_script::Script;
+
+    #[test]
+    fn han_unification_matches_bcp47_locale_prefixes() {
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "zh-CN")[0],
+            "Noto Sans CJK SC"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "en-US")[0],
+            "Noto Sans CJK SC"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "zh-TW")[0],
+            "Noto Sans CJK TC"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "zh-Hant-TW")[0],
+            "Noto Sans CJK TC"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "zh-HK")[0],
+            "Noto Sans CJK HK"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "ja-JP")[0],
+            "Noto Sans CJK JP"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Han, "ko-KR")[0],
+            "Noto Sans CJK KR"
+        );
+    }
+
+    #[test]
+    fn kana_hangul_and_emoji_fallbacks_present() {
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Hiragana, "en-US")[0],
+            "Noto Sans CJK JP"
+        );
+        assert_eq!(
+            AndroidFallback.script_fallback(Script::Hangul, "en-US")[0],
+            "Noto Sans CJK KR"
+        );
+        assert!(
+            AndroidFallback
+                .common_fallback()
+                .contains(&"Noto Color Emoji")
+        );
+        assert!(
+            AndroidFallback
+                .common_fallback()
+                .contains(&"Noto Sans CJK SC")
+        );
+    }
 }
