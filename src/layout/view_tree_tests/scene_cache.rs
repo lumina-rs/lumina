@@ -2307,3 +2307,87 @@ fn double_rebuild_before_render_evicts_stale_scene_fragment() {
         "stale fragment from before the first rebuild must never replay after a second rebuild"
     );
 }
+
+#[test]
+fn scene_cache_never_stores_partial_fragment_when_replayed_child_skips_scroll() {
+    use std::collections::HashSet;
+
+    let make_layers = |bg: Color| {
+        View::new()
+            .key("layers")
+            .style(Style::new().width(180.0).height(60.0).background(bg))
+    };
+
+    let palette_scroll = View::new()
+        .key("palette-scroll")
+        .style(
+            Style::new()
+                .width(180.0)
+                .height(100.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(
+            View::new().text("Widget").font_size(14.0).style(
+                Style::new()
+                    .width(180.0)
+                    .height(240.0)
+                    .background(Color::GREEN),
+            ),
+        );
+    let palette = View::new()
+        .key("palette")
+        .style(Style::new().width(180.0).height(100.0))
+        .child(palette_scroll);
+    let left_sidebar = View::new()
+        .key("left-sidebar")
+        .style(Style::new().width(180.0).height(160.0).column())
+        .child(make_layers(Color::RED))
+        .child(palette);
+    let root = View::new()
+        .style(Style::new().width(200.0).height(200.0))
+        .child(left_sidebar);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(200.0, 200.0).expect("layout 1");
+    let state = InteractionContext::new();
+
+    // Frame 1: full walk warms complete SceneCache fragments for `left-sidebar`,
+    // `palette`, and `palette-scroll`.
+    let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+
+    // Frame 2: sibling `layers` patches (dirtying `left-sidebar` while `palette`
+    // stays clean), and `palette-scroll` is served from ContentLayerCache.
+    // `palette` replays from SceneCache and omits `palette-scroll`'s quads/text;
+    // `left-sidebar` must NOT cache a partial fragment missing `palette-scroll`.
+    tree.patch_subtree("layers", make_layers(Color::BLUE))
+        .expect("patch layers");
+    tree.compute_layout(200.0, 200.0).expect("layout 2");
+    let palette_cached: HashSet<String> = std::iter::once("palette-scroll".to_string()).collect();
+    let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &palette_cached);
+
+    // Frame 3: global cache bypass (`cached_scroll_keys` empty, e.g. an unrelated
+    // Inspector size animation) while `left-sidebar` is clean. `palette-scroll`
+    // must emit both its quad and its text.
+    let full_scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    let palette_quads: usize = full_scene
+        .quad_groups
+        .iter()
+        .filter(|g| g.scroll_container_key.as_deref() == Some("palette-scroll"))
+        .map(|g| g.quads.len())
+        .sum();
+    let palette_text: usize = full_scene
+        .text
+        .iter()
+        .filter(|t| t.scroll_container_key.as_deref() == Some("palette-scroll"))
+        .count();
+    assert_eq!(
+        palette_quads, 1,
+        "palette scroll quads must not vanish when an ancestor walked while a replayed child skipped a cached scroll container"
+    );
+    assert_eq!(
+        palette_text, 1,
+        "palette scroll text must not vanish when an ancestor walked while a replayed child skipped a cached scroll container"
+    );
+}

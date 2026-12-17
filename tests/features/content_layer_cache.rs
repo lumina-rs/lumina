@@ -1914,3 +1914,148 @@ fn cached_scroll_container_emptying_drops_stale_rtt_instead_of_blitting() {
         "target/test_output/content_layer_cache",
     );
 }
+
+/// Regression for Builder's disappearing Widgets panel:
+/// when a shared keyed ancestor (`left-sidebar`) walks fresh because sibling
+/// `layers` patched or scrolled while `palette` replays from `SceneCache` and
+/// skips `palette-scroll` (valid in `ContentLayerCache`), the ancestor must not
+/// cache a partial fragment missing `palette-scroll`'s quads. Otherwise, the
+/// next non-quiescent frame (`cached_keys = {}`, `quiescent = false`) replays
+/// zero quads for `palette-scroll`, evicts its RTT target, and leaves the
+/// panel blank until hovered.
+#[test]
+#[ignore = "requires GPU backend"]
+fn sibling_scroll_with_cached_palette_never_blanks_on_non_quiescent_frame() {
+    let make_layers = |bg: Color| {
+        View::new()
+            .key("layers")
+            .with_style(move |s| s.width(180.0).height(60.0).background(bg))
+    };
+    let palette_scroll = View::new()
+        .key("palette-scroll")
+        .with_style(|s| {
+            s.width(180.0)
+                .height(80.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .child(View::new().with_style(|s| {
+            s.width(180.0)
+                .height(260.0)
+                .background(Color::rgb(30, 210, 80))
+        }));
+    let palette = View::new()
+        .key("palette")
+        .with_style(|s| s.width(180.0).height(80.0))
+        .child(palette_scroll);
+    let left_sidebar = View::new()
+        .key("left-sidebar")
+        .with_style(|s| s.width(180.0).height(140.0).column())
+        .child(make_layers(Color::rgb(200, 60, 60)))
+        .child(palette);
+    let root = View::new()
+        .with_style(|s| s.width(W as f32).height(H as f32))
+        .child(left_sidebar);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout 1");
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+
+    // Frame 1: warm both SceneCache and ContentLayerCache on a quiescent frame.
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene1.text.to_vec());
+    let pixels1 = harness
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            scene1.rebuild_counter,
+            &scene1.scroll_containers,
+            true,
+        )
+        .expect("frame 1");
+    let px1 = crate::common::pixel_at(&pixels1, 90, 100, W).expect("palette pixel");
+    assert!(
+        px1[1] > 180 && px1[0] < 80,
+        "sanity: palette green item must render on frame 1, got {px1:?}"
+    );
+
+    // Frame 2: sibling `layers` patches (dirtying `left-sidebar` while `palette`
+    // stays clean and `palette-scroll`'s RTT stays valid).
+    tree.patch_subtree("layers", make_layers(Color::rgb(60, 90, 220)))
+        .expect("patch layers");
+    tree.compute_layout(W as f32, H as f32).expect("layout 2");
+    let cached2 =
+        harness
+            .compositor()
+            .valid_content_layer_keys_for_frame(&tree, 1.0, tree.rebuild_counter());
+    assert!(
+        cached2.contains("palette-scroll"),
+        "palette-scroll should stay cached when sibling layers patches"
+    );
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 1.0, &cached2);
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene2.text.to_vec());
+    let _ = harness
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            scene2.rebuild_counter,
+            &scene2.scroll_containers,
+            true,
+        )
+        .expect("frame 2");
+
+    // Frame 3: global cache bypass (e.g. an unrelated Inspector disclosure
+    // group starts animating -> `cached_keys = {}`, `quiescent = false`) while
+    // `left-sidebar` is clean.
+    let scene3 = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene3.text.to_vec());
+    let pixels3 = harness
+        .render_clipped_groups_cached(
+            &scene3.quad_groups,
+            CLEAR,
+            scene3.rebuild_counter,
+            &scene3.scroll_containers,
+            false,
+        )
+        .expect("frame 3");
+    let px3 = crate::common::pixel_at(&pixels3, 90, 100, W).expect("palette pixel");
+    assert!(
+        px3[1] > 180 && px3[0] < 80,
+        "palette must not blank on a non-quiescent frame after sibling update, got {px3:?}"
+    );
+
+    // Frame 4: back to quiescent idle frame — palette must still be visible.
+    let cached4 =
+        harness
+            .compositor()
+            .valid_content_layer_keys_for_frame(&tree, 1.0, tree.rebuild_counter());
+    let scene4 = tree.generate_clipped_scene_with_cache(&state, 1.0, &cached4);
+    harness
+        .compositor_mut()
+        .queue_positioned_text(scene4.text.to_vec());
+    let pixels4 = harness
+        .render_clipped_groups_cached(
+            &scene4.quad_groups,
+            CLEAR,
+            scene4.rebuild_counter,
+            &scene4.scroll_containers,
+            true,
+        )
+        .expect("frame 4");
+    let px4 = crate::common::pixel_at(&pixels4, 90, 100, W).expect("palette pixel");
+    assert!(
+        px4[1] > 180 && px4[0] < 80,
+        "palette must remain visible after returning to quiescent idle, got {px4:?}"
+    );
+}

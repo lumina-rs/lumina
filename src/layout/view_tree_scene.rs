@@ -714,7 +714,7 @@ struct EnteredSceneNode<'a> {
 // keeping `Descend` inline avoids a heap allocation per view during traversal.
 #[allow(clippy::large_enum_variant)]
 enum EnterOutcome<'a> {
-    Done,
+    Done { skipped_cached_scroll: bool },
     SkippedCachedScroll(EnteredSceneNode<'a>),
     FadeCapture(f32),
     Descend(EnteredSceneNode<'a>),
@@ -767,7 +767,9 @@ fn generate_clipped_scene_recursive<'a>(
         scene_cache.as_deref(),
         scope,
     ) {
-        EnterOutcome::Done => return false,
+        EnterOutcome::Done {
+            skipped_cached_scroll,
+        } => return skipped_cached_scroll,
         EnterOutcome::SkippedCachedScroll(entered) => (entered, true),
         EnterOutcome::FadeCapture(opacity) => {
             return capture_fade_subtree(
@@ -951,7 +953,9 @@ fn enter_scene_node<'a>(
         }
         Some(s) => {
             if !s.path.contains(&view.id()) {
-                return EnterOutcome::Done;
+                return EnterOutcome::Done {
+                    skipped_cached_scroll: false,
+                };
             }
             true
         }
@@ -983,10 +987,14 @@ fn enter_scene_node<'a>(
     let fade_capture = ctx.fade_capture;
     // --- Layout lookup (ONCE, was 2x) ---
     let Some(node) = tree.get_node_for_view(view.id()) else {
-        return EnterOutcome::Done;
+        return EnterOutcome::Done {
+            skipped_cached_scroll: false,
+        };
     };
     let Ok(layout) = tree.get_layout(node) else {
-        return EnterOutcome::Done;
+        return EnterOutcome::Done {
+            skipped_cached_scroll: false,
+        };
     };
 
     // --- Base coordinates (ONCE, was 2x) ---
@@ -1060,13 +1068,17 @@ fn enter_scene_node<'a>(
     // (`fade_region`); a flat walk folds the fade in, so it leaves the
     // subtree out here — a morph's hidden destination among it.
     if ctx.flat && accumulated_opacity <= FADE_OPACITY_MIN {
-        return EnterOutcome::Done;
+        return EnterOutcome::Done {
+            skipped_cached_scroll: false,
+        };
     }
 
     let base_width = layout.size.width * accumulated_scale;
     let base_height = layout.size.height * accumulated_scale;
 
-    if try_replay_scene_fragment(
+    if let ReplayOutcome::Hit {
+        skipped_cached_scroll,
+    } = try_replay_scene_fragment(
         tree,
         view,
         ctx,
@@ -1080,7 +1092,9 @@ fn enter_scene_node<'a>(
         text_items,
         scroll_containers,
     ) {
-        return EnterOutcome::Done;
+        return EnterOutcome::Done {
+            skipped_cached_scroll,
+        };
     }
 
     // Track output range for caching this subtree
@@ -1500,9 +1514,16 @@ enum ScrollEntryOutcome<'a> {
     },
 }
 
+enum ReplayOutcome {
+    Miss,
+    Hit { skipped_cached_scroll: bool },
+}
+
 /// Replays a keyed subtree's cached scene fragment if position, size, and
-/// traversal context all still match. Returns `true` when replayed (caller
-/// should skip the subtree).
+/// traversal context all still match. Returns [`ReplayOutcome::Hit`] when
+/// replayed (caller should skip the subtree), reporting whether any cached
+/// scroll container content was omitted so enclosing ancestors never cache a
+/// partial fragment.
 #[allow(clippy::too_many_arguments)]
 fn try_replay_scene_fragment(
     tree: &ViewTree,
@@ -1517,21 +1538,21 @@ fn try_replay_scene_fragment(
     quads: &mut Vec<RawQuad>,
     text_items: &mut Vec<PositionedText>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
-) -> bool {
+) -> ReplayOutcome {
     let Some(ref key) = view.key else {
-        return false;
+        return ReplayOutcome::Miss;
     };
     if scoped_ancestor {
-        return false;
+        return ReplayOutcome::Miss;
     }
     let Some(cache) = scene_cache else {
-        return false;
+        return ReplayOutcome::Miss;
     };
     if cache.is_dirty(key) {
-        return false;
+        return ReplayOutcome::Miss;
     }
     let Some(cached) = cache.get(key) else {
-        return false;
+        return ReplayOutcome::Miss;
     };
 
     // Replay is safe iff every traversal input matches its cached counterpart
@@ -1582,7 +1603,7 @@ fn try_replay_scene_fragment(
         || current_size != cached.size
         || current_ctx_hash != cached.context_hash
     {
-        return false;
+        return ReplayOutcome::Miss;
     }
 
     // Replaying `cached.scroll_containers` bakes in each container's
@@ -1596,7 +1617,7 @@ fn try_replay_scene_fragment(
         live_offset == sc.offset
     });
     if !scroll_offsets_fresh {
-        return false;
+        return ReplayOutcome::Miss;
     }
 
     let replay_scroll_key =
@@ -1606,6 +1627,11 @@ fn try_replay_scene_fragment(
             None
         };
 
+    let mut skipped_cached_scroll = cached
+        .scroll_containers
+        .iter()
+        .any(|sc| cached_scroll_keys.contains(&sc.key));
+
     // Drop content belonging to a descendant container with a valid RTT so
     // the compositor blits that container's cached texture instead.
     for cq in &cached.raw_quads {
@@ -1614,6 +1640,7 @@ fn try_replay_scene_fragment(
             .as_ref()
             .is_some_and(|sk| cached_scroll_keys.contains(sk))
         {
+            skipped_cached_scroll = true;
             continue;
         }
         quads.push((
@@ -1632,18 +1659,25 @@ fn try_replay_scene_fragment(
             .as_ref()
             .is_some_and(|sk| cached_scroll_keys.contains(sk))
         {
+            skipped_cached_scroll = true;
             continue;
         }
         let mut text = text.clone();
         if text.scroll_container_key.is_none()
             && let Some(sk) = replay_scroll_key
         {
+            if cached_scroll_keys.contains(sk) {
+                skipped_cached_scroll = true;
+                continue;
+            }
             text.scroll_container_key = Some(sk.to_string());
         }
         text_items.push(text);
     }
     scroll_containers.extend(cached.scroll_containers.clone());
-    true
+    ReplayOutcome::Hit {
+        skipped_cached_scroll,
+    }
 }
 
 /// Computes positioned text geometry, clipping, color, and spans for a view's
