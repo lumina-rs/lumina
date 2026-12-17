@@ -2596,7 +2596,19 @@ mod tests {
         let root_id = tree.root().id();
 
         let data = inspector.inspect(root_id, &tree).unwrap();
-        assert_eq!(data.gap, Some(8.0), "an unset gap is the Md step");
+        assert_eq!(data.gap, None, "an unset gap defaults to Space::None");
+
+        let gapped = View::new().with_style(|s| s.width(200.0).height(200.0).gap(Space::Md));
+        let mut gapped_tree = ViewTree::new(gapped).expect("failed to create view tree");
+        gapped_tree.compute_layout(800.0, 600.0).unwrap();
+        let gapped_data = inspector
+            .inspect(gapped_tree.root().id(), &gapped_tree)
+            .unwrap();
+        assert_eq!(
+            gapped_data.gap,
+            Some(8.0),
+            "an explicit Space::Md gap extracts as 8.0px"
+        );
     }
 
     #[test]

@@ -207,6 +207,22 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   device's longest texture side
 - **Tested by:** `pooled_target_size_has_a_minimum`, `alpha_mask_rounding_stays_within_the_device`
 
+### `AlphaMaskTargets::texture_dims_for::LARGE_BUCKET`
+
+`src/compositor/resources.rs`
+
+- **Value:** `256`
+- **Unit:** texels (target side / bucket step)
+- **Bounds:** the power-of-two ceiling and linear bucket step `AlphaMaskTargets::texture_dims_for`
+  uses above 256 px
+- **Derived from:** any value draws the same frame: power-of-two rounding up to 256 px keeps small
+  masks pooled while 256 px steps above it avoid wasting power-of-two VRAM on large masks (e.g.
+  1050×1250 rounds to 1280×1280 instead of 2048×2048); callers sample only the content corner
+  through `texture_dims_for` (audit: harmless)
+- **Past it:** above 256 px, each side rounds up to the next multiple of 256 px, clamped to the
+  device's longest texture side (and left unshrunk if already past it for the device to refuse)
+- **Tested by:** `alpha_mask_rounding_stays_within_the_device`
+
 ## Scroll content cache
 
 ### `DEFAULT_OVERSCAN_FACTOR`

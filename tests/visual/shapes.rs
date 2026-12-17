@@ -13,16 +13,16 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::common::area::{shoelace, CLEAR_OF_EDGE};
-use crate::common::frame::{linear_rgb, stores, Frame};
+use crate::common::area::{CLEAR_OF_EDGE, shoelace};
+use crate::common::frame::{Frame, linear_rgb, stores};
 use crate::common::silhouette::{
-    area, assert_coverage_is_area, assert_silhouette, blend_of, pixels, Placed, Region,
+    Placed, Region, area, assert_coverage_is_area, assert_silhouette, blend_of, pixels,
 };
 use lumina::api::Color;
 use lumina::backend::buffers::QuadInstance;
 use lumina::testing::CompositorTestHarness;
 use lumina::{
-    CalloutConfig, CapStyle, Edge, JoinStyle, Shape, TriangleDirection, CLASSIC_STAR_RATIO,
+    CLASSIC_STAR_RATIO, CalloutConfig, CapStyle, Edge, JoinStyle, Shape, TriangleDirection,
 };
 
 const WHITE: [f32; 3] = [1.0; 3];
@@ -120,8 +120,8 @@ fn assert_mirror_symmetric(frame: &Frame, region: Region, mirror: Mirror, what: 
         worst.0 <= 2,
         "{what}: not symmetric across {mirror:?}; ({}, {}) differs from its mirror image by \
          {} levels",
-        worst.1 .0,
-        worst.1 .1,
+        worst.1.0,
+        worst.1.1,
         worst.0
     );
 }

@@ -162,24 +162,54 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
 
     let served_rec = records(&served);
     let fresh_rec = records(&fresh);
-    assert_eq!(
-        served_rec.hit_origin, fresh_rec.hit_origin,
-        "click-to-position rows"
+    // Serving a cached layer shifts recorded positions as `(base + offset) - scroll`
+    // while a fresh render computes `(base - scroll) + offset`, which can differ by
+    // 1 ULP (~4e-6 px) when crossing a power-of-two f32 exponent boundary (e.g. 64.0).
+    const EPS: f32 = 1e-4;
+    let assert_rect_near = |a: Rect, b: Rect, what: &str| {
+        assert!(
+            (a.x - b.x).abs() <= EPS
+                && (a.y - b.y).abs() <= EPS
+                && (a.width - b.width).abs() <= EPS
+                && (a.height - b.height).abs() <= EPS,
+            "{what}: served {a:?} != fresh {b:?}"
+        );
+    };
+    let (so, fo) = (
+        served_rec.hit_origin.expect("served hit origin"),
+        fresh_rec.hit_origin.expect("fresh hit origin"),
     );
-    assert_eq!(served_rec.caret, fresh_rec.caret, "the IME anchor");
-    assert_eq!(
-        served_rec.ime_selection, fresh_rec.ime_selection,
-        "IME selection endpoints"
+    assert!(
+        (so[0] - fo[0]).abs() <= EPS && (so[1] - fo[1]).abs() <= EPS,
+        "click-to-position rows: served {so:?} != fresh {fo:?}"
     );
-    assert_eq!(
-        served_rec.keyed_selection, fresh_rec.keyed_selection,
-        "keyed selection endpoints"
+    assert_rect_near(
+        served_rec.caret.expect("served caret"),
+        fresh_rec.caret.expect("fresh caret"),
+        "the IME anchor",
     );
+    let (ss, se) = served_rec.ime_selection.expect("served IME selection");
+    let (fs, fe) = fresh_rec.ime_selection.expect("fresh IME selection");
+    assert_rect_near(ss, fs, "IME selection start");
+    assert_rect_near(se, fe, "IME selection end");
+    let (ks, ke) = served_rec.keyed_selection.expect("served keyed selection");
+    let (fks, fke) = fresh_rec.keyed_selection.expect("fresh keyed selection");
+    assert_rect_near(ks, fks, "keyed selection start");
+    assert_rect_near(ke, fke, "keyed selection end");
     assert_eq!(served_rec.ime_selection, served_rec.keyed_selection);
-    assert_eq!(
-        served_rec.layout, fresh_rec.layout,
-        "the layout a screen reader reads"
-    );
+    let sl = served_rec.layout.expect("served layout");
+    let fl = fresh_rec.layout.expect("fresh layout");
+    assert_eq!(sl.text, fl.text, "layout text");
+    assert_eq!(sl.selection, fl.selection, "layout selection");
+    assert_eq!(sl.runs.len(), fl.runs.len(), "layout run count");
+    for (sr, fr) in sl.runs.iter().zip(fl.runs.iter()) {
+        assert_eq!(sr.row, fr.row, "run row");
+        assert_eq!(sr.rtl, fr.rtl, "run direction");
+        assert_eq!(sr.bytes, fr.bytes, "run bytes");
+        assert_eq!(sr.chars, fr.chars, "run chars");
+        assert_eq!(sr.ends_in_break, fr.ends_in_break, "run break");
+        assert_rect_near(sr.bounds, fr.bounds, "the layout a screen reader reads");
+    }
     assert_eq!(
         served_rec.hit_origin.map(|origin| origin[1]),
         at_rest.hit_origin.map(|origin| origin[1] - 20.0),

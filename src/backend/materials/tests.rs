@@ -576,14 +576,18 @@ fn shadow_lists_are_shared_and_laid_out_from_live_materials() {
     );
 }
 
-/// On a device whose buffers stop at 64 KiB the material table holds 99
-/// rows of 656 bytes and the shadow table 1365 shadows; a material past
-/// either, or reading a gradient that had no row, gets no row.
+/// On a device whose buffers stop at 64 KiB the material table holds
+/// `64 KiB / QUAD_MATERIAL_WGSL_SIZE` rows (minus reserved slot 0) and the
+/// shadow table 1365 shadows; a material past either, or reading a gradient
+/// that had no row, gets no row.
 #[test]
 fn materials_past_what_the_device_binds_have_no_row() {
     let (ctx, mut cache) = cache_on(crate::HeadlessConfig::new(16, 16).max_buffer_size(64 * 1024));
     let slots = (64 * 1024 / std::mem::size_of::<QuadMaterial>() - 1) as u32;
-    assert_eq!(slots, 98);
+    assert_eq!(
+        slots,
+        (64 * 1024 / super::QUAD_MATERIAL_WGSL_SIZE - 1) as u32
+    );
     let held: Vec<u32> = (0..slots).map(|n| cache.intern(bordered(n))).collect();
     assert!(held.iter().all(|&id| id != crate::backend::NO_ROW));
     assert_eq!(cache.intern(bordered(slots)), crate::backend::NO_ROW);
