@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::backend::buffers::{CompactInstance, QuadInstance};
-use crate::backend::pipelines::{MaskedBlitParams, SdfFrameUniforms};
+use crate::backend::pipelines::{BlitPositionedParams, MaskedBlitParams, SdfFrameUniforms};
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::{ClippedGroupRange, alpha_masks_match};
 use crate::compositor::diagnostics::trace_quad_upload;
@@ -20,7 +20,25 @@ use crate::engine::DamageRegion;
 use crate::layout::AlphaMaskRegion;
 
 use super::damage_plan::ClippedBackdropCache;
+use super::prepare::{normalize_rounded_clip_radii, quad_conservative_logical_aabb};
 use super::{ClippedSurface, clear_to_transparent};
+
+/// Composite strategy for a coalesced alpha-mask set.
+#[derive(Clone, Copy)]
+pub(super) enum AlphaMaskMode {
+    /// Analytical rounded-rect SDF in `blit.wgsl::fs_copy` (2 passes: content
+    /// RTT + positioned blit, zero `R8Unorm` mask allocation or write pass).
+    AnalyticalRoundedRect {
+        /// Normalized physical corner radii `[tl, tr, br, bl]`.
+        corner_radii_phys: [f32; 4],
+    },
+    /// General SDF shape or feathered mask (3 passes: content RTT + `R8Unorm`
+    /// mask write + masked blit).
+    TextureMask {
+        mask_instance_start: u32,
+        mask_instance_count: u32,
+    },
+}
 
 /// A coalesced set of alpha-mask groups sharing the same mask shape.
 /// All content renders into one RTT with per-group scissor rects.
@@ -29,8 +47,62 @@ pub(super) struct CoalescedMask {
     pub(super) group_indices: Vec<usize>,
     /// The part of the set's mask box the target shows.
     pub(super) window: MaskWindow,
-    pub(super) mask_instance_start: u32,
-    pub(super) mask_instance_count: u32,
+    pub(super) mode: AlphaMaskMode,
+}
+
+/// Returns `true` when `mask` can be evaluated analytically in the composite
+/// blit (`BlitPipeline::encode_positioned_pooled`) with subpixel parity to
+/// `fs_mask_write`, eliminating Pass 2 and the `R8Unorm` mask texture.
+#[inline]
+fn is_analytical_rounded_rect_mask(mask: &AlphaMaskRegion) -> bool {
+    matches!(mask.shape, crate::api::Shape::RoundedRect) && mask.feather <= 0.0
+}
+
+#[inline]
+fn analytical_corner_radii_phys(mask: &AlphaMaskRegion, scale: f32) -> [f32; 4] {
+    let norm = normalize_rounded_clip_radii(mask.corner_radii, [mask.bounds[2], mask.bounds[3]]);
+    [
+        norm[0] * scale,
+        norm[1] * scale,
+        norm[2] * scale,
+        norm[3] * scale,
+    ]
+}
+
+/// Computes the window-space physical damage rect `[x0, y0, x1, y1]` for
+/// `surface`, or `None` when the full surface is damaged.
+fn surface_damage_bounds(
+    surface: ClippedSurface<'_>,
+    scene_damage_scissor: Option<DamageRegion>,
+) -> Option<[f32; 4]> {
+    match surface {
+        ClippedSurface::Scene { width, height, .. } => {
+            let dmg = scene_damage_scissor?;
+            if dmg.x == 0 && dmg.y == 0 && dmg.width >= width && dmg.height >= height {
+                None
+            } else {
+                Some([
+                    dmg.x as f32,
+                    dmg.y as f32,
+                    (dmg.x + dmg.width) as f32,
+                    (dmg.y + dmg.height) as f32,
+                ])
+            }
+        }
+        ClippedSurface::Layer {
+            width,
+            height,
+            origin: [ox, oy],
+            scissor: Some([sx, sy, sw, sh]),
+            ..
+        } if sx > 0 || sy > 0 || sw < width || sh < height => Some([
+            ox + sx as f32,
+            oy + sy as f32,
+            ox + (sx + sw) as f32,
+            oy + (sy + sh) as f32,
+        ]),
+        ClippedSurface::Layer { .. } => None,
+    }
 }
 
 /// Builds the mask-shape quad for `mask_region` positioned inside `window`.
@@ -112,6 +184,112 @@ impl Compositor {
         Ok(base)
     }
 
+    /// Computes a tightened [`MaskWindow`] for `group_indices` on `surface`.
+    ///
+    /// Backdrop-bearing masks keep the full visible mask box so their RTT
+    /// geometry agrees with upfront backdrop uniform preparation. Backdrop-free
+    /// masks intersect with both the painted content AABB and any partial
+    /// damage rect, returning `None` when nothing visible/damaged intersects
+    /// the mask box (skipping the set completely).
+    fn compute_mask_window(
+        &self,
+        mask: &AlphaMaskRegion,
+        group_ranges: &[ClippedGroupRange],
+        group_indices: &[usize],
+        surface: ClippedSurface<'_>,
+        scene_damage_scissor: Option<DamageRegion>,
+        scale: f32,
+    ) -> Option<MaskWindow> {
+        let target_bounds = surface.bounds();
+        let any_has_backdrop = group_indices
+            .iter()
+            .any(|&gi| group_ranges[gi].has_backdrop());
+        if any_has_backdrop {
+            return Some(MaskWindow::new(mask.bounds, scale, target_bounds));
+        }
+
+        let mut clip = target_bounds;
+        if let Some(dmg) = surface_damage_bounds(surface, scene_damage_scissor) {
+            clip[0] = clip[0].max(dmg[0]);
+            clip[1] = clip[1].max(dmg[1]);
+            clip[2] = clip[2].min(dmg[2]);
+            clip[3] = clip[3].min(dmg[3]);
+            if clip[2] <= clip[0] || clip[3] <= clip[1] {
+                return None;
+            }
+        }
+
+        if let Some(resources) = self.resources.as_ref() {
+            let mut content = [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ];
+            for &gi in group_indices {
+                let gr = &group_ranges[gi];
+                let start = gr.content_start() as usize;
+                let end =
+                    (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
+                let group_clip = gr.clip_rect.map(|[cx, cy, cw, ch]| {
+                    [cx * scale, cy * scale, (cx + cw) * scale, (cy + ch) * scale]
+                });
+                for q in &self.state.scaled_quad_buffer[start..end] {
+                    let mat = resources.materials.get(q.material_id);
+                    let shadow_reach_phys = resources
+                        .materials
+                        .outer_shadow_reach_logical(q.material_id)
+                        * scale;
+                    let (sx, sy) = mat.map_or((0.0, 0.0), |m| (m.skew[0], m.skew[1]));
+                    let Some(mut aabb) =
+                        quad_conservative_logical_aabb(q, shadow_reach_phys, sx, sy)
+                    else {
+                        continue;
+                    };
+                    if let Some(gc) = group_clip {
+                        aabb[0] = aabb[0].max(gc[0]);
+                        aabb[1] = aabb[1].max(gc[1]);
+                        aabb[2] = aabb[2].min(gc[2]);
+                        aabb[3] = aabb[3].min(gc[3]);
+                        if aabb[2] <= aabb[0] || aabb[3] <= aabb[1] {
+                            continue;
+                        }
+                    }
+                    content[0] = content[0].min(aabb[0]);
+                    content[1] = content[1].min(aabb[1]);
+                    content[2] = content[2].max(aabb[2]);
+                    content[3] = content[3].max(aabb[3]);
+                }
+            }
+            if content[0] >= content[2] || content[1] >= content[3] {
+                return None;
+            }
+            if content[0].is_finite() {
+                clip[0] = clip[0].max(content[0].floor());
+            }
+            if content[1].is_finite() {
+                clip[1] = clip[1].max(content[1].floor());
+            }
+            if content[2].is_finite() {
+                clip[2] = clip[2].min(content[2].ceil());
+            }
+            if content[3].is_finite() {
+                clip[3] = clip[3].min(content[3].ceil());
+            }
+        }
+
+        let box_x0 = (mask.bounds[0] * scale).floor();
+        let box_x1 = box_x0 + (mask.bounds[2] * scale).ceil();
+        let box_y0 = (mask.bounds[1] * scale).floor();
+        let box_y1 = box_y0 + (mask.bounds[3] * scale).ceil();
+        if box_x1.min(clip[2]) <= box_x0.max(clip[0]) || box_y1.min(clip[3]) <= box_y0.max(clip[1])
+        {
+            return None;
+        }
+
+        Some(MaskWindow::new(mask.bounds, scale, clip))
+    }
+
     /// Pre-processes and coalesces consecutive eligible alpha-mask groups for
     /// `render_clipped_quad_groups`, uploading all mask shapes in a single
     /// batch before any render pass starts.
@@ -123,6 +301,7 @@ impl Compositor {
         &mut self,
         group_ranges: &[ClippedGroupRange],
         surface: ClippedSurface<'_>,
+        scene_damage_scissor: Option<DamageRegion>,
         scale: f32,
         filter: &impl Fn(&ClippedGroupRange) -> bool,
     ) -> Result<(Vec<CoalescedMask>, HashMap<usize, usize>), CompositorError> {
@@ -146,8 +325,6 @@ impl Compositor {
             .stored_queue
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
-
-        self.ensure_alpha_mask_pipelines(&device);
 
         // Collect eligible alpha-mask group indices (filtered, non-empty, valid mask).
         let eligible: Vec<usize> = group_ranges
@@ -174,7 +351,6 @@ impl Compositor {
         // Two groups can coalesce only if:
         //   1. Their AlphaMaskRegions match (same bounds, radii, shape, feather)
         //   2. No filtered-in non-alpha-mask group exists between them
-        let target_bounds = surface.bounds();
         let mut all_mask_instances: Vec<QuadInstance> = Vec::new();
         let mut ei = 0;
         while ei < eligible.len() {
@@ -208,12 +384,32 @@ impl Compositor {
             }
 
             let group_indices: Vec<usize> = eligible[set_start..ei].to_vec();
-            let window = MaskWindow::new(first_mask.bounds, scale, target_bounds);
-            let mask_quad = build_mask_quad(first_mask, &window, scale);
-            let instances = self.convert_quads(&[mask_quad]);
-            let mask_instance_start = all_mask_instances.len() as u32;
-            let mask_instance_count = instances.len() as u32;
-            all_mask_instances.extend(instances);
+            let Some(window) = self.compute_mask_window(
+                first_mask,
+                group_ranges,
+                &group_indices,
+                surface,
+                scene_damage_scissor,
+                scale,
+            ) else {
+                continue;
+            };
+
+            let mode = if is_analytical_rounded_rect_mask(first_mask) {
+                AlphaMaskMode::AnalyticalRoundedRect {
+                    corner_radii_phys: analytical_corner_radii_phys(first_mask, scale),
+                }
+            } else {
+                let mask_quad = build_mask_quad(first_mask, &window, scale);
+                let instances = self.convert_quads(&[mask_quad]);
+                let mask_instance_start = all_mask_instances.len() as u32;
+                let mask_instance_count = instances.len() as u32;
+                all_mask_instances.extend(instances);
+                AlphaMaskMode::TextureMask {
+                    mask_instance_start,
+                    mask_instance_count,
+                }
+            };
 
             let coalesced_idx = coalesced_masks.len();
             for &gi in &group_indices {
@@ -230,22 +426,25 @@ impl Compositor {
             coalesced_masks.push(CoalescedMask {
                 group_indices,
                 window,
-                mask_instance_start,
-                mask_instance_count,
+                mode,
             });
         }
 
-        // Sync materials/polygons before compact conversion populates styles.
-        if !coalesced_masks.is_empty()
-            && let Some(resources) = self.resources.as_mut()
-        {
-            resources.sync_tables(&device, &queue, false)?;
-        }
-
         if !all_mask_instances.is_empty() {
+            self.ensure_alpha_mask_pipelines(&device);
+            // Sync materials/polygons before compact conversion populates styles.
+            if let Some(resources) = self.resources.as_mut() {
+                resources.sync_tables(&device, &queue, false)?;
+            }
             let base = self.upload_mask_instances(&device, &queue, &all_mask_instances)?;
             for cm in &mut coalesced_masks {
-                cm.mask_instance_start += base;
+                if let AlphaMaskMode::TextureMask {
+                    mask_instance_start,
+                    ..
+                } = &mut cm.mode
+                {
+                    *mask_instance_start += base;
+                }
             }
         }
 
@@ -270,24 +469,50 @@ impl Compositor {
         let Some(mask_region) = group_ranges[gi].alpha_mask.clone() else {
             return Ok(());
         };
-        let device = self
-            .state
-            .stored_device
-            .clone()
-            .ok_or(CompositorError::NotInitialized)?;
-        let queue = self
-            .state
-            .stored_queue
-            .clone()
-            .ok_or(CompositorError::NotInitialized)?;
+        let scene_damage = backdrop_cache
+            .and_then(|bc| bc.scene_damage_scissor)
+            .map(|d| d.0);
+        let Some(window) = self.compute_mask_window(
+            &mask_region,
+            group_ranges,
+            &[gi],
+            surface,
+            scene_damage,
+            scale,
+        ) else {
+            return Ok(());
+        };
 
-        let window = MaskWindow::new(mask_region.bounds, scale, surface.bounds());
-        self.ensure_alpha_mask_pipelines(&device);
+        let mode = if is_analytical_rounded_rect_mask(&mask_region) {
+            AlphaMaskMode::AnalyticalRoundedRect {
+                corner_radii_phys: analytical_corner_radii_phys(&mask_region, scale),
+            }
+        } else {
+            let device = self
+                .state
+                .stored_device
+                .clone()
+                .ok_or(CompositorError::NotInitialized)?;
+            let queue = self
+                .state
+                .stored_queue
+                .clone()
+                .ok_or(CompositorError::NotInitialized)?;
+            self.ensure_alpha_mask_pipelines(&device);
 
-        let mask_quad = build_mask_quad(&mask_region, &window, scale);
-        let mask_instances = self.convert_quads(&[mask_quad]);
-        let mask_instance_start = self.upload_mask_instances(&device, &queue, &mask_instances)?;
-        let mask_instance_count = mask_instances.len() as u32;
+            let mask_quad = build_mask_quad(&mask_region, &window, scale);
+            let mask_instances = self.convert_quads(&[mask_quad]);
+            if let Some(resources) = self.resources.as_mut() {
+                resources.sync_tables(&device, &queue, false)?;
+            }
+            let mask_instance_start =
+                self.upload_mask_instances(&device, &queue, &mask_instances)?;
+            let mask_instance_count = mask_instances.len() as u32;
+            AlphaMaskMode::TextureMask {
+                mask_instance_start,
+                mask_instance_count,
+            }
+        };
 
         self.render_alpha_mask_set(
             encoder,
@@ -295,8 +520,7 @@ impl Compositor {
             group_ranges,
             &[gi],
             window,
-            mask_instance_start,
-            mask_instance_count,
+            mode,
             scale,
             frame_uniforms,
             textures,
@@ -304,8 +528,8 @@ impl Compositor {
         )
     }
 
-    /// Executes the three alpha-mask passes (content into pool RTT, mask shape
-    /// into pool mask texture, masked blit into `surface`) for `group_indices`.
+    /// Executes the alpha-mask passes (2 passes for analytical rounded rects,
+    /// 3 passes for general shapes / feathered masks) for `group_indices`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_alpha_mask_set(
         &mut self,
@@ -314,8 +538,7 @@ impl Compositor {
         group_ranges: &[ClippedGroupRange],
         group_indices: &[usize],
         window: MaskWindow,
-        mask_instance_start: u32,
-        mask_instance_count: u32,
+        mode: AlphaMaskMode,
         scale: f32,
         frame_uniforms: &SdfFrameUniforms,
         textures: Option<&crate::backend::textures::TextureManager>,
@@ -373,19 +596,38 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // The previous set's blit is recorded, so its textures are this set's
-        // to reuse.
-        let AlphaMaskViews {
-            content: rtt_view,
-            mask: mask_view,
-            width: tex_w,
-            height: tex_h,
-        } = self
-            .resources
-            .as_mut()
-            .ok_or(CompositorError::NotInitialized)?
-            .alpha_mask_targets
-            .acquire(&device, window.size.0, window.size.1)
-            .map_err(|e| CompositorError::RenderFailed(format!("an alpha mask's target: {e}")))?;
+        // to reuse. Analytical rounded-rect masks skip R8 mask allocation.
+        let (rtt_view, mask_view, tex_w, tex_h) = match mode {
+            AlphaMaskMode::AnalyticalRoundedRect { .. } => {
+                let (content, w, h) = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .alpha_mask_targets
+                    .acquire_content_only(&device, window.size.0, window.size.1)
+                    .map_err(|e| {
+                        CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                    })?;
+                (content, None, w, h)
+            }
+            AlphaMaskMode::TextureMask { .. } => {
+                let AlphaMaskViews {
+                    content,
+                    mask,
+                    width,
+                    height,
+                } = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?
+                    .alpha_mask_targets
+                    .acquire(&device, window.size.0, window.size.1)
+                    .map_err(|e| {
+                        CompositorError::RenderFailed(format!("an alpha mask's target: {e}"))
+                    })?;
+                (content, Some(mask), width, height)
+            }
+        };
 
         // --- Pass 1: Render content groups into pool RTT ---
         // The uniforms' viewport is the whole pool texture, which the pass
@@ -607,116 +849,211 @@ impl Compositor {
             );
         }
 
-        // --- Pass 2: Render mask shape (once) ---
-        // Over the whole texture too, so the mask's pixels line up with the
-        // content's.
-        let mask_uniforms = frame_uniforms.for_rtt([tex_w as f32, tex_h as f32], [0.0, 0.0]);
-        let mask_frame_bind_group = {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .create_frame_bind_group(&device, &mask_uniforms, None)
-        };
+        let [origin_x, origin_y] = surface.origin();
+        let (target_w, target_h) = surface.dims();
+        let source_rect = [
+            0.0,
+            0.0,
+            window.size.0 as f32 / tex_w as f32,
+            window.size.1 as f32 / tex_h as f32,
+        ];
+        let dest_rect = [
+            window.origin.0 - origin_x,
+            window.origin.1 - origin_y,
+            window.size.0 as f32,
+            window.size.1 as f32,
+        ];
 
-        {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let mask_write_pipeline = resources.sdf_mask_write.as_ref().ok_or_else(|| {
-                CompositorError::RenderFailed("mask write pipeline not initialized".into())
-            })?;
-
-            crate::compositor::gpu_timestamps::with_timestamped_pass(
-                self.gpu_timestamps.as_ref(),
-                "alpha_mask_write",
-                encoder,
-                |encoder, timestamp_writes| {
-                    let mut mask_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Alpha Mask Write Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &mask_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    mask_pass.set_pipeline(mask_write_pipeline.pipeline());
-                    mask_pass.set_scissor_rect(
-                        0,
-                        0,
-                        window.size.0.min(tex_w),
-                        window.size.1.min(tex_h),
+        match mode {
+            AlphaMaskMode::AnalyticalRoundedRect { corner_radii_phys } => {
+                // --- Pass 2: Analytical rounded-rect blit into target surface ---
+                let sdf_clip_rect = Some([
+                    window.origin.0 + window.box_offset.0 - origin_x,
+                    window.origin.1 + window.box_offset.1 - origin_y,
+                    window.box_size.0,
+                    window.box_size.1,
+                ]);
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources.blit_pipeline.encode_positioned_pooled(
+                        encoder,
+                        &queue,
+                        &device,
+                        &BlitPositionedParams {
+                            source: &rtt_view,
+                            target: surface.view(),
+                            source_rect,
+                            dest_rect,
+                            viewport_size: [target_w as f32, target_h as f32],
+                            opacity: 1.0,
+                            corner_radii: corner_radii_phys,
+                            sdf_clip_rect,
+                            clear: false,
+                            source_premultiplied: true,
+                            scissor_rect: composite_scissor,
+                        },
+                        self.gpu_timestamps.as_ref(),
+                        "alpha_mask_blit",
                     );
-                    mask_pass.set_bind_group(
-                        0,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                        &[],
-                    );
-                    mask_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
-                    mask_pass
-                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    resources.foreground_buffer.draw(
-                        &mut mask_pass,
-                        mask_instance_start..mask_instance_start + mask_instance_count,
-                    );
-                },
-            );
-            self.add_capture_render_target();
-            self.record_capture_phase("alpha_mask_write", 1, mask_instance_count, (tex_w, tex_h));
-        }
+                }
+                self.record_capture_phase("alpha_mask_blit", 1, 1, (target_w, target_h));
+            }
+            AlphaMaskMode::TextureMask {
+                mask_instance_start,
+                mask_instance_count,
+            } => {
+                let mask_view = mask_view.ok_or_else(|| {
+                    CompositorError::RenderFailed("missing alpha mask texture view".into())
+                })?;
 
-        // --- Pass 3: Masked blit into target surface ---
-        {
-            let [origin_x, origin_y] = surface.origin();
-            let (target_w, target_h) = surface.dims();
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let masked_blit = resources.masked_blit.as_ref().ok_or_else(|| {
-                CompositorError::RenderFailed("masked blit pipeline not initialized".into())
-            })?;
-            masked_blit.encode(
-                encoder,
-                &device,
-                &MaskedBlitParams {
-                    source: &rtt_view,
-                    mask: &mask_view,
-                    target: surface.view(),
-                    source_rect: [
-                        0.0,
-                        0.0,
-                        window.size.0 as f32 / tex_w as f32,
-                        window.size.1 as f32 / tex_h as f32,
-                    ],
-                    dest_rect: [
-                        window.origin.0 - origin_x,
-                        window.origin.1 - origin_y,
-                        window.size.0 as f32,
-                        window.size.1 as f32,
-                    ],
-                    viewport_size: [target_w as f32, target_h as f32],
-                    opacity: 1.0,
-                    corner_radii: [0.0; 4],
-                    clear: false,
-                    scissor_rect: composite_scissor,
-                },
-            );
+                // --- Pass 2: Render mask shape (once) ---
+                // Over the whole texture too, so the mask's pixels line up with the
+                // content's.
+                let mask_uniforms =
+                    frame_uniforms.for_rtt([tex_w as f32, tex_h as f32], [0.0, 0.0]);
+                let mask_frame_bind_group = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    resources
+                        .sdf_pipeline
+                        .create_frame_bind_group(&device, &mask_uniforms, None)
+                };
+
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let mask_write_pipeline =
+                        resources.sdf_mask_write.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "mask write pipeline not initialized".into(),
+                            )
+                        })?;
+
+                    crate::compositor::gpu_timestamps::with_timestamped_pass(
+                        self.gpu_timestamps.as_ref(),
+                        "alpha_mask_write",
+                        encoder,
+                        |encoder, timestamp_writes| {
+                            let mut mask_pass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("Alpha Mask Write Pass"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: &mask_view,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                });
+
+                            mask_pass.set_pipeline(mask_write_pipeline.pipeline());
+                            mask_pass.set_scissor_rect(
+                                0,
+                                0,
+                                window.size.0.min(tex_w),
+                                window.size.1.min(tex_h),
+                            );
+                            mask_pass.set_bind_group(
+                                0,
+                                resources.sdf_pipeline.dummy_texture_bind_group(),
+                                &[],
+                            );
+                            mask_pass.set_bind_group(
+                                1,
+                                &resources.materials_gradients_bind_group,
+                                &[],
+                            );
+                            mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
+                            mask_pass.set_vertex_buffer(
+                                0,
+                                resources.sdf_pipeline.vertex_buffer().slice(..),
+                            );
+                            resources.foreground_buffer.draw(
+                                &mut mask_pass,
+                                mask_instance_start..mask_instance_start + mask_instance_count,
+                            );
+                        },
+                    );
+                    self.add_capture_render_target();
+                    self.record_capture_phase(
+                        "alpha_mask_write",
+                        1,
+                        mask_instance_count,
+                        (tex_w, tex_h),
+                    );
+                }
+
+                // --- Pass 3: Masked blit into target surface ---
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let masked_blit = resources.masked_blit.as_ref().ok_or_else(|| {
+                        CompositorError::RenderFailed("masked blit pipeline not initialized".into())
+                    })?;
+                    masked_blit.encode(
+                        encoder,
+                        &device,
+                        &MaskedBlitParams {
+                            source: &rtt_view,
+                            mask: &mask_view,
+                            target: surface.view(),
+                            source_rect,
+                            dest_rect,
+                            viewport_size: [target_w as f32, target_h as f32],
+                            opacity: 1.0,
+                            corner_radii: [0.0; 4],
+                            clear: false,
+                            scissor_rect: composite_scissor,
+                        },
+                    );
+                }
+            }
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analytical_rounded_rect_mask_selection() {
+        let rounded = AlphaMaskRegion {
+            shape: crate::api::Shape::RoundedRect,
+            bounds: [10.0, 20.0, 200.0, 100.0],
+            corner_radii: [12.0; 4],
+            feather: 0.0,
+        };
+        assert!(is_analytical_rounded_rect_mask(&rounded));
+        assert_eq!(analytical_corner_radii_phys(&rounded, 2.0), [24.0; 4]);
+
+        let feathered = AlphaMaskRegion {
+            feather: 2.0,
+            ..rounded.clone()
+        };
+        assert!(!is_analytical_rounded_rect_mask(&feathered));
+
+        let ellipse = AlphaMaskRegion {
+            shape: crate::api::Shape::Ellipse,
+            ..rounded
+        };
+        assert!(!is_analytical_rounded_rect_mask(&ellipse));
     }
 }

@@ -526,8 +526,13 @@ impl Compositor {
 
         // Pre-process and coalesce consecutive alpha-mask groups (data prep
         // only, no render passes) so all mask quads upload in one batch.
-        let (coalesced_masks, group_to_coalesced) =
-            self.prepare_coalesced_alpha_masks(group_ranges, surface, scale, &filter)?;
+        let (coalesced_masks, group_to_coalesced) = self.prepare_coalesced_alpha_masks(
+            group_ranges,
+            surface,
+            scene_scissor.map(|d| d.0),
+            scale,
+            &filter,
+        )?;
 
         // --- Unified rendering loop: render groups in their original order ---
         // Preserves the paint order established by view_tree_render.rs,
@@ -603,8 +608,7 @@ impl Compositor {
                         group_ranges,
                         &coalesced.group_indices,
                         coalesced.window,
-                        coalesced.mask_instance_start,
-                        coalesced.mask_instance_count,
+                        coalesced.mode,
                         scale,
                         frame_uniforms,
                         textures,

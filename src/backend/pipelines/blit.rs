@@ -759,6 +759,114 @@ impl BlitPipeline {
         render_pass.draw(0..6, 0..1);
     }
 
+    /// Like [`encode_positioned`](Self::encode_positioned), using the per-frame
+    /// isolated uniform slot pool (0 per-frame GPU buffer/bind-group allocations)
+    /// and optional GPU timestamp instrumentation.
+    pub(crate) fn encode_positioned_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitPositionedParams<'_>,
+        gpu_timestamps: Option<&crate::compositor::gpu_timestamps::GpuTimestamps>,
+        pass_name: &'static str,
+    ) {
+        let clip_rect = if params.corner_radii != [0.0; 4] {
+            params.sdf_clip_rect.unwrap_or(params.dest_rect)
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+
+        let clamped_scissor = match params.scissor_rect {
+            Some(rect) => {
+                match clamp_scissor_rect(
+                    rect[0],
+                    rect[1],
+                    rect[2],
+                    rect[3],
+                    params.viewport_size[0] as u32,
+                    params.viewport_size[1] as u32,
+                ) {
+                    Some(sc) => Some(sc),
+                    None => return,
+                }
+            }
+            None => None,
+        };
+
+        let uniforms = BlitUniforms {
+            tint: [1.0, 1.0, 1.0, 1.0],
+            source_rect: params.source_rect,
+            clip_rect,
+            corner_radii: params.corner_radii,
+            dest_rect: params.dest_rect,
+            viewport_size: params.viewport_size,
+            opacity: params.opacity,
+            source_premultiplied: if params.source_premultiplied {
+                1.0
+            } else {
+                0.0
+            },
+        };
+
+        let uniform_bind_group = self.isolated_uniform_pool.acquire(
+            device,
+            queue,
+            "Blit Positioned Uniform Slot",
+            &uniforms,
+            |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Blit Positioned Uniform Slot"),
+                    layout: &self.uniform_bind_group_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            },
+        );
+        let bind_group = self.get_or_create_bind_group(device, params.source);
+
+        let load_op = if params.clear {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+
+        crate::compositor::gpu_timestamps::with_timestamped_pass(
+            gpu_timestamps,
+            pass_name,
+            encoder,
+            |encoder, timestamp_writes| {
+                let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Blit Positioned Pass (Pooled)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: params.target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: load_op,
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                if let Some((x, y, w, h)) = clamped_scissor {
+                    render_pass.set_scissor_rect(x, y, w, h);
+                }
+
+                render_pass.set_pipeline(&self.copy_pipeline);
+                render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+                render_pass.set_bind_group(1, &bind_group, &[]);
+                render_pass.draw(0..6, 0..1);
+            },
+        );
+    }
+
     /// Creates a masked blit pipeline variant for alpha mask compositing.
     ///
     /// The masked pipeline has a third bind group (group 2) for the alpha mask

@@ -606,12 +606,13 @@ impl<'window> Renderer<'window> {
         // Select the best available present mode
         let actual_present_mode = presentation_mode.select_best(&surface_caps);
 
-        // COPY_SRC lets `request_screenshot` read the presented frame back.
-        // It is free where offered (every desktop backend and WebGPU) and
-        // simply absent otherwise, in which case screenshots report
-        // `ScreenshotError::Unsupported` rather than failing configuration.
+        // COPY_SRC lets `request_screenshot` read the presented frame back, and
+        // COPY_DST lets `finalize_scene_to_target` DMA-copy the composed scene
+        // straight into the swapchain instead of running a fullscreen shader.
+        // Both are free where offered and cleanly omitted otherwise.
         let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC);
+            | (surface_caps.usages
+                & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST));
 
         let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&device));
         let surface_config = wgpu::SurfaceConfiguration {
@@ -1800,7 +1801,8 @@ impl<'window> Renderer<'window> {
         let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&self.device));
         let actual_present_mode = self.presentation_mode.select_best(&surface_caps);
         let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC);
+            | (surface_caps.usages
+                & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST));
 
         let surface_config = wgpu::SurfaceConfiguration {
             usage: surface_usage,

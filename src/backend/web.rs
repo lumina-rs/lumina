@@ -122,7 +122,8 @@ impl WebContext {
         // Configuring sets the canvas's backing store to this size, which
         // the browser scales to the canvas's CSS box.
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (surface_caps.usages & wgpu::TextureUsages::COPY_DST),
             format: surface_format,
             width: fit.width,
             height: fit.height,

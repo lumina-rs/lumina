@@ -470,6 +470,23 @@ impl AlphaMaskTargets {
         })
     }
 
+    /// Releases the previous set's textures and acquires only a content RTT
+    /// sized [`texture_dims_for`](Self::texture_dims_for) `width × height`,
+    /// avoiding `R8Unorm` mask allocation for analytical rounded-rect masks.
+    pub(crate) fn acquire_content_only(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(wgpu::TextureView, u32, u32), AcquireError> {
+        self.content.release_active();
+        self.masks.release_active();
+        let (width, height) =
+            Self::texture_dims_for(width, height, allocate::max_texture_side(device));
+        let content = self.content.acquire(device, width, height, 1)?;
+        Ok((self.content.get(content).view.clone(), width, height))
+    }
+
     /// Ends the frame: keeps the textures it used, and of the rest what
     /// `idle` allows, as [`ViewTreeTargetPool::end_frame`] does.
     pub fn end_frame(&mut self, idle: IdleLimit) {

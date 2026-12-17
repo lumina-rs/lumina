@@ -1517,7 +1517,7 @@ enum RoundedClipPromotion {
 }
 
 /// CSS Backgrounds & Borders §5.5 corner-radius normalization (mirrors `sdf.wgsl`).
-fn normalize_rounded_clip_radii(radii: [f32; 4], size: [f32; 2]) -> [f32; 4] {
+pub(super) fn normalize_rounded_clip_radii(radii: [f32; 4], size: [f32; 2]) -> [f32; 4] {
     let r = radii.map(|v| v.max(0.0));
     let sums = [r[0] + r[1], r[3] + r[2], r[0] + r[3], r[1] + r[2]];
     let edges = [size[0], size[0], size[1], size[1]];
@@ -1545,7 +1545,7 @@ fn intersect_mask_clip(clip_rect: Option<[f32; 4]>, mask_bounds: [f32; 4]) -> [f
 /// painted extent (including outer shadows, outlines, AA margin, and transforms).
 /// Returns `None` for degenerate/invisible quads or perspective-projected quads
 /// (which the caller treats conservatively as touching all corners).
-fn quad_conservative_logical_aabb(
+pub(super) fn quad_conservative_logical_aabb(
     inst: &QuadInstance,
     outer_shadow_reach: f32,
     skew_x: f32,
@@ -1780,7 +1780,7 @@ fn plan_analytical_rounded_clips<'a>(
 /// rounded-rect clipping without allocating an alpha-mask RTT pair.
 #[allow(clippy::too_many_arguments)]
 fn promote_post_split_rounded_masks<'a>(
-    converted_groups: &mut [ConvertedGroup],
+    converted_groups: &mut Vec<ConvertedGroup>,
     phase_cuts: &PhaseCuts,
     material: impl Fn(u32) -> Option<&'a crate::backend::materials::QuadMaterial>,
     outer_shadow_reach: impl Fn(u32) -> f32,
@@ -1838,6 +1838,17 @@ fn promote_post_split_rounded_masks<'a>(
 
     const CORNER_AA_PAD: f32 = 2.0;
 
+    // Leading/trailing non-corner interior splits collected by original group
+    // index and applied once after cluster analysis so indices stay stable.
+    struct EdgeInteriorSplit {
+        tightened_clip: [f32; 4],
+        phys_clip: [f32; 4],
+        split_leading: bool,
+        split_trailing: bool,
+        touching: Vec<bool>,
+    }
+    let mut edge_splits: HashMap<usize, EdgeInteriorSplit> = HashMap::new();
+
     for member_indices in clusters.values() {
         let Some(&first_gi) = member_indices.first() else {
             continue;
@@ -1878,6 +1889,7 @@ fn promote_post_split_rounded_masks<'a>(
         let mut cluster_needs_rtt = false;
         let mut per_group_touching: Vec<Vec<bool>> = Vec::with_capacity(member_indices.len());
         let mut per_group_needs_mask: Vec<bool> = Vec::with_capacity(member_indices.len());
+        let mut per_group_has_backdrop: Vec<bool> = Vec::with_capacity(member_indices.len());
 
         for &gi in member_indices {
             let insts = &converted_groups[gi].instances;
@@ -1913,10 +1925,15 @@ fn promote_post_split_rounded_masks<'a>(
             }
             per_group_touching.push(touching);
             per_group_needs_mask.push(group_has_backdrop || group_touches_corner);
+            per_group_has_backdrop.push(group_has_backdrop);
         }
 
         if cluster_needs_rtt {
-            for (&gi, &needs_mask) in member_indices.iter().zip(&per_group_needs_mask) {
+            let mut first_kept_pos: Option<usize> = None;
+            let mut last_kept_pos: Option<usize> = None;
+            for (pos, (&gi, &needs_mask)) in
+                member_indices.iter().zip(&per_group_needs_mask).enumerate()
+            {
                 if !needs_mask {
                     let cg = &mut converted_groups[gi];
                     let tightened = intersect_mask_clip(cg.clip_rect, mask.bounds);
@@ -1926,6 +1943,39 @@ fn promote_post_split_rounded_masks<'a>(
                     for inst in &mut cg.instances {
                         inst.clip_rect = phys_clip;
                     }
+                } else {
+                    if first_kept_pos.is_none() {
+                        first_kept_pos = Some(pos);
+                    }
+                    last_kept_pos = Some(pos);
+                }
+            }
+
+            // Split leading non-corner interior quads off the first kept group
+            // and trailing non-corner interior quads off the last kept group
+            // when backdrop-free. All corner-touching quads stay contiguous in
+            // the same coalesced RTT so overlapping corner pixels never fringe.
+            if let (Some(first_pos), Some(last_pos)) = (first_kept_pos, last_kept_pos) {
+                for pos in [first_pos, last_pos] {
+                    if per_group_has_backdrop[pos] {
+                        continue;
+                    }
+                    let gi = member_indices[pos];
+                    let split_leading = pos == first_pos;
+                    let split_trailing = pos == last_pos;
+                    let entry = edge_splits.entry(gi).or_insert_with(|| {
+                        let tightened =
+                            intersect_mask_clip(converted_groups[gi].clip_rect, mask.bounds);
+                        EdgeInteriorSplit {
+                            tightened_clip: tightened,
+                            phys_clip: physical_clip(Some(tightened), scale),
+                            split_leading: false,
+                            split_trailing: false,
+                            touching: std::mem::take(&mut per_group_touching[pos]),
+                        }
+                    });
+                    entry.split_leading |= split_leading;
+                    entry.split_trailing |= split_trailing;
                 }
             }
             continue;
@@ -1953,6 +2003,72 @@ fn promote_post_split_rounded_masks<'a>(
                     inst.rounded_clip_radii = mask_radii_phys;
                 }
             }
+        }
+    }
+
+    if edge_splits.is_empty() {
+        return;
+    }
+
+    let original = std::mem::take(converted_groups);
+    converted_groups.reserve(original.len() + edge_splits.len() * 2);
+    for (gi, mut cg) in original.into_iter().enumerate() {
+        let Some(split) = edge_splits.remove(&gi) else {
+            converted_groups.push(cg);
+            continue;
+        };
+        let Some(first_touch) = split.touching.iter().position(|&t| t) else {
+            converted_groups.push(cg);
+            continue;
+        };
+        let Some(last_touch) = split.touching.iter().rposition(|&t| t) else {
+            converted_groups.push(cg);
+            continue;
+        };
+
+        let lead_end = if split.split_leading { first_touch } else { 0 };
+        let trail_start = if split.split_trailing {
+            last_touch + 1
+        } else {
+            cg.instances.len()
+        };
+
+        if lead_end == 0 && trail_start == cg.instances.len() {
+            converted_groups.push(cg);
+            continue;
+        }
+
+        let mut trailing = cg.instances.split_off(trail_start);
+        let middle = cg.instances.split_off(lead_end);
+        let mut leading = std::mem::take(&mut cg.instances);
+
+        let make_plain = |template: &ConvertedGroup, mut insts: Vec<QuadInstance>| {
+            for inst in &mut insts {
+                inst.clip_rect = split.phys_clip;
+            }
+            ConvertedGroup {
+                clip_rect: Some(split.tightened_clip),
+                clip_shapes: Vec::new(),
+                alpha_mask: None,
+                overlay_index: template.overlay_index,
+                screen_layer: template.screen_layer,
+                shared_element: template.shared_element,
+                instances: insts,
+                scroll_container_key: template.scroll_container_key.clone(),
+                filter: template.filter.clone(),
+                isolated_layer: template.isolated_layer.clone(),
+            }
+        };
+
+        if !leading.is_empty() {
+            converted_groups.push(make_plain(&cg, std::mem::take(&mut leading)));
+        }
+        cg.instances = middle;
+        let has_trailing = !trailing.is_empty();
+        let trailing_group = has_trailing.then(|| make_plain(&cg, std::mem::take(&mut trailing)));
+        converted_groups.push(cg);
+        if let Some(tg) = trailing_group {
+            converted_groups.push(tg);
         }
     }
 }
@@ -2184,5 +2300,62 @@ mod tests {
                 RoundedClipPromotion::KeepMask
             ]
         );
+    }
+
+    #[test]
+    fn promote_post_split_extracts_leading_and_trailing_interior_quads_off_keep_mask() {
+        let mask = rounded_mask([0.0, 0.0, 400.0, 400.0], [20.0; 4], 0.0);
+        let mut converted = vec![ConvertedGroup {
+            clip_rect: None,
+            clip_shapes: Vec::new(),
+            alpha_mask: Some(mask),
+            overlay_index: None,
+            screen_layer: None,
+            shared_element: false,
+            instances: vec![
+                // 2 leading interior quads (no corner overlap)
+                quad_rect(100.0, 100.0, 40.0, 40.0),
+                quad_rect(160.0, 100.0, 40.0, 40.0),
+                // 2 overlapping corner-touching quads (forces KeepMask)
+                quad_rect(0.0, 0.0, 30.0, 30.0),
+                quad_rect(2.0, 2.0, 28.0, 28.0),
+                // 3 trailing interior quads (no corner overlap)
+                quad_rect(120.0, 180.0, 40.0, 40.0),
+                quad_rect(180.0, 180.0, 40.0, 40.0),
+                quad_rect(240.0, 180.0, 40.0, 40.0),
+            ],
+            scroll_container_key: None,
+            filter: None,
+            isolated_layer: None,
+        }];
+
+        let empty_cuts = PhaseCuts {
+            main: Vec::new(),
+            screen: Vec::new(),
+            shared: Vec::new(),
+            overlay: Vec::new(),
+            scroll: HashMap::new(),
+        };
+        promote_post_split_rounded_masks(
+            &mut converted,
+            &empty_cuts,
+            |_| None,
+            |_| 0.0,
+            crate::compositor::BackdropConfig::default(),
+            crate::api::SystemPreferences::default(),
+            2.0,
+        );
+
+        assert_eq!(converted.len(), 3);
+        assert!(converted[0].alpha_mask.is_none());
+        assert_eq!(converted[0].instances.len(), 2);
+        assert_eq!(converted[0].clip_rect, Some([0.0, 0.0, 400.0, 400.0]));
+
+        assert!(converted[1].alpha_mask.is_some());
+        assert_eq!(converted[1].instances.len(), 2);
+
+        assert!(converted[2].alpha_mask.is_none());
+        assert_eq!(converted[2].instances.len(), 3);
+        assert_eq!(converted[2].clip_rect, Some([0.0, 0.0, 400.0, 400.0]));
     }
 }

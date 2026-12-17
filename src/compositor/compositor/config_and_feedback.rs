@@ -299,24 +299,54 @@ impl Compositor {
                 );
             }
             None => {
-                resources.blit_pipeline.encode_copy_opaque_isolated(
-                    encoder,
-                    queue,
-                    device,
-                    &crate::backend::pipelines::BlitCopyParams {
-                        source: source_view,
-                        target,
-                        source_rect: None,
-                        tint: [1.0, 1.0, 1.0, 1.0],
-                        scissor_rect: None,
-                        corner_radii: [0.0; 4],
-                        sdf_clip_rect: None,
-                        dest_rect: None,
-                        clear: false,
-                        viewport_width: width,
-                        viewport_height: height,
-                    },
-                );
+                let src_tex = source_view.texture();
+                let dst_tex = target.texture();
+                let can_dma_copy = src_tex != dst_tex
+                    && src_tex.usage().contains(wgpu::TextureUsages::COPY_SRC)
+                    && dst_tex.usage().contains(wgpu::TextureUsages::COPY_DST)
+                    && src_tex.format() == format
+                    && dst_tex.format() == format
+                    && src_tex.width() == width
+                    && src_tex.height() == height
+                    && dst_tex.width() == width
+                    && dst_tex.height() == height
+                    && src_tex.mip_level_count() == 1
+                    && dst_tex.mip_level_count() == 1
+                    && src_tex.depth_or_array_layers() == 1
+                    && dst_tex.depth_or_array_layers() == 1
+                    && src_tex.sample_count() == 1
+                    && dst_tex.sample_count() == 1;
+
+                if can_dma_copy {
+                    encoder.copy_texture_to_texture(
+                        src_tex.as_image_copy(),
+                        dst_tex.as_image_copy(),
+                        wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                } else {
+                    resources.blit_pipeline.encode_copy_opaque_isolated(
+                        encoder,
+                        queue,
+                        device,
+                        &crate::backend::pipelines::BlitCopyParams {
+                            source: source_view,
+                            target,
+                            source_rect: None,
+                            tint: [1.0, 1.0, 1.0, 1.0],
+                            scissor_rect: None,
+                            corner_radii: [0.0; 4],
+                            sdf_clip_rect: None,
+                            dest_rect: None,
+                            clear: false,
+                            viewport_width: width,
+                            viewport_height: height,
+                        },
+                    );
+                }
             }
         }
         Ok(())

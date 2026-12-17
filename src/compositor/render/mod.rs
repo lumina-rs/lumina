@@ -130,6 +130,34 @@ impl Compositor {
         let (width, height) = self.state.physical_size;
         self.frame_number += 1;
 
+        // Full-redraw high-instance frames without an output filter, backdrop,
+        // or feedback never reuse the persistent offscreen scene target, so
+        // render straight into the caller's target and mark the offscreen scene
+        // stale for any later small partial-damage frame.
+        let direct_to_output = self.active_output_filter_matrix().is_none()
+            && backdrop.is_none()
+            && self.state.feedback_config.is_none()
+            && damage.is_none()
+            && instances.len() > damage_eval::AUTO_DAMAGE_MAX_QUADS;
+        if direct_to_output {
+            let result = self.render_with_instances_inner(
+                device,
+                queue,
+                encoder,
+                output,
+                instances,
+                clear_color,
+                time,
+                None,
+                texture,
+                textures,
+                None,
+                cursor,
+            );
+            self.state.scene_damage.invalidate_persistent_targets();
+            return result;
+        }
+
         let persistent_scene_view = self.ensure_persistent_scene_target(device, width, height)?;
         self.render_with_instances_inner(
             device,
