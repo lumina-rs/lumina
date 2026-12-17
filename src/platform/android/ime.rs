@@ -63,12 +63,11 @@ pub(crate) fn editor_config_for(content: ImeContentType) -> EditorConfig {
     // Email/URI/Password disable autocorrect to match mobile conventions
     // (password also forces NO_SUGGESTIONS inside android-text-input).
     let autocorrect = matches!(content.kind, ImeContentKind::Text);
-    EditorConfig {
-        content_type,
-        action,
-        autocorrect,
-        multiline: content.multiline,
-    }
+    EditorConfig::new()
+        .content_type(content_type)
+        .action(action)
+        .autocorrect(autocorrect)
+        .multiline(content.multiline)
 }
 
 /// Converts a logical caret [`Rect`] to physical surface pixel coordinates for
