@@ -283,7 +283,7 @@ pub enum Effect {
         /// Index into backdrop regions array.
         region_index: usize,
         /// Backdrop material configuration.
-        config: crate::compositor::config::BackdropConfig,
+        config: Box<crate::compositor::config::BackdropConfig>,
         /// Physical pixel rect for SDF clipping [x, y, width, height].
         physical_rect: [u32; 4],
         /// Corner radii in physical pixels [tl, tr, br, bl].
@@ -294,6 +294,8 @@ pub enum Effect {
         scissor_rect: [u32; 4],
         /// Whether this region uses adaptive vibrancy (temporal blending).
         adaptive: bool,
+        /// Region composite opacity in `[0.0, 1.0]`.
+        opacity: f32,
     },
     /// Copy from source to target.
     ///

@@ -55,6 +55,7 @@
 
 struct MaterialUniforms {
     // x = effect strength: mix of the processed blur over the raw blur.
+    // y = composite opacity (0..1), scaling output alpha alongside the SDF mask.
     effect: vec4<f32>,
     // Source UV rect: (x, y, width, height)
     source_rect: vec4<f32>,
@@ -1397,7 +1398,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         final_rgb = mix(final_rgb, tint, uniforms.tint.a);
     }
 
-    return vec4<f32>(final_rgb, mask_alpha);
+    return vec4<f32>(final_rgb, mask_alpha * uniforms.effect.y);
 }
 
 // Simple copy variant (no material processing, for performance)
@@ -1415,7 +1416,7 @@ fn fs_copy(in: VertexOutput) -> @location(0) vec4<f32> {
     if uniforms.tint.a > 0.001 {
         final_rgb = mix(final_rgb, uniforms.tint.rgb, uniforms.tint.a);
     }
-    return vec4<f32>(final_rgb, mask_alpha);
+    return vec4<f32>(final_rgb, mask_alpha * uniforms.effect.y);
 }
 
 // Temporal material composite with adaptive vibrancy
@@ -1496,7 +1497,7 @@ fn fs_material_temporal(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4(apply_noise(color.rgb, in.screen_pos, noise_intensity, stable_noise, use_blue_noise), color.a);
     }
 
-    // Apply border alpha
-    color.a *= border_alpha;
+    // Apply border alpha and region opacity
+    color.a *= border_alpha * uniforms.effect.y;
     return color;
 }

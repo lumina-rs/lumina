@@ -128,7 +128,7 @@ pub struct MaterialUniforms {
 impl Default for MaterialUniforms {
     fn default() -> Self {
         Self {
-            effect: [1.0, 0.0, 0.0, 0.0],
+            effect: [1.0, 1.0, 0.0, 0.0],
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [1.0, 0.0, 0.0, 3.0], // vibrancy=1, brightness=0, noise=0, flags=3 (linear+stable)
             screen_offset: [0.0, 0.0],
@@ -190,7 +190,7 @@ impl MaterialUniforms {
         }
 
         Self {
-            effect: [effect_strength, 0.0, 0.0, 0.0],
+            effect: [effect_strength, 1.0, 0.0, 0.0],
             source_rect: [0.0, 0.0, 1.0, 1.0],
             material: [vibrancy, brightness, noise_intensity, flags],
             screen_offset: [
@@ -1506,7 +1506,7 @@ mod tests {
     #[test]
     fn material_uniforms_default() {
         let uniforms = MaterialUniforms::default();
-        assert_eq!(uniforms.effect, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(uniforms.effect, [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(uniforms.tint, [0.0; 4]);
         assert_eq!(uniforms.source_rect, [0.0, 0.0, 1.0, 1.0]);
         // vibrancy=1, brightness=0, noise=0, flags=3
@@ -1576,7 +1576,7 @@ mod tests {
             false,                              // blue_noise
             0.5,
         );
-        assert_eq!(uniforms.effect, [0.8, 0.0, 0.0, 0.0]);
+        assert_eq!(uniforms.effect, [0.8, 1.0, 0.0, 0.0]);
         assert!((uniforms.material[0] - 1.4).abs() < 0.001); // vibrancy
         assert!((uniforms.material[1] - -0.1).abs() < 0.001); // brightness
         assert!((uniforms.material[2] - 0.025).abs() < 0.001); // noise

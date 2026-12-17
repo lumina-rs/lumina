@@ -1054,6 +1054,7 @@ impl QuadInstance {
     #[inline]
     pub fn needs_composite_pass(&self, material: Option<&QuadMaterial>) -> bool {
         !self.is_outline_only()
+            && self.opacity > 0.001
             && (self.has_backdrop() || material.is_some_and(|m| m.backdrop_blur_enabled != 0))
     }
 
@@ -1953,6 +1954,14 @@ mod tests {
         let clone = plain.outline(2.0, Color::RED).outline_only();
         assert!(!clone.needs_composite_pass(Some(glass.quad())));
         assert!(!clone.needs_backdrop().needs_composite_pass(None));
+
+        let hidden = plain.with_opacity(0.0);
+        assert!(!hidden.needs_composite_pass(Some(glass.quad())));
+        assert!(!hidden.needs_backdrop().needs_composite_pass(None));
+
+        let fading = plain.with_opacity(0.35);
+        assert!(fading.needs_composite_pass(Some(glass.quad())));
+        assert!(fading.needs_backdrop().needs_composite_pass(None));
     }
 
     #[test]

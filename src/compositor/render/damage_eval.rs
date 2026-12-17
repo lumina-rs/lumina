@@ -382,7 +382,14 @@ impl Compositor {
             let shape_hash = {
                 let mut h = FastHasher::default();
                 let (st, pid, vc) = region.shape.lower();
-                (st, vc, region.rotation.to_bits(), blur_gen).hash(&mut h);
+                (
+                    st,
+                    vc,
+                    region.rotation.to_bits(),
+                    region.opacity.to_bits(),
+                    blur_gen,
+                )
+                    .hash(&mut h);
                 hash_f32_slice(&mut h, &source_uv);
                 if pid != 0
                     && let Some(resources) = self.resources.as_ref()

@@ -298,6 +298,7 @@ pub(super) fn build_backdrop_region(
     )
     .with_shape(crate::compositor::backdrop::ClipShape::from_quad(q))
     .with_rotation(rotation)
+    .with_opacity(q.opacity)
 }
 
 /// Returns true if two `AlphaMaskRegion` values describe the same mask shape.

@@ -569,7 +569,8 @@ impl Compositor {
                     config,
                 )
                 .with_shape(crate::compositor::backdrop::ClipShape::from_quad(quad))
-                .with_rotation(rotation);
+                .with_rotation(rotation)
+                .with_opacity(quad.opacity);
                 backdrop_regions.push(region);
                 foreground_quads.push(*quad);
             } else if quad.position[2] > min_backdrop_z {

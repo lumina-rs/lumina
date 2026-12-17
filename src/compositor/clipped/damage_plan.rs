@@ -946,16 +946,16 @@ impl Compositor {
                         geometry.scissor_rect[3],
                     )
                     .clamp(width, height);
-                    let mut extra_key = blur_gen;
+                    let mut kh = FastHasher::default();
+                    blur_gen.hash(&mut kh);
+                    region.opacity.to_bits().hash(&mut kh);
                     if let Some((clip_fp, ref clip_bounds)) = extra_clip {
-                        let mut kh = FastHasher::default();
-                        blur_gen.hash(&mut kh);
                         clip_fp.hash(&mut kh);
-                        extra_key = kh.finish();
                         bounds = bounds
                             .intersection(clip_bounds)
                             .unwrap_or_else(DamageRegion::empty);
                     }
+                    let extra_key = kh.finish();
 
                     let comp_hash = backdrop_composite_hash(
                         &region.config,
@@ -1066,12 +1066,15 @@ impl Compositor {
                         } else {
                             0
                         };
+                        let mut kh = FastHasher::default();
+                        blur_gen.hash(&mut kh);
+                        region.opacity.to_bits().hash(&mut kh);
                         let ch = backdrop_composite_hash(
                             &region.config,
                             [0; 4],
                             [0; 4],
                             region.corner_radii,
-                            blur_gen,
+                            kh.finish(),
                             shader_time_bits,
                             self.frame_number,
                         );

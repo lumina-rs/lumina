@@ -35,6 +35,7 @@ pub(super) fn composite_region_standard(
     region_index: RegionIndex,
     blur_result_in_a: bool,
     config: &BackdropConfig,
+    opacity: f32,
     geometry: CompositeGeometry,
 ) -> Result<(), CompositorError> {
     let pool = resources
@@ -48,11 +49,11 @@ pub(super) fn composite_region_standard(
     } else {
         pool.blur_b_view(pool_index)
     };
-    let has_material_effects = config.has_material_effects();
+    let use_material_pipeline = config.has_material_effects() || (opacity - 1.0).abs() > 0.001;
 
     let (width, height) = physical_size;
 
-    if has_material_effects {
+    if use_material_pipeline {
         if let Some(ref material_pipeline) = resources.material_pipeline {
             // Use dynamic uniform method to avoid race condition
             // Uniforms were prepared via prepare_region_uniforms() before this loop

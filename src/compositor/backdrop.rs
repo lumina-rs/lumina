@@ -111,6 +111,10 @@ pub struct BackdropRegion {
     /// lowers to select the correct SDF. Defaults to
     /// [`ClipShape::RoundedRect`], which pairs with `corner_radii` above.
     pub shape: ClipShape,
+    /// Composite opacity in `[0.0, 1.0]`, propagated from the owning quad's
+    /// effective opacity so fading overlays and views fade their backdrop
+    /// blur in lockstep with their surface and content.
+    pub opacity: f32,
 }
 
 impl BackdropRegion {
@@ -122,6 +126,7 @@ impl BackdropRegion {
             config,
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
+            opacity: 1.0,
         }
     }
 
@@ -146,6 +151,7 @@ impl BackdropRegion {
             config,
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
+            opacity: 1.0,
         }
     }
 
@@ -197,6 +203,13 @@ impl BackdropRegion {
         self
     }
 
+    /// Sets composite opacity (clamped to `[0.0, 1.0]`), returning self for chaining.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
     /// Returns the region bounds as (x, y, width, height).
     #[inline]
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
@@ -213,6 +226,7 @@ impl BackdropRegion {
             .size(width, height)
             .color(self.config.solid_fallback(scheme))
             .corner_radii(self.corner_radii)
+            .with_opacity(self.opacity)
     }
 
     /// Returns true if any corner has a non-zero radius.
@@ -287,6 +301,7 @@ impl BackdropRegion {
             config,
             rotation,
             shape: ClipShape::from_quad(quad),
+            opacity: quad.opacity.clamp(0.0, 1.0),
         }
     }
 
@@ -645,11 +660,21 @@ mod tests {
         let quad = QuadInstance::new()
             .at(100.0, 200.0)
             .size(300.0, 150.0)
-            .corner_radius(16.0);
+            .corner_radius(16.0)
+            .with_opacity(0.35);
 
         let region = BackdropRegion::from_quad(&quad, BackdropConfig::frosted_glass());
         assert_eq!(region.rect, [100.0, 200.0, 300.0, 150.0]);
         assert_eq!(region.corner_radii, [16.0, 16.0, 16.0, 16.0]);
+        assert!((region.opacity - 0.35).abs() < 1e-6);
+        assert!(
+            (region
+                .solid_fallback_quad(crate::ColorScheme::Light)
+                .opacity
+                - 0.35)
+                .abs()
+                < 1e-6
+        );
     }
 
     #[test]

@@ -841,6 +841,72 @@ fn check_frame_without_regions_is_the_plain_scene(
     .expect("no regions draws the plain scene");
 }
 
+/// Fading a backdrop region's opacity blends its blurred glass smoothly toward
+/// the sharp scene behind it — at `opacity = 0.0` it matches the plain scene
+/// byte-for-byte, and at `opacity = 0.5` every interior pixel lands at the
+/// half-alpha blend between plain and full frost (both material and simple-copy
+/// backdrop paths).
+fn check_region_opacity_fades_backdrop_to_sharp_background(
+    harness: &mut CompositorTestHarness,
+    background: &[QuadInstance],
+    plain: &Frame,
+) {
+    const PANEL: Panel = Panel::new(75.0, 50.0, 250.0, 200.0, 20.0);
+    for (label, config) in [
+        ("frosted_glass", BackdropConfig::frosted_glass()),
+        ("simple_blur", BackdropConfig::default()),
+    ] {
+        let full_region = [PANEL.region(config)];
+        let half_region = [PANEL.region(config).with_opacity(0.5)];
+        let zero_region = [PANEL.region(config).with_opacity(0.0)];
+
+        let full = render(harness, background, &full_region, &[]);
+        let half = render(harness, background, &half_region, &[]);
+        let zero = render(harness, background, &zero_region, &[]);
+
+        // At opacity 0.0 the backdrop contributes nothing: pixel-identical to plain.
+        lumina::testing::compare_renders(
+            &format!("backdrop/opacity_zero_{label}"),
+            &plain.pixels,
+            &zero.pixels,
+            W,
+            H,
+            lumina::testing::Fuzz::EXACT,
+        )
+        .expect("zero-opacity backdrop region must leave the sharp scene untouched");
+
+        // Outside the panel, half-opacity leaves pixels untouched.
+        assert_unchanged_outside(&half, plain, &[PANEL], &format!("opacity_half_{label}"));
+
+        // Inside the panel (away from rounded edges), half-opacity must equal
+        // `over(plain, full, 0.5)` within 2 LSBs (dither + quantization).
+        let mut wrong = 0usize;
+        let mut first_err = None;
+        for (x, y) in half.coordinates() {
+            if !PANEL.inside(x, y) || PANEL.distance(x, y).abs() <= CLEAR_OF_EDGE {
+                continue;
+            }
+            let expected = over(plain.linear(x, y), full.linear(x, y), 0.5);
+            let got = half.at(x, y);
+            let exp_u8 = expected.map(srgb_byte);
+            let max_diff = (0..3)
+                .map(|c| got[c].abs_diff(exp_u8[c]))
+                .max()
+                .unwrap_or(0);
+            if max_diff > 3 {
+                wrong += 1;
+                if first_err.is_none() {
+                    first_err = Some((x, y, got, exp_u8));
+                }
+            }
+        }
+        assert!(
+            wrong == 0,
+            "{label}: {wrong} interior pixels at opacity=0.5 diverged from 50% blend, first={first_err:?}"
+        );
+    }
+}
+
 /// All 400 × 300 backdrop blur, region mask, material colour stage, and
 /// composition checks sharing one harness and one plain `SCENE` reference.
 #[test]
@@ -857,4 +923,5 @@ fn backdrop_blur_materials_and_composition() {
     check_vibrant_dark_darkens_its_blur_through_its_tint(&mut harness);
     check_foreground_draws_sharp_over_the_frost(&mut harness, &background, &plain);
     check_frame_without_regions_is_the_plain_scene(&mut harness, &background, &plain);
+    check_region_opacity_fades_backdrop_to_sharp_background(&mut harness, &background, &plain);
 }

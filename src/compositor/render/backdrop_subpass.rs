@@ -493,6 +493,7 @@ pub(crate) fn build_material_uniforms_for_placed(
         time,
     );
     let mut uniform = uniform.with_blend_space(blend_space);
+    uniform.effect[1] = region.opacity.clamp(0.0, 1.0);
     uniform.source_rect = geometry.source_rect;
     uniform.clip_rect = clip_rect;
     uniform.corner_radii = geometry.corner_radii;
@@ -904,6 +905,7 @@ fn encode_one_region(
             region_index,
             result_in_a,
             config,
+            region.opacity,
             geometry,
         )?;
     }

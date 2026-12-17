@@ -1077,6 +1077,7 @@ impl Compositor {
                 source_rect,
                 scissor_rect: region_scissor,
                 adaptive,
+                opacity,
             } => {
                 let blur_result_in_a = self
                     .state
@@ -1172,6 +1173,7 @@ impl Compositor {
                         validated_index,
                         blur_result_in_a,
                         config,
+                        *opacity,
                         super::CompositeGeometry {
                             source_rect: effective_source_rect,
                             scissor_rect: effective_scissor_rect,
@@ -1545,12 +1547,13 @@ mod tests {
                 content: None,
                 effect: Some(Effect::MaterialComposite {
                     region_index: 0,
-                    config: crate::compositor::config::BackdropConfig::default(),
+                    config: Box::default(),
                     physical_rect,
                     corner_radii: [0.0; 4],
                     source_rect: [0.0, 0.0, 1.0, 1.0],
                     scissor_rect: physical_rect,
                     adaptive: false,
+                    opacity: 1.0,
                 }),
                 load_op: LoadOp::Load,
             }],
@@ -1829,12 +1832,13 @@ mod tests {
                 content: None,
                 effect: Some(Effect::MaterialComposite {
                     region_index: 1,
-                    config: Default::default(),
+                    config: Box::default(),
                     physical_rect: [0, 0, 100, 100],
                     corner_radii: [0.0; 4],
                     source_rect: [0.0; 4],
                     scissor_rect: [0, 0, 100, 100],
                     adaptive: false,
+                    opacity: 1.0,
                 }),
                 load_op: LoadOp::Load,
             };
@@ -1905,12 +1909,13 @@ mod tests {
                     content: None,
                     effect: Some(Effect::MaterialComposite {
                         region_index: 0,
-                        config: crate::compositor::config::BackdropConfig::default(),
+                        config: Box::default(),
                         physical_rect: [80, 60, 640, 480],
                         corner_radii: [0.0; 4],
                         source_rect: [0.1, 0.1, 0.8, 0.8],
                         scissor_rect: [80, 60, 640, 480],
                         adaptive: false,
+                        opacity: 1.0,
                     }),
                     load_op: LoadOp::Load,
                 },

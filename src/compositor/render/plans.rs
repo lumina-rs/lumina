@@ -307,12 +307,13 @@ impl Compositor {
                 content: None,
                 effect: Some(Effect::MaterialComposite {
                     region_index: i,
-                    config: *config,
+                    config: Box::new(*config),
                     physical_rect: geometry.physical_rect,
                     corner_radii: geometry.corner_radii,
                     source_rect: geometry.source_rect,
                     scissor_rect: geometry.scissor_rect,
                     adaptive: config.adaptive.is_some(),
+                    opacity: region.opacity,
                 }),
                 load_op: LoadOp::Load,
             });
@@ -589,6 +590,7 @@ mod tests {
             config: BackdropConfig::default(),
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
+            opacity: 1.0,
         };
         // Fallbacks listed before the first region, two between the regions,
         // and one after both.
@@ -644,6 +646,7 @@ mod tests {
             config: BackdropConfig::default(),
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
+            opacity: 1.0,
         }];
 
         let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, &[], 0.0);
@@ -715,6 +718,7 @@ mod tests {
                 config: BackdropConfig::default(),
                 rotation: 0.0,
                 shape: ClipShape::RoundedRect,
+                opacity: 1.0,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
@@ -722,6 +726,7 @@ mod tests {
                 config: BackdropConfig::default(),
                 rotation: 0.0,
                 shape: ClipShape::RoundedRect,
+                opacity: 1.0,
             },
         ];
 
