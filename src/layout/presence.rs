@@ -824,12 +824,17 @@ impl ViewTree {
     }
 
     /// Whether `key` still has presence-relevant life in this tree family — a
-    /// live view or an exit ghost, here or in an overlay tree. The
-    /// interaction-state prune keeps per-key state for such keys.
+    /// live view or an exit ghost, here, in an overlay tree, or in an active
+    /// screen transition. The interaction-state prune keeps per-key state for
+    /// such keys.
     pub(super) fn presence_key_alive(&self, key: &str) -> bool {
         self.contains_presence_key(key)
             || self.has_presence_ghost(key)
             || self.overlays.iter().any(|o| o.tree.has_presence_ghost(key))
+            || self.screen_transition.as_ref().is_some_and(|st| {
+                st.outgoing.find_view_by_key(key).is_some()
+                    || st.incoming.find_view_by_key(key).is_some()
+            })
     }
 
     /// The exit progress of a live ghost for `key`, if one exists (the re-enter

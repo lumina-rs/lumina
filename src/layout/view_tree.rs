@@ -539,6 +539,10 @@ pub struct ViewTree {
     /// also keeps the common (no-transition) `ViewTree` small — the heap
     /// allocation only exists for the ~250 ms a transition is in flight.
     pub(super) screen_transition: Option<Box<ScreenTransition>>,
+    /// Keys belonging to recently cleared or replaced screen transitions,
+    /// drained on the next `InteractionContext::layout_frame` to purge stale
+    /// per-key interaction state (style transitions, springs, values, etc.).
+    pub(super) retired_screen_transition_keys: Vec<Cow<'static, str>>,
     /// An in-flight shared-element transition: per-element morphs between two
     /// laid-out geometries (see [`shared_element`](super::shared_element)),
     /// composited in the band above the screen-transition layers and below
@@ -669,6 +673,7 @@ impl ViewTree {
             overlays_need_text_layout: false,
             // Screen transition
             screen_transition: None,
+            retired_screen_transition_keys: Vec::new(),
             shared_element_transition: None,
             shared_armed: None,
             shared_carry: None,

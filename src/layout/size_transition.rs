@@ -293,7 +293,8 @@ impl InteractionContext {
         let ambient = tree.design_tokens().motion.transition();
         let motion = tree.motion_preference();
         let anim_stamp = (tree.rebuild_counter(), self.instance_epoch, ambient, motion);
-        if tree.animations_synced_at != Some(anim_stamp) {
+        let main_tree_synced = tree.animations_synced_at != Some(anim_stamp);
+        if main_tree_synced {
             self.init_animations_from_tree(tree, ambient);
             tree.animations_synced_at = Some(anim_stamp);
         }
@@ -308,6 +309,13 @@ impl InteractionContext {
                 self.init_animations_from_tree(&overlay.tree, ambient);
                 overlay.tree.animations_synced_at = Some(ov_stamp);
             }
+        }
+        if !tree.retired_screen_transition_keys.is_empty() {
+            let retired = std::mem::take(&mut tree.retired_screen_transition_keys);
+            self.purge_retired_keys(retired, tree);
+        }
+        if main_tree_synced {
+            self.prune_animations(tree);
         }
 
         // Seeding presence here rather than in its per-frame tick makes

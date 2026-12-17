@@ -824,7 +824,8 @@ pub fn collect_screen_transition_layers(
             bounds,
             clip_rect,
             content_is_static: !screen.has_continuous_animations()
-                && !screen.has_foreign_textures(),
+                && !screen.has_foreign_textures()
+                && !state.has_active_style_transition_in(screen),
         });
     }
 
@@ -1583,5 +1584,121 @@ mod tests {
         for g in &groups {
             assert_eq!(g.clip_rect, Some([200.0, 80.0, 320.0, 500.0]));
         }
+    }
+
+    #[test]
+    fn screen_layer_with_active_style_transition_is_not_static() {
+        let mut state = crate::layout::InteractionContext::new();
+        let make_tree = |color: crate::api::Color| {
+            let mut tree = ViewTree::new(
+                View::new()
+                    .key("chip-1")
+                    .style(
+                        crate::api::Style::new()
+                            .width(80.0)
+                            .height(32.0)
+                            .background(color),
+                    )
+                    .animate_style_changes(),
+            )
+            .expect("tree");
+            tree.compute_layout(200.0, 100.0).unwrap();
+            tree
+        };
+
+        let first = make_tree(crate::api::Color::rgb(30, 30, 35));
+        state.init_animations_from_tree(&first, Transition::SMOOTH);
+
+        // Reusing the same key with a new color starts a BaseStyleTransition.
+        let second = make_tree(crate::api::Color::rgb(20, 120, 250));
+        state.init_animations_from_tree(&second, Transition::SMOOTH);
+        assert!(state.has_active_style_transition_in(&second));
+
+        let mut t = ScreenTransition::new(
+            screen(),
+            second,
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        );
+        t.progress = 0.5;
+        let layers = collect_screen_transition_layers(&t, &state, (200.0, 100.0));
+        let incoming = layers
+            .iter()
+            .find(|l| l.role == ScreenRole::Incoming)
+            .expect("incoming layer");
+        assert!(
+            !incoming.content_is_static,
+            "an active style transition must prevent freezing the screen layer at t=0"
+        );
+    }
+
+    #[test]
+    fn layout_frame_purges_retired_screen_transition_keys_from_interaction_context() {
+        struct NoText;
+        impl crate::layout::TextMeasurer for NoText {
+            fn measure_text(
+                &mut self,
+                _: &str,
+                _: f32,
+                _: f32,
+                _: Option<f32>,
+                _: Option<u16>,
+                _: Option<&str>,
+            ) -> (f32, f32) {
+                (40.0, 14.0)
+            }
+        }
+
+        let mut host = ViewTree::new(View::new().key("host-root")).expect("host");
+        let mut state = crate::layout::InteractionContext::new();
+        let mut measurer = NoText;
+
+        let make_snapshot = |key: &'static str, color: crate::api::Color| {
+            let mut tree = ViewTree::new(
+                View::new()
+                    .key(key)
+                    .style(
+                        crate::api::Style::new()
+                            .width(80.0)
+                            .height(32.0)
+                            .background(color),
+                    )
+                    .animate_style_changes(),
+            )
+            .expect("snapshot");
+            tree.compute_layout(200.0, 100.0).unwrap();
+            tree
+        };
+
+        let outgoing = make_snapshot("snap-out", crate::api::Color::rgb(20, 20, 24));
+        let incoming = make_snapshot("snap-in", crate::api::Color::rgb(20, 120, 250));
+        host.begin_screen_transition(ScreenTransition::new(
+            outgoing,
+            incoming,
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        ));
+        state.set_selected("snap-in", true);
+        if let Some(st) = host.screen_transition() {
+            state.init_animations_from_tree(&st.outgoing, Transition::SMOOTH);
+            state.init_animations_from_tree(&st.incoming, Transition::SMOOTH);
+        }
+
+        // Clearing the screen transition retires its keys; the next layout_frame
+        // must purge them so a later reuse never cross-fades from stale state.
+        let _ = host.clear_screen_transition();
+        state
+            .layout_frame(&mut host, 200.0, 100.0, 0.016, &mut measurer)
+            .unwrap();
+        assert!(!state.is_selected("snap-in"));
+
+        let reused = make_snapshot("snap-in", crate::api::Color::rgb(240, 60, 60));
+        state.init_animations_from_tree(&reused, Transition::SMOOTH);
+        assert!(
+            !state.has_active_style_transition_in(&reused),
+            "retired snapshot key must start at rest without blending from the old transition"
+        );
     }
 }

@@ -347,7 +347,12 @@ impl ViewTree {
         // (`MorphDriver::ScreenSync`), so the hero cannot drift from the push
         // it is riding. No-op under reduced motion or with nothing tagged.
         let transition = self.match_screen_shared_elements(transition);
-        self.screen_transition = Some(Box::new(transition));
+        if let Some(prev) = self.screen_transition.replace(Box::new(transition)) {
+            self.retired_screen_transition_keys
+                .extend(prev.outgoing.key_to_id.keys().cloned());
+            self.retired_screen_transition_keys
+                .extend(prev.incoming.key_to_id.keys().cloned());
+        }
     }
 
     /// Returns the in-flight screen transition, if any.
@@ -418,7 +423,15 @@ impl ViewTree {
         {
             self.clear_shared_transition();
         }
-        self.screen_transition.take().map(|boxed| *boxed)
+        if let Some(prev) = self.screen_transition.take() {
+            self.retired_screen_transition_keys
+                .extend(prev.outgoing.key_to_id.keys().cloned());
+            self.retired_screen_transition_keys
+                .extend(prev.incoming.key_to_id.keys().cloned());
+            Some(*prev)
+        } else {
+            None
+        }
     }
 
     // ==========================================================================

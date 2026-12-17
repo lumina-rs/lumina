@@ -787,6 +787,15 @@ impl InteractionContext {
         self.style_transitions.get(key)?.active_blend()
     }
 
+    /// Returns true if any view currently in `tree` has an active cross-rebuild
+    /// base-style transition. Used to keep screen-transition layer caching from
+    /// freezing a screen mid-blend.
+    pub(crate) fn has_active_style_transition_in(&self, tree: &ViewTree) -> bool {
+        self.style_transitions
+            .iter()
+            .any(|(key, st)| st.is_animating() && tree.find_view_by_key(key).is_some())
+    }
+
     /// Returns `(generation, position_bits)` for a view tracked by base-style
     /// transitions so scene-cache interaction hashing invalidates while a
     /// transition is in flight.
@@ -908,6 +917,30 @@ impl InteractionContext {
         self.presence.retain(|key, _| tree.presence_key_alive(key));
         self.scroll_progress
             .retain(|key, _| tree.presence_key_alive(key));
+    }
+
+    /// Removes all per-key interaction state for keys retired by a completed or
+    /// replaced screen transition, skipping any key still alive in `live`.
+    pub(crate) fn purge_retired_keys(
+        &mut self,
+        keys: impl IntoIterator<Item = Cow<'static, str>>,
+        live: &ViewTree,
+    ) {
+        for key in keys {
+            if live.presence_key_alive(&key) {
+                continue;
+            }
+            self.animations.remove(&key);
+            self.style_transitions.remove(&key);
+            self.group_followers.remove(&key);
+            self.presence.remove(&key);
+            self.scroll_progress.remove(&key);
+            self.selected.remove(&key);
+            self.disabled.remove(&key);
+            self.values.remove(&key);
+            self.ripples.remove(&key);
+            self.reveals.remove(&key);
+        }
     }
 
     /// Initializes animation state for all views with interactive styles.

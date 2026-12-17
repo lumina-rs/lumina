@@ -1457,6 +1457,57 @@ fn prune_animations_keeps_overlay_tree_keys() {
 }
 
 #[test]
+fn prune_animations_keeps_active_screen_transition_keys() {
+    use crate::api::Transition;
+    use crate::layout::{NavDirection, ScreenTransition, ScreenTransitionStyle};
+
+    let mut incoming = ViewTree::new(
+        View::new()
+            .key("snap-chip")
+            .style(Style::new().width(80.0).height(32.0).background(Color::RED))
+            .animate_style_changes(),
+    )
+    .unwrap();
+    incoming.compute_layout(400.0, 300.0).unwrap();
+    let outgoing = ViewTree::new(View::new()).unwrap();
+
+    let mut host = ViewTree::new(View::new()).unwrap();
+    host.begin_screen_transition(ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::slide(),
+        NavDirection::Push,
+        Transition::SMOOTH,
+    ));
+
+    let mut state = InteractionContext::new();
+    if let Some(st) = host.screen_transition() {
+        state.init_animations_from_tree(&st.incoming, Transition::SMOOTH);
+    }
+    state.prune_animations(&host);
+
+    // Re-syncing the same key with a different color must still find the entry
+    // that prune_animations kept alive while the transition was active.
+    let updated = ViewTree::new(
+        View::new()
+            .key("snap-chip")
+            .style(
+                Style::new()
+                    .width(80.0)
+                    .height(32.0)
+                    .background(Color::BLUE),
+            )
+            .animate_style_changes(),
+    )
+    .unwrap();
+    state.init_animations_from_tree(&updated, Transition::SMOOTH);
+    assert!(
+        state.is_animating(),
+        "prune_animations must preserve keys resident in an active screen transition"
+    );
+}
+
+#[test]
 fn presence_stacked_lifetimes_are_independent() {
     // The middle of three exits: the first sibling never moves, the third
     // FLIPs into the gap while the ghost animates out — three lifecycles in
