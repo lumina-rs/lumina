@@ -136,6 +136,7 @@ pub(super) fn hash_traversal_context(
     camera: Option<crate::api::PerspectiveCamera>,
     scroll_content: super::types::ScrollContent,
     paper: Option<[f32; 3]>,
+    inherited_text_color: Option<crate::api::Color>,
     inherited_font_family: Option<&str>,
 ) -> u64 {
     use std::mem::discriminant;
@@ -224,6 +225,15 @@ pub(super) fn hash_traversal_context(
     // ancestors' fills left behind it, so an ancestor recoloured must
     // invalidate the fragment even when the keyed view is clean.
     paper.map(|rgb| rgb.map(f32::to_bits)).hash(&mut hasher);
+
+    // Inherited text color: a keyed subtree's cached text with no explicit
+    // color bakes in the color inherited from its ancestors (such as the root
+    // theme's primary text color), so changing an ancestor's `Style::text_color`
+    // must invalidate the fragment even when `paper` is unchanged or unknown
+    // (e.g. inside material/backdrop panels).
+    inherited_text_color
+        .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
+        .hash(&mut hasher);
 
     // Inherited font family: a keyed subtree's cached text bakes in the family
     // inherited from its ancestors, so changing an ancestor's font family must
@@ -752,6 +762,7 @@ mod tests {
             Layered,
             None,
             None,
+            None,
         );
         let cam_a = hash_traversal_context(
             None,
@@ -769,6 +780,7 @@ mod tests {
             Layered,
             None,
             None,
+            None,
         );
         let cam_b = hash_traversal_context(
             None,
@@ -784,6 +796,7 @@ mod tests {
                 vanishing_point: [200.0, 300.0],
             }),
             Layered,
+            None,
             None,
             None,
         );
@@ -814,6 +827,7 @@ mod tests {
             Layered,
             None,
             None,
+            None,
         );
         let with_a = hash_traversal_context(
             None,
@@ -828,6 +842,7 @@ mod tests {
             Layered,
             None,
             None,
+            None,
         );
         let with_b = hash_traversal_context(
             None,
@@ -840,6 +855,7 @@ mod tests {
             1.0,
             None,
             Layered,
+            None,
             None,
             None,
         );
@@ -862,6 +878,7 @@ mod tests {
                 1.0,
                 None,
                 Layered,
+                None,
                 None,
                 None,
             ),
@@ -889,6 +906,7 @@ mod tests {
             ScrollContent::Layered,
             None,
             None,
+            None,
         );
         let inline = hash_traversal_context(
             None,
@@ -901,6 +919,7 @@ mod tests {
             1.0,
             None,
             ScrollContent::Inline,
+            None,
             None,
             None,
         );
@@ -926,11 +945,46 @@ mod tests {
                 Layered,
                 paper,
                 None,
+                None,
             )
         };
         assert_ne!(on(None), on(Some([1.0; 3])));
         assert_ne!(on(Some([1.0; 3])), on(Some([0.0, 0.0, 0.5])));
         assert_eq!(on(Some([0.2; 3])), on(Some([0.2; 3])));
+    }
+
+    /// A keyed view's cached text bakes in the text color inherited from its ancestors.
+    #[test]
+    fn context_hash_tracks_inherited_text_color() {
+        use crate::api::Color;
+        use crate::layout::types::ScrollContent::Layered;
+
+        let with_color = |color| {
+            hash_traversal_context(
+                None,
+                None,
+                &[],
+                None,
+                None,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                None,
+                color,
+                None,
+            )
+        };
+        assert_ne!(with_color(None), with_color(Some(Color::WHITE)));
+        assert_ne!(
+            with_color(Some(Color::WHITE)),
+            with_color(Some(Color::BLACK))
+        );
+        assert_eq!(
+            with_color(Some(Color::WHITE)),
+            with_color(Some(Color::WHITE))
+        );
     }
 
     /// A keyed view's cached text bakes in the font family inherited from its ancestors.
@@ -950,6 +1004,7 @@ mod tests {
                 1.0,
                 None,
                 Layered,
+                None,
                 None,
                 family,
             )
@@ -981,6 +1036,7 @@ mod tests {
                 Layered,
                 None,
                 None,
+                None,
             )
         };
         assert_ne!(at(0.0), at(0.5));
@@ -1004,6 +1060,7 @@ mod tests {
                 1.0,
                 None,
                 Layered,
+                None,
                 None,
                 None,
             )

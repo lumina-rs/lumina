@@ -1983,3 +1983,73 @@ fn scene_cache_replay_misses_when_descendant_scroll_alpha_advances() {
         off_b
     );
 }
+
+/// Switching an ancestor's `Style::text_color` (e.g. `app_root` flipping between
+/// dark and light themes) must immediately update clean keyed descendant labels
+/// that inherit text color, even inside material-backed panels whose `paper` is
+/// `None` in both themes.
+#[test]
+fn scene_cache_invalidates_keyed_label_when_ancestor_text_color_changes() {
+    use crate::Material;
+
+    let build_tree = |root_text_color: Color, border_color: Color| {
+        let card = View::new()
+            .key("card")
+            .style(
+                Style::new().width(240.0).height(80.0).with_material(
+                    Material::new()
+                        .corner_smoothing(0.6)
+                        .border(1.0, border_color),
+                ),
+            )
+            .child(
+                View::new()
+                    .key("card-label")
+                    .style(Style::new().width(200.0).height(24.0))
+                    .text("Primary label"),
+            );
+        View::new()
+            .key("app-root")
+            .style(
+                Style::new()
+                    .width(300.0)
+                    .height(120.0)
+                    .text_color(root_text_color),
+            )
+            .child(card)
+    };
+
+    let mut tree = ViewTree::new(build_tree(Color::WHITE, Color::srgb(0.2, 0.2, 0.2)))
+        .expect("build dark tree");
+    tree.compute_layout(300.0, 120.0).unwrap();
+    let state = InteractionContext::new();
+
+    // Frame 1 (dark mode): populates SceneCache for `card-label` with WHITE text
+    // and `paper == None` (due to `card`'s inline material).
+    let dark_scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    let dark_label = dark_scene
+        .text
+        .iter()
+        .find(|t| t.text == "Primary label")
+        .expect("dark label emitted");
+    assert_eq!(dark_label.color, [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(dark_label.paper, None);
+
+    // Frame 2 (light mode): `app-root`'s inherited `text_color` flips to BLACK,
+    // `card`'s border changes, and `card-label` itself has identical style/text.
+    tree.set_root(build_tree(Color::BLACK, Color::srgb(0.8, 0.8, 0.8)))
+        .expect("switch to light tree");
+    tree.compute_layout(300.0, 120.0).unwrap();
+
+    let light_scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &HashSet::new());
+    let light_label = light_scene
+        .text
+        .iter()
+        .find(|t| t.text == "Primary label")
+        .expect("light label emitted");
+    assert_eq!(
+        light_label.color,
+        [0.0, 0.0, 0.0, 1.0],
+        "clean keyed label must not replay stale inherited text color after theme switch"
+    );
+}

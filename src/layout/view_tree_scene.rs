@@ -1460,7 +1460,8 @@ fn try_replay_scene_fragment(
     };
 
     // Replay is safe iff every traversal input matches its cached counterpart
-    // (position, size, clip chain, scale, rotation, opacity, camera, paper).
+    // (position, size, clip chain, scale, rotation, opacity, camera, paper,
+    // inherited text color, and inherited font family).
     let cache_static = geometry_is_static(
         ctx.dynamic,
         node_transform_moves,
@@ -1498,6 +1499,7 @@ fn try_replay_scene_fragment(
         ctx.pos.camera,
         ctx.scroll_content,
         ctx.paper,
+        ctx.inherited_text_color,
         ctx.inherited_font_family,
     );
 
@@ -2042,6 +2044,7 @@ fn exit_scene_node(
             ctx.pos.camera,
             ctx.scroll_content,
             ctx.paper,
+            ctx.inherited_text_color,
             ctx.inherited_font_family,
         );
 
