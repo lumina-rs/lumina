@@ -281,6 +281,7 @@ impl Compositor {
                 width: rtt_w,
                 height: rtt_h,
                 origin: [origin_x, origin_y],
+                scissor: None,
             };
             let any_inner_stencil = needs_stencil
                 && span_indices.iter().any(|&gi| {

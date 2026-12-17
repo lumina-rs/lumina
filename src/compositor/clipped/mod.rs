@@ -55,6 +55,7 @@ pub(super) enum ClippedSurface<'a> {
         width: u32,
         height: u32,
         origin: [f32; 2],
+        scissor: Option<[u32; 4]>,
     },
 }
 
@@ -107,22 +108,35 @@ pub(super) fn intersect_logical_clip(existing: Option<[f32; 4]>, clip: [f32; 4])
     }
 }
 
-/// Clamped physical scissor `(x, y, w, h)` when drawing into `ClippedSurface::Scene`
-/// on a partial-damage frame; `None` when drawing full-viewport or into an offscreen layer.
+/// Clamped physical scissor `(x, y, w, h)` when drawing on a partial-damage
+/// surface (either `ClippedSurface::Scene` or a scissored `ClippedSurface::Layer`);
+/// `None` when drawing full-target.
 pub(super) fn partial_scene_scissor(
     surface: ClippedSurface<'_>,
     backdrop_cache: Option<ClippedBackdropCache<'_>>,
 ) -> Option<(u32, u32, u32, u32)> {
-    if !surface.is_scene() {
-        return None;
+    match surface {
+        ClippedSurface::Scene { width, height, .. } => {
+            let dmg = backdrop_cache?.scene_damage_scissor?;
+            if dmg.is_full_viewport(width, height) {
+                return None;
+            }
+            let (x, y, sw, sh) = dmg.0.as_scissor_rect();
+            crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height)
+        }
+        ClippedSurface::Layer {
+            width,
+            height,
+            scissor,
+            ..
+        } => {
+            let [x, y, sw, sh] = scissor?;
+            if x == 0 && y == 0 && sw >= width && sh >= height {
+                return None;
+            }
+            crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height)
+        }
     }
-    let dmg = backdrop_cache?.scene_damage_scissor?;
-    let (w, h) = surface.dims();
-    if dmg.is_full_viewport(w, h) {
-        return None;
-    }
-    let (x, y, sw, sh) = dmg.0.as_scissor_rect();
-    crate::compositor::clamp_scissor_rect(x, y, sw, sh, w, h)
 }
 
 /// Opens a pass that applies `load_op` to `target` and closes it: the clear a
@@ -836,6 +850,7 @@ impl Compositor {
         scale: f32,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
         trailing_text: Option<&crate::compositor::clip_planning::BandText>,
+        layer_scissor: Option<[u32; 4]>,
     ) -> Result<usize, CompositorError> {
         let device = self
             .state
@@ -848,7 +863,9 @@ impl Compositor {
             width: target.width,
             height: target.height,
             origin,
+            scissor: layer_scissor,
         };
+        let batch_scissor = partial_scene_scissor(surface, backdrop_cache);
 
         // Transient stencil buffer for this subtree's stencil groups. The
         // main pass's clip_stencil_buffer is window-sized and can't attach to
@@ -998,7 +1015,7 @@ impl Compositor {
                         target.width,
                         target.height,
                         origin,
-                        None,
+                        layer_scissor,
                     )?;
                     consumed_text_runs = consumed;
                     prepared
@@ -1006,7 +1023,7 @@ impl Compositor {
                     Vec::new()
                 };
                 #[cfg(not(feature = "text"))]
-                let _ = (is_final_matching_pass, trailing_text);
+                let _ = (is_final_matching_pass, trailing_text, layer_scissor);
 
                 let (draws, instances) = crate::compositor::gpu_timestamps::with_timestamped_pass(
                     self.gpu_timestamps.as_ref(),
@@ -1030,6 +1047,9 @@ impl Compositor {
                                 occlusion_query_set: None,
                                 multiview_mask: None,
                             });
+                        if let Some((cx, cy, cw, ch)) = batch_scissor {
+                            render_pass.set_scissor_rect(cx, cy, cw, ch);
+                        }
                         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
                         render_pass.set_bind_group(
                             1,

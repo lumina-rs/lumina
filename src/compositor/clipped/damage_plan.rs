@@ -58,6 +58,11 @@ const TAG_SCROLL_BLIT: u8 = 0x34;
 pub(super) struct ClippedDamagePlan {
     /// Physical region of `clipped_scene_target` that must be cleared and redrawn.
     pub(super) scene_damage: PhysicalDamage,
+    /// Sub-container dirty rects in RTT physical pixels `(0..target.width, 0..target.height)`
+    /// for scroll containers re-rendering in place at unchanged scroll offsets.
+    /// An empty `DamageRegion` means no items inside the RTT changed and Phase 0b
+    /// can skip all GPU passes for that container.
+    pub(super) scroll_rtt_damage: HashMap<String, DamageRegion>,
     /// `RegionBlurPool` slot indices whose blurred textures can be reused without
     /// re-running their Blit + Blur passes.
     pub(super) cached_blur_slots: HashSet<usize>,
@@ -132,6 +137,11 @@ impl Compositor {
         // already holds (`LoadOp::Load`), so run all passes un-scissored and mark
         // persistent scene state invalid for the next cleared frame.
         let Some(wgpu_clear) = clear_color else {
+            for (key, _, _) in scroll_rtt_targets {
+                if let Some(entry) = self.content_layer_cache.get_mut(key) {
+                    entry.rtt_items.clear();
+                }
+            }
             self.state.scene_damage.invalidate_persistent_targets();
             let full = PhysicalDamage::full(width, height);
             self.state
@@ -139,6 +149,7 @@ impl Compositor {
                 .record_explicit_frame(full, (width, height), 0, 0);
             return Ok(ClippedDamagePlan {
                 scene_damage: full,
+                scroll_rtt_damage: HashMap::new(),
                 cached_blur_slots: HashSet::new(),
                 scene_item_cuts: HashMap::new(),
             });
@@ -200,9 +211,9 @@ impl Compositor {
                 .map(|sc| crate::compositor::z_band::band_of(&phase_cuts.main, sc.z))
                 .unwrap_or(0)
         };
-        let fresh_scroll_keys: HashSet<&str> = scroll_rtt_targets
+        let fresh_scroll_origins: HashMap<&str, [f32; 2]> = scroll_rtt_targets
             .iter()
-            .map(|(k, _, _)| k.as_str())
+            .map(|(k, _, origin)| (k.as_str(), *origin))
             .collect();
 
         self.push_scroll_container_items(
@@ -216,7 +227,7 @@ impl Compositor {
             placement_opt,
             max_texture_dim,
             scroll_containers,
-            &fresh_scroll_keys,
+            &fresh_scroll_origins,
             direct_scroll_keys,
             &scroll_in_place_damage,
             &mut walk,
@@ -254,7 +265,7 @@ impl Compositor {
                 placement_opt,
                 max_texture_dim,
                 scroll_containers,
-                &fresh_scroll_keys,
+                &fresh_scroll_origins,
                 direct_scroll_keys,
                 &scroll_in_place_damage,
                 &mut walk,
@@ -411,6 +422,7 @@ impl Compositor {
 
         Ok(ClippedDamagePlan {
             scene_damage,
+            scroll_rtt_damage: scroll_in_place_damage,
             cached_blur_slots: walk.cached_blur_slots,
             scene_item_cuts: walk.scene_item_cuts,
         })
@@ -433,7 +445,6 @@ impl Compositor {
             return Ok(in_place_damage);
         }
 
-        let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
         let frame_number = self.frame_number;
         let cursor_xy_bits = Some([
@@ -445,14 +456,8 @@ impl Compositor {
         for (key, target, origin) in scroll_rtt_targets {
             let mut new_items: Vec<PaintedItem> = Vec::new();
             let mut has_complex_arm = false;
-
-            let rtt_bounds = DamageRegion::from_f32_bounds(
-                origin[0],
-                origin[1],
-                origin[0] + target.width as f32,
-                origin[1] + target.height as f32,
-            )
-            .clamp(width, height);
+            let rtt_viewport = (target.width, target.height);
+            let rtt_bounds = DamageRegion::full(target.width, target.height);
 
             let container_text_bands = text_plan
                 .scroll
@@ -474,7 +479,7 @@ impl Compositor {
                     resources,
                     textures,
                     has_custom_texture_bind_group: false,
-                    viewport: (width, height),
+                    viewport: rtt_viewport,
                     scale_factor: scale,
                     debug_mode: self.state.debug_mode,
                     cursor_xy_bits,
@@ -496,18 +501,18 @@ impl Compositor {
                         if !needs_stencil || gr.stencil_count == 0 {
                             continue;
                         }
-                        Some(self.hash_stencil_shapes(gr, &item_ctx))
+                        Some(self.hash_stencil_shapes(gr, &item_ctx, *origin))
                     } else {
                         gr.alpha_mask.as_ref().map(|mask| {
                             (
                                 hash_alpha_mask(mask),
                                 DamageRegion::from_f32_bounds(
-                                    mask.bounds[0] * scale,
-                                    mask.bounds[1] * scale,
-                                    (mask.bounds[0] + mask.bounds[2]) * scale,
-                                    (mask.bounds[1] + mask.bounds[3]) * scale,
+                                    mask.bounds[0] * scale - origin[0],
+                                    mask.bounds[1] * scale - origin[1],
+                                    (mask.bounds[0] + mask.bounds[2]) * scale - origin[0],
+                                    (mask.bounds[1] + mask.bounds[3]) * scale - origin[1],
                                 )
-                                .clamp(width, height),
+                                .clamp(target.width, target.height),
                             )
                         })
                     };
@@ -516,7 +521,8 @@ impl Compositor {
                     let end = (start + gr.content_count() as usize)
                         .min(self.state.scaled_quad_buffer.len());
                     for inst in &self.state.scaled_quad_buffer[start..end] {
-                        let mut item = quad_painted_item(inst, &item_ctx, None);
+                        let shifted = shift_quad_to_rtt(inst, *origin);
+                        let mut item = quad_painted_item(&shifted, &item_ctx, None);
                         if let Some((clip_fp, ref clip_bounds)) = extra_hash {
                             item = fold_clip_into_item(item, clip_fp, clip_bounds);
                         }
@@ -535,7 +541,8 @@ impl Compositor {
                     && let Some(band_text) = container_text_bands.get(band)
                     && self.collect_band_text_items_into(
                         band_text,
-                        (width, height),
+                        rtt_viewport,
+                        *origin,
                         &rtt_bounds,
                         &mut new_items,
                     )?
@@ -547,14 +554,17 @@ impl Compositor {
             let info = scroll_containers.iter().find(|sc| sc.key == *key);
             let entry = self.content_layer_cache.get_or_create(key);
             let same_placement = info.is_some_and(|sc| {
-                entry.target.is_some()
+                entry
+                    .target
+                    .as_ref()
+                    .is_some_and(|prev| std::sync::Arc::ptr_eq(prev, target))
                     && entry.rendered_offset == sc.offset
                     && entry.rendered_bounds_origin == (sc.bounds[0], sc.bounds[1])
                     && entry.coverage == sc.overscan
             });
 
             if !has_complex_arm && same_placement && !entry.rtt_items.is_empty() {
-                let mut sub_tracker = DamageTracker::new(width, height);
+                let mut sub_tracker = DamageTracker::new(target.width, target.height);
                 sub_tracker.clear();
                 let mut scratch = Vec::new();
                 diff_painted_items(&entry.rtt_items, &new_items, &mut sub_tracker, &mut scratch);
@@ -564,13 +574,20 @@ impl Compositor {
                 let dirty = if sub_tracker.is_clean() {
                     DamageRegion::empty()
                 } else {
-                    sub_tracker.frame_damage().expand(1).clamp(width, height)
+                    sub_tracker
+                        .frame_damage()
+                        .expand(1)
+                        .clamp(target.width, target.height)
                 };
                 in_place_damage.insert(key.clone(), dirty);
             } else {
                 entry.rtt_generation = frame_number;
             }
-            entry.rtt_items = new_items;
+            if has_complex_arm {
+                entry.rtt_items.clear();
+            } else {
+                entry.rtt_items = new_items;
+            }
         }
 
         Ok(in_place_damage)
@@ -589,7 +606,7 @@ impl Compositor {
         placement: Option<SlotPlacement>,
         max_texture_dim: u32,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
-        fresh_scroll_keys: &HashSet<&str>,
+        fresh_scroll_origins: &HashMap<&str, [f32; 2]>,
         direct_scroll_keys: &HashSet<String>,
         scroll_in_place_damage: &HashMap<String, DamageRegion>,
         walk: &mut PlanWalkState,
@@ -638,8 +655,8 @@ impl Compositor {
             };
             // A container is blitted in Phase 0c iff it already has a target OR
             // Phase 0b is about to assign one.
-            let is_fresh = fresh_scroll_keys.contains(key.as_str());
-            if entry.target.is_none() && !is_fresh {
+            let fresh_origin = fresh_scroll_origins.get(key.as_str()).copied();
+            if entry.target.is_none() && fresh_origin.is_none() {
                 continue;
             }
 
@@ -656,9 +673,7 @@ impl Compositor {
 
             // Reconstruct the exact source window Phase 0c's `blit_scroll_containers`
             // will sample after Phase 0b calls `entry.mark_rendered(...)`.
-            let src = if is_fresh {
-                let origin_x = ((info.bounds[0] - info.overscan[0]) * scale).floor();
-                let origin_y = ((info.bounds[1] - info.overscan[1]) * scale).floor();
+            let src = if let Some([origin_x, origin_y]) = fresh_origin {
                 [px - origin_x, py - origin_y, pw, ph]
             } else {
                 entry.blit_source_window(
@@ -687,9 +702,23 @@ impl Compositor {
             ));
 
             if let Some(sub_dirty) = scroll_in_place_damage.get(key)
-                && let Some(clipped) = sub_dirty.intersection(&dest_bounds)
+                && !sub_dirty.is_empty()
             {
-                self.state.scene_damage.push_transient_damage(clipped);
+                let [origin_x, origin_y] = fresh_origin.unwrap_or_else(|| {
+                    [
+                        ((info.bounds[0] - info.overscan[0]) * scale).floor(),
+                        ((info.bounds[1] - info.overscan[1]) * scale).floor(),
+                    ]
+                });
+                let win_dirty = DamageRegion::from_f32_bounds(
+                    sub_dirty.x as f32 + origin_x,
+                    sub_dirty.y as f32 + origin_y,
+                    (sub_dirty.x + sub_dirty.width) as f32 + origin_x,
+                    (sub_dirty.y + sub_dirty.height) as f32 + origin_y,
+                );
+                if let Some(clipped) = win_dirty.intersection(&dest_bounds) {
+                    self.state.scene_damage.push_transient_damage(clipped);
+                }
             }
         }
         Ok(())
@@ -792,7 +821,7 @@ impl Compositor {
                         shader_time_bits,
                         frame_number: self.frame_number,
                     };
-                    self.hash_stencil_shapes(gr, &item_ctx)
+                    self.hash_stencil_shapes(gr, &item_ctx, [0.0, 0.0])
                 };
                 self.push_strata_items(
                     &gr.strata,
@@ -1255,13 +1284,15 @@ impl Compositor {
         &self,
         gr: &ClippedGroupRange,
         item_ctx: &ItemHashContext<'_>,
+        origin: [f32; 2],
     ) -> (u64, DamageRegion) {
         let mut h = FastHasher::default();
         let mut bounds = DamageRegion::empty();
         let start = gr.stencil_start as usize;
         let end = (start + gr.stencil_count as usize).min(self.state.scaled_quad_buffer.len());
         for inst in &self.state.scaled_quad_buffer[start..end] {
-            let item = quad_painted_item(inst, item_ctx, None);
+            let shifted = shift_quad_to_rtt(inst, origin);
+            let item = quad_painted_item(&shifted, item_ctx, None);
             item.fingerprint.hash(&mut h);
             bounds = bounds.union(&item.bounds);
         }
@@ -1445,6 +1476,7 @@ impl Compositor {
         &self,
         band: &BandText,
         viewport: (u32, u32),
+        origin: [f32; 2],
         rtt_bounds: &DamageRegion,
         out: &mut Vec<PaintedItem>,
     ) -> Result<bool, CompositorError> {
@@ -1479,8 +1511,12 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_text_buffer.len());
                         for inst in &self.state.text.scaled_text_buffer[start..end] {
+                            let mut shifted = *inst;
+                            shifted.position[0] -= origin[0];
+                            shifted.position[1] -= origin[1];
+                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
                             let mut item = plain_glyph_painted_item(
-                                inst, atlas_gen, viewport, debug_mode, None,
+                                &shifted, atlas_gen, viewport, debug_mode, None,
                             );
                             item.bounds = item
                                 .bounds
@@ -1496,8 +1532,12 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_color_text_buffer.len());
                         for inst in &self.state.text.scaled_color_text_buffer[start..end] {
+                            let mut shifted = *inst;
+                            shifted.position[0] -= origin[0];
+                            shifted.position[1] -= origin[1];
+                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
                             let mut item = color_glyph_painted_item(
-                                inst,
+                                &shifted,
                                 color_atlas_gen,
                                 viewport,
                                 debug_mode,
@@ -1517,8 +1557,12 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_styled_text_buffer.len());
                         for inst in &self.state.text.scaled_styled_text_buffer[start..end] {
+                            let mut shifted = *inst;
+                            shifted.position[0] -= origin[0];
+                            shifted.position[1] -= origin[1];
+                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
                             let mut item = styled_glyph_painted_item(
-                                inst,
+                                &shifted,
                                 glyph_styles,
                                 atlas_gen,
                                 viewport,
@@ -1540,8 +1584,12 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_sdf_text_buffer.len());
                         for inst in &self.state.text.scaled_sdf_text_buffer[start..end] {
+                            let mut shifted = *inst;
+                            shifted.position[0] -= origin[0];
+                            shifted.position[1] -= origin[1];
+                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
                             let mut item = sdf_glyph_painted_item(
-                                inst,
+                                &shifted,
                                 glyph_styles,
                                 sdf_atlas_gen,
                                 viewport,
@@ -1651,6 +1699,41 @@ impl Compositor {
         }
         Ok(())
     }
+}
+
+#[inline]
+fn shift_clip_rect_to_rtt(clip_rect: [f32; 4], origin: [f32; 2]) -> [f32; 4] {
+    if clip_rect != crate::backend::buffers::NO_CLIP && clip_rect[2] < f32::MAX * 0.25 {
+        [
+            clip_rect[0] - origin[0],
+            clip_rect[1] - origin[1],
+            clip_rect[2],
+            clip_rect[3],
+        ]
+    } else {
+        clip_rect
+    }
+}
+
+#[inline]
+fn shift_quad_to_rtt(
+    inst: &crate::backend::buffers::QuadInstance,
+    origin: [f32; 2],
+) -> crate::backend::buffers::QuadInstance {
+    if origin == [0.0, 0.0] {
+        return *inst;
+    }
+    let mut shifted = *inst;
+    shifted.position[0] -= origin[0];
+    shifted.position[1] -= origin[1];
+    shifted.vanishing_point[0] -= origin[0];
+    shifted.vanishing_point[1] -= origin[1];
+    shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
+    if shifted.rounded_clip_rect[2] > 0.0 && shifted.rounded_clip_rect[3] > 0.0 {
+        shifted.rounded_clip_rect[0] -= origin[0];
+        shifted.rounded_clip_rect[1] -= origin[1];
+    }
+    shifted
 }
 
 #[inline]
@@ -2217,6 +2300,241 @@ mod tests {
             "miss scene_damage {:?} must cover capture halo {:?}",
             plan4.scene_damage.0,
             capture_rect
+        );
+    }
+
+    #[test]
+    fn scroll_rtt_damage_tracks_overscan_in_rtt_space_and_translates_to_window_damage() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 200).software(),
+        ))
+        .expect("headless context");
+        let device = ctx.device().clone();
+        let uniforms = SdfFrameUniforms::new([200.0, 200.0], 0.0, None);
+        let text_plan = ClippedTextPlan {
+            bands: vec![vec![BandText::default()]],
+            scroll: Vec::new(),
+        };
+        let phase_cuts = empty_phase_cuts();
+        let empty_direct = HashSet::new();
+
+        // Scroll container visible at y = 0..100, with 200px leading & trailing
+        // overscan: RTT spans window y = -200..300 (origin = [0.0, -200.0], size = 200x500).
+        let target = std::sync::Arc::new(
+            ViewTreeTarget::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 200, 500)
+                .expect("scroll rtt target"),
+        );
+        let scroll_keys = vec!["scroller".to_string()];
+        let scroll_info = crate::layout::ScrollContainerInfo {
+            key: "scroller".to_string(),
+            bounds: [0.0, 0.0, 200.0, 100.0],
+            clip: [0.0, 0.0, 200.0, 100.0],
+            offset: (0.0, -200.0),
+            overscan: [0.0, 200.0, 0.0, 200.0],
+            z: 0.0,
+            clip_rounded_rect: None,
+        };
+        let scroll_targets = vec![(
+            "scroller".to_string(),
+            std::sync::Arc::clone(&target),
+            [0.0, -200.0],
+        )];
+
+        let mut scroll_group = plain_group(vec![Stratum {
+            start: 0,
+            count: 2,
+            backdrop_regions: Vec::new(),
+            region_indices: Vec::new(),
+        }]);
+        scroll_group.scroll_container_key = Some("scroller".to_string());
+
+        // Quad 0 lives strictly inside the negative top overscan margin (window y = -120..-100,
+        // RTT y = 80..100). Quad 1 lives in the visible viewport (window y = 20..40, RTT y = 220..240).
+        let overscan_red = Quad::new()
+            .at(10.0, -120.0)
+            .size(30.0, 20.0)
+            .background(Color::RED)
+            .to_instance(ctx.compositor_mut());
+        let overscan_green = Quad::new()
+            .at(10.0, -120.0)
+            .size(30.0, 20.0)
+            .background(Color::GREEN)
+            .to_instance(ctx.compositor_mut());
+        let visible_blue = Quad::new()
+            .at(10.0, 20.0)
+            .size(30.0, 20.0)
+            .background(Color::BLUE)
+            .to_instance(ctx.compositor_mut());
+        let visible_white = Quad::new()
+            .at(10.0, 20.0)
+            .size(30.0, 20.0)
+            .background(Color::WHITE)
+            .to_instance(ctx.compositor_mut());
+
+        let comp = ctx.compositor_mut();
+
+        // Frame 1: cold render populates `entry.rtt_items`.
+        comp.frame_number = 1;
+        comp.state.scaled_quad_buffer = vec![overscan_red, visible_blue];
+        let plan1 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&scroll_group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &scroll_keys,
+                std::slice::from_ref(&scroll_info),
+                &scroll_targets,
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 1");
+        assert!(!plan1.scroll_rtt_damage.contains_key("scroller"));
+
+        // Simulate Phase 0b completing on Frame 1.
+        {
+            let entry = comp.content_layer_cache.get_or_create("scroller");
+            entry.target = Some(std::sync::Arc::clone(&target));
+            entry.rendered_bounds_size = (200.0, 100.0);
+            entry.mark_rendered(
+                scroll_info.offset,
+                (0.0, 0.0),
+                scroll_info.overscan,
+                1,
+                true,
+            );
+        }
+        comp.state.scene_damage.mark_persistent_scene_valid();
+
+        // Frame 2: identical items at same placement -> empty RTT damage (Phase 0b skips!)
+        // and empty window scene damage!
+        comp.frame_number = 2;
+        let plan2 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&scroll_group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &scroll_keys,
+                std::slice::from_ref(&scroll_info),
+                &scroll_targets,
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 2");
+        assert_eq!(
+            plan2.scroll_rtt_damage.get("scroller"),
+            Some(&DamageRegion::empty()),
+            "unchanged RTT at same placement must yield empty scroll_rtt_damage so Phase 0b skips"
+        );
+        assert!(plan2.scene_damage.is_empty());
+
+        // Frame 3: mutate ONLY the negative-coordinate overscan item (window y = -120..-100,
+        // RTT y = 80..100). Phase 0b MUST receive RTT-space damage around y = 80..100, while
+        // window-space `scene_damage` stays empty because that margin is currently offscreen!
+        comp.frame_number = 3;
+        comp.state.scaled_quad_buffer = vec![overscan_green, visible_blue];
+        let plan3 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&scroll_group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &scroll_keys,
+                std::slice::from_ref(&scroll_info),
+                &scroll_targets,
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 3");
+        let rtt_dmg3 = plan3
+            .scroll_rtt_damage
+            .get("scroller")
+            .copied()
+            .expect("in-place RTT damage");
+        assert!(
+            rtt_dmg3.y <= 80 && rtt_dmg3.y + rtt_dmg3.height >= 100 && rtt_dmg3.height < 40,
+            "expected tight RTT-space damage around y=80..100, got {rtt_dmg3:?}"
+        );
+        assert!(
+            plan3.scene_damage.is_empty(),
+            "offscreen overscan mutation must not dirty visible window scene_damage, got {:?}",
+            plan3.scene_damage
+        );
+
+        // Frame 4: mutate the visible item (window y = 20..40, RTT y = 220..240).
+        // Phase 0b receives RTT-space damage around y = 220..240, and Phase 0c receives
+        // translated window-space damage around y = 20..40!
+        comp.frame_number = 4;
+        comp.state.scaled_quad_buffer = vec![overscan_green, visible_white];
+        let plan4 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&scroll_group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &scroll_keys,
+                std::slice::from_ref(&scroll_info),
+                &scroll_targets,
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 4");
+        let rtt_dmg4 = plan4
+            .scroll_rtt_damage
+            .get("scroller")
+            .copied()
+            .expect("in-place RTT damage");
+        assert!(
+            rtt_dmg4.y <= 220 && rtt_dmg4.y + rtt_dmg4.height >= 240 && rtt_dmg4.height < 40,
+            "expected tight RTT-space damage around y=220..240, got {rtt_dmg4:?}"
+        );
+        assert!(
+            plan4.scene_damage.0.y <= 20
+                && plan4.scene_damage.0.y + plan4.scene_damage.0.height >= 40
+                && plan4.scene_damage.0.height < 40,
+            "expected translated window-space damage around y=20..40, got {:?}",
+            plan4.scene_damage.0
         );
     }
 }

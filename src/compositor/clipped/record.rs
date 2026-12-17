@@ -515,6 +515,7 @@ impl Compositor {
             &prepared,
             &scroll_keys,
             &scroll_rtt_targets,
+            &damage_plan.scroll_rtt_damage,
             textures,
             rebuild_counter,
             quiescent,
@@ -684,7 +685,7 @@ impl Compositor {
                     && entry.target.is_some()
                 {
                     if let Some(old_target) = entry.target.take()
-                        && self.recycled_scroll_targets.len() < 8
+                        && self.recycled_scroll_targets.len() < 16
                     {
                         self.recycled_scroll_targets.push(old_target);
                     }
@@ -789,119 +790,153 @@ impl Compositor {
         prepared: &PreparedClippedFrame,
         scroll_keys: &[String],
         scroll_rtt_targets: &[ScrollRttTarget],
+        scroll_rtt_damage: &HashMap<String, DamageRegion>,
         textures: Option<&TextureManager>,
         rebuild_counter: u64,
         quiescent: bool,
         layer_backdrop_cache: ClippedBackdropCache<'_>,
     ) -> Result<(), CompositorError> {
+        let mut targets_changed = false;
         for (key, target, origin) in scroll_rtt_targets {
-            let rtt_frame_bind_group = {
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let rtt_uniforms = prepared
-                    .frame_uniforms
-                    .for_rtt([target.width as f32, target.height as f32], *origin);
-                resources.sdf_pipeline.create_frame_bind_group(
-                    &prepared.device,
-                    &rtt_uniforms,
-                    None,
-                )
-            };
+            let in_place_dirty = scroll_rtt_damage.get(key).copied();
+            let skip_gpu_render = in_place_dirty.is_some_and(|d| d.is_empty());
 
-            let container_text_bands = prepared
-                .text_plan
-                .scroll
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, bands)| bands.as_slice())
-                .unwrap_or(&[]);
-            let num_container_bands = container_text_bands.len().max(
-                prepared
-                    .phases
-                    .phase_cuts
-                    .scroll
-                    .get(key)
-                    .map(|c| c.len() + 1)
-                    .unwrap_or(1),
-            );
-
-            let mut rtt_cleared = false;
-            for band in 0..num_container_bands {
-                let band_marker = band as u32;
-                let has_band_quads = prepared.group_ranges.iter().any(|gr| {
-                    gr.scroll_container_key.as_deref() == Some(key.as_str())
-                        && gr.z_band == band_marker
-                });
-
-                let band_text = container_text_bands.get(band);
-                let consumed = if has_band_quads {
-                    let c = self.render_groups_to_layer_target(
-                        encoder,
-                        target,
-                        |gr| {
-                            gr.scroll_container_key.as_deref() == Some(key.as_str())
-                                && gr.z_band == band_marker
-                        },
-                        !rtt_cleared,
-                        &prepared.group_ranges,
-                        &rtt_frame_bind_group,
-                        *origin,
-                        prepared.phases.needs_stencil,
-                        textures,
-                        &prepared.frame_uniforms,
-                        prepared.scale,
-                        Some(layer_backdrop_cache),
-                        band_text,
-                    )?;
-                    rtt_cleared = true;
-                    c
-                } else {
-                    if !rtt_cleared {
-                        let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Lumina Content Layer RTT Clear"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &target.view,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        rtt_cleared = true;
-                    }
-                    0
+            if !skip_gpu_render {
+                let rtt_frame_bind_group = {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let rtt_uniforms = prepared
+                        .frame_uniforms
+                        .for_rtt([target.width as f32, target.height as f32], *origin);
+                    resources.sdf_pipeline.create_frame_bind_group(
+                        &prepared.device,
+                        &rtt_uniforms,
+                        None,
+                    )
                 };
 
-                #[cfg(feature = "text")]
-                if let Some(band_text) = band_text {
-                    self.draw_text_runs_from(
-                        &prepared.device,
-                        &prepared.queue,
-                        encoder,
-                        &target.view,
-                        band_text,
-                        target.width,
-                        target.height,
-                        *origin,
-                        None,
-                        consumed,
-                    )?;
+                let container_text_bands = prepared
+                    .text_plan
+                    .scroll
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, bands)| bands.as_slice())
+                    .unwrap_or(&[]);
+                let num_container_bands = container_text_bands.len().max(
+                    prepared
+                        .phases
+                        .phase_cuts
+                        .scroll
+                        .get(key)
+                        .map(|c| c.len() + 1)
+                        .unwrap_or(1),
+                );
+
+                let (mut rtt_cleared, layer_scissor) = match in_place_dirty {
+                    Some(dirty) if !dirty.is_full_viewport(target.width, target.height) => {
+                        let sc = dirty.rect_array();
+                        if let Some(resources) = self.resources.as_ref() {
+                            resources.blit_pipeline.encode_scissored_clear(
+                                encoder,
+                                &prepared.device,
+                                &target.view,
+                                wgpu::Color::TRANSPARENT,
+                                sc,
+                                target.width,
+                                target.height,
+                            );
+                        }
+                        (true, Some(sc))
+                    }
+                    _ => (false, None),
+                };
+
+                for band in 0..num_container_bands {
+                    let band_marker = band as u32;
+                    let has_band_quads = prepared.group_ranges.iter().any(|gr| {
+                        gr.scroll_container_key.as_deref() == Some(key.as_str())
+                            && gr.z_band == band_marker
+                    });
+
+                    let band_text = container_text_bands.get(band);
+                    let consumed = if has_band_quads {
+                        let c = self.render_groups_to_layer_target(
+                            encoder,
+                            target,
+                            |gr| {
+                                gr.scroll_container_key.as_deref() == Some(key.as_str())
+                                    && gr.z_band == band_marker
+                            },
+                            !rtt_cleared,
+                            &prepared.group_ranges,
+                            &rtt_frame_bind_group,
+                            *origin,
+                            prepared.phases.needs_stencil,
+                            textures,
+                            &prepared.frame_uniforms,
+                            prepared.scale,
+                            Some(layer_backdrop_cache),
+                            band_text,
+                            layer_scissor,
+                        )?;
+                        rtt_cleared = true;
+                        c
+                    } else {
+                        if !rtt_cleared {
+                            let _clear_pass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("Lumina Content Layer RTT Clear"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: &target.view,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes: None,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                });
+                            rtt_cleared = true;
+                        }
+                        0
+                    };
+
+                    #[cfg(feature = "text")]
+                    if let Some(band_text) = band_text {
+                        self.draw_text_runs_from(
+                            &prepared.device,
+                            &prepared.queue,
+                            encoder,
+                            &target.view,
+                            band_text,
+                            target.width,
+                            target.height,
+                            *origin,
+                            layer_scissor,
+                            consumed,
+                        )?;
+                    }
+                    #[cfg(not(feature = "text"))]
+                    let _ = consumed;
                 }
-                #[cfg(not(feature = "text"))]
-                let _ = consumed;
             }
 
             let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
             let container_quiescent = self.content_layer_cache.is_frame_quiescent(key, quiescent);
             let entry = self.content_layer_cache.get_or_create(key);
+            if !entry
+                .target
+                .as_ref()
+                .is_some_and(|prev| Arc::ptr_eq(prev, target))
+            {
+                targets_changed = true;
+            }
             entry.target = Some(Arc::clone(target));
             let (rendered_offset, bounds_origin, bounds_size, coverage) = prepared
                 .fitted_scroll_infos
@@ -942,7 +977,7 @@ impl Compositor {
         for key in &prepared.direct_scroll_keys {
             let entry = self.content_layer_cache.get_or_create(key);
             if let Some(old_target) = entry.target.take() {
-                if self.recycled_scroll_targets.len() < 8 {
+                if self.recycled_scroll_targets.len() < 16 {
                     self.recycled_scroll_targets.push(old_target);
                 }
                 dropped_direct_targets = true;
@@ -990,9 +1025,8 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         let _ = scroll_keys;
 
-        // Clear blit bind group cache after replacing/dropping RTT targets
-        // (cache keys are raw TextureView addresses that allocator reuse can alias).
-        if (!scroll_rtt_targets.is_empty() || dropped_direct_targets)
+        // Clear blit bind group cache after replacing/dropping RTT targets.
+        if (targets_changed || dropped_direct_targets)
             && let Some(resources) = self.resources.as_ref()
         {
             resources.blit_pipeline.clear_bind_group_cache();
@@ -1285,6 +1319,7 @@ impl Compositor {
                         prepared.scale,
                         Some(layer_backdrop_cache),
                         Some(band_text),
+                        None,
                     )?;
                     cleared = true;
                     c

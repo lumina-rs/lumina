@@ -321,22 +321,45 @@ impl Compositor {
         textures: Option<&crate::backend::textures::TextureManager>,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
     ) -> Result<(), CompositorError> {
-        let composite_scissor = if surface.is_scene()
-            && let Some(dmg) = backdrop_cache.and_then(|bc| bc.scene_damage_scissor)
-            && !dmg.is_full_viewport(surface.dims().0, surface.dims().1)
-        {
-            let mask_bounds = DamageRegion::from_f32_bounds(
-                window.origin.0,
-                window.origin.1,
-                window.origin.0 + window.size.0 as f32,
-                window.origin.1 + window.size.1 as f32,
-            );
-            let Some(clipped) = mask_bounds.intersection(&dmg.0) else {
-                return Ok(());
-            };
-            Some(clipped.rect_array())
-        } else {
-            None
+        let composite_scissor = match surface {
+            ClippedSurface::Scene { width, height, .. } => {
+                if let Some(dmg) = backdrop_cache.and_then(|bc| bc.scene_damage_scissor)
+                    && !dmg.is_full_viewport(width, height)
+                {
+                    let mask_bounds = DamageRegion::from_f32_bounds(
+                        window.origin.0,
+                        window.origin.1,
+                        window.origin.0 + window.size.0 as f32,
+                        window.origin.1 + window.size.1 as f32,
+                    );
+                    let Some(clipped) = mask_bounds.intersection(&dmg.0) else {
+                        return Ok(());
+                    };
+                    Some(clipped.rect_array())
+                } else {
+                    None
+                }
+            }
+            ClippedSurface::Layer {
+                width,
+                height,
+                origin: [ox, oy],
+                scissor: Some([sx, sy, sw, sh]),
+                ..
+            } if sx > 0 || sy > 0 || sw < width || sh < height => {
+                let dmg = DamageRegion::new(sx, sy, sw, sh).clamp(width, height);
+                let mask_bounds = DamageRegion::from_f32_bounds(
+                    window.origin.0 - ox,
+                    window.origin.1 - oy,
+                    window.origin.0 - ox + window.size.0 as f32,
+                    window.origin.1 - oy + window.size.1 as f32,
+                );
+                let Some(clipped) = mask_bounds.intersection(&dmg) else {
+                    return Ok(());
+                };
+                Some(clipped.rect_array())
+            }
+            ClippedSurface::Layer { .. } => None,
         };
         let device = self
             .state

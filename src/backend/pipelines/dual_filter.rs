@@ -30,6 +30,8 @@ use std::cell::RefCell;
 
 use bytemuck::{Pod, Zeroable};
 
+use super::view_bind_group::ViewBindGroupPool;
+
 /// Deepest DualFilter pyramid. Six levels at unit offset reach σ ≈ 38 slot
 /// texels; the planner never stretches the offset past unit, since taps
 /// wider than that skip source texels and the blur turns blocky.
@@ -43,8 +45,11 @@ pub struct DualFilterUniforms {
     pub texel_size: [f32; 2],
     /// Blur offset multiplier (controls blur strength per pass)
     pub offset: f32,
-    /// Padding for alignment
+    /// Padding for 16-byte alignment
     pub _padding: f32,
+    /// Valid source UV bounds `[min_u, min_v, max_u, max_v]` so scissored
+    /// `LoadOp::Load` passes never sample outside the written region.
+    pub uv_clamp: [f32; 4],
 }
 
 impl Default for DualFilterUniforms {
@@ -53,6 +58,7 @@ impl Default for DualFilterUniforms {
             texel_size: [1.0 / 800.0, 1.0 / 600.0],
             offset: 1.0,
             _padding: 0.0,
+            uv_clamp: [0.0, 0.0, 1.0, 1.0],
         }
     }
 }
@@ -62,6 +68,7 @@ struct MipLevel {
     #[allow(dead_code)] // Texture must be kept alive for view to remain valid
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
     width: u32,
     height: u32,
 }
@@ -108,6 +115,10 @@ pub struct DualFilterPipeline {
     /// can grow and reuse the pyramids through a `&self` receiver — the dispatch
     /// sites hold the pipeline by shared reference.
     pyramids: RefCell<Vec<MipPyramid>>,
+    /// Per-frame pool of `(Buffer, BindGroup)` uniform slots when a `Queue` is supplied.
+    uniform_pool: super::UniformSlotPool,
+    /// Identity-keyed cache of bind groups for external `source` (`blur_a`) views.
+    source_bind_groups: ViewBindGroupPool,
 }
 
 impl DualFilterPipeline {
@@ -194,7 +205,19 @@ impl DualFilterPipeline {
             sampler,
             target_format,
             pyramids: RefCell::new(Vec::new()),
+            uniform_pool: super::UniformSlotPool::default(),
+            source_bind_groups: ViewBindGroupPool::new(32),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new submission epoch.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
+    }
+
+    /// Drops cached external source bind groups (e.g. when `RegionBlurPool` resizes).
+    pub(crate) fn clear_bind_group_cache(&self) {
+        self.source_bind_groups.clear();
     }
 
     /// Ensures a reusable mip pyramid exists at `region_slot` for the given base
@@ -250,9 +273,17 @@ impl DualFilterPipeline {
                 },
             )?;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = super::sampled_texture_bind_group(
+                device,
+                &self.texture_bind_group_layout,
+                "DualFilter Mip Bind Group (Cached)",
+                &view,
+                &self.sampler,
+            );
             built.push(MipLevel {
                 texture,
                 view,
+                bind_group,
                 width: w,
                 height: h,
             });
@@ -321,6 +352,38 @@ impl DualFilterPipeline {
         filter_space: crate::backend::BlendSpace,
         active_rect: Option<[f32; 4]>,
     ) -> Result<bool, crate::backend::OverDeviceLimit> {
+        self.encode_blur_scissored_with_queue(
+            encoder,
+            device,
+            None,
+            region_slot,
+            source,
+            target,
+            width,
+            height,
+            plan,
+            filter_space,
+            active_rect,
+        )
+    }
+
+    /// Scissored DualFilter blur using pooled uniform buffers and cached bind groups
+    /// when `queue` is supplied.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_blur_scissored_with_queue(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        region_slot: usize,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::DualFilterPlan,
+        filter_space: crate::backend::BlendSpace,
+        active_rect: Option<[f32; 4]>,
+    ) -> Result<bool, crate::backend::OverDeviceLimit> {
         let levels = (plan.levels.max(1) as usize).min(MAX_MIP_LEVELS);
         self.ensure_pyramid(device, region_slot, width, height, levels)?;
 
@@ -345,103 +408,148 @@ impl DualFilterPipeline {
             (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
         };
 
+        let mut valid_src = active_rect.and_then(|r| super::written_texel_box(r, width, height));
+        let source_bg = self.source_bind_groups.get(source, || {
+            super::sampled_texture_bind_group(
+                device,
+                &self.texture_bind_group_layout,
+                "DualFilter Source Bind Group (Cached)",
+                source,
+                &self.sampler,
+            )
+        });
+
         // Downsample phase: source -> mip[0], then mip[i] -> mip[i + 1].
         let m0 = &pyramid.levels[0];
+        let sc0 = mip_scissor(m0.width, m0.height, intermediate_pad);
+        let uv_clamp0 = super::uv_clamp_for_written_box(valid_src, width, height);
         self.encode_pass_isolated(
             encoder,
             device,
+            queue,
             true,
             filter_space,
-            source,
+            &source_bg,
             &m0.view,
             m0.width,
             m0.height,
             offset,
-            mip_scissor(m0.width, m0.height, intermediate_pad),
+            uv_clamp0,
+            sc0,
         );
+        valid_src = sc0.map(|(x, y, w, h)| (x, y, x + w, y + h));
+
         for i in 0..levels - 1 {
             let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i + 1]);
+            let sc = mip_scissor(dst.width, dst.height, intermediate_pad);
+            let uv_clamp = super::uv_clamp_for_written_box(valid_src, src.width, src.height);
             self.encode_pass_isolated(
                 encoder,
                 device,
+                queue,
                 true,
                 filter_space,
-                &src.view,
+                &src.bind_group,
                 &dst.view,
                 dst.width,
                 dst.height,
                 offset,
-                mip_scissor(dst.width, dst.height, intermediate_pad),
+                uv_clamp,
+                sc,
             );
+            valid_src = sc.map(|(x, y, w, h)| (x, y, x + w, y + h));
         }
 
         // Upsample phase: mip[i] -> mip[i - 1], then mip[0] -> target.
         for i in (1..levels).rev() {
             let (src, dst) = (&pyramid.levels[i], &pyramid.levels[i - 1]);
+            let sc = mip_scissor(dst.width, dst.height, intermediate_pad);
+            let uv_clamp = super::uv_clamp_for_written_box(valid_src, src.width, src.height);
             self.encode_pass_isolated(
                 encoder,
                 device,
+                queue,
                 false,
                 filter_space,
-                &src.view,
+                &src.bind_group,
                 &dst.view,
                 dst.width,
                 dst.height,
                 offset,
-                mip_scissor(dst.width, dst.height, intermediate_pad),
+                uv_clamp,
+                sc,
             );
+            valid_src = sc.map(|(x, y, w, h)| (x, y, x + w, y + h));
         }
         let m0 = &pyramid.levels[0];
+        let sc_final = mip_scissor(width, height, 1.0);
+        let uv_clamp_final = super::uv_clamp_for_written_box(valid_src, m0.width, m0.height);
         self.encode_pass_isolated(
             encoder,
             device,
+            queue,
             false,
             filter_space,
-            &m0.view,
+            &m0.bind_group,
             target,
             width,
             height,
             offset,
-            mip_scissor(width, height, 1.0),
+            uv_clamp_final,
+            sc_final,
         );
 
         Ok(true)
     }
 
-    /// Encodes one downsample or upsample pass with its own uniform buffer and
-    /// source bind group — no shared state a sibling pass could clobber.
+    /// Encodes one downsample or upsample pass with an isolated uniform slot and
+    /// cached source bind group.
     #[allow(clippy::too_many_arguments)]
     fn encode_pass_isolated(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         downsample: bool,
         filter_space: crate::backend::BlendSpace,
-        source: &wgpu::TextureView,
+        source_bind_group: &wgpu::BindGroup,
         target: &wgpu::TextureView,
         dst_width: u32,
         dst_height: u32,
         offset: f32,
+        uv_clamp: [f32; 4],
         scissor: Option<(u32, u32, u32, u32)>,
     ) {
         let uniforms = DualFilterUniforms {
             texel_size: [1.0 / dst_width as f32, 1.0 / dst_height as f32],
             offset,
             _padding: 0.0,
+            uv_clamp,
         };
-        let uniform_bind_group = super::uniform_bind_group(
-            device,
-            &self.uniform_bind_group_layout,
-            "DualFilter Temp Uniform Bind Group",
-            &uniforms,
-        );
-        let source_bind_group = super::sampled_texture_bind_group(
-            device,
-            &self.texture_bind_group_layout,
-            "DualFilter Source Bind Group (Isolated)",
-            source,
-            &self.sampler,
-        );
+        let uniform_bind_group = match queue {
+            Some(q) => self.uniform_pool.acquire(
+                device,
+                q,
+                "DualFilter Uniform Slot",
+                &uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("DualFilter Uniform Bind Group (Pooled)"),
+                        layout: &self.uniform_bind_group_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                },
+            ),
+            None => super::uniform_bind_group(
+                device,
+                &self.uniform_bind_group_layout,
+                "DualFilter Temp Uniform Bind Group",
+                &uniforms,
+            ),
+        };
 
         let effective = crate::backend::BlendSpace::effective_filter_space(
             filter_space,
@@ -454,13 +562,21 @@ impl DualFilterPipeline {
             (false, false) => &self.upsample_pipeline_gamma,
         };
 
+        let is_partial_scissor = scissor
+            .is_some_and(|(sx, sy, sw, sh)| sx > 0 || sy > 0 || sw < dst_width || sh < dst_height);
+        let load_op = if is_partial_scissor {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        };
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("DualFilter Blur Pass (Isolated)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: load_op,
                     store: wgpu::StoreOp::Store,
                 },
                 depth_slice: None,
@@ -476,7 +592,7 @@ impl DualFilterPipeline {
         }
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
-        render_pass.set_bind_group(1, &source_bind_group, &[]);
+        render_pass.set_bind_group(1, source_bind_group, &[]);
         render_pass.draw(0..3, 0..1);
     }
 }
@@ -489,11 +605,12 @@ mod tests {
     fn dual_filter_uniforms_default() {
         let uniforms = DualFilterUniforms::default();
         assert!((uniforms.offset - 1.0).abs() < 0.001);
+        assert_eq!(uniforms.uv_clamp, [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]
     fn dual_filter_uniforms_size() {
-        // Verify uniform struct is 16 bytes (4 x f32)
-        assert_eq!(std::mem::size_of::<DualFilterUniforms>(), 16);
+        // Verify uniform struct is 32 bytes (8 x f32)
+        assert_eq!(std::mem::size_of::<DualFilterUniforms>(), 32);
     }
 }

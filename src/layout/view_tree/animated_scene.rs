@@ -278,6 +278,9 @@ impl ViewTree {
         self.scroll_offsets_changed = false;
         self.content_changed_after_rebuild = false;
         self.content_changed_keys.clear();
+        self.scale_changed_keys.clear();
+        self.offset_only_transform_keys.clear();
+        self.viewport_resized = false;
         self.content_changed_global = false;
         result
     }
@@ -621,9 +624,12 @@ impl ViewTree {
                     return false;
                 }
                 for key in content_keys {
-                    if key == container_key
-                        || self.key_bakes_into_scroll_container(key, container_key)
-                        || self.key_is_strict_descendant_of(container_key, key)
+                    if self.key_bakes_into_scroll_container(key, container_key) {
+                        return false;
+                    }
+                    if (key == container_key
+                        || self.key_is_strict_descendant_of(container_key, key))
+                        && !self.offset_only_transform_keys.contains(key)
                     {
                         return false;
                     }

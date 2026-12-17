@@ -224,6 +224,29 @@ pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
     Some(painted_aabb(bounds, rotation))
 }
 
+/// Unrotated painted bounds of `view_id` in tree-local space at scroll
+/// interpolation `alpha`, matching `ScrollContainerInfo::bounds` emitted by
+/// clipped scene generation.
+pub(super) fn unrotated_rendered_bounds(
+    tree: &ViewTree,
+    view_id: ViewId,
+    alpha: f32,
+) -> Option<Rect> {
+    let path = tree.view_paths.get(&view_id)?;
+    let mut view = tree.root();
+    let mut frame = PaintFrame::ROOT;
+    let pose = ScrollPose::Interpolated(alpha);
+
+    for &index in path {
+        let Placement { children, .. } = place(tree, view, &view.style, frame, pose)?;
+        frame = children;
+        view = view.children.get(index)?;
+    }
+
+    let Placement { bounds, .. } = place(tree, view, &view.style, frame, pose)?;
+    Some(bounds)
+}
+
 /// One step of a walk that reports every view's [`get_rendered_bounds`] in a
 /// single pass: `view`'s screen-space box, placed in its parent's `frame`, and
 /// the frame its children are placed in. Walking down from

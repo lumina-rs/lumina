@@ -1141,6 +1141,7 @@ impl Compositor {
             if !began_epoch {
                 resources.styles.clear();
                 resources.text.begin_glyph_styles();
+                resources.reset_uniform_pools();
             }
             resources.begin_frame();
         }
@@ -1172,6 +1173,7 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             resources.styles.clear();
             resources.text.begin_glyph_styles();
+            resources.reset_uniform_pools();
         }
     }
 

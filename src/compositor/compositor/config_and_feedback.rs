@@ -115,12 +115,16 @@ impl Compositor {
                 .resize_deferred(device, width, height)?;
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
+            let mut swapped_blur_pool = false;
             if let Some(ref mut pool) = resources.region_blur_pool {
                 let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
                     (width, height),
                     self.state.backdrop_config.capture_scale,
                 );
-                pool.resize(device, blur_w, blur_h)?;
+                swapped_blur_pool = pool.resize(device, blur_w, blur_h)?;
+            }
+            if swapped_blur_pool {
+                resources.clear_blur_bind_group_caches();
             }
             // The feedback trails start over at the new size: their pixels
             // were laid out for the old one.
@@ -139,7 +143,7 @@ impl Compositor {
         // resize drags avoid reallocating GPU textures when buckets match.
         let drained = self.content_layer_cache.drain_targets_and_clear();
         for target in drained {
-            if self.recycled_scroll_targets.len() >= 8 {
+            if self.recycled_scroll_targets.len() >= 16 {
                 break;
             }
             self.recycled_scroll_targets.push(target);

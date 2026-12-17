@@ -220,8 +220,11 @@ pub struct BlitPipeline {
     solid_clear_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Per-frame pool of `(Buffer, BindGroup)` uniform slots for isolated blits.
+    isolated_uniform_pool: super::UniformSlotPool,
     /// Cached bind groups keyed by `TextureView` identity (holds multiple
     /// concurrent scroll/layer targets without thrashing on every blit).
     cached_bind_groups: ViewBindGroupPool,
@@ -318,10 +321,17 @@ impl BlitPipeline {
             solid_clear_pipeline,
             uniform_buffer,
             uniform_bind_group,
+            uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
-            cached_bind_groups: ViewBindGroupPool::new(16),
+            isolated_uniform_pool: super::UniformSlotPool::default(),
+            cached_bind_groups: ViewBindGroupPool::new(32),
         }
+    }
+
+    /// Rewinds the per-frame isolated uniform slot pool at the start of a new submission epoch.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.isolated_uniform_pool.reset();
     }
 
     /// Creates a bind group for a source texture.
@@ -505,36 +515,38 @@ impl BlitPipeline {
     fn encode_copy_isolated_inner(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
         opaque: bool,
     ) {
         let uniforms = Self::copy_uniforms(params, true);
-        let (pipeline, uniform_label, source_label, pass_label) = if opaque {
+        let (pipeline, uniform_label, pass_label) = if opaque {
             (
                 &self.opaque_copy_pipeline,
-                "Blit Opaque Temp Uniform Bind Group",
-                "Blit Opaque Source Bind Group (Isolated)",
+                "Blit Opaque Uniform Slot",
                 "Blit Copy Pass (Opaque)",
             )
         } else {
             (
                 &self.copy_pipeline,
-                "Blit Temp Uniform Bind Group",
-                "Blit Source Bind Group (Isolated)",
+                "Blit Uniform Slot",
                 "Blit Copy Pass (Isolated)",
             )
         };
-        let uniform_layout = pipeline.get_bind_group_layout(0);
         let temp_uniform_bind_group =
-            super::uniform_bind_group(device, &uniform_layout, uniform_label, &uniforms);
-        let source_bind_group = super::sampled_texture_bind_group(
-            device,
-            &self.texture_bind_group_layout,
-            source_label,
-            params.source,
-            &self.sampler,
-        );
+            self.isolated_uniform_pool
+                .acquire(device, queue, uniform_label, &uniforms, |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(uniform_label),
+                        layout: &self.uniform_bind_group_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                });
+        let source_bind_group = self.get_or_create_bind_group(device, params.source);
         // Positioned mode is a 6-vertex quad; fullscreen is the 3-vertex triangle.
         let vertices = if params.dest_rect.is_some() { 6 } else { 3 };
         Self::record_copy_pass(
@@ -550,7 +562,7 @@ impl BlitPipeline {
 
     /// Encodes a copy pass with isolated uniform data.
     ///
-    /// This method creates a temporary uniform buffer and bind group for each invocation,
+    /// Acquires a per-frame uniform slot and cached source texture bind group,
     /// avoiding the GPU race condition that occurs when multiple blits with different
     /// source_rect values are encoded into the same command encoder.
     ///
@@ -559,11 +571,11 @@ impl BlitPipeline {
     pub fn encode_copy_isolated(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, device, params, false);
+        self.encode_copy_isolated_inner(encoder, queue, device, params, false);
     }
 
     /// Encodes a fullscreen blit using the opaque (non-blending) pipeline.
@@ -583,11 +595,11 @@ impl BlitPipeline {
     pub fn encode_copy_opaque_isolated(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, device, params, true);
+        self.encode_copy_isolated_inner(encoder, queue, device, params, true);
     }
 
     /// Clears only `scissor_rect` (`[x, y, width, height]` in physical pixels) on

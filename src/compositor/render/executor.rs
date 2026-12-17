@@ -1029,6 +1029,7 @@ impl Compositor {
                     resources,
                     encoder,
                     device,
+                    Some(queue),
                     &super::backdrop_subpass::BlurRegionParams {
                         region_slot: region_index,
                         blur_a: pool.blur_a_view(region_index),

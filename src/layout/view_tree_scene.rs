@@ -706,6 +706,7 @@ struct EnteredSceneNode<'a> {
     child_text_color: Option<Color>,
     paper: Option<[f32; 3]>,
     child_scroll_key: Option<&'a str>,
+    suppressed_overscan: bool,
     child_opacity: f32,
     child_dynamic: bool,
 }
@@ -870,7 +871,7 @@ fn generate_clipped_scene_recursive<'a>(
         return true;
     }
 
-    let mut skipped_cached_scroll = false;
+    let mut skipped_cached_scroll = entered.suppressed_overscan;
     for child in &view.children {
         if entered.child_pos.camera.is_none()
             && is_child_outside_clip(tree, cull, child, frame, entered.child_clip)
@@ -909,7 +910,11 @@ fn generate_clipped_scene_recursive<'a>(
             text_items,
             scroll_containers,
             drops,
-            scene_cache.as_deref_mut(),
+            if entered.suppressed_overscan {
+                None
+            } else {
+                scene_cache.as_deref_mut()
+            },
             entered.child_scope,
         );
     }
@@ -1380,7 +1385,7 @@ fn enter_scene_node<'a>(
         );
     }
 
-    let (skipped_cached, child_scroll_key, cached_container_overscan_margins) =
+    let (skipped_cached, child_scroll_key, cached_container_overscan_margins, suppressed_overscan) =
         match enter_cached_scroll_container(
             tree,
             view,
@@ -1394,11 +1399,17 @@ fn enter_scene_node<'a>(
             cached_scroll_keys,
             scroll_containers,
         ) {
-            ScrollEntryOutcome::SkippedCached => (true, None, None),
+            ScrollEntryOutcome::SkippedCached => (true, None, None, false),
             ScrollEntryOutcome::Continue {
                 child_scroll_key,
                 overscan_margins,
-            } => (false, child_scroll_key, overscan_margins),
+                suppressed_overscan,
+            } => (
+                false,
+                child_scroll_key,
+                overscan_margins,
+                suppressed_overscan,
+            ),
         };
 
     let (child_clip, child_viewport_clip, child_clip_shapes_owned, child_alpha_mask_owned) =
@@ -1476,6 +1487,7 @@ fn enter_scene_node<'a>(
         child_text_color,
         paper,
         child_scroll_key,
+        suppressed_overscan,
         child_opacity,
         child_dynamic,
     };
@@ -1511,6 +1523,7 @@ enum ScrollEntryOutcome<'a> {
     Continue {
         child_scroll_key: Option<&'a str>,
         overscan_margins: Option<[f32; 4]>,
+        suppressed_overscan: bool,
     },
 }
 
@@ -1965,6 +1978,7 @@ fn enter_cached_scroll_container<'a>(
         return ScrollEntryOutcome::Continue {
             child_scroll_key: None,
             overscan_margins: None,
+            suppressed_overscan: false,
         };
     }
     let Some(clip_rounded_rect) =
@@ -1973,15 +1987,18 @@ fn enter_cached_scroll_container<'a>(
         return ScrollEntryOutcome::Continue {
             child_scroll_key: None,
             overscan_margins: None,
+            suppressed_overscan: false,
         };
     };
     let Some(ref key) = view.key else {
         return ScrollEntryOutcome::Continue {
             child_scroll_key: None,
             overscan_margins: None,
+            suppressed_overscan: false,
         };
     };
 
+    let suppressed_overscan = tree.suppress_scroll_overscan_for(view.id());
     let overscan = cached_container_overscan(
         tree,
         view,
@@ -2010,6 +2027,7 @@ fn enter_cached_scroll_container<'a>(
     ScrollEntryOutcome::Continue {
         child_scroll_key: Some(key.as_ref()),
         overscan_margins: Some(overscan),
+        suppressed_overscan,
     }
 }
 
@@ -2210,7 +2228,7 @@ fn cached_container_overscan(
     alpha: f32,
 ) -> [f32; 4] {
     let (vw, vh) = layout_size;
-    if vw <= 0.0 || vh <= 0.0 {
+    if vw <= 0.0 || vh <= 0.0 || tree.suppress_scroll_overscan_for(view.id()) {
         return [0.0; 4];
     }
     let Some((content_w, content_h)) = tree.content_size(view.id()) else {

@@ -1951,12 +1951,35 @@ impl CompositorResources {
         self.solid_region_buffer.begin_frame();
         self.rtt_buffer.begin_frame();
         self.text.begin_frame();
+    }
+
+    /// Rewinds every pipeline's per-frame `UniformSlotPool` at the start of a
+    /// new submission epoch (`prepare_frame_styles` / `prepare_frame_resources`).
+    pub(crate) fn reset_uniform_pools(&self) {
         self.sdf_pipeline.reset_uniform_pool();
+        self.blit_pipeline.reset_uniform_pool();
         if let Some(ref p) = self.text_pipeline {
             p.reset_uniform_pool();
         }
         if let Some(ref p) = self.styled_text_pipeline {
             p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.kawase_pipeline {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.dual_filter_pipeline {
+            p.reset_uniform_pool();
+        }
+    }
+
+    /// Clears cached source `TextureView` bind groups on the blur pipelines when
+    /// `RegionBlurPool` reallocates its backing texture arrays.
+    pub(crate) fn clear_blur_bind_group_caches(&self) {
+        if let Some(ref p) = self.kawase_pipeline {
+            p.clear_bind_group_cache();
+        }
+        if let Some(ref p) = self.dual_filter_pipeline {
+            p.clear_bind_group_cache();
         }
     }
 

@@ -15,6 +15,9 @@ impl ViewTree {
     /// Returns [`LayoutError`] if layout computation fails.
     pub fn compute_layout(&mut self, width: f32, height: f32) -> Result<(), LayoutError> {
         let _span = tracing::trace_span!("ViewTree::compute_layout", width, height).entered();
+        let prev_viewport = self.layout_viewport.replace((width, height));
+        self.viewport_changed = prev_viewport != Some((width, height));
+        self.viewport_resized |= prev_viewport.is_some_and(|prev| prev != (width, height));
         // Auto-invalidate scene cache when viewport dimensions change (resize).
         // Cached fragments have baked-in clip rects from the old viewport.
         self.scene_cache
@@ -249,8 +252,9 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
-        self.viewport_changed =
-            self.layout_viewport.replace((width, height)) != Some((width, height));
+        let prev_viewport = self.layout_viewport.replace((width, height));
+        self.viewport_changed = prev_viewport != Some((width, height));
+        self.viewport_resized |= prev_viewport.is_some_and(|prev| prev != (width, height));
         // Auto-invalidate scene cache when viewport dimensions change (resize).
         self.scene_cache
             .invalidate_if_viewport_changed(width, height);
@@ -860,6 +864,7 @@ impl ViewTree {
         let mut any = false;
         for key in dirtied_keys {
             self.scene_cache.invalidate_key(key);
+            self.offset_only_transform_keys.remove(key);
             self.content_changed_keys.insert(key.to_owned());
             any = true;
         }
@@ -880,14 +885,27 @@ impl ViewTree {
     /// Returns `true` if the key resolved to a live node, `false` otherwise.
     pub fn set_node_transform_by_key(&mut self, key: &str, transform: NodeTransform) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
-            if self.node_transforms.get(&id) == Some(&transform) {
+            let prev = self.node_transforms.get(&id).copied();
+            if prev == Some(transform) {
                 return true;
+            }
+            let had_non_offset_dirty = self.content_changed_keys.contains(key)
+                && !self.offset_only_transform_keys.contains(key);
+            let prev_scale = prev.map_or(1.0, |nt| nt.scale);
+            let prev_opacity = prev.map_or(1.0, |nt| nt.opacity);
+            let scale_changed = (prev_scale - transform.scale).abs() > f32::EPSILON;
+            let opacity_changed = (prev_opacity - transform.opacity).abs() > f32::EPSILON;
+            if scale_changed {
+                self.scale_changed_keys.insert(key.to_owned());
             }
             self.node_transforms.insert(id, transform);
             // The transform changes the subtree's rendered position/scale/opacity,
             // none of which are part of the scene-cache validity key beyond
             // position.
             self.record_content_change_after_rebuild([key]);
+            if !scale_changed && !opacity_changed && !had_non_offset_dirty {
+                self.offset_only_transform_keys.insert(key.to_owned());
+            }
             true
         } else {
             false
@@ -899,8 +917,18 @@ impl ViewTree {
     /// Returns `true` if the key resolved to a live node, `false` otherwise.
     pub fn clear_node_transform_by_key(&mut self, key: &str) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
-            if self.node_transforms.remove(&id).is_some() {
+            let had_non_offset_dirty = self.content_changed_keys.contains(key)
+                && !self.offset_only_transform_keys.contains(key);
+            if let Some(removed) = self.node_transforms.remove(&id) {
+                let scale_changed = (removed.scale - 1.0).abs() > f32::EPSILON;
+                let opacity_changed = (removed.opacity - 1.0).abs() > f32::EPSILON;
+                if scale_changed {
+                    self.scale_changed_keys.insert(key.to_owned());
+                }
                 self.record_content_change_after_rebuild([key]);
+                if !scale_changed && !opacity_changed && !had_non_offset_dirty {
+                    self.offset_only_transform_keys.insert(key.to_owned());
+                }
             }
             true
         } else {
@@ -949,6 +977,8 @@ impl ViewTree {
     /// Clears all node transforms.
     pub fn clear_all_node_transforms(&mut self) {
         self.node_transforms.clear();
+        self.scale_changed_keys.clear();
+        self.offset_only_transform_keys.clear();
     }
 
     /// Returns the current scroll offset for a view, if any.

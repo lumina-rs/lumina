@@ -14,8 +14,10 @@ struct KawaseUniforms {
     texel_size: vec2<f32>,
     // Iteration offset: 0.5, 1.5, 2.5, 3.5 for iterations 1-4
     offset: f32,
-    // Padding for alignment
+    // Padding for 16-byte alignment
     _padding: f32,
+    // Valid source UV bounds [min_u, min_v, max_u, max_v]
+    uv_clamp: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -26,6 +28,14 @@ var input_texture: texture_2d<f32>;
 
 @group(1) @binding(1)
 var input_sampler: sampler;
+
+fn sample_clamped(uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(
+        input_texture,
+        input_sampler,
+        clamp(uv, uniforms.uv_clamp.xy, uniforms.uv_clamp.zw),
+    );
+}
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -49,11 +59,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // 5-tap pattern: center + 4 diagonal corners
     // This pattern, when iterated, produces a smooth Gaussian-like blur
-    var color = textureSample(input_texture, input_sampler, in.uv);
-    color += textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x, -offset.y));
-    color += textureSample(input_texture, input_sampler, in.uv + vec2( offset.x, -offset.y));
-    color += textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x,  offset.y));
-    color += textureSample(input_texture, input_sampler, in.uv + vec2( offset.x,  offset.y));
+    var color = sample_clamped(in.uv);
+    color += sample_clamped(in.uv + vec2(-offset.x, -offset.y));
+    color += sample_clamped(in.uv + vec2( offset.x, -offset.y));
+    color += sample_clamped(in.uv + vec2(-offset.x,  offset.y));
+    color += sample_clamped(in.uv + vec2( offset.x,  offset.y));
 
     return color / 5.0;
 }
@@ -70,11 +80,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_main_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
     let offset = uniforms.offset * uniforms.texel_size;
 
-    var color = encode_premultiplied(textureSample(input_texture, input_sampler, in.uv));
-    color += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x, -offset.y)));
-    color += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2( offset.x, -offset.y)));
-    color += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-offset.x,  offset.y)));
-    color += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2( offset.x,  offset.y)));
+    var color = encode_premultiplied(sample_clamped(in.uv));
+    color += encode_premultiplied(sample_clamped(in.uv + vec2(-offset.x, -offset.y)));
+    color += encode_premultiplied(sample_clamped(in.uv + vec2( offset.x, -offset.y)));
+    color += encode_premultiplied(sample_clamped(in.uv + vec2(-offset.x,  offset.y)));
+    color += encode_premultiplied(sample_clamped(in.uv + vec2( offset.x,  offset.y)));
 
     return decode_premultiplied(color / 5.0);
 }

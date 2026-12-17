@@ -319,6 +319,85 @@ pub(crate) fn linear_clamp_sampler(device: &wgpu::Device, label: &str) -> wgpu::
     })
 }
 
+/// Integer texel bounds `(x0, y0, x1, y1)` whose pixel centers `(ix + 0.5, iy + 0.5)`
+/// are strictly covered by a positioned quad `[rx, ry, rw, rh]` inside `(width, height)`.
+///
+/// Returns `None` if fewer than 1 full texel center is covered on either axis.
+pub(crate) fn written_texel_box(
+    rect: [f32; 4],
+    width: u32,
+    height: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    let [rx, ry, rw, rh] = rect;
+    if rw <= 0.0 || rh <= 0.0 || width == 0 || height == 0 {
+        return None;
+    }
+    let x0 = ((rx - 0.499).ceil().max(0.0) as u32).min(width);
+    let y0 = ((ry - 0.499).ceil().max(0.0) as u32).min(height);
+    let x1 = (((rx + rw) - 0.501).ceil().max(0.0) as u32).min(width);
+    let y1 = (((ry + rh) - 0.501).ceil().max(0.0) as u32).min(height);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Computes `[min_u, min_v, max_u, max_v]` UV clamp bounds for bilinear sampling
+/// from a `(src_w, src_h)` texture where only `valid_box = (x0, y0, x1, y1)` holds
+/// initialized pixels (under `LoadOp::Load`), preventing any subtexel weight on
+/// unwritten neighbor texels.
+pub(crate) fn uv_clamp_for_written_box(
+    valid_box: Option<(u32, u32, u32, u32)>,
+    src_w: u32,
+    src_h: u32,
+) -> [f32; 4] {
+    let Some((x0, y0, x1, y1)) = valid_box else {
+        return [0.0, 0.0, 1.0, 1.0];
+    };
+    let sw = src_w.max(1) as f32;
+    let sh = src_h.max(1) as f32;
+    let (min_u, max_u) = if x0 == 0 && x1 >= src_w {
+        (0.0, 1.0)
+    } else if x1 <= x0 + 1 {
+        let c = (x0 as f32 + 0.5) / sw;
+        (
+            if x0 == 0 { 0.0 } else { c },
+            if x1 >= src_w { 1.0 } else { c },
+        )
+    } else {
+        let lo = if x0 == 0 {
+            0.0
+        } else {
+            (x0 as f32 + 0.504) / sw
+        };
+        let hi = if x1 >= src_w {
+            1.0
+        } else {
+            (x1 as f32 - 0.504) / sw
+        };
+        (lo, hi.max(lo))
+    };
+    let (min_v, max_v) = if y0 == 0 && y1 >= src_h {
+        (0.0, 1.0)
+    } else if y1 <= y0 + 1 {
+        let c = (y0 as f32 + 0.5) / sh;
+        (
+            if y0 == 0 { 0.0 } else { c },
+            if y1 >= src_h { 1.0 } else { c },
+        )
+    } else {
+        let lo = if y0 == 0 {
+            0.0
+        } else {
+            (y0 as f32 + 0.504) / sh
+        };
+        let hi = if y1 >= src_h {
+            1.0
+        } else {
+            (y1 as f32 - 0.504) / sh
+        };
+        (lo, hi.max(lo))
+    };
+    [min_u, min_v, max_u, max_v]
+}
+
 /// Full-screen triangle render pipeline (vertex-buffer-less `vs_main` + custom
 /// `fs_entry`, triangle list, no culling).
 #[allow(clippy::too_many_arguments)]
@@ -528,5 +607,53 @@ mod tests {
     fn shader_time_starts_again_each_period() {
         assert_eq!(shader_time(3.0 * SHADER_TIME_PERIOD + 1.5), 1.5);
         assert_eq!(shader_time(0.0), 0.0);
+    }
+
+    #[test]
+    fn written_texel_box_matches_top_left_pixel_center_coverage() {
+        assert_eq!(
+            written_texel_box([0.0, 0.0, 200.0, 100.0], 1024, 768),
+            Some((0, 0, 200, 100))
+        );
+        // 200.3 does not cover pixel center 200.5 -> right edge stays 200.
+        assert_eq!(
+            written_texel_box([0.0, 0.0, 200.3, 100.5], 1024, 768),
+            Some((0, 0, 200, 100))
+        );
+        // 200.6 covers pixel center 200.5 -> right edge advances to 201.
+        assert_eq!(
+            written_texel_box([0.0, 0.0, 200.6, 100.6], 1024, 768),
+            Some((0, 0, 201, 101))
+        );
+        // Sub-pixel strip covering zero pixel centers returns None.
+        assert_eq!(written_texel_box([0.0, 0.0, 0.3, 100.0], 1024, 768), None);
+    }
+
+    #[test]
+    fn uv_clamp_for_written_box_prevents_unwritten_neighbor_taps() {
+        assert_eq!(
+            uv_clamp_for_written_box(None, 1000, 500),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            uv_clamp_for_written_box(Some((0, 0, 1000, 500)), 1000, 500),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+
+        let clamp = uv_clamp_for_written_box(Some((0, 0, 200, 100)), 1000, 500);
+        assert_eq!(clamp[0], 0.0);
+        assert_eq!(clamp[1], 0.0);
+        // At max_u, hardware bilinear coordinate `u * src_w - 0.5` must stay strictly
+        // below 199.0 so unwritten texel 200 gets zero bilinear weight.
+        assert!(clamp[2] * 1000.0 - 0.5 < 198.999);
+        assert!(clamp[2] * 1000.0 - 0.5 > 198.990);
+        assert!(clamp[3] * 500.0 - 0.5 < 98.999);
+
+        // 1-texel wide interior box clamps to exact texel center.
+        let thin = uv_clamp_for_written_box(Some((50, 20, 51, 21)), 1000, 500);
+        assert!((thin[0] - 50.5 / 1000.0).abs() < 1e-6);
+        assert!((thin[2] - 50.5 / 1000.0).abs() < 1e-6);
+        assert!((thin[1] - 20.5 / 500.0).abs() < 1e-6);
+        assert!((thin[3] - 20.5 / 500.0).abs() < 1e-6);
     }
 }

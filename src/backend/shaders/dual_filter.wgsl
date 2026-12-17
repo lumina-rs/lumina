@@ -16,8 +16,10 @@ struct DualFilterUniforms {
     texel_size: vec2<f32>,
     // Blur offset multiplier (controls blur strength per pass)
     offset: f32,
-    // Padding for alignment
+    // Padding for 16-byte alignment
     _padding: f32,
+    // Valid source UV bounds [min_u, min_v, max_u, max_v]
+    uv_clamp: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -28,6 +30,14 @@ var input_texture: texture_2d<f32>;
 
 @group(1) @binding(1)
 var input_sampler: sampler;
+
+fn sample_clamped(uv: vec2<f32>) -> vec4<f32> {
+    return textureSample(
+        input_texture,
+        input_sampler,
+        clamp(uv, uniforms.uv_clamp.xy, uniforms.uv_clamp.zw),
+    );
+}
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -52,11 +62,11 @@ fn fs_downsample(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // 5-tap pattern: center + 4 corners
     // Weight distribution: center = 4, corners = 1 each (total = 8)
-    var sum = textureSample(input_texture, input_sampler, in.uv) * 4.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x, -halfpixel.y));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x,  halfpixel.y));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x,  halfpixel.y));
+    var sum = sample_clamped(in.uv) * 4.0;
+    sum += sample_clamped(in.uv + vec2(-halfpixel.x, -halfpixel.y));
+    sum += sample_clamped(in.uv + vec2( halfpixel.x, -halfpixel.y));
+    sum += sample_clamped(in.uv + vec2(-halfpixel.x,  halfpixel.y));
+    sum += sample_clamped(in.uv + vec2( halfpixel.x,  halfpixel.y));
 
     return sum / 8.0;
 }
@@ -68,15 +78,15 @@ fn fs_upsample(in: VertexOutput) -> @location(0) vec4<f32> {
     let halfpixel = uniforms.texel_size * uniforms.offset;
 
     // 8-tap Dual Kawase upsample tent filter (weights 1 on cardinals, 3 on diagonals; sum = 16).
-    var sum = textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0));
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0));
+    var sum = sample_clamped(in.uv + vec2(-halfpixel.x * 2.0, 0.0));
+    sum += sample_clamped(in.uv + vec2(0.0, halfpixel.y * 2.0));
+    sum += sample_clamped(in.uv + vec2(halfpixel.x * 2.0, 0.0));
+    sum += sample_clamped(in.uv + vec2(0.0, -halfpixel.y * 2.0));
 
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y)) * 3.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y)) * 3.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y)) * 3.0;
-    sum += textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)) * 3.0;
+    sum += sample_clamped(in.uv + vec2(-halfpixel.x, halfpixel.y)) * 3.0;
+    sum += sample_clamped(in.uv + vec2(halfpixel.x, halfpixel.y)) * 3.0;
+    sum += sample_clamped(in.uv + vec2(halfpixel.x, -halfpixel.y)) * 3.0;
+    sum += sample_clamped(in.uv + vec2(-halfpixel.x, -halfpixel.y)) * 3.0;
 
     return sum / 16.0;
 }
@@ -94,11 +104,11 @@ fn fs_upsample(in: VertexOutput) -> @location(0) vec4<f32> {
 fn fs_downsample_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
     let halfpixel = uniforms.texel_size * uniforms.offset;
 
-    var sum = encode_premultiplied(textureSample(input_texture, input_sampler, in.uv)) * 4.0;
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y)));
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x, -halfpixel.y)));
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x,  halfpixel.y)));
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2( halfpixel.x,  halfpixel.y)));
+    var sum = encode_premultiplied(sample_clamped(in.uv)) * 4.0;
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(-halfpixel.x, -halfpixel.y)));
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2( halfpixel.x, -halfpixel.y)));
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(-halfpixel.x,  halfpixel.y)));
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2( halfpixel.x,  halfpixel.y)));
 
     return decode_premultiplied(sum / 8.0);
 }
@@ -109,15 +119,15 @@ fn fs_upsample_gamma(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Same tent kernel as fs_upsample: axial taps weight 1, diagonal taps
     // weight 3 (1 + 2), total 16 — only the averaging space differs.
-    var sum = encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x * 2.0, 0.0)));
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, halfpixel.y * 2.0)));
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x * 2.0, 0.0)));
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(0.0, -halfpixel.y * 2.0)));
+    var sum = encode_premultiplied(sample_clamped(in.uv + vec2(-halfpixel.x * 2.0, 0.0)));
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(0.0, halfpixel.y * 2.0)));
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(halfpixel.x * 2.0, 0.0)));
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(0.0, -halfpixel.y * 2.0)));
 
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, halfpixel.y))) * 3.0;
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, halfpixel.y))) * 3.0;
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(halfpixel.x, -halfpixel.y))) * 3.0;
-    sum += encode_premultiplied(textureSample(input_texture, input_sampler, in.uv + vec2(-halfpixel.x, -halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(-halfpixel.x, halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(halfpixel.x, halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(halfpixel.x, -halfpixel.y))) * 3.0;
+    sum += encode_premultiplied(sample_clamped(in.uv + vec2(-halfpixel.x, -halfpixel.y))) * 3.0;
 
     return decode_premultiplied(sum / 16.0);
 }

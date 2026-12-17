@@ -531,17 +531,34 @@ impl ContentLayerCache {
                 } else {
                     rebuild_counter
                 };
-                let size_matches = entry.rendered_bounds_size == (0.0, 0.0)
-                    || tree
-                        .get_node_for_view(id)
-                        .and_then(|node| tree.get_layout(node).ok())
-                        .is_some_and(|l| {
-                            (l.size.width - entry.rendered_bounds_size.0).abs() < 0.5
-                                && (l.size.height - entry.rendered_bounds_size.1).abs() < 0.5
-                        });
+                let (size_matches, resting_origin_inexact) = match tree
+                    .rendered_unrotated_bounds(id, alpha)
+                {
+                    Some(b) => {
+                        let size_ok = entry.rendered_bounds_size == (0.0, 0.0)
+                            || ((b.width - entry.rendered_bounds_size.0).abs() < 0.5
+                                && (b.height - entry.rendered_bounds_size.1).abs() < 0.5);
+                        let origin_inexact = if tree.has_active_offset_transform_for(id)
+                            || !tree.ancestors_scroll_at_rest(id)
+                        {
+                            false
+                        } else {
+                            let fx0 = (entry.rendered_bounds_origin.0 - entry.coverage[0]) * scale;
+                            let fx1 = (b.x - entry.coverage[0]) * scale;
+                            let fy0 = (entry.rendered_bounds_origin.1 - entry.coverage[1]) * scale;
+                            let fy1 = (b.y - entry.coverage[1]) * scale;
+                            let dx_shift = (fx1 - fx0) - (fx1.floor() - fx0.floor());
+                            let dy_shift = (fy1 - fy0) - (fy1.floor() - fy0.floor());
+                            dx_shift.abs() >= 1e-3 || dy_shift.abs() >= 1e-3
+                        };
+                        (size_ok, origin_inexact)
+                    }
+                    None => (entry.rendered_bounds_size == (0.0, 0.0), false),
+                };
                 entry.is_valid(offset, container_epoch)
                     && size_matches
                     && !resting_inexact
+                    && !resting_origin_inexact
                     && !uncached_stale_scrolled
                         .iter()
                         .any(|&vid| vid != id && tree.view_bakes_into_scroll_container(vid, key))
@@ -888,6 +905,7 @@ mod tests {
                 if has_fresh_quads {
                     let entry = cache.get_or_create(&sc.key);
                     entry.target = Some(Arc::clone(target));
+                    entry.rendered_bounds_size = (sc.bounds[2], sc.bounds[3]);
                     entry.mark_rendered(
                         sc.offset,
                         (sc.bounds[0], sc.bounds[1]),
@@ -1299,6 +1317,126 @@ mod tests {
             assert!(
                 f.quiescent && f.fresh.is_empty(),
                 "steady state serves cache"
+            );
+        }
+
+        #[test]
+        fn scaled_subtree_hits_cache_and_suppresses_overscan_during_zoom_and_resize() {
+            let item = View::new().key("item").style(
+                Style::new()
+                    .width(200.0)
+                    .height(600.0)
+                    .background(Color::srgb(0.2, 0.4, 0.6)),
+            );
+            let scroller = View::new()
+                .key("scroller")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(100.0)
+                        .column()
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true),
+                )
+                .child(item);
+            let zoom_root = View::new()
+                .key("zoom_root")
+                .style(Style::new().width(300.0).height(300.0).subtree_scale(0.75))
+                .child(scroller);
+            let root = View::new()
+                .style(Style::new().width(400.0).height(400.0))
+                .child(zoom_root);
+            let mut tree = ViewTree::new(root).expect("tree");
+            tree.compute_layout(400.0, 400.0).expect("initial layout");
+            tree.set_node_transform_by_key(
+                "zoom_root",
+                crate::layout::NodeTransform {
+                    offset: (10.0, 20.0),
+                    scale: 0.8,
+                    opacity: 1.0,
+                },
+            );
+
+            let target = dummy_target();
+            let mut state = InteractionContext::new();
+            let mut cache = ContentLayerCache::new();
+            let rebuild = tree.rebuild_counter();
+
+            // Frame 1: active NodeTransform::scale change (1.0 -> 0.8) is non-quiescent,
+            // suppresses overscan to [0.0; 4], and records scaled bounds
+            // (200*0.75*0.8 = 120, 100*0.75*0.8 = 60).
+            let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(!f1.quiescent);
+            assert_eq!(f1.fresh.len(), 1);
+            let entry1 = cache.get("scroller").expect("entry");
+            assert!(
+                (entry1.rendered_bounds_size.0 - 120.0).abs() < 0.01
+                    && (entry1.rendered_bounds_size.1 - 60.0).abs() < 0.01,
+                "expected scaled rendered bounds (120, 60), got {:?}",
+                entry1.rendered_bounds_size
+            );
+            assert_eq!(
+                entry1.coverage, [0.0; 4],
+                "active scale change frame must suppress 3x overscan"
+            );
+
+            // Frame 2: first quiescent settle frame at steady scale 0.6 validates the
+            // entry and restores full scaled overscan (60px).
+            let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(f2.quiescent);
+            assert_eq!(f2.fresh.len(), 1);
+            let cov2 = cache.get("scroller").expect("entry").coverage;
+            assert!(
+                cov2[3] > 50.0,
+                "settle frame must restore full scaled overscan, got {cov2:?}"
+            );
+
+            // Frame 3: steady non-1.0 scale (0.75 * 0.8 = 0.6) MUST hit the cache!
+            let f3 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert!(
+                f3.quiescent && f3.fresh.is_empty(),
+                "steady non-1.0 scaled subtree must hit ContentLayerCache, got {:?}",
+                f3.fresh
+            );
+
+            // Pure pan (offset-only NodeTransform) keeps the container quiescent under
+            // `content_cache_quiescence` (mirroring FrameRenderer) and serves the cache!
+            tree.set_node_transform_by_key(
+                "zoom_root",
+                crate::layout::NodeTransform {
+                    offset: (30.0, 45.0),
+                    scale: 0.8,
+                    opacity: 1.0,
+                },
+            );
+            let quiescence = tree.content_cache_quiescence(&state);
+            assert!(
+                tree.is_scroll_container_quiescent("scroller", &quiescence, &state),
+                "pure ancestor offset pan must keep descendant scroll container quiescent"
+            );
+            let pan_cached = cache.valid_keys_for_frame(&tree, 1.0, rebuild, 1.0);
+            assert!(
+                pan_cached.contains("scroller"),
+                "pure ancestor offset pan must hit ContentLayerCache"
+            );
+            let pan_scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &pan_cached);
+            assert!(
+                !pan_scene
+                    .quad_groups
+                    .iter()
+                    .any(|g| g.scroll_container_key.as_deref() == Some("scroller")),
+                "pure pan must emit zero fresh scroll quad groups"
+            );
+
+            // Active viewport resize suppresses overscan to [0.0; 4] on the resize frame.
+            cache.clear();
+            tree.compute_layout(480.0, 400.0).expect("resized layout");
+            let f_resize = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
+            assert_eq!(f_resize.fresh.len(), 1);
+            assert_eq!(
+                cache.get("scroller").expect("entry").coverage,
+                [0.0; 4],
+                "active viewport resize frame must suppress 3x overscan"
             );
         }
     }

@@ -418,6 +418,10 @@ pub struct ViewTree {
     /// because the window did tracks the window edge instead of springing.
     layout_viewport: Option<(f32, f32)>,
     pub(super) viewport_changed: bool,
+    /// True when `layout_viewport` changed from a previously laid-out size
+    /// (`false` on initial layout), suppressing dead `3×` scroll-RTT overscan
+    /// during live window resize frames.
+    pub(super) viewport_resized: bool,
 
     /// Size-transition springs for views that opted in with
     /// [`View::animate_size`](crate::View::animate_size), by key (see
@@ -474,6 +478,18 @@ pub struct ViewTree {
     /// Keys changed after rebuild via [`record_content_change_after_rebuild`],
     /// used for per-subtree content-layer quiescence.
     pub(super) content_changed_keys: HashSet<String>,
+
+    /// Subset of `content_changed_keys` whose `NodeTransform::scale` changed
+    /// since the last generated scene, suppressing dead `3×` scroll-RTT
+    /// overscan during active zoom gestures while leaving hover/fade in-place
+    /// RTT updates intact.
+    pub(super) scale_changed_keys: HashSet<String>,
+
+    /// Subset of `content_changed_keys` whose only mutation since the last
+    /// generated scene was an `offset`-only `NodeTransform` change (`scale` and
+    /// `opacity` unchanged), allowing descendant cached scroll containers to
+    /// pan rigid-body via Phase 0c blit without re-rendering their RTTs.
+    pub(super) offset_only_transform_keys: HashSet<String>,
 
     /// True when a post-rebuild content change cannot be scoped to specific keys.
     pub(super) content_changed_global: bool,
@@ -649,6 +665,7 @@ impl ViewTree {
             measured_with_fonts: None,
             layout_viewport: None,
             viewport_changed: false,
+            viewport_resized: false,
             size_springs: HashMap::new(),
             sizes_in_motion: false,
             design_tokens: crate::api::design::DesignTokens::default(),
@@ -660,6 +677,8 @@ impl ViewTree {
             scroll_offsets_changed: false,
             content_changed_after_rebuild: false,
             content_changed_keys: HashSet::new(),
+            scale_changed_keys: HashSet::new(),
+            offset_only_transform_keys: HashSet::new(),
             content_changed_global: false,
             #[cfg(feature = "devtools")]
             live_overrides: super::live_override::LiveOverrideMap::default(),

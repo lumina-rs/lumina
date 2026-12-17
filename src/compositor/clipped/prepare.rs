@@ -424,10 +424,10 @@ impl Compositor {
             .collect();
 
         let bucket_scroll_dim = |n: u32| -> u32 {
-            // Quantize to 128px buckets (clamped to device max) so small
-            // window resizes reuse existing scroll RTT textures without
-            // GPU reallocation churn.
-            let bucketed = n.div_ceil(128).saturating_mul(128);
+            // Quantize to 256px buckets (clamped to device max) so live window
+            // resizes and zoom gestures reuse existing scroll RTT textures
+            // without GPU reallocation churn.
+            let bucketed = n.div_ceil(256).saturating_mul(256);
             bucketed.min(max_texture_dim).max(n)
         };
         let scroll_coverage_geometry: HashMap<String, RttGeometry> = fitted_scroll_infos

@@ -26,6 +26,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use super::view_bind_group::ViewBindGroupPool;
+
 /// Uniform data passed to the Kawase blur shader.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -34,8 +36,11 @@ pub struct KawaseUniforms {
     pub texel_size: [f32; 2],
     /// Iteration offset: 0.5, 1.5, 2.5, 3.5, ... for iterations 1, 2, 3, 4, ...
     pub offset: f32,
-    /// Padding for alignment
+    /// Padding for 16-byte alignment
     pub _padding: f32,
+    /// Valid source UV bounds `[min_u, min_v, max_u, max_v]` so scissored
+    /// `LoadOp::Load` passes never sample outside the written region.
+    pub uv_clamp: [f32; 4],
 }
 
 impl Default for KawaseUniforms {
@@ -44,6 +49,7 @@ impl Default for KawaseUniforms {
             texel_size: [1.0 / 800.0, 1.0 / 600.0],
             offset: 0.5,
             _padding: 0.0,
+            uv_clamp: [0.0, 0.0, 1.0, 1.0],
         }
     }
 }
@@ -75,10 +81,15 @@ pub struct KawaseBlurParams<'a> {
 pub struct KawasePipeline {
     pipeline: wgpu::RenderPipeline,
     pipeline_gamma: wgpu::RenderPipeline,
+    uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Target format — decides the blend space filter requests clamp against.
     target_format: wgpu::TextureFormat,
+    /// Per-frame pool of `(Buffer, BindGroup)` uniform slots when a `Queue` is supplied.
+    uniform_pool: super::UniformSlotPool,
+    /// Identity-keyed cache of bind groups for `blur_a` / `blur_b` source views.
+    source_bind_groups: ViewBindGroupPool,
 }
 
 impl KawasePipeline {
@@ -138,9 +149,22 @@ impl KawasePipeline {
             target_format,
             pipeline,
             pipeline_gamma,
+            uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
+            uniform_pool: super::UniformSlotPool::default(),
+            source_bind_groups: ViewBindGroupPool::new(32),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new submission epoch.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
+    }
+
+    /// Drops cached source bind groups (e.g. when `RegionBlurPool` resizes).
+    pub(crate) fn clear_bind_group_cache(&self) {
+        self.source_bind_groups.clear();
     }
 
     /// Encodes a complete Kawase blur with isolated uniform data per iteration.
@@ -195,28 +219,78 @@ impl KawasePipeline {
         filter_space: crate::backend::BlendSpace,
         active_rect: Option<[f32; 4]>,
     ) -> bool {
+        self.encode_blur_scissored_with_queue(
+            encoder,
+            device,
+            None,
+            blur_a,
+            blur_b,
+            width,
+            height,
+            plan,
+            filter_space,
+            active_rect,
+        )
+    }
+
+    /// Scissored Kawase blur using pooled uniform buffers and cached bind groups
+    /// when `queue` is supplied.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_blur_scissored_with_queue(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        blur_a: &wgpu::TextureView,
+        blur_b: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::KawasePlan,
+        filter_space: crate::backend::BlendSpace,
+        active_rect: Option<[f32; 4]>,
+    ) -> bool {
         let iterations = plan.iterations.clamp(1, super::KAWASE_MAX_ITERATIONS);
         let mut result_in_a = false;
 
         let texel_size = [1.0 / width as f32, 1.0 / height as f32];
+        let mut valid_src = active_rect.and_then(|r| super::written_texel_box(r, width, height));
 
         for i in 0..iterations {
             // Offsets grow 0.5, 1.5, 2.5, … per pass, scaled by the plan.
             let offset = plan.offset_scale * (i as f32 + 0.5);
+            let uv_clamp = super::uv_clamp_for_written_box(valid_src, width, height);
 
             let uniforms = KawaseUniforms {
                 texel_size,
                 offset,
                 _padding: 0.0,
+                uv_clamp,
             };
 
-            let uniform_bind_group_layout = self.pipeline.get_bind_group_layout(0);
-            let temp_uniform_bind_group = super::uniform_bind_group(
-                device,
-                &uniform_bind_group_layout,
-                "Kawase Temp Uniform Bind Group",
-                &uniforms,
-            );
+            let temp_uniform_bind_group = match queue {
+                Some(q) => self.uniform_pool.acquire(
+                    device,
+                    q,
+                    "Kawase Uniform Slot",
+                    &uniforms,
+                    |buffer| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Kawase Uniform Bind Group (Pooled)"),
+                            layout: &self.uniform_bind_group_layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            }],
+                        })
+                    },
+                ),
+                None => super::uniform_bind_group(
+                    device,
+                    &self.uniform_bind_group_layout,
+                    "Kawase Temp Uniform Bind Group",
+                    &uniforms,
+                ),
+            };
 
             // Alternate between textures
             let (source, target) = if i % 2 == 0 {
@@ -225,28 +299,40 @@ impl KawasePipeline {
                 (blur_b, blur_a)
             };
 
-            let source_bind_group = super::sampled_texture_bind_group(
-                device,
-                &self.texture_bind_group_layout,
-                "Kawase Source Bind Group (Isolated)",
-                source,
-                &self.sampler,
-            );
+            let source_bind_group = self.source_bind_groups.get(source, || {
+                super::sampled_texture_bind_group(
+                    device,
+                    &self.texture_bind_group_layout,
+                    "Kawase Source Bind Group (Cached)",
+                    source,
+                    &self.sampler,
+                )
+            });
 
             // Scissor to the placed region plus the exact remaining tap reach of
-            // subsequent passes so empty slot area outside the region is skipped.
+            // subsequent passes (at least 1 texel on the final pass for composite bilinear
+            // filtering) so empty slot area outside the region is skipped.
             let scissor = active_rect.and_then(|[rx, ry, rw, rh]| {
                 let mut remaining_reach = 0.0_f32;
                 for j in (i + 1)..iterations {
                     remaining_reach += plan.offset_scale * (j as f32 + 0.5) + 1.0;
                 }
-                let pad = remaining_reach.ceil();
+                let pad = remaining_reach.ceil().max(1.0);
                 let x0 = (rx - pad).floor().max(0.0) as u32;
                 let y0 = (ry - pad).floor().max(0.0) as u32;
                 let x1 = (rx + rw + pad).ceil().min(width as f32).max(0.0) as u32;
                 let y1 = (ry + rh + pad).ceil().min(height as f32).max(0.0) as u32;
                 (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
             });
+            valid_src = scissor.map(|(x, y, w, h)| (x, y, x + w, y + h));
+
+            let is_partial_scissor = scissor
+                .is_some_and(|(sx, sy, sw, sh)| sx > 0 || sy > 0 || sw < width || sh < height);
+            let load_op = if is_partial_scissor {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            };
 
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Kawase Blur Pass (Isolated)"),
@@ -254,7 +340,7 @@ impl KawasePipeline {
                     view: target,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: load_op,
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -311,12 +397,13 @@ mod tests {
     fn kawase_uniforms_default() {
         let uniforms = KawaseUniforms::default();
         assert!((uniforms.offset - 0.5).abs() < 0.001);
+        assert_eq!(uniforms.uv_clamp, [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]
     fn kawase_uniforms_size() {
-        // Verify uniform struct is 16 bytes (4 x f32)
-        assert_eq!(std::mem::size_of::<KawaseUniforms>(), 16);
+        // Verify uniform struct is 32 bytes (8 x f32)
+        assert_eq!(std::mem::size_of::<KawaseUniforms>(), 32);
     }
 
     #[test]

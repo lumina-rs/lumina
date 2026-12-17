@@ -520,6 +520,100 @@ impl ViewTree {
         best
     }
 
+    /// Returns a view's unrotated painted bounds in tree-local logical space
+    /// at scroll interpolation `alpha` — folding ancestor `subtree_scale`s,
+    /// ancestor and own [`NodeTransform`]s, and ancestor scroll offsets —
+    /// matching `ScrollContainerInfo::bounds` recorded by scene generation.
+    pub(crate) fn rendered_unrotated_bounds(&self, view_id: ViewId, alpha: f32) -> Option<Rect> {
+        view_tree_hit_test::unrotated_rendered_bounds(self, view_id, alpha)
+    }
+
+    /// Returns `true` if `view_id` or any ancestor along its path had an
+    /// `offset`-only [`NodeTransform`] change this frame.
+    pub(crate) fn has_active_offset_transform_for(&self, view_id: ViewId) -> bool {
+        if self.offset_only_transform_keys.is_empty() {
+            return false;
+        }
+        let Some(path) = self.view_paths.get(&view_id) else {
+            return false;
+        };
+        let mut cursor = self.root();
+        if cursor
+            .get_key()
+            .is_some_and(|k| self.offset_only_transform_keys.contains(k))
+        {
+            return true;
+        }
+        for &idx in path {
+            let Some(child) = cursor.children.get(idx) else {
+                return false;
+            };
+            cursor = child;
+            if cursor
+                .get_key()
+                .is_some_and(|k| self.offset_only_transform_keys.contains(k))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns `true` if all strict ancestors of `view_id` have their scroll
+    /// offsets at rest (`prev == current`).
+    pub(crate) fn ancestors_scroll_at_rest(&self, view_id: ViewId) -> bool {
+        let Some(path) = self.view_paths.get(&view_id) else {
+            return true;
+        };
+        let mut cursor = self.root();
+        for &idx in path {
+            if !self.scroll_offset_at_rest(cursor.id()) {
+                return false;
+            }
+            let Some(child) = cursor.children.get(idx) else {
+                return true;
+            };
+            cursor = child;
+        }
+        true
+    }
+
+    /// Returns `true` when `view_id`'s cached scroll container should skip
+    /// `3×` overscan expansion on this frame because either the window
+    /// viewport is actively resizing or an ancestor (or the container itself)
+    /// changed [`NodeTransform::scale`] this frame.
+    pub(crate) fn suppress_scroll_overscan_for(&self, view_id: ViewId) -> bool {
+        if self.viewport_resized {
+            return true;
+        }
+        if self.scale_changed_keys.is_empty() {
+            return false;
+        }
+        let Some(path) = self.view_paths.get(&view_id) else {
+            return false;
+        };
+        let mut cursor = self.root();
+        if cursor
+            .get_key()
+            .is_some_and(|k| self.scale_changed_keys.contains(k))
+        {
+            return true;
+        }
+        for &idx in path {
+            let Some(child) = cursor.children.get(idx) else {
+                return false;
+            };
+            cursor = child;
+            if cursor
+                .get_key()
+                .is_some_and(|k| self.scale_changed_keys.contains(k))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Maps a window-space point into this tree's layout space (see
     /// [`view_tree_hit_test::window_to_tree`]).
     pub(crate) fn window_to_tree(&self, x: f32, y: f32) -> Option<(f32, f32)> {

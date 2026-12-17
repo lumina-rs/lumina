@@ -408,6 +408,9 @@ pub(crate) fn prepare_pool_for_regions(
         swapped |=
             pool.ensure_mip_levels(device, crate::backend::pipelines::pyramid_levels(w, h))?;
     }
+    if swapped {
+        resources.clear_blur_bind_group_caches();
+    }
     Ok(swapped)
 }
 
@@ -777,30 +780,67 @@ fn encode_one_region(
             )
         };
 
-        resources.blit_pipeline.encode_copy_isolated(
-            encoder,
-            queue,
-            device,
-            &BlitCopyParams {
-                source: source_view,
-                target: &blur_a_view,
-                viewport_width: blur_w,
-                viewport_height: blur_h,
-                tint: [1.0, 1.0, 1.0, 1.0],
-                clear: true,
-                scissor_rect: None,
-                source_rect: Some(source_uv),
-                corner_radii: [0.0; 4],
-                sdf_clip_rect: None,
-                dest_rect: Some(placed.dest_rect),
-            },
-        );
+        let can_scissor_pass1 = progressive.is_none()
+            && sigma_slot > 0.0
+            && !matches!(
+                crate::backend::pipelines::plan(config.algorithm, sigma_slot),
+                crate::backend::pipelines::BlurPlan::Gaussian { .. }
+            )
+            && crate::backend::pipelines::written_texel_box(placed.dest_rect, blur_w, blur_h)
+                .is_some();
+
+        if can_scissor_pass1 {
+            let [dx, dy, dw, dh] = placed.dest_rect;
+            let sx = dx.floor().max(0.0) as u32;
+            let sy = dy.floor().max(0.0) as u32;
+            let sw = ((dx + dw).ceil() - dx.floor().max(0.0)).max(1.0) as u32;
+            let sh = ((dy + dh).ceil() - dy.floor().max(0.0)).max(1.0) as u32;
+            let is_partial = sx > 0 || sy > 0 || sw < blur_w || sh < blur_h;
+            resources.blit_pipeline.encode_copy_opaque_isolated(
+                encoder,
+                queue,
+                device,
+                &BlitCopyParams {
+                    source: source_view,
+                    target: &blur_a_view,
+                    viewport_width: blur_w,
+                    viewport_height: blur_h,
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                    clear: !is_partial,
+                    scissor_rect: is_partial.then_some([sx, sy, sw, sh]),
+                    source_rect: Some(source_uv),
+                    corner_radii: [0.0; 4],
+                    sdf_clip_rect: Some([0.0; 4]),
+                    dest_rect: Some(placed.dest_rect),
+                },
+            );
+        } else {
+            resources.blit_pipeline.encode_copy_isolated(
+                encoder,
+                queue,
+                device,
+                &BlitCopyParams {
+                    source: source_view,
+                    target: &blur_a_view,
+                    viewport_width: blur_w,
+                    viewport_height: blur_h,
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                    clear: true,
+                    scissor_rect: None,
+                    source_rect: Some(source_uv),
+                    corner_radii: [0.0; 4],
+                    sdf_clip_rect: None,
+                    dest_rect: Some(placed.dest_rect),
+                },
+            );
+        }
 
         // ----- Pass 2: Apply blur in place via ping-pong --------------------
         let in_a = blur_region(
             resources,
             encoder,
             device,
+            Some(queue),
             &BlurRegionParams {
                 region_slot: region_pool_index,
                 blur_a: &blur_a_view,
@@ -811,7 +851,7 @@ fn encode_one_region(
                 preference: config.algorithm,
                 progressive: progressive.as_ref(),
                 filter_space: config.filter_space,
-                active_rect: Some(placed.dest_rect),
+                active_rect: can_scissor_pass1.then_some(placed.dest_rect),
             },
             fidelity,
         )?;
@@ -952,6 +992,7 @@ pub(crate) fn blur_region(
     resources: &CompositorResources,
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
     p: &BlurRegionParams<'_>,
     fidelity: &mut FidelityReport,
 ) -> Result<bool, crate::backend::OverDeviceLimit> {
@@ -1020,16 +1061,19 @@ pub(crate) fn blur_region(
                 return Ok(true);
             }
             tracing::debug!("Gaussian blur pipeline not available, falling back to Kawase");
-            Ok(kawase_region(resources, encoder, device, p, fidelity))
+            Ok(kawase_region(
+                resources, encoder, device, queue, p, fidelity,
+            ))
         }
-        crate::backend::pipelines::BlurPlan::Kawase(_) => {
-            Ok(kawase_region(resources, encoder, device, p, fidelity))
-        }
+        crate::backend::pipelines::BlurPlan::Kawase(_) => Ok(kawase_region(
+            resources, encoder, device, queue, p, fidelity,
+        )),
         crate::backend::pipelines::BlurPlan::DualFilter(plan) => {
             if let Some(ref dual_filter) = resources.dual_filter_pipeline
-                && dual_filter.encode_blur_isolated_scissored(
+                && dual_filter.encode_blur_scissored_with_queue(
                     encoder,
                     device,
+                    queue,
                     p.region_slot,
                     p.blur_a,
                     p.blur_b,
@@ -1045,7 +1089,9 @@ pub(crate) fn blur_region(
                 }
                 return Ok(false);
             }
-            Ok(kawase_region(resources, encoder, device, p, fidelity))
+            Ok(kawase_region(
+                resources, encoder, device, queue, p, fidelity,
+            ))
         }
     }
 }
@@ -1057,6 +1103,7 @@ fn kawase_region(
     resources: &CompositorResources,
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
     p: &BlurRegionParams<'_>,
     fidelity: &mut FidelityReport,
 ) -> bool {
@@ -1077,9 +1124,10 @@ fn kawase_region(
             offset_scale: 1.0,
         }
     });
-    kawase.encode_blur_isolated_scissored(
+    kawase.encode_blur_scissored_with_queue(
         encoder,
         device,
+        queue,
         p.blur_a,
         p.blur_b,
         p.blur_w,
