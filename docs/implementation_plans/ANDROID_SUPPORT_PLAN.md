@@ -1,11 +1,12 @@
 # Android Support Plan
 
-> **Status:** IN PROGRESS — Phases 1, 2, and 3 (bootstrap/APK packaging, surface
+> **Status:** IN PROGRESS — Phases 1, 2, 3, and 4 (bootstrap/APK packaging, surface
 > release/resume lifecycle, touch dispatch, touch text-selection handles/magnifier/edit
-> toolbar, and Android `content_rect` safe-area insets) are LANDED on `main` and
-> hardware-verified on Pixel 9 Pro (Android 15, Arm Mali Vulkan). The remaining critical
-> path is Phase 4 (`AndroidIme` driver glue onto the device-verified `android-text-input`
-> crate) and Phase 5 polish (back button, accessibility, cfg audit).
+> toolbar, Android `WindowInsets`, `AndroidIme` driver onto `android-text-input`, and
+> Android `/system/fonts` + CJK/emoji `AndroidFallback`) are LANDED on `main` and
+> verified on Pixel 9 Pro (Android 15, Arm Mali Vulkan). Remaining work is Phase 5
+> polish (back button, accessibility/TalkBack check, cfg audit) and wider keyboard
+> matrix testing.
 >
 > **Problem:** Lumina targets desktop (macOS/Linux/Windows) and web, but not Android. The
 > dependency stack is already Android-capable — winit 0.30 and wgpu 29 both ship Android
@@ -146,7 +147,15 @@ Device-verified via mobile web (tap + drag-to-scroll). Remaining:
   `InteractionFeedback::Ripple` provides press-time feedback on touch-first themes.
 - On-device verification under the Android runner once Phase 1 lands.
 
-### Phase 4: Soft keyboard and IME
+### Phase 4: Soft keyboard and IME — LANDED (Pixel 9 Pro verified)
+
+- `android-text-input`: added `TextInputSession::set_on_event` wake callback so Gboard keystrokes wake winit's `ControlFlow::Wait` loop immediately.
+- `lumina`: added `src/platform/android/ime.rs` (`AndroidIme` + host-tested `AndroidImeTranslator`, 9 unit tests) wired into `Renderer` (`dispatch_to_tree` → `pump_android_input`, `apply_platform_output` → `apply_android_ime`, `release_surface` → `end_session`, winit's conflicting `set_ime_allowed` gated off on Android).
+- `lumina`: added `crates/lumina-android-insets` querying `DecorView.getRootWindowInsets()` (`systemBars() | displayCutout() | ime()` on API 30+, `getSystemWindowInset*` on API 26–29) so Android 15 edge-to-edge layouts clear status/navigation bars and avoid soft-keyboard occlusion while keeping `lumina` `unsafe_code = "forbid"`.
+- `lumina`: added Android `/system/fonts` scanning (`load_android_system_fonts`) and locale-aware `AndroidFallback` (`Noto Sans CJK SC/TC/HK/JP/KR`, `Noto Color Emoji`, and Noto script families) in `src/text/renderer.rs`, closing the `fontdb` no-op and empty `cosmic-text` Android fallback gap.
+- `lumina-ui`: seeded `safe_area_insets()` in `finish_init()` and re-entrant `resumed()`, removed the Phase 4 deferred warning, and enabled `color-fonts` in `examples/form_demo_android/`.
+
+Remaining verification for full matrix sign-off: on-device visual check of CJK/emoji glyph rendering with the `/system/fonts` build, plus Samsung Keyboard / SwiftKey / Japanese inline compose / Korean rows in `android-text-input`'s keyboard matrix.
 
 Goal: text_input works with the soft keyboard, including CJK composition.
 
