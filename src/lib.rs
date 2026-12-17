@@ -19,12 +19,6 @@
 //!   (web engines, terminals, game viewports) via shared `wgpu::Device` — zero-copy
 //!   compositing with a single draw call per viewport
 
-#![warn(missing_docs)]
-#![warn(clippy::all)]
-#![cfg_attr(not(test), deny(clippy::unwrap_used))]
-#![cfg_attr(not(test), deny(clippy::expect_used))]
-#![cfg_attr(not(test), deny(clippy::panic))]
-
 // Core modules (always available)
 pub mod api;
 /// Native, occlusion-aware event-loop runner ([`app_loop::AppLoop`]).

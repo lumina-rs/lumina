@@ -24,6 +24,8 @@
 //! - Enter: Clear text buffer (when not composing)
 //! - Escape (when not composing) or Cmd/Ctrl+Q: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::text::TextField;

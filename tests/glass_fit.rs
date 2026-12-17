@@ -360,6 +360,7 @@ impl InkMask {
         }
     }
 
+    /// Returns `true` if pixel `(x, y)` is covered by label ink.
     pub fn is_ink(&self, x: u32, y: u32) -> bool {
         self.ink
             .get((y * self.width + x) as usize)
@@ -370,8 +371,11 @@ impl InkMask {
 
 /// One entry of the reference manifest.
 pub struct Capture {
+    /// Filename of the reference capture image.
     pub file: String,
+    /// Probe configuration recorded for this capture.
     pub probe: Probe,
+    /// Element and backdrop geometry for this capture.
     pub geometry: ProbeGeometry,
     variant: String,
     appearance: String,
@@ -388,6 +392,7 @@ pub struct Capture {
 impl Capture {
     /// Whether pixel `(x, y)` is ink to leave out of every comparison: the
     /// label's text, or its pointer.
+    /// Returns `true` if pixel `(x, y)` is covered by label ink.
     pub fn is_ink(&self, x: u32, y: u32) -> bool {
         self.ink.as_ref().is_some_and(|m| m.is_ink(x, y)) || self.in_pointer(x, y)
     }
@@ -429,6 +434,7 @@ impl Capture {
             .map(|start| start..start + height)
     }
 
+    /// Human-readable label identifying this capture's preset and axes.
     pub fn preset_label(&self) -> String {
         let mut label = format!("{}/{}", self.variant, self.appearance);
         if self.tint.is_some() {
@@ -600,6 +606,7 @@ fn load_set(dir: &Path) -> Result<(Vec<String>, Vec<Capture>), String> {
     Ok((header, captures))
 }
 
+/// Loads a reference PNG capture into a [`Frame`].
 pub fn load_reference(path: &Path) -> Result<Frame, String> {
     let image = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (w, h) = (image.width(), image.height());

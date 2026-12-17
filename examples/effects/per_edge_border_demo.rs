@@ -11,6 +11,8 @@
 //!
 //! Run with: cargo run --example per_edge_border_demo
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use lumina::Quad;
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};

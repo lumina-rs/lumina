@@ -24,6 +24,8 @@
 //! Controls:
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use lumina::api::{BlurRamp, Filter};
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;

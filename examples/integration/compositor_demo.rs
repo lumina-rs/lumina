@@ -26,6 +26,8 @@
 //!
 //! For output on a bare DRM/KMS display, see `kiosk_demo`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 fn main() {
     use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
     use lumina::backend::RenderError;

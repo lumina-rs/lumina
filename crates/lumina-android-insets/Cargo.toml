@@ -18,3 +18,14 @@ jni = "0.22.4"
 # Only the single `activity_of` cast from `AndroidApp::activity_as_ptr()` carries
 # a local `#[allow(unsafe_code)]`; no `unsafe fn` is exported.
 unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"

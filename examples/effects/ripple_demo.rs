@@ -34,6 +34,8 @@
 //! - **Hover**: See reveal highlight follow the pointer
 //! - **Q/Escape**: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};

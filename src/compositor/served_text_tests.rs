@@ -3,6 +3,8 @@
 //! anchor, the layout assistive technology reads — exactly as a fresh render
 //! of the same frame would.
 
+#![allow(clippy::expect_used)]
+
 use crate::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
 use crate::api::{Color, Overflow, View};
 use crate::layout::{InteractionContext, Rect, ViewTree};

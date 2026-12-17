@@ -49,6 +49,8 @@
 //!     Tab / Shift+Tab         - Cycle through text samples
 //!     Escape / Cmd+Q / Ctrl+Q - Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use web_time::Instant;
 
 use lumina::api::AlignItems;

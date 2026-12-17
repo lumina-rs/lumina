@@ -20,6 +20,8 @@
 //! - O: Toggle occlusion culling (to see performance difference)
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[cfg(feature = "text")]
 use lumina::RenderLayer;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};

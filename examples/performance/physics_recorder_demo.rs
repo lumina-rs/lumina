@@ -22,6 +22,8 @@
 //!
 //! Recordings are saved to `.lumina/recordings/` which is gitignored by default.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::time::Duration;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};

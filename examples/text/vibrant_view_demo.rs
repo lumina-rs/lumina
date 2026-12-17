@@ -14,6 +14,8 @@
 //! Controls:
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{Color, Radius, Space, TextTier, VibrantTextConfig, View, ViewTree};

@@ -14,6 +14,8 @@
 //! a device and is a staging-buffer memcpy either way. The question this bench
 //! exists to answer is which half of the CPU work dominates.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::hash::{Hash, Hasher};
 use std::hint::black_box;
 use std::io::Cursor;

@@ -19,6 +19,8 @@
 //! - **F9**: Toggle profiler overlay (automatic in `AppLoop` with `--features profiler`)
 //! - **Q/Escape**: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::time::Instant;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};

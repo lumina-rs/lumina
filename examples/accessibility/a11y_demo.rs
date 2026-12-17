@@ -16,6 +16,8 @@
 //! - Escape: Close modal dialog (when open) or quit
 //! - Q: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::cell::Cell;
 use std::rc::Rc;
 

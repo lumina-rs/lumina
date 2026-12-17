@@ -10,6 +10,8 @@
 //! - **R**: Reset zoom and position
 //! - **Q/Escape**: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::time::Instant;
 
 use lumina::Quad;

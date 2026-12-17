@@ -17,6 +17,8 @@
 //! - E: Inject a Wireworld electron head at the cursor
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod automata;
 
 use automata::{Boundary, CellGrid, Generations, LifeLike, Rule, Wireworld};

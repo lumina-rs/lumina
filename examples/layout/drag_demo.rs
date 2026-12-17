@@ -14,6 +14,8 @@
 //! - Escape: Cancel active drag
 //! - Q: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::cell::Cell;
 use std::rc::Rc;
 

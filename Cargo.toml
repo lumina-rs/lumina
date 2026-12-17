@@ -21,6 +21,7 @@ exclude = [
     ".github/",
     "AGENTS.md",
     "RELEASING.md",
+    "clippy.toml",
     "deny.toml",
     "docs/*",
     "!docs/reference/",
@@ -430,9 +431,14 @@ full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "
 # `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the
 # table covers every target (examples, tests, benches), not just the library.
 unsafe_code = "forbid"
+missing_docs = "warn"
 
-# Security-relevant Clippy lints — production code denies unwrap/expect via lib.rs
 [lints.clippy]
+all = { level = "warn", priority = -1 }
+# Panic-free rule across library and examples; tests opt out via clippy.toml.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
 
 # Performance-optimized release profile
 [profile.release]

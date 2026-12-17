@@ -28,6 +28,8 @@
 //!   Space      - Pause / resume
 //!   Q/Escape   - Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::time::Duration;

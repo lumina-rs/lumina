@@ -427,6 +427,7 @@ fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: S
 }
 
 #[cfg(all(test, any(feature = "a11y", target_arch = "wasm32")))]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::api::Style;

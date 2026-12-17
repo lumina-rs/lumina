@@ -21,6 +21,8 @@
 //! - D: Toggle Disabled state on the "Disabled" button
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 

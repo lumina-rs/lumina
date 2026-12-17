@@ -33,6 +33,8 @@
 //!   H           - Toggle on-screen help overlay (also prints controls)
 //!   Q/Escape    - Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::VecDeque;
 use std::time::Instant;
 

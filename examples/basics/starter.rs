@@ -16,6 +16,8 @@
 //! - Click or Tab + Space/Enter: Activate Cancel or Save
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::cell::Cell;
 use std::rc::Rc;
 

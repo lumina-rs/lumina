@@ -8,8 +8,6 @@
 //! reference. This tiny crate isolates that single cast behind a safe,
 //! panic-free API so `lumina` itself stays `unsafe_code = "forbid"`.
 
-#![warn(missing_docs)]
-
 /// Window insets in physical pixels (the coordinate space Android's
 /// `WindowInsets` reports).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

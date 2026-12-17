@@ -16,6 +16,8 @@
 //! - multiple_quads.png
 //! - colorful_grid.png
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use lumina::{Color, HeadlessConfig, HeadlessContext, Quad};
 
 fn main() {

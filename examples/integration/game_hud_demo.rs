@@ -16,6 +16,8 @@
 //!   S          - Print status
 //!   Q/Escape   - Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::VecDeque;
 
 use web_time::Instant;

@@ -18,6 +18,8 @@
 //! - T: Toggle cursor trail
 //! - Q/Escape: Quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::VecDeque;
 
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};

@@ -26,6 +26,8 @@
 //! - Resize the window to change the column count
 //! - Press Q/Escape to quit
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
