@@ -533,8 +533,9 @@ impl SceneCache {
     /// and clears the parent key map. Dirty keys are preserved — they're
     /// consumed during scene generation and cleared by [`clear_dirty`].
     pub(super) fn finish_rebuild(&mut self, live_keys: &HashSet<Cow<'static, str>>) {
-        // Remove stale cache entries
+        // Remove stale cache entries and dead dirty keys
         self.fragments.retain(|k, _| live_keys.contains(k));
+        self.dirty_keys.retain(|k| live_keys.contains(k));
 
         // Rotate visual hashes
         std::mem::swap(&mut self.prev_visual_hashes, &mut self.next_visual_hashes);
@@ -543,10 +544,11 @@ impl SceneCache {
 
     /// Prepares for a new rebuild by clearing per-rebuild state.
     ///
-    /// Called at the beginning of `build_layout_tree`. Preserves dirty_keys
-    /// from the rebuild (they're consumed during scene generation).
+    /// Called at the beginning of `build_layout_tree`. Preserves `dirty_keys`
+    /// across back-to-back rebuilds until scene generation consumes and clears
+    /// them, so a second rebuild before rendering cannot drop an unrendered
+    /// invalidation from the first rebuild.
     pub(super) fn begin_rebuild(&mut self) {
-        self.dirty_keys.clear();
         self.parent_key_map.clear();
         self.children_key_map.clear();
         self.children_index_dirty = false;

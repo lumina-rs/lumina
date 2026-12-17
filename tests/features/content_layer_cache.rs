@@ -1814,3 +1814,103 @@ fn cached_scroll_container_filter_blur_and_text_match_direct_render_at_1x_and_2x
         }
     }
 }
+
+/// Regression: when a cached scroll container transitions from populated
+/// content (frame 1) to empty content (0 quads, 0 text on frame 2 after a
+/// rebuild), the compositor must evict its stale RTT rather than blitting the
+/// previous rebuild's pixels into the now-empty viewport.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cached_scroll_container_emptying_drops_stale_rtt_instead_of_blitting() {
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+
+    const W: u32 = 300;
+    const H: u32 = 240;
+    let clear = wgpu::Color {
+        r: 0.1,
+        g: 0.1,
+        b: 0.12,
+        a: 1.0,
+    };
+
+    let make_ctx = || {
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H).with_text()))
+            .expect("headless context")
+    };
+    let mut ctx = make_ctx();
+
+    let build = |with_item: bool| {
+        let mut scroller = View::new().key("shared-scroll-viewport").with_style(|s| {
+            s.width(240.0)
+                .height(180.0)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        });
+        if with_item {
+            scroller = scroller.child(View::new().key("item").with_style(|s| {
+                s.width(200.0)
+                    .height(120.0)
+                    .background(Color::rgb(240, 40, 40))
+            }));
+        }
+        View::new()
+            .with_style(|s| {
+                s.width_percent(100.0)
+                    .height_percent(100.0)
+                    .padding(Space::Px(20.0))
+            })
+            .child(scroller)
+    };
+
+    let mut tree = ViewTree::new(build(true)).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout 1");
+    let frame_populated = ctx
+        .render_clipped_view_tree(&tree, clear)
+        .expect("render populated");
+
+    // Sanity check: the red item actually rendered inside the scroll viewport.
+    let center_populated =
+        crate::common::pixel_at(&frame_populated, W, 100, 80).expect("in-bounds pixel");
+    assert!(
+        center_populated[0] > 200 && center_populated[1] < 80,
+        "sanity: populated scroll view must draw the red item, got {center_populated:?}"
+    );
+
+    // Rebuild with empty scroll content under the same key.
+    tree.set_root(build(false)).expect("set_root empty");
+    tree.compute_layout(W as f32, H as f32).expect("layout 2");
+    let frame_empty = ctx
+        .render_clipped_view_tree(&tree, clear)
+        .expect("render empty");
+    let frame_empty_idle = ctx
+        .render_clipped_view_tree(&tree, clear)
+        .expect("render empty idle");
+
+    // Reference: fresh empty tree with no prior cache.
+    let mut fresh_ctx = make_ctx();
+    let mut fresh_tree = ViewTree::new(build(false)).expect("fresh tree");
+    fresh_tree
+        .compute_layout(W as f32, H as f32)
+        .expect("fresh layout");
+    let expected_empty = fresh_ctx
+        .render_clipped_view_tree(&fresh_tree, clear)
+        .expect("render fresh empty");
+
+    crate::common::assert_renders_agree(
+        "cached_scroll_container_emptied_drops_stale_rtt",
+        ("expected_empty", &expected_empty),
+        ("after_emptying", &frame_empty),
+        (W, H),
+        0,
+        "target/test_output/content_layer_cache",
+    );
+    crate::common::assert_renders_agree(
+        "cached_scroll_container_emptied_idle_stays_clean",
+        ("expected_empty", &expected_empty),
+        ("after_emptying_idle", &frame_empty_idle),
+        (W, H),
+        0,
+        "target/test_output/content_layer_cache",
+    );
+}

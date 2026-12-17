@@ -2275,3 +2275,35 @@ fn exclude_from_scroll_cache_decouples_nested_scrollbar_from_outer_cache() {
         "re-showing excluded absolute scrollbar overlay must not invalidate outer content epoch"
     );
 }
+
+#[test]
+fn double_rebuild_before_render_evicts_stale_scene_fragment() {
+    let make = |color: Color| {
+        View::new()
+            .key("root")
+            .style(Style::new().width(200.0).height(100.0))
+            .child(
+                View::new()
+                    .key("card")
+                    .style(Style::new().width(200.0).height(100.0).background(color)),
+            )
+    };
+
+    let mut tree = ViewTree::new(make(Color::RED)).expect("tree");
+    tree.compute_layout(200.0, 100.0).expect("layout 1");
+    let frame1 = gen_scene(&mut tree);
+    assert_eq!(frame1.quad_groups[0].quads[0].style.background, Color::RED);
+
+    // Two rebuilds with the new content before any scene generation runs:
+    // the second `begin_rebuild` clears `dirty_keys`, so the stale RED fragment
+    // must already have been evicted when rebuild #1 dirtied it.
+    tree.set_root(make(Color::BLUE)).expect("set_root 1");
+    tree.set_root(make(Color::BLUE)).expect("set_root 2");
+    tree.compute_layout(200.0, 100.0).expect("layout 2");
+    let frame2 = gen_scene(&mut tree);
+    assert_eq!(
+        frame2.quad_groups[0].quads[0].style.background,
+        Color::BLUE,
+        "stale fragment from before the first rebuild must never replay after a second rebuild"
+    );
+}

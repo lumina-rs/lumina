@@ -365,6 +365,7 @@ impl Compositor {
             &prepared,
             scroll_containers,
             rebuild_counter,
+            quiescent,
             surface_format,
         )?;
         #[cfg(feature = "profiler")]
@@ -593,6 +594,7 @@ impl Compositor {
         prepared: &PreparedClippedFrame,
         unfitted_scroll_containers: &[ScrollContainerInfo],
         rebuild_counter: u64,
+        quiescent: bool,
         surface_format: wgpu::TextureFormat,
     ) -> Result<(Vec<String>, Vec<ScrollRttTarget>), CompositorError> {
         let mut keys: HashSet<String> = prepared
@@ -619,6 +621,7 @@ impl Compositor {
         });
 
         let mut scroll_rtt_targets: Vec<ScrollRttTarget> = Vec::new();
+        let mut dropped_stale_targets = false;
         for key in &scroll_keys {
             if prepared.direct_scroll_keys.contains(key) {
                 continue;
@@ -655,7 +658,50 @@ impl Compositor {
                     ),
                 };
                 scroll_rtt_targets.push((key.clone(), target, origin));
+            } else {
+                // No fresh quads or text arrived for this container: either it
+                // was skipped as a valid cache hit, or a fresh walk produced
+                // empty content. Drop stale targets in the latter case so
+                // Phase 0c never blits prior-epoch pixels into an empty view.
+                let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
+                let container_quiescent =
+                    self.content_layer_cache.is_frame_quiescent(key, quiescent);
+                let info = prepared
+                    .fitted_scroll_infos
+                    .iter()
+                    .find(|sc| sc.key == *key);
+                let cache_still_valid = self.content_layer_cache.get(key).is_some_and(|entry| {
+                    container_quiescent
+                        && info.is_some_and(|sc| {
+                            let size_matches = entry.rendered_bounds_size == (0.0, 0.0)
+                                || ((sc.bounds[2] - entry.rendered_bounds_size.0).abs() < 0.5
+                                    && (sc.bounds[3] - entry.rendered_bounds_size.1).abs() < 0.5);
+                            entry.is_valid(sc.offset, container_epoch) && size_matches
+                        })
+                });
+                if !cache_still_valid
+                    && let Some(entry) = self.content_layer_cache.get_mut(key)
+                    && entry.target.is_some()
+                {
+                    if let Some(old_target) = entry.target.take()
+                        && self.recycled_scroll_targets.len() < 8
+                    {
+                        self.recycled_scroll_targets.push(old_target);
+                    }
+                    entry.quiescent = false;
+                    entry.rtt_items.clear();
+                    #[cfg(feature = "text")]
+                    {
+                        entry.edit_text.clear();
+                        self.state.text.edit_text_in_containers.remove(key.as_str());
+                    }
+                    dropped_stale_targets = true;
+                }
             }
+        }
+
+        if dropped_stale_targets && let Some(resources) = self.resources.as_ref() {
+            resources.blit_pipeline.clear_bind_group_cache();
         }
 
         Ok((scroll_keys, scroll_rtt_targets))

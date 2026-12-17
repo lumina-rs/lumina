@@ -562,8 +562,7 @@ impl ContentLayerCache {
     }
 
     /// Gets a mutable reference to an existing content layer entry.
-    #[cfg(test)]
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut ContentLayerEntry> {
+    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut ContentLayerEntry> {
         self.entries.get_mut(key)
     }
 
