@@ -97,6 +97,15 @@ pub struct ContentLayerEntry {
     /// Monotonic generation bumped when `target`'s full contents or scroll origin
     /// invalidate relative to the previous frame's composite item.
     pub(crate) rtt_generation: u64,
+    /// Display scale factor active when `target` was rendered.
+    pub(crate) rendered_scale: f32,
+    /// Unbucketed painted extent `(width, height)` in physical pixels inside
+    /// `target` (bounded by `target.width × target.height`), excluding bucket
+    /// padding beyond the overscan coverage window.
+    pub(crate) rendered_active_size: (u32, u32),
+    /// Compositor frame number when this entry was last drawn, used for LRU
+    /// eviction of unmounted entries held in the grace cache.
+    pub(crate) last_drawn_frame: u64,
 }
 
 /// Default overscan per scrolled axis, as a fraction of the viewport on each
@@ -233,6 +242,9 @@ impl ContentLayerEntry {
             edit_text: Vec::new(),
             rtt_items: Vec::new(),
             rtt_generation: 0,
+            rendered_scale: 0.0,
+            rendered_active_size: (0, 0),
+            last_drawn_frame: 0,
         }
     }
 
@@ -377,6 +389,191 @@ pub struct ContentLayerCache {
     /// When `Some(dirty)`, a container is quiescent iff `!dirty.contains(key)`.
     /// When `None`, the global `quiescent` parameter governs every container.
     frame_non_quiescent: Option<std::collections::HashSet<String>>,
+    /// Containers whose cached RTT cannot use overscan-crossing strip copy this
+    /// frame (e.g. an uncached descendant scroll container moved).
+    frame_strip_blocked: std::collections::HashSet<String>,
+}
+
+/// Physical DMA overlap copy plus disjoint exposed strips for updating a
+/// scroll-container RTT across an overscan boundary crossing without clearing
+/// or re-shading already-rendered pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScrollStripCopy {
+    /// Source texel origin `[x, y]` in the previous RTT texture.
+    pub src_origin: [u32; 2],
+    /// Destination texel origin `[x, y]` in the new RTT texture.
+    pub dst_origin: [u32; 2],
+    /// Extent `[width, height]` in physical texels copied from `src` to `dst`.
+    pub copy_size: [u32; 2],
+    /// Disjoint newly exposed physical rects `[x, y, width, height]` inside
+    /// the new RTT that must be cleared and re-rendered (0..=4 rects).
+    pub strips: [[u32; 4]; 4],
+    /// Number of valid entries in [`strips`](Self::strips).
+    pub strip_count: usize,
+}
+
+/// Computes the unbucketed painted extent `(width, height)` in physical pixels
+/// for a fitted scroll container's overscan coverage window.
+pub(crate) fn scroll_rtt_active_dims(
+    sc: &crate::layout::ScrollContainerInfo,
+    scale: f32,
+) -> (u32, u32) {
+    let [cx, cy, cw, ch] = sc.bounds;
+    let [ml, mt, mr, mb] = sc.overscan;
+    let (ex, ey) = (cx - ml, cy - mt);
+    let (ew, eh) = (cw + ml + mr, ch + mt + mb);
+    let ox = (ex * scale).floor();
+    let oy = (ey * scale).floor();
+    let aw = (((ex + ew) * scale).ceil() - ox).max(1.0) as u32;
+    let ah = (((ey + eh) * scale).ceil() - oy).max(1.0) as u32;
+    (aw, ah)
+}
+
+/// Computes a bit-exact overlap copy + exposed-strip render plan when a
+/// quiescent cached scroll container crosses its overscan boundary.
+///
+/// Returns `None` when:
+/// - the content shift between old and new RTTs is not an exact whole pixel,
+/// - placement and coverage did not change (in-place damage handles that with
+///   zero sibling texture or copy),
+/// - the safe overlapping region covers less than 25% of the new active area.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_scroll_strip_copy(
+    old_bounds: [f32; 4],
+    old_coverage: [f32; 4],
+    old_offset: (f32, f32),
+    old_active: (u32, u32),
+    new_bounds: [f32; 4],
+    new_coverage: [f32; 4],
+    new_offset: (f32, f32),
+    new_active: (u32, u32),
+    new_tex_dims: (u32, u32),
+    scale: f32,
+) -> Option<ScrollStripCopy> {
+    if scale <= 0.0 || !scale.is_finite() {
+        return None;
+    }
+    let (old_aw, old_ah) = old_active;
+    let (new_aw, new_ah) = (
+        new_active.0.min(new_tex_dims.0),
+        new_active.1.min(new_tex_dims.1),
+    );
+    if old_aw == 0 || old_ah == 0 || new_aw == 0 || new_ah == 0 {
+        return None;
+    }
+
+    let old_ox = ((old_bounds[0] - old_coverage[0]) * scale).floor();
+    let old_oy = ((old_bounds[1] - old_coverage[1]) * scale).floor();
+    let new_ox = ((new_bounds[0] - new_coverage[0]) * scale).floor();
+    let new_oy = ((new_bounds[1] - new_coverage[1]) * scale).floor();
+
+    let delta_tx_f = ((new_bounds[0] - old_bounds[0]) + (new_offset.0 - old_offset.0)) * scale
+        - (new_ox - old_ox);
+    let delta_ty_f = ((new_bounds[1] - old_bounds[1]) + (new_offset.1 - old_offset.1)) * scale
+        - (new_oy - old_oy);
+    if !delta_tx_f.is_finite() || !delta_ty_f.is_finite() {
+        return None;
+    }
+    let delta_tx_r = delta_tx_f.round();
+    let delta_ty_r = delta_ty_f.round();
+    if (delta_tx_f - delta_tx_r).abs() >= 1e-3 || (delta_ty_f - delta_ty_r).abs() >= 1e-3 {
+        return None;
+    }
+    let delta_tx = delta_tx_r as i64;
+    let delta_ty = delta_ty_r as i64;
+
+    if delta_tx == 0 && delta_ty == 0 && old_coverage == new_coverage && old_offset == new_offset {
+        return None;
+    }
+
+    let mut dst_x0 = delta_tx.max(0);
+    let mut dst_y0 = delta_ty.max(0);
+    let mut dst_x1 = (delta_tx + old_aw as i64).min(new_aw as i64);
+    let mut dst_y1 = (delta_ty + old_ah as i64).min(new_ah as i64);
+
+    // Inset edges where the new coverage extends strictly past the old coverage
+    // in content space so fractional old clip borders and 1px SDF/glyph AA
+    // fringes at the old boundary are cleanly re-rendered in the strip.
+    let old_content_x0 = -old_coverage[0] - old_offset.0;
+    let old_content_x1 = old_bounds[2] + old_coverage[2] - old_offset.0;
+    let old_content_y0 = -old_coverage[1] - old_offset.1;
+    let old_content_y1 = old_bounds[3] + old_coverage[3] - old_offset.1;
+    let new_content_x0 = -new_coverage[0] - new_offset.0;
+    let new_content_x1 = new_bounds[2] + new_coverage[2] - new_offset.0;
+    let new_content_y0 = -new_coverage[1] - new_offset.1;
+    let new_content_y1 = new_bounds[3] + new_coverage[3] - new_offset.1;
+
+    const SEAM_INSET: i64 = 2;
+    if new_content_x0 < old_content_x0 - 1e-3 {
+        dst_x0 += SEAM_INSET;
+    }
+    if new_content_x1 > old_content_x1 + 1e-3 {
+        dst_x1 -= SEAM_INSET;
+    }
+    if new_content_y0 < old_content_y0 - 1e-3 {
+        dst_y0 += SEAM_INSET;
+    }
+    if new_content_y1 > old_content_y1 + 1e-3 {
+        dst_y1 -= SEAM_INSET;
+    }
+
+    if dst_x1 <= dst_x0 || dst_y1 <= dst_y0 {
+        return None;
+    }
+    let copy_w = (dst_x1 - dst_x0) as u32;
+    let copy_h = (dst_y1 - dst_y0) as u32;
+    let copy_area = copy_w as u64 * copy_h as u64;
+    let new_area = new_aw as u64 * new_ah as u64;
+    if new_area == 0 || copy_area.saturating_mul(4) < new_area {
+        return None;
+    }
+
+    let src_x0 = dst_x0 - delta_tx;
+    let src_y0 = dst_y0 - delta_ty;
+    if src_x0 < 0 || src_y0 < 0 {
+        return None;
+    }
+    let src_x = src_x0 as u32;
+    let src_y = src_y0 as u32;
+    let dst_x = dst_x0 as u32;
+    let dst_y = dst_y0 as u32;
+    if src_x.saturating_add(copy_w) > old_aw || src_y.saturating_add(copy_h) > old_ah {
+        return None;
+    }
+
+    // Extend strip bounds by 1 guard texel into unused bucket padding so a
+    // recycled texture never leaks stale texels across bilinear edges.
+    let strip_w = new_aw.saturating_add(1).min(new_tex_dims.0);
+    let strip_h = new_ah.saturating_add(1).min(new_tex_dims.1);
+    let dst_x1_u = dst_x + copy_w;
+    let dst_y1_u = dst_y + copy_h;
+
+    let mut strips = [[0u32; 4]; 4];
+    let mut strip_count = 0usize;
+    if dst_y > 0 {
+        strips[strip_count] = [0, 0, strip_w, dst_y];
+        strip_count += 1;
+    }
+    if dst_y1_u < strip_h {
+        strips[strip_count] = [0, dst_y1_u, strip_w, strip_h - dst_y1_u];
+        strip_count += 1;
+    }
+    if dst_x > 0 {
+        strips[strip_count] = [0, dst_y, dst_x, copy_h];
+        strip_count += 1;
+    }
+    if dst_x1_u < strip_w {
+        strips[strip_count] = [dst_x1_u, dst_y, strip_w - dst_x1_u, copy_h];
+        strip_count += 1;
+    }
+
+    Some(ScrollStripCopy {
+        src_origin: [src_x, src_y],
+        dst_origin: [dst_x, dst_y],
+        copy_size: [copy_w, copy_h],
+        strips,
+        strip_count,
+    })
 }
 
 impl ContentLayerCache {
@@ -398,10 +595,25 @@ impl ContentLayerCache {
         self.frame_non_quiescent = non_quiescent;
     }
 
+    /// Sets scroll containers blocked from overscan-crossing strip copy on the
+    /// upcoming render call (for example because an uncached descendant scroll
+    /// container moved).
+    pub(crate) fn set_frame_strip_blocked(&mut self, blocked: std::collections::HashSet<String>) {
+        self.frame_strip_blocked = blocked;
+    }
+
+    /// Returns whether `key` is blocked from overscan-crossing strip copy on
+    /// the current frame.
+    #[inline]
+    pub(crate) fn is_strip_reuse_blocked(&self, key: &str) -> bool {
+        self.frame_strip_blocked.contains(key)
+    }
+
     /// Clears transient per-frame epochs and quiescence overrides after a render call completes.
     pub(crate) fn clear_frame_epochs(&mut self) {
         self.frame_epochs.clear();
         self.frame_non_quiescent = None;
+        self.frame_strip_blocked.clear();
     }
 
     /// Returns whether scroll container `key` is quiescent on the current frame.
@@ -420,22 +632,6 @@ impl ContentLayerCache {
             .get(key)
             .copied()
             .unwrap_or(fallback_rebuild)
-    }
-
-    /// Like [`valid_keys`](Self::valid_keys), using per-container frame epochs
-    /// when supplied for the current render call.
-    pub(crate) fn valid_keys_for_render(
-        &self,
-        fallback_rebuild: u64,
-    ) -> std::collections::HashSet<String> {
-        self.entries
-            .iter()
-            .filter(|(key, entry)| {
-                let epoch = self.epoch_for(key, fallback_rebuild);
-                entry.target.is_some() && entry.rendered_at_rebuild == epoch && entry.quiescent
-            })
-            .map(|(key, _)| key.clone())
-            .collect()
     }
 
     /// Gets or creates a content layer entry for the given scroll container key.
@@ -583,17 +779,63 @@ impl ContentLayerCache {
         self.entries.get_mut(key)
     }
 
-    /// Drops the entries of containers a frame did not draw, freeing their
-    /// textures; `drawn` names every container the frame rendered or blitted.
+    /// Retains every entry drawn on `frame` and keeps recently undrawn
+    /// texture-backed entries warm in an LRU grace pool bounded by
+    /// `grace_texels` and `max_idle_frames`.
     ///
-    /// A container that leaves the tree, or that the frame culls, keeps no
-    /// texture, and renders afresh if it comes back. Returns the number of
-    /// entries dropped — the caller must clear any bind-group cache keyed on
-    /// the dropped textures' view addresses, which can otherwise alias a later
-    /// allocation.
-    pub fn retain_drawn(&mut self, drawn: &[String]) -> usize {
+    /// Entries drawn this frame have their `last_drawn_frame` stamped to
+    /// `frame` and are never evicted. Undrawn entries without a GPU texture
+    /// (or older than `max_idle_frames`) are dropped immediately; remaining
+    /// undrawn entries are kept most-recently-drawn first while their combined
+    /// texels fit within `grace_texels`.
+    ///
+    /// Returns the number of entries dropped — callers must clear any
+    /// bind-group cache keyed on dropped texture view addresses when `> 0`.
+    pub(crate) fn retain_drawn_with_grace(
+        &mut self,
+        drawn: &[String],
+        frame: u64,
+        max_idle_frames: u64,
+        grace_texels: u64,
+    ) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|key, _| drawn.contains(key));
+        let mut inactive: Vec<(String, u64, u64)> = Vec::new();
+        let mut drop_keys: Vec<String> = Vec::new();
+
+        for (key, entry) in &mut self.entries {
+            if drawn.contains(key) {
+                entry.last_drawn_frame = frame;
+            } else {
+                let Some(ref target) = entry.target else {
+                    drop_keys.push(key.clone());
+                    continue;
+                };
+                if frame.saturating_sub(entry.last_drawn_frame) >= max_idle_frames {
+                    drop_keys.push(key.clone());
+                } else {
+                    inactive.push((key.clone(), entry.last_drawn_frame, target.texels()));
+                }
+            }
+        }
+
+        for key in drop_keys {
+            self.entries.remove(&key);
+        }
+
+        let total_inactive_texels: u64 = inactive.iter().map(|(_, _, t)| *t).sum();
+        if total_inactive_texels > grace_texels {
+            // Keep most-recently-drawn inactive entries first.
+            inactive.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut kept_texels = 0u64;
+            for (key, _, texels) in inactive {
+                if kept_texels.saturating_add(texels) <= grace_texels {
+                    kept_texels = kept_texels.saturating_add(texels);
+                } else {
+                    self.entries.remove(&key);
+                }
+            }
+        }
+
         before - self.entries.len()
     }
 
@@ -739,13 +981,13 @@ mod tests {
         }
 
         let drawn = ["drawn".to_string()];
-        assert_eq!(cache.retain_drawn(&drawn), 1);
+        assert_eq!(cache.retain_drawn_with_grace(&drawn, 1, 0, 0), 1);
         assert!(cache.get("drawn").is_some());
         assert!(cache.get("gone").is_none());
 
         // Nothing further to drop — callers use the count to decide whether
         // address-keyed bind-group caches must be cleared.
-        assert_eq!(cache.retain_drawn(&drawn), 0);
+        assert_eq!(cache.retain_drawn_with_grace(&drawn, 2, 0, 0), 0);
     }
 
     #[test]
@@ -1545,6 +1787,153 @@ mod tests {
         assert_eq!(
             (fitted.info.bounds[1], fitted.info.bounds[3]),
             (100.0, 200.0)
+        );
+    }
+
+    #[test]
+    fn retain_drawn_with_grace_keeps_recent_entries_and_evicts_past_texels_and_age() {
+        let mut cache = ContentLayerCache::new();
+        for key in ["panel_a", "panel_b", "panel_c"] {
+            let entry = cache.get_or_create(key);
+            with_target(entry);
+            entry.mark_rendered((0.0, 0.0), (0.0, 0.0), [0.0; 4], 1, true);
+        }
+        // Frame 1: draw panel_a, panel_b, panel_c (each dummy_target is 64x64 = 4096 texels).
+        let all = vec![
+            "panel_a".to_string(),
+            "panel_b".to_string(),
+            "panel_c".to_string(),
+        ];
+        assert_eq!(cache.retain_drawn_with_grace(&all, 1, 10, 8192), 0);
+
+        // Frame 2: only panel_b and panel_c drawn; panel_a is held in grace (4096 <= 8192).
+        let bc = vec!["panel_b".to_string(), "panel_c".to_string()];
+        assert_eq!(cache.retain_drawn_with_grace(&bc, 2, 10, 8192), 0);
+        assert!(cache.get("panel_a").is_some());
+
+        // Frame 3: only panel_c drawn; panel_b (frame 2) and panel_a (frame 1) both fit (8192 <= 8192).
+        let c = vec!["panel_c".to_string()];
+        assert_eq!(cache.retain_drawn_with_grace(&c, 3, 10, 8192), 0);
+        assert!(cache.get("panel_a").is_some());
+        assert!(cache.get("panel_b").is_some());
+
+        // Frame 4: tighten grace budget to 4096 texels -> oldest undrawn (panel_a) evicts first.
+        assert_eq!(cache.retain_drawn_with_grace(&c, 4, 10, 4096), 1);
+        assert!(cache.get("panel_a").is_none());
+        assert!(cache.get("panel_b").is_some());
+
+        // Frame 12: max_idle_frames = 10 elapsed since panel_b was drawn at frame 2 -> evicts.
+        assert_eq!(cache.retain_drawn_with_grace(&c, 12, 10, 4096), 1);
+        assert!(cache.get("panel_b").is_none());
+        assert!(cache.get("panel_c").is_some());
+    }
+
+    #[test]
+    fn compute_scroll_strip_copy_vertical_down_produces_single_bottom_strip() {
+        // Container [100, 50, 300, 400] at 2x scale:
+        // Old render at offset 0 with [0, 0, 0, 400] overscan -> active 600x1600.
+        // New render at offset -450 with [0, 400, 0, 400] overscan -> active 600x2400.
+        let plan = compute_scroll_strip_copy(
+            [100.0, 50.0, 300.0, 400.0],
+            [0.0, 0.0, 0.0, 400.0],
+            (0.0, 0.0),
+            (600, 1600),
+            [100.0, 50.0, 300.0, 400.0],
+            [0.0, 400.0, 0.0, 400.0],
+            (0.0, -450.0),
+            (600, 2400),
+            (600, 2400),
+            2.0,
+        )
+        .expect("vertical overscan crossing should produce a strip plan");
+        assert_eq!(plan.src_origin, [0, 100]);
+        assert_eq!(plan.dst_origin, [0, 0]);
+        // 1500 overlap rows minus 2px seam inset at the newly exposed bottom edge.
+        assert_eq!(plan.copy_size, [600, 1498]);
+        assert_eq!(plan.strip_count, 1);
+        assert_eq!(plan.strips[0], [0, 1498, 600, 902]);
+    }
+
+    #[test]
+    fn compute_scroll_strip_copy_vertical_up_produces_single_top_strip() {
+        let plan = compute_scroll_strip_copy(
+            [0.0, 0.0, 200.0, 300.0],
+            [0.0, 300.0, 0.0, 300.0],
+            (0.0, -600.0),
+            (200, 900),
+            [0.0, 0.0, 200.0, 300.0],
+            [0.0, 300.0, 0.0, 300.0],
+            (0.0, -350.0),
+            (200, 900),
+            (200, 900),
+            1.0,
+        )
+        .expect("upward crossing should produce a strip plan");
+        assert_eq!(plan.src_origin, [0, 2]);
+        assert_eq!(plan.dst_origin, [0, 252]);
+        assert_eq!(plan.copy_size, [200, 648]);
+        assert_eq!(plan.strip_count, 1);
+        assert_eq!(plan.strips[0], [0, 0, 200, 252]);
+    }
+
+    #[test]
+    fn compute_scroll_strip_copy_diagonal_produces_two_disjoint_strips() {
+        let plan = compute_scroll_strip_copy(
+            [0.0, 0.0, 200.0, 200.0],
+            [200.0, 200.0, 200.0, 200.0],
+            (-200.0, -200.0),
+            (600, 600),
+            [0.0, 0.0, 200.0, 200.0],
+            [200.0, 200.0, 200.0, 200.0],
+            (-300.0, -300.0),
+            (600, 600),
+            (600, 600),
+            1.0,
+        )
+        .expect("diagonal crossing should produce 2 strips");
+        assert_eq!(plan.src_origin, [100, 100]);
+        assert_eq!(plan.dst_origin, [0, 0]);
+        assert_eq!(plan.copy_size, [498, 498]);
+        assert_eq!(plan.strip_count, 2);
+        // Bottom full-width strip + right partial-height strip (disjoint).
+        assert_eq!(plan.strips[0], [0, 498, 600, 102]);
+        assert_eq!(plan.strips[1], [498, 0, 102, 498]);
+    }
+
+    #[test]
+    fn compute_scroll_strip_copy_rejects_fractional_shift_and_low_overlap() {
+        // Fractional physical shift (0.5 px at scale 1.0) -> None.
+        assert!(
+            compute_scroll_strip_copy(
+                [0.0, 0.0, 200.0, 300.0],
+                [0.0, 300.0, 0.0, 300.0],
+                (0.0, -300.0),
+                (200, 900),
+                [0.0, 0.0, 200.0, 300.0],
+                [0.0, 300.0, 0.0, 300.0],
+                (0.0, -550.5),
+                (200, 900),
+                (200, 900),
+                1.0,
+            )
+            .is_none()
+        );
+
+        // Large jump leaving < 25% overlap -> None.
+        assert!(
+            compute_scroll_strip_copy(
+                [0.0, 0.0, 200.0, 300.0],
+                [0.0, 300.0, 0.0, 300.0],
+                (0.0, -300.0),
+                (200, 900),
+                [0.0, 0.0, 200.0, 300.0],
+                [0.0, 300.0, 0.0, 300.0],
+                (0.0, -1100.0),
+                (200, 900),
+                (200, 900),
+                1.0,
+            )
+            .is_none()
         );
     }
 }

@@ -231,14 +231,25 @@ fn removing_last_cached_container_empties_cache() {
         "cache populated by the scroll container"
     );
 
-    // The container is removed (one rebuild): the next frame carries no
-    // scroll containers, and the entry and its texture must be gone.
+    // The container is removed (one rebuild): the grace cache retains its warm
+    // entry briefly for workspace switches back, then evicts it cleanly once
+    // the idle grace window elapses even with zero scroll keys on those frames.
     harness
         .render_clipped_groups_cached(&[], CLEAR, 2, &[], true)
         .expect("Frame after removal failed");
     assert!(
+        !harness.compositor().content_layer_cache_is_empty(),
+        "grace LRU should retain a recently unmounted scroll RTT across immediate switches"
+    );
+
+    for _ in 0..305 {
+        harness
+            .render_clipped_groups_cached(&[], CLEAR, 2, &[], true)
+            .expect("Idle frame after removal failed");
+    }
+    assert!(
         harness.compositor().content_layer_cache_is_empty(),
-        "removing the last cached container must evict its entry"
+        "removing the last cached container must evict its entry once the grace window elapses"
     );
 }
 
@@ -2057,5 +2068,159 @@ fn sibling_scroll_with_cached_palette_never_blanks_on_non_quiescent_frame() {
     assert!(
         px4[1] > 180 && px4[0] < 80,
         "palette must remain visible after returning to quiescent idle, got {px4:?}"
+    );
+}
+
+/// Scrolling a cached container across its overscan boundary triggers the
+/// sibling DMA overlap copy + newly-exposed strip render. The resulting pixels
+/// must match a fresh uncached render at the same offset pixel-for-pixel.
+#[test]
+#[ignore = "requires GPU backend"]
+fn overscan_crossing_strip_copy_matches_full_render() {
+    let build_list = || {
+        let mut content = View::new().key("strip-content").with_style(|s| {
+            s.width_percent(100.0)
+                .flex_direction(lumina::api::FlexDirection::Column)
+                .gap(Space::Px(4.0))
+        });
+        for i in 0..40u32 {
+            let r = ((i * 37) % 200) as f32 / 255.0 + 0.15;
+            let g = ((i * 73) % 200) as f32 / 255.0 + 0.15;
+            let b = ((i * 113) % 200) as f32 / 255.0 + 0.15;
+            content = content.child(
+                View::new()
+                    .key(format!("row-{i}"))
+                    .with_style(|s| {
+                        s.width_percent(100.0)
+                            .height(26.0)
+                            .background(Color::srgb(r, g, b))
+                            .corner_radius(Radius::Px(4.0))
+                    })
+                    .text(format!("Row {i:02} content"))
+                    .font_size(12.0)
+                    .text_color(Color::WHITE),
+            );
+        }
+        View::new()
+            .key("strip-scroller")
+            .with_style(|s| {
+                s.width(W as f32)
+                    .height(H as f32)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true)
+            })
+            .child(content)
+    };
+
+    let mut cached_harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("cached harness");
+    let mut tree = ViewTree::new(build_list()).expect("tree");
+    tree.compute_layout(W as f32, H as f32).unwrap();
+    let scroller_id = tree
+        .find_view_by_key("strip-scroller")
+        .expect("scroller id");
+    let state = InteractionContext::new();
+    let empty = std::collections::HashSet::new();
+
+    // Frame 1: initial quiescent render at offset 0 (overscan covers [0..300]).
+    let scene1 = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    cached_harness
+        .compositor_mut()
+        .queue_positioned_text(scene1.text.to_vec());
+    let _ = cached_harness
+        .render_clipped_groups_cached(
+            &scene1.quad_groups,
+            CLEAR,
+            scene1.rebuild_counter,
+            &scene1.scroll_containers,
+            true,
+        )
+        .expect("frame 1");
+
+    // Frame 2: scroll down past the 150px overscan margin (offset -200) —
+    // triggers sibling DMA overlap copy + newly exposed bottom strip render.
+    tree.set_scroll_offset(scroller_id, 0.0, -200.0);
+    let cached2 = cached_harness
+        .compositor()
+        .valid_content_layer_keys_for_frame(&tree, 1.0, tree.rebuild_counter());
+    assert!(
+        !cached2.contains("strip-scroller"),
+        "offset -200 must cross the 150px overscan boundary"
+    );
+    let scene2 = tree.generate_clipped_scene_with_cache(&state, 1.0, &cached2);
+    cached_harness
+        .compositor_mut()
+        .queue_positioned_text(scene2.text.to_vec());
+    let strip_pixels = cached_harness
+        .render_clipped_groups_cached(
+            &scene2.quad_groups,
+            CLEAR,
+            scene2.rebuild_counter,
+            &scene2.scroll_containers,
+            true,
+        )
+        .expect("frame 2 strip copy");
+
+    // Reference: fresh compositor rendering directly at offset -200 with no prior cache.
+    let mut fresh_harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("fresh harness");
+    let fresh_scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    fresh_harness
+        .compositor_mut()
+        .queue_positioned_text(fresh_scene.text.to_vec());
+    let fresh_pixels = fresh_harness
+        .render_clipped_groups_cached(
+            &fresh_scene.quad_groups,
+            CLEAR,
+            fresh_scene.rebuild_counter,
+            &fresh_scene.scroll_containers,
+            true,
+        )
+        .expect("fresh reference");
+
+    assert_eq!(
+        strip_pixels, fresh_pixels,
+        "overscan crossing strip copy must match a full fresh render pixel-for-pixel"
+    );
+
+    // Frame 3: scroll further down across a second overscan boundary (offset -420),
+    // exercising the recycled sibling ping-pong target as well.
+    tree.set_scroll_offset(scroller_id, 0.0, -420.0);
+    let cached3 = cached_harness
+        .compositor()
+        .valid_content_layer_keys_for_frame(&tree, 1.0, tree.rebuild_counter());
+    let scene3 = tree.generate_clipped_scene_with_cache(&state, 1.0, &cached3);
+    cached_harness
+        .compositor_mut()
+        .queue_positioned_text(scene3.text.to_vec());
+    let strip_pixels_2 = cached_harness
+        .render_clipped_groups_cached(
+            &scene3.quad_groups,
+            CLEAR,
+            scene3.rebuild_counter,
+            &scene3.scroll_containers,
+            true,
+        )
+        .expect("frame 3 second strip copy");
+
+    let mut fresh_harness_2 =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("fresh harness 2");
+    let fresh_scene_2 = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
+    fresh_harness_2
+        .compositor_mut()
+        .queue_positioned_text(fresh_scene_2.text.to_vec());
+    let fresh_pixels_2 = fresh_harness_2
+        .render_clipped_groups_cached(
+            &fresh_scene_2.quad_groups,
+            CLEAR,
+            fresh_scene_2.rebuild_counter,
+            &fresh_scene_2.scroll_containers,
+            true,
+        )
+        .expect("fresh reference 2");
+
+    assert_eq!(
+        strip_pixels_2, fresh_pixels_2,
+        "second overscan crossing (recycled ping-pong target) must match full render pixel-for-pixel"
     );
 }

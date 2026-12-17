@@ -550,7 +550,7 @@ fn text_measurement_cache_invalidated_when_text_changes() {
 }
 
 #[test]
-fn text_measurement_cache_pruned_on_removal() {
+fn text_measurement_cache_retains_across_unmount_and_evicts_past_limit() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingMeasurer {
@@ -575,34 +575,76 @@ fn text_measurement_cache_pruned_on_removal() {
         count: AtomicUsize::new(0),
     };
 
-    // Start with 3 text views
-    let root1 = View::new()
-        .style(Style::new().width(800.0).height(600.0))
-        .child(View::new().text("A").font_size(14.0))
-        .child(View::new().text("B").font_size(14.0))
-        .child(View::new().text("C").font_size(14.0));
+    // Mount workspace mode A with 3 keyed text views.
+    let mode_a = || {
+        View::new()
+            .style(Style::new().width(800.0).height(600.0))
+            .child(View::new().key("a-1").text("Alpha").font_size(14.0))
+            .child(View::new().key("a-2").text("Beta").font_size(14.0))
+            .child(View::new().key("a-3").text("Gamma").font_size(14.0))
+    };
 
-    let mut tree = ViewTree::new(root1).expect("failed to create tree");
+    let mut tree = ViewTree::new(mode_a()).expect("failed to create tree");
     tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
         .unwrap();
     assert_eq!(tree.text_measurement_cache.len(), 3);
 
-    // Remove middle child — cache should shrink
-    let root2 = View::new()
+    // Switch to workspace mode B — mode A's entries stay warm in the retained budget.
+    let mode_b = View::new()
         .style(Style::new().width(800.0).height(600.0))
-        .child(View::new().text("A").font_size(14.0))
-        .child(View::new().text("C").font_size(14.0));
-
-    tree.set_root(root2).unwrap();
+        .child(View::new().key("b-1").text("Delta").font_size(14.0));
+    tree.set_root(mode_b).unwrap();
     tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
         .unwrap();
+    assert_eq!(tree.text_measurement_cache.len(), 4);
 
-    // "B" had path key __t1, which no longer exists. But "C" moved from
-    // path __t2 to __t1, so it gets a cache miss. The old __t2 entry is pruned.
+    // Switch back to mode A: all 3 runs hit the retained cache with 0 measurements.
+    measurer.count.store(0, Ordering::Relaxed);
+    tree.set_root(mode_a()).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert_eq!(
+        measurer.count.load(Ordering::Relaxed),
+        0,
+        "switching back to a recently unmounted subtree must reuse warm text measurements"
+    );
+
+    // Drive inactive entries past TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES
+    // across two rebuilds and verify oldest inactive entries are evicted.
+    let cap = crate::layout::view_tree::TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES;
+    let mut big_old = View::new().style(Style::new().width(800.0).height(600.0));
+    for i in 0..cap + 64 {
+        big_old = big_old.child(
+            View::new()
+                .key(format!("old-{i}"))
+                .text(format!("Item {i}"))
+                .font_size(14.0),
+        );
+    }
+    tree.set_root(big_old).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert!(
+        tree.text_measurement_cache.len() >= cap + 64,
+        "active views are never evicted even past the inactive retention cap"
+    );
+
+    // Replace with a single new active view: inactive entries are trimmed to `cap`
+    // and the oldest keys ("a-1", "b-1") are evicted before newer "old-*" entries.
+    let final_root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(View::new().key("fresh").text("Fresh").font_size(14.0));
+    tree.set_root(final_root).unwrap();
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
     assert_eq!(
         tree.text_measurement_cache.len(),
-        2,
-        "cache should only contain entries for current text views"
+        1 + cap,
+        "inactive entries must be bounded to TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES"
+    );
+    assert!(
+        !tree.text_measurement_cache.contains_key("b-1"),
+        "oldest inactive entry should be evicted first"
     );
 }
 

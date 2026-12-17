@@ -110,6 +110,11 @@ impl InterpolatedOffset {
     }
 }
 
+/// Maximum number of inactive (unmounted) text-measurement entries retained
+/// across tree rebuilds so switching workspaces or toggling panels avoids
+/// re-shaping unchanged text runs while bounding memory growth.
+pub(super) const TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES: usize = 2_048;
+
 /// Cached text measurement for a keyed view.
 ///
 /// Stores the measurement inputs and output so that unchanged text
@@ -139,6 +144,10 @@ pub(super) struct CachedTextMeasurement {
     /// The run's size at zero width (its longest word), measured for
     /// wrapping runs so a rebuild never re-asks.
     pub min_content: Option<(f32, f32)>,
+    /// Rebuild counter when this entry was last matched or measured, used to
+    /// evict the oldest inactive entries once retained count exceeds
+    /// [`TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES`].
+    pub last_used_rebuild: u64,
 }
 
 /// What the sizing pre-pass records for one text run.

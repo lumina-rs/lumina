@@ -83,6 +83,9 @@ struct ClippedScene {
     /// are active without a global bypass, allowing untouched sibling scroll
     /// containers to stay quiescent.
     non_quiescent_scroll_containers: Option<std::collections::HashSet<String>>,
+    /// Cached scroll containers that have an uncached scrolled descendant this
+    /// frame and therefore cannot reuse prior RTT pixels via strip copy.
+    strip_reuse_blocked: std::collections::HashSet<String>,
 }
 
 /// How a clipped frame's tree is walked.
@@ -292,6 +295,7 @@ impl<'r> FrameScene<'r> {
             overlay_scenes,
             content_quiescent,
             non_quiescent_scroll_containers,
+            strip_reuse_blocked,
         ) = match source {
             ClippedTree::Cached { tree, alpha } => {
                 use crate::layout::ContentCacheQuiescence;
@@ -376,6 +380,37 @@ impl<'r> FrameScene<'r> {
                         })
                     })
                     .collect();
+                let stale_scrolled = tree.scroll_views_with_unbaked_offsets(alpha);
+                let strip_reuse_blocked: std::collections::HashSet<String> =
+                    if stale_scrolled.is_empty() {
+                        std::collections::HashSet::new()
+                    } else {
+                        let cached_ids: std::collections::HashSet<crate::ViewId> = scene
+                            .scroll_containers
+                            .iter()
+                            .filter_map(|sc| tree.find_view_by_key(&sc.key))
+                            .collect();
+                        let uncached_stale: Vec<crate::ViewId> = stale_scrolled
+                            .into_iter()
+                            .filter(|vid| !cached_ids.contains(vid))
+                            .collect();
+                        if uncached_stale.is_empty() {
+                            std::collections::HashSet::new()
+                        } else {
+                            scene
+                                .scroll_containers
+                                .iter()
+                                .filter(|sc| {
+                                    let self_id = tree.find_view_by_key(&sc.key);
+                                    uncached_stale.iter().any(|&vid| {
+                                        Some(vid) != self_id
+                                            && tree.view_bakes_into_scroll_container(vid, &sc.key)
+                                    })
+                                })
+                                .map(|sc| sc.key.clone())
+                                .collect()
+                        }
+                    };
                 (
                     &*tree,
                     scene,
@@ -383,6 +418,7 @@ impl<'r> FrameScene<'r> {
                     overlay_scenes,
                     all_quiescent,
                     non_quiescent_containers,
+                    strip_reuse_blocked,
                 )
             }
             ClippedTree::Uncached { tree, alpha } => {
@@ -399,7 +435,15 @@ impl<'r> FrameScene<'r> {
                         })
                     })
                     .collect();
-                (tree, scene, poses, overlay_scenes, false, None)
+                (
+                    tree,
+                    scene,
+                    poses,
+                    overlay_scenes,
+                    false,
+                    None,
+                    std::collections::HashSet::new(),
+                )
             }
         };
 
@@ -414,6 +458,7 @@ impl<'r> FrameScene<'r> {
             scroll_container_epochs: scene.scroll_container_epochs,
             content_quiescent,
             non_quiescent_scroll_containers,
+            strip_reuse_blocked,
         };
 
         // Each screen renders into a target of its own and composites
@@ -607,6 +652,9 @@ impl<'r> FrameScene<'r> {
             compositor
                 .content_layer_cache
                 .set_frame_non_quiescent(clipped.non_quiescent_scroll_containers);
+            compositor
+                .content_layer_cache
+                .set_frame_strip_blocked(clipped.strip_reuse_blocked);
             let drawn = compositor.render_clipped_quads(
                 encoder,
                 output,

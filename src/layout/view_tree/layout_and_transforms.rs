@@ -436,8 +436,10 @@ impl ViewTree {
 
     /// The sizing pre-pass: measures every non-empty text run unbounded — the
     /// intrinsic size flex sizing wants — and records it by view. Runs whose
-    /// text and font are unchanged reuse their keyed cache entry; entries for
-    /// runs the tree no longer has are dropped with the old cache.
+    /// text and font are unchanged reuse their keyed cache entry; inactive
+    /// entries from recently unmounted subtrees are retained up to
+    /// [`TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES`] (oldest evicted first)
+    /// so workspace switches reuse warm measurements.
     fn measure_text_runs<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
         self.text_measurements.clear();
         let mut stale = std::mem::take(&mut self.text_measurement_cache);
@@ -446,10 +448,21 @@ impl ViewTree {
             &self.root,
             None,
             text_measurer,
+            self.rebuild_counter,
             &mut stale,
             &mut live,
             &mut self.text_measurements,
         );
+        let retained_limit = super::TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES;
+        if stale.len() <= retained_limit {
+            live.extend(stale);
+        } else {
+            let mut inactive: Vec<_> = stale.into_iter().collect();
+            inactive.select_nth_unstable_by(retained_limit, |a, b| {
+                b.1.last_used_rebuild.cmp(&a.1.last_used_rebuild)
+            });
+            live.extend(inactive.into_iter().take(retained_limit));
+        }
         self.text_measurement_cache = live;
     }
 

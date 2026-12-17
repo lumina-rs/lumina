@@ -9,7 +9,12 @@ use crate::backend::pipelines::SdfFrameUniforms;
 use crate::backend::textures::TextureManager;
 use crate::compositor::Compositor;
 use crate::compositor::clip_planning::{ClippedGroupRange, ClippedTextPlan, PhaseCuts};
-use crate::compositor::compositor::IDLE_SCRATCH_SCREENS;
+use crate::compositor::compositor::{
+    IDLE_SCRATCH_SCREENS, IDLE_SCROLL_CACHE_FRAMES, IDLE_SCROLL_CACHE_SCREENS,
+};
+use crate::compositor::content_layer::{
+    ScrollStripCopy, compute_scroll_strip_copy, scroll_rtt_active_dims,
+};
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::backdrop_subpass::intersect_scissor;
 use crate::compositor::request::ScreenComposite;
@@ -23,6 +28,21 @@ use super::prepare::{PreparedClippedFrame, RttGeometry};
 
 /// Scroll-container RTT ready to render in Phase 0b: `(key, target, physical_origin)`.
 type ScrollRttTarget = (String, Arc<ViewTreeTarget>, [f32; 2]);
+
+/// Sibling-target DMA copy + exposed-strip render plan for an overscan crossing.
+struct ScrollStripPlan {
+    src_target: Arc<ViewTreeTarget>,
+    copy: ScrollStripCopy,
+}
+
+/// Resolved scroll-container keys, RTT targets, optional strip-copy plans, and
+/// unbucketed active extents for the current clipped frame.
+struct CollectedScrollTargets {
+    keys: Vec<String>,
+    rtt_targets: Vec<ScrollRttTarget>,
+    strip_plans: HashMap<String, ScrollStripPlan>,
+    active_sizes: HashMap<String, (u32, u32)>,
+}
 
 /// Screen-transition RTT target entry shared between damage planning and screen rendering.
 type ScreenTarget<'a> = (
@@ -361,7 +381,12 @@ impl Compositor {
 
         #[cfg(feature = "profiler")]
         let t_targets = web_time::Instant::now();
-        let (scroll_keys, scroll_rtt_targets) = self.collect_scroll_keys_and_targets(
+        let CollectedScrollTargets {
+            keys: scroll_keys,
+            rtt_targets: scroll_rtt_targets,
+            strip_plans: scroll_strip_plans,
+            active_sizes: scroll_active_sizes,
+        } = self.collect_scroll_keys_and_targets(
             &prepared,
             scroll_containers,
             rebuild_counter,
@@ -371,12 +396,6 @@ impl Compositor {
         #[cfg(feature = "profiler")]
         self.profiler
             .record_phase("render:scroll_targets", t_targets.elapsed());
-        // Drop any recycled textures that this frame didn't reclaim; textures
-        // moved out of `direct_scroll_keys` later in Phase 0b stay available
-        // for the very next frame (avoiding reallocation across a 1-frame
-        // transient hover flip while freeing VRAM after 1 frame of continuous
-        // animation).
-        self.recycled_scroll_targets.clear();
 
         #[cfg(feature = "text")]
         {
@@ -515,6 +534,8 @@ impl Compositor {
             &prepared,
             &scroll_keys,
             &scroll_rtt_targets,
+            &scroll_strip_plans,
+            &scroll_active_sizes,
             &damage_plan.scroll_rtt_damage,
             textures,
             rebuild_counter,
@@ -597,7 +618,7 @@ impl Compositor {
         rebuild_counter: u64,
         quiescent: bool,
         surface_format: wgpu::TextureFormat,
-    ) -> Result<(Vec<String>, Vec<ScrollRttTarget>), CompositorError> {
+    ) -> Result<CollectedScrollTargets, CompositorError> {
         let mut keys: HashSet<String> = prepared
             .group_ranges
             .iter()
@@ -606,10 +627,6 @@ impl Compositor {
         for sc in &prepared.fitted_scroll_infos {
             keys.insert(sc.key.clone());
         }
-        keys.extend(
-            self.content_layer_cache
-                .valid_keys_for_render(rebuild_counter),
-        );
         let mut scroll_keys: Vec<String> = keys.into_iter().collect();
         scroll_keys.sort_by_key(|key| {
             // Preserve tree pre-order (outer ancestors before nested
@@ -622,6 +639,8 @@ impl Compositor {
         });
 
         let mut scroll_rtt_targets: Vec<ScrollRttTarget> = Vec::new();
+        let mut strip_plans: HashMap<String, ScrollStripPlan> = HashMap::new();
+        let mut active_sizes: HashMap<String, (u32, u32)> = HashMap::new();
         let mut dropped_stale_targets = false;
         for key in &scroll_keys {
             if prepared.direct_scroll_keys.contains(key) {
@@ -639,24 +658,111 @@ impl Compositor {
                     .get(key.as_str())
                     .copied()
                     .unwrap_or(([0.0, 0.0], (prepared.width, prepared.height)));
-                let target = self
-                    .content_layer_cache
-                    .get(key)
-                    .and_then(|entry| entry.target.clone())
-                    .filter(|t| t.width == tex_w && t.height == tex_h)
-                    .or_else(|| {
-                        let idx = self
-                            .recycled_scroll_targets
-                            .iter()
-                            .position(|t| t.width == tex_w && t.height == tex_h)?;
-                        Some(self.recycled_scroll_targets.swap_remove(idx))
-                    });
-                let target = match target {
-                    Some(target) => target,
-                    None => Arc::new(
-                        ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
-                            .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
-                    ),
+                let info = prepared
+                    .fitted_scroll_infos
+                    .iter()
+                    .find(|sc| sc.key == *key);
+                let active_dims = info
+                    .map(|sc| {
+                        let (aw, ah) = scroll_rtt_active_dims(sc, prepared.scale);
+                        (aw.min(tex_w), ah.min(tex_h))
+                    })
+                    .unwrap_or((tex_w, tex_h));
+                active_sizes.insert(key.clone(), active_dims);
+
+                let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
+                let container_quiescent =
+                    self.content_layer_cache.is_frame_quiescent(key, quiescent);
+
+                let strip_plan = info.and_then(|sc| {
+                    if !container_quiescent
+                        || prepared.single_use_scroll.contains(key.as_str())
+                        || self.content_layer_cache.is_strip_reuse_blocked(key)
+                    {
+                        return None;
+                    }
+                    let entry = self.content_layer_cache.get(key)?;
+                    let old_target = entry.target.as_ref()?;
+                    if !entry.quiescent
+                        || entry.rendered_at_rebuild != container_epoch
+                        || (entry.rendered_scale - prepared.scale).abs() > 1e-4
+                        || (sc.bounds[2] - entry.rendered_bounds_size.0).abs() >= 1e-3
+                        || (sc.bounds[3] - entry.rendered_bounds_size.1).abs() >= 1e-3
+                    {
+                        return None;
+                    }
+                    if self.scroll_container_has_complex_arm(prepared, key) {
+                        return None;
+                    }
+                    let old_bounds = [
+                        entry.rendered_bounds_origin.0,
+                        entry.rendered_bounds_origin.1,
+                        entry.rendered_bounds_size.0,
+                        entry.rendered_bounds_size.1,
+                    ];
+                    let old_active = (
+                        entry.rendered_active_size.0.min(old_target.width),
+                        entry.rendered_active_size.1.min(old_target.height),
+                    );
+                    let copy = compute_scroll_strip_copy(
+                        old_bounds,
+                        entry.coverage,
+                        entry.rendered_offset,
+                        old_active,
+                        sc.bounds,
+                        sc.overscan,
+                        sc.offset,
+                        active_dims,
+                        (tex_w, tex_h),
+                        prepared.scale,
+                    )?;
+                    Some(ScrollStripPlan {
+                        src_target: Arc::clone(old_target),
+                        copy,
+                    })
+                });
+
+                let target = if let Some(plan) = strip_plan {
+                    // `copy_texture_to_texture` forbids aliasing src == dst, so
+                    // acquire a distinct sibling target from the recycle pool.
+                    let sibling = self
+                        .recycled_scroll_targets
+                        .iter()
+                        .position(|t| {
+                            t.width == tex_w
+                                && t.height == tex_h
+                                && !Arc::ptr_eq(t, &plan.src_target)
+                        })
+                        .map(|idx| self.recycled_scroll_targets.swap_remove(idx));
+                    let target = match sibling {
+                        Some(target) => target,
+                        None => Arc::new(
+                            ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
+                                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
+                        ),
+                    };
+                    strip_plans.insert(key.clone(), plan);
+                    target
+                } else {
+                    let target = self
+                        .content_layer_cache
+                        .get(key)
+                        .and_then(|entry| entry.target.clone())
+                        .filter(|t| t.width == tex_w && t.height == tex_h)
+                        .or_else(|| {
+                            let idx = self
+                                .recycled_scroll_targets
+                                .iter()
+                                .position(|t| t.width == tex_w && t.height == tex_h)?;
+                            Some(self.recycled_scroll_targets.swap_remove(idx))
+                        });
+                    match target {
+                        Some(target) => target,
+                        None => Arc::new(
+                            ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
+                                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
+                        ),
+                    }
                 };
                 scroll_rtt_targets.push((key.clone(), target, origin));
             } else {
@@ -705,7 +811,53 @@ impl Compositor {
             resources.blit_pipeline.clear_bind_group_cache();
         }
 
-        Ok((scroll_keys, scroll_rtt_targets))
+        Ok(CollectedScrollTargets {
+            keys: scroll_keys,
+            rtt_targets: scroll_rtt_targets,
+            strip_plans,
+            active_sizes,
+        })
+    }
+
+    /// Returns true if any quad group or text band inside scroll container `key`
+    /// uses effects that cannot safely copy prior RTT pixels across a seam
+    /// (backdrop blur, filter layer, isolated layer, vibrant text, or
+    /// time/cursor-reactive materials).
+    fn scroll_container_has_complex_arm(&self, prepared: &PreparedClippedFrame, key: &str) -> bool {
+        let materials = self.resources.as_ref().map(|r| &r.materials);
+        for gr in &prepared.group_ranges {
+            if gr.scroll_container_key.as_deref() != Some(key) {
+                continue;
+            }
+            if gr.has_backdrop() || gr.filter.is_some() || gr.isolated_layer.is_some() {
+                return true;
+            }
+            if let Some(materials) = materials {
+                let start = gr.content_start() as usize;
+                let end =
+                    (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
+                for inst in &self.state.scaled_quad_buffer[start..end] {
+                    if let Some(mat) = materials.get(inst.material_id)
+                        && (mat.is_cursor_reactive() || mat.is_time_animated())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "text")]
+        if let Some((_, bands)) = prepared.text_plan.scroll.iter().find(|(k, _)| k == key) {
+            for band in bands {
+                if band
+                    .runs()
+                    .iter()
+                    .any(|run| !matches!(run, crate::compositor::clip_planning::TextRun::Glyphs(_)))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Resolves screen-transition RTT targets up front so damage planning and
@@ -790,6 +942,8 @@ impl Compositor {
         prepared: &PreparedClippedFrame,
         scroll_keys: &[String],
         scroll_rtt_targets: &[ScrollRttTarget],
+        scroll_strip_plans: &HashMap<String, ScrollStripPlan>,
+        scroll_active_sizes: &HashMap<String, (u32, u32)>,
         scroll_rtt_damage: &HashMap<String, DamageRegion>,
         textures: Option<&TextureManager>,
         rebuild_counter: u64,
@@ -798,10 +952,141 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let mut targets_changed = false;
         for (key, target, origin) in scroll_rtt_targets {
-            let in_place_dirty = scroll_rtt_damage.get(key).copied();
-            let skip_gpu_render = in_place_dirty.is_some_and(|d| d.is_empty());
+            let strip_plan = scroll_strip_plans.get(key.as_str());
+            let in_place_dirty = if strip_plan.is_some() {
+                None
+            } else {
+                scroll_rtt_damage.get(key).copied()
+            };
+            let skip_gpu_render =
+                strip_plan.is_none() && in_place_dirty.is_some_and(|d| d.is_empty());
 
-            if !skip_gpu_render {
+            if let Some(plan) = strip_plan {
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &plan.src_target.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: plan.copy.src_origin[0],
+                            y: plan.copy.src_origin[1],
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: plan.copy.dst_origin[0],
+                            y: plan.copy.dst_origin[1],
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width: plan.copy.copy_size[0],
+                        height: plan.copy.copy_size[1],
+                        depth_or_array_layers: 1,
+                    },
+                );
+
+                if plan.copy.strip_count > 0 {
+                    let rtt_frame_bind_group = {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let rtt_uniforms = prepared
+                            .frame_uniforms
+                            .for_rtt([target.width as f32, target.height as f32], *origin);
+                        resources.sdf_pipeline.create_frame_bind_group(
+                            &prepared.device,
+                            &rtt_uniforms,
+                            None,
+                        )
+                    };
+
+                    let container_text_bands = prepared
+                        .text_plan
+                        .scroll
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, bands)| bands.as_slice())
+                        .unwrap_or(&[]);
+                    let num_container_bands = container_text_bands.len().max(
+                        prepared
+                            .phases
+                            .phase_cuts
+                            .scroll
+                            .get(key)
+                            .map(|c| c.len() + 1)
+                            .unwrap_or(1),
+                    );
+
+                    for &strip_sc in &plan.copy.strips[..plan.copy.strip_count] {
+                        if let Some(resources) = self.resources.as_ref() {
+                            resources.blit_pipeline.encode_scissored_clear(
+                                encoder,
+                                &prepared.device,
+                                &target.view,
+                                wgpu::Color::TRANSPARENT,
+                                strip_sc,
+                                target.width,
+                                target.height,
+                            );
+                        }
+                        for band in 0..num_container_bands {
+                            let band_marker = band as u32;
+                            let has_band_quads = prepared.group_ranges.iter().any(|gr| {
+                                gr.scroll_container_key.as_deref() == Some(key.as_str())
+                                    && gr.z_band == band_marker
+                            });
+                            let band_text = container_text_bands.get(band);
+                            let consumed = if has_band_quads {
+                                self.render_groups_to_layer_target(
+                                    encoder,
+                                    target,
+                                    |gr| {
+                                        gr.scroll_container_key.as_deref() == Some(key.as_str())
+                                            && gr.z_band == band_marker
+                                    },
+                                    false,
+                                    &prepared.group_ranges,
+                                    &rtt_frame_bind_group,
+                                    *origin,
+                                    prepared.phases.needs_stencil,
+                                    textures,
+                                    &prepared.frame_uniforms,
+                                    prepared.scale,
+                                    Some(layer_backdrop_cache),
+                                    band_text,
+                                    Some(strip_sc),
+                                )?
+                            } else {
+                                0
+                            };
+
+                            #[cfg(feature = "text")]
+                            if let Some(band_text) = band_text {
+                                self.draw_text_runs_from(
+                                    &prepared.device,
+                                    &prepared.queue,
+                                    encoder,
+                                    &target.view,
+                                    band_text,
+                                    target.width,
+                                    target.height,
+                                    *origin,
+                                    Some(strip_sc),
+                                    consumed,
+                                )?;
+                            }
+                            #[cfg(not(feature = "text"))]
+                            let _ = consumed;
+                        }
+                    }
+                }
+            } else if !skip_gpu_render {
                 let rtt_frame_bind_group = {
                     let resources = self
                         .resources
@@ -952,6 +1237,11 @@ impl Compositor {
                 })
                 .unwrap_or(((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), [0.0; 4]));
             entry.rendered_bounds_size = bounds_size;
+            entry.rendered_scale = prepared.scale;
+            entry.rendered_active_size = scroll_active_sizes
+                .get(key.as_str())
+                .copied()
+                .unwrap_or((target.width, target.height));
             entry.mark_rendered(
                 rendered_offset,
                 bounds_origin,
@@ -961,12 +1251,18 @@ impl Compositor {
             );
             #[cfg(feature = "text")]
             {
-                entry.edit_text = self
-                    .state
-                    .text
-                    .edit_text_in_containers
-                    .remove(key.as_str())
-                    .unwrap_or_default();
+                let fresh_edit_text = self.state.text.edit_text_in_containers.remove(key.as_str());
+                if !skip_gpu_render {
+                    entry.edit_text = fresh_edit_text.unwrap_or_default();
+                } else if let Some(fresh) = fresh_edit_text {
+                    entry.edit_text = fresh;
+                }
+            }
+            if let Some(plan) = strip_plan
+                && self.recycled_scroll_targets.len() < 16
+            {
+                self.recycled_scroll_targets
+                    .push(Arc::clone(&plan.src_target));
             }
         }
 
@@ -1492,13 +1788,33 @@ impl Compositor {
 
         self.layer_filter_cache.end_frame(self.frame_number, 4);
 
+        let mut dropped_scroll_targets = 0usize;
         if !self.content_layer_cache.is_empty() {
-            let dropped = self.content_layer_cache.retain_drawn(scroll_keys);
-            if dropped > 0
-                && let Some(resources) = self.resources.as_ref()
-            {
-                resources.blit_pipeline.clear_bind_group_cache();
+            let grace_texels = IDLE_SCROLL_CACHE_SCREENS * self.screen_texels();
+            dropped_scroll_targets += self.content_layer_cache.retain_drawn_with_grace(
+                scroll_keys,
+                self.frame_number,
+                IDLE_SCROLL_CACHE_FRAMES,
+                grace_texels,
+            );
+        }
+        if !self.recycled_scroll_targets.is_empty() {
+            let recycle_budget = IDLE_SCRATCH_SCREENS * self.screen_texels();
+            let mut total: u64 = self
+                .recycled_scroll_targets
+                .iter()
+                .map(|t| t.texels())
+                .sum();
+            while total > recycle_budget && !self.recycled_scroll_targets.is_empty() {
+                let removed = self.recycled_scroll_targets.remove(0);
+                total = total.saturating_sub(removed.texels());
+                dropped_scroll_targets += 1;
             }
+        }
+        if dropped_scroll_targets > 0
+            && let Some(resources) = self.resources.as_ref()
+        {
+            resources.blit_pipeline.clear_bind_group_cache();
         }
     }
 

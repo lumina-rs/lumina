@@ -72,6 +72,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
     view: &View,
     inherited_font_family: Option<&str>,
     measurer: &mut M,
+    current_rebuild: u64,
     stale: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
     live: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
     measurements: &mut HashMap<ViewId, TextRunSize>,
@@ -84,7 +85,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
         let resolved_family = tc.font_family.as_deref().or(effective_family);
         let wraps = matches!(tc.overflow, TextOverflow::Wrap { .. });
         let cached = view.key.as_ref().and_then(|key| {
-            let (key, entry) = stale.remove_entry(key)?;
+            let (key, mut entry) = stale.remove_entry(key)?;
             let hit = entry.matches(
                 &tc.text,
                 &tc.spans,
@@ -99,6 +100,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
             // A run that has started wrapping since it was cached still
             // needs its longest word; the intrinsic size is reused.
             hit.then(|| {
+                entry.last_used_rebuild = current_rebuild;
                 let size = TextRunSize {
                     intrinsic: entry.size,
                     min_content: entry.min_content,
@@ -143,6 +145,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
                         font_features: tc.font_features.clone(),
                         size: size.intrinsic,
                         min_content: size.min_content,
+                        last_used_rebuild: current_rebuild,
                     },
                 );
             }
@@ -151,7 +154,15 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
         measurements.insert(view.id(), size);
     }
     for child in &view.children {
-        measure_text_runs(child, effective_family, measurer, stale, live, measurements);
+        measure_text_runs(
+            child,
+            effective_family,
+            measurer,
+            current_rebuild,
+            stale,
+            live,
+            measurements,
+        );
     }
 }
 

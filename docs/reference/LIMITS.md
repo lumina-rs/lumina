@@ -174,6 +174,37 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `the_targets_a_frame_used_are_kept_past_any_limit`,
   `alpha_masks_keep_a_frames_pairs_and_let_go_of_unused_ones`
 
+### `IDLE_SCROLL_CACHE_SCREENS`
+
+`src/compositor/compositor.rs`
+
+- **Value:** `3`
+- **Unit:** screens of texels (physical window width × height)
+- **Bounds:** total texels of recently unmounted cached scroll-container RTTs that
+  `ContentLayerCache::retain_drawn_with_grace` keeps warm across workspace/panel switches
+- **Derived from:** three full-window screens of texels covers an outgoing workspace's 2–3
+  `3×`-overscanned, 256 px bucket-rounded scroll panels (inspector, palette, canvas) so switching
+  back skips texture allocation and full Phase 0b redraws without unbounded VRAM retention
+- **Past it:** undrawn entries are evicted least-recently-drawn first until inactive texels fit
+  within the budget; active containers drawn on the current frame are never evicted
+- **Tested by:** `retain_drawn_with_grace_keeps_recent_entries_and_evicts_past_texels_and_age`,
+  `removing_last_cached_container_empties_cache`
+
+### `IDLE_SCROLL_CACHE_FRAMES`
+
+`src/compositor/compositor.rs`
+
+- **Value:** `300`
+- **Unit:** frames
+- **Bounds:** maximum frames an unmounted cached scroll-container RTT remains in the grace cache
+  when below `IDLE_SCROLL_CACHE_SCREENS`
+- **Derived from:** ~2.5 s at 120 Hz / 5 s at 60 Hz — long enough for rapid tab/workspace switches
+  to hit warm RTTs while ensuring truly removed views release their GPU textures deterministically
+- **Past it:** the undrawn entry and its `Arc<ViewTreeTarget>` are dropped at frame end and
+  address-keyed blit bind groups are cleared; if the container later returns it renders afresh
+- **Tested by:** `retain_drawn_with_grace_keeps_recent_entries_and_evicts_past_texels_and_age`,
+  `removing_last_cached_container_empties_cache`
+
 ### `TARGETS_PER_SUM`
 
 `src/compositor/clipped/isolated_layer.rs`
@@ -1422,3 +1453,18 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** a harness scene's 17th region draws unblurred, warned once and counted as
   `Dropped::BackdropBlur`; the budget cannot be raised past 16 (`clamp_max_regions`).
 - **Tested by:** `over_budget_backdrop_regions_still_render_a_frame`
+
+### `TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES`
+
+`src/layout/view_tree.rs`
+
+- **Value:** `2_048`
+- **Unit:** count (inactive cached text measurement entries)
+- **Bounds:** number of unmounted keyed text-measurement entries `ViewTree::measure_text_runs`
+  retains across rebuilds so workspace/tab switches avoid re-measuring unchanged labels
+- **Derived from:** ~200 B per entry (~400 KB worst-case) covers the text runs of 2–3 complex
+  editor workspaces while bounding heap usage regardless of how many ephemeral keys are created;
+  active views in the current tree are never evicted
+- **Past it:** inactive entries with the oldest `last_used_rebuild` stamp are dropped via O(N)
+  selection (`select_nth_unstable_by`); a later remount re-measures normally with identical layout
+- **Tested by:** `text_measurement_cache_retains_across_unmount_and_evicts_past_limit`

@@ -64,6 +64,16 @@ const CACHED_LAYER_SCREENS: u64 = 4;
 /// the limit, so one screen is enough.
 pub(super) const IDLE_SCRATCH_SCREENS: u64 = 1;
 
+/// Screens of texels of recently unmounted cached scroll-container RTTs that
+/// `ContentLayerCache` retains in its grace LRU so workspace/tab switches back
+/// to a prior panel reuse warm textures without GPU reallocation or full
+/// Phase 0b redraws.
+pub(super) const IDLE_SCROLL_CACHE_SCREENS: u64 = 3;
+
+/// Frames an unmounted cached scroll-container RTT may stay in the grace LRU
+/// before aging out even when below [`IDLE_SCROLL_CACHE_SCREENS`].
+pub(super) const IDLE_SCROLL_CACHE_FRAMES: u64 = 300;
+
 /// The instance buffers a text draw reads its glyphs from.
 #[cfg(feature = "text")]
 #[derive(Debug, Clone, Copy)]
