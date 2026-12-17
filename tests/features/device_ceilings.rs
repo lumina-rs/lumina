@@ -657,8 +657,11 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         [pixels[i], pixels[i + 1], pixels[i + 2]]
     };
 
-    // 600 cells of 8 × 6 px, each its own colour: 512 appearances fit. A
-    // quad after them in cell 0's red finds its row in the full table.
+    // 600 cells of 8 × 6 px, each its own colour: 64 KiB / 160 B = 409
+    // appearances fit. A quad after them in cell 0's red finds its row in the
+    // full table.
+    let expected_dropped =
+        600 - (64 * 1024) / std::mem::size_of::<lumina::backend::buffers::InstanceStyle>();
     let cells: Vec<Quad> = (0..600u32)
         .map(|i| {
             Quad::new()
@@ -684,7 +687,10 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .quads(&cells)
         .render()
         .expect("the frame draws");
-    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 88);
+    assert_eq!(
+        ctx.last_fidelity_report().dropped(Dropped::TableFull),
+        expected_dropped as u32
+    );
     let clear = at(&pixels, W - 1, H - 1);
     assert_eq!(at(&pixels, 4, 3), [255, 0, 0], "the first cell draws");
     assert_eq!(at(&pixels, 396, 69), clear, "the 600th has no row");
@@ -716,8 +722,11 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .expect("the frame draws");
     assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 14);
 
-    // 120 borders of distinct widths: the material table's 99 rows hold the
-    // default and 98.
+    // 120 borders of distinct widths: the 64 KiB material table holds the
+    // default row plus `(64 KiB / size_of::<QuadMaterial>()) - 1` distinct ones.
+    let material_rows =
+        (64 * 1024) / std::mem::size_of::<lumina::backend::materials::QuadMaterial>();
+    let expected_material_dropped = 120 - (material_rows - 1);
     let bordered: Vec<Quad> = (0..120u32)
         .map(|i| {
             Quad::new()
@@ -733,7 +742,10 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         .quads(&bordered)
         .render()
         .expect("the frame draws");
-    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 22);
+    assert_eq!(
+        ctx.last_fidelity_report().dropped(Dropped::TableFull),
+        expected_material_dropped as u32
+    );
 
     // A gradient of 2100 stops, past the stop table's 2048: neither it nor
     // the material reading it has a row. A two-stop gradient beside it draws.
