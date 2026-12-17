@@ -340,7 +340,12 @@ impl ViewTree {
     /// screen is now represented by the new transition's `outgoing`. This
     /// coalesces bursts into clean steps and bounds the number of live offscreen
     /// trees to one transition at a time.
-    pub fn begin_screen_transition(&mut self, transition: ScreenTransition) {
+    pub fn begin_screen_transition(&mut self, mut transition: ScreenTransition) {
+        // Screen-transition snapshots render into the same framebuffer as this
+        // tree, so they must share its device pixel grid to prevent 1-2 px
+        // rounding jumps on handoff.
+        transition.outgoing.set_scale_factor(self.scale_factor);
+        transition.incoming.set_scale_factor(self.scale_factor);
         // Auto-match shared elements between the two screens: tag views with
         // `transition_id` and navigation heroes just work — no second call.
         // The matched morphs ride the screen transition's own progress

@@ -468,6 +468,58 @@ impl ViewTree {
         view_tree_hit_test::get_rendered_bounds(self, view_id)
     }
 
+    /// Returns the innermost rounded clip `(padding_box, corner_radii)` in
+    /// logical coordinates imposed on `view_id` by its clipping ancestors (or
+    /// `view_id` itself), if any have non-zero inner corner radii.
+    ///
+    /// Uses the same CSS padding-box inset (border widths) and normalized
+    /// corner-radius math as the scene walk, so a pane-scoped
+    /// [`ScreenTransition`](super::ScreenTransition) composited over the main
+    /// tree preserves rounded ancestor frames (such as preview cards or modals)
+    /// without sharp corners bleeding across the frame border.
+    pub fn rounded_clip_for_view(&self, view_id: ViewId) -> Option<(Rect, [f32; 4])> {
+        let indices = self.view_paths.get(&view_id)?;
+        let mut current = &self.root;
+        let mut best: Option<(Rect, [f32; 4])> = None;
+
+        let check = |view: &View, best: &mut Option<(Rect, [f32; 4])>| {
+            if matches!(view.style.overflow, crate::api::Overflow::Visible) {
+                return;
+            }
+            let Some(rect) = self.get_bounds(view.id()) else {
+                return;
+            };
+            let radii = crate::math::normalize_corner_radii(
+                view.style.corner_radii_px(),
+                rect.width,
+                rect.height,
+            );
+            let [bt, br, bb, bl] = view.style.border_widths();
+            let inner_radii = [
+                (radii[0] - bl.max(bt)).max(0.0),
+                (radii[1] - br.max(bt)).max(0.0),
+                (radii[2] - br.max(bb)).max(0.0),
+                (radii[3] - bl.max(bb)).max(0.0),
+            ];
+            if inner_radii.iter().any(|&r| r > 0.0) {
+                let padding_box = Rect::new(
+                    rect.x + bl,
+                    rect.y + bt,
+                    (rect.width - bl - br).max(0.0),
+                    (rect.height - bt - bb).max(0.0),
+                );
+                *best = Some((padding_box, inner_radii));
+            }
+        };
+
+        check(current, &mut best);
+        for &idx in indices {
+            current = current.children.get(idx)?;
+            check(current, &mut best);
+        }
+        best
+    }
+
     /// Maps a window-space point into this tree's layout space (see
     /// [`view_tree_hit_test::window_to_tree`]).
     pub(crate) fn window_to_tree(&self, x: f32, y: f32) -> Option<(f32, f32)> {

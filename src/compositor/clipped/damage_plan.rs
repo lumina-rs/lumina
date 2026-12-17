@@ -342,6 +342,13 @@ impl Compositor {
             } else {
                 0u8.hash(&mut h);
             }
+            if let Some((rect, radii)) = composite.clip_rounded {
+                1u8.hash(&mut h);
+                hash_f32_slice(&mut h, &rect);
+                hash_f32_slice(&mut h, &radii);
+            } else {
+                0u8.hash(&mut h);
+            }
             if composite.cacheable {
                 key.content.hash(&mut h);
             } else {

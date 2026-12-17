@@ -220,6 +220,10 @@ impl ViewTree {
         for overlay in &mut self.overlays {
             overlay.tree.set_scale_factor(scale);
         }
+        if let Some(st) = self.screen_transition.as_deref_mut() {
+            st.outgoing.set_scale_factor(scale);
+            st.incoming.set_scale_factor(scale);
+        }
     }
 
     /// Returns the current scale factor.

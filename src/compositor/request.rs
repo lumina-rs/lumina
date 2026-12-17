@@ -58,6 +58,10 @@ pub struct ScreenComposite {
     /// Optional spatial clip in logical pixels `[x, y, w, h]`. When set, the
     /// compositor scissors the composite blit to this rect (pane-scoped transitions).
     pub clip_rect: Option<[f32; 4]>,
+    /// Optional rounded SDF clip `(rect, [tl, tr, br, bl])` in logical pixels.
+    /// Evaluated alongside [`clip_rect`](Self::clip_rect) so pane-scoped
+    /// transitions inside a rounded ancestor preserve its curved corners.
+    pub clip_rounded: Option<([f32; 4], [f32; 4])>,
 }
 
 impl ScreenComposite {
@@ -742,6 +746,7 @@ mod tests {
             dest_rect,
             opacity: 1.0,
             clip_rect: None,
+            clip_rounded: None,
         }
     }
 

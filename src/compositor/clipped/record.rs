@@ -1235,6 +1235,8 @@ impl Compositor {
                         encoder,
                         target,
                         composite,
+                        origin,
+                        (tex_w, tex_h),
                         &prepared.scene_view,
                         prepared.scale,
                         prepared.width,
@@ -1338,6 +1340,8 @@ impl Compositor {
                     encoder,
                     target,
                     composite,
+                    origin,
+                    (tex_w, tex_h),
                     &prepared.scene_view,
                     prepared.scale,
                     prepared.width,
@@ -1488,6 +1492,8 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         target: &ViewTreeTarget,
         composite: &ScreenComposite,
+        origin: [f32; 2],
+        tex_dims: (u32, u32),
         scene_view: &wgpu::TextureView,
         scale: f32,
         width: u32,
@@ -1497,6 +1503,14 @@ impl Compositor {
         let Some(resources) = self.resources.as_ref() else {
             return;
         };
+        let inv_w = 1.0 / (tex_dims.0 as f32).max(1.0);
+        let inv_h = 1.0 / (tex_dims.1 as f32).max(1.0);
+        let source_rect = [
+            (composite.bounds[0] * scale - origin[0]) * inv_w,
+            (composite.bounds[1] * scale - origin[1]) * inv_h,
+            (composite.bounds[2] * scale) * inv_w,
+            (composite.bounds[3] * scale) * inv_h,
+        ];
         let dest_rect = [
             (composite.dest_rect[0] * scale).round(),
             (composite.dest_rect[1] * scale).round(),
@@ -1531,6 +1545,18 @@ impl Compositor {
         {
             return;
         }
+        let (sdf_clip_rect, corner_radii) = match composite.clip_rounded {
+            Some(([rx, ry, rw, rh], radii)) => (
+                Some([rx * scale, ry * scale, rw * scale, rh * scale]),
+                [
+                    radii[0] * scale,
+                    radii[1] * scale,
+                    radii[2] * scale,
+                    radii[3] * scale,
+                ],
+            ),
+            None => (None, [0.0; 4]),
+        };
         resources.blit_pipeline.encode_positioned(
             encoder,
             device,
@@ -1538,12 +1564,12 @@ impl Compositor {
                 source_premultiplied: true,
                 source: &target.view,
                 target: scene_view,
-                source_rect: [0.0, 0.0, 1.0, 1.0],
+                source_rect,
                 dest_rect,
                 viewport_size: [width as f32, height as f32],
                 opacity: composite.opacity,
-                corner_radii: [0.0; 4],
-                sdf_clip_rect: None,
+                corner_radii,
+                sdf_clip_rect,
                 clear: false,
                 scissor_rect,
             },

@@ -258,6 +258,11 @@ pub struct ScreenTransition {
     /// slide distance is measured from `rect.width`, both screens are anchored
     /// at `(rect.x, rect.y)`, and compositing clips them to `rect`.
     pub region: Option<Rect>,
+    /// Optional rounded clip `(rect, [tl, tr, br, bl])` in logical coordinates,
+    /// evaluated via SDF during screen compositing alongside the rectangular
+    /// [`region`](Self::region) scissor so pane-scoped transitions inside a
+    /// rounded ancestor frame preserve its curved corners.
+    pub region_rounded_clip: Option<(Rect, [f32; 4])>,
     /// `+1.0` in LTR, `-1.0` in RTL. Supplied by the caller — lumina has no
     /// tree-wide layout direction yet.
     pub trailing_sign: f32,
@@ -303,6 +308,7 @@ impl std::fmt::Debug for ScreenTransition {
             .field("style", &self.style)
             .field("direction", &self.direction)
             .field("region", &self.region)
+            .field("region_rounded_clip", &self.region_rounded_clip)
             .field("trailing_sign", &self.trailing_sign)
             .field("progress", &self.progress)
             .field("state", &self.state)
@@ -345,6 +351,7 @@ impl ScreenTransition {
             style,
             direction,
             region: None,
+            region_rounded_clip: None,
             trailing_sign: 1.0,
             progress: if instant { 1.0 } else { 0.0 },
             state: if instant {
@@ -386,6 +393,7 @@ impl ScreenTransition {
             style,
             direction,
             region: None,
+            region_rounded_clip: None,
             trailing_sign: 1.0,
             progress: 0.0,
             state: TransitionState::Running,
@@ -449,6 +457,13 @@ impl ScreenTransition {
     /// Clips the transition to a sub-region (builder).
     pub fn region(mut self, region: Rect) -> Self {
         self.region = Some(region);
+        self
+    }
+
+    /// Applies an SDF rounded clip `(rect, [tl, tr, br, bl])` in logical
+    /// coordinates when compositing the transition screens (builder).
+    pub fn region_rounded_clip(mut self, rect: Rect, corner_radii: [f32; 4]) -> Self {
+        self.region_rounded_clip = Some((rect, corner_radii));
         self
     }
 
@@ -709,6 +724,9 @@ pub struct ScreenLayerRenderData {
     /// Optional spatial clip in window logical pixels `[x, y, w, h]`, set when
     /// the transition is scoped to a sub-region of the viewport.
     pub clip_rect: Option<[f32; 4]>,
+    /// Optional rounded SDF clip `(rect, [tl, tr, br, bl])` in window logical
+    /// pixels, set when a pane-scoped transition sits inside a rounded frame.
+    pub clip_rounded: Option<([f32; 4], [f32; 4])>,
     /// Whether this screen looks the same on every frame it exists for, so a
     /// consumer may render it once and reuse the image.
     ///
@@ -805,6 +823,9 @@ pub fn collect_screen_transition_layers(
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.0, viewport.1))
         });
         let clip_rect = transition.region.map(|r| [r.x, r.y, r.width, r.height]);
+        let clip_rounded = transition
+            .region_rounded_clip
+            .map(|(r, radii)| ([r.x, r.y, r.width, r.height], radii));
 
         let layer = layer_idx as u8;
         for group in &mut groups {
@@ -823,6 +844,7 @@ pub fn collect_screen_transition_layers(
             transform,
             bounds,
             clip_rect,
+            clip_rounded,
             content_is_static: !screen.has_continuous_animations()
                 && !screen.has_foreign_textures()
                 && !state.has_active_style_transition_in(screen),
@@ -1700,5 +1722,91 @@ mod tests {
             !state.has_active_style_transition_in(&reused),
             "retired snapshot key must start at rest without blending from the old transition"
         );
+    }
+
+    #[test]
+    fn rounded_clip_for_view_insets_ancestor_border_and_propagates_to_screen_layer() {
+        let pane = View::new().key("route-pane").style(
+            crate::api::Style::new()
+                .width(300.0)
+                .height(200.0)
+                .overflow(crate::api::Overflow::Hidden),
+        );
+        let sidebar = View::new().style(crate::api::Style::new().width(100.0).height(200.0));
+        let frame = View::new()
+            .style(
+                crate::api::Style::new()
+                    .row()
+                    .width(402.0)
+                    .height(202.0)
+                    .corner_radius(crate::api::Radius::Px(10.0))
+                    .border(1.0, crate::api::Color::WHITE)
+                    .overflow(crate::api::Overflow::Hidden),
+            )
+            .child(sidebar)
+            .child(pane);
+        let root = View::new()
+            .style(
+                crate::api::Style::new()
+                    .width(600.0)
+                    .height(400.0)
+                    .padding_left(crate::api::Space::Px(50.0))
+                    .padding_top(crate::api::Space::Px(40.0)),
+            )
+            .child(frame);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(600.0, 400.0).unwrap();
+
+        let pane_id = tree.find_view_by_key("route-pane").expect("pane id");
+        let (clip_rect, radii) = tree
+            .rounded_clip_for_view(pane_id)
+            .expect("rounded ancestor clip");
+        assert_eq!(clip_rect, Rect::new(51.0, 41.0, 400.0, 200.0));
+        assert_eq!(radii, [9.0, 9.0, 9.0, 9.0]);
+
+        let pane_bounds = tree.get_bounds(pane_id).expect("pane bounds");
+        let mut t = ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        )
+        .region(pane_bounds)
+        .region_rounded_clip(clip_rect, radii);
+        t.progress = 0.5;
+        let layers = collect_screen_transition_layers(
+            &t,
+            &crate::layout::InteractionContext::new(),
+            (600.0, 400.0),
+        );
+        assert_eq!(layers.len(), 2);
+        for layer in &layers {
+            assert_eq!(
+                layer.clip_rounded,
+                Some(([51.0, 41.0, 400.0, 200.0], [9.0; 4]))
+            );
+        }
+    }
+
+    #[test]
+    fn begin_screen_transition_and_set_scale_factor_propagate_scale_to_screen_trees() {
+        let mut host = ViewTree::new(View::new()).expect("host");
+        host.set_scale_factor(2.0);
+        host.begin_screen_transition(ScreenTransition::new(
+            screen(),
+            screen(),
+            slide(),
+            NavDirection::Push,
+            Transition::SMOOTH,
+        ));
+        let st = host.screen_transition().expect("transition");
+        assert_eq!(st.outgoing.scale_factor(), 2.0);
+        assert_eq!(st.incoming.scale_factor(), 2.0);
+
+        host.set_scale_factor(1.5);
+        let st = host.screen_transition().expect("transition");
+        assert_eq!(st.outgoing.scale_factor(), 1.5);
+        assert_eq!(st.incoming.scale_factor(), 1.5);
     }
 }

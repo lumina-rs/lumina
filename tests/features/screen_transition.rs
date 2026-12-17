@@ -797,3 +797,73 @@ fn filtered_screen_transition_matches_direct_at_1x_and_2x() {
         );
     }
 }
+
+/// Regression: a pane-scoped screen transition sitting flush against a rounded
+/// ancestor frame (like Builder Live Preview's `preview-artboard`) must respect
+/// the ancestor's inner rounded clip on its outer corners while keeping the
+/// inner split edge against the sidebar crisp.
+#[test]
+#[ignore = "requires GPU backend"]
+fn pane_scoped_transition_with_rounded_ancestor_clips_outer_corners() {
+    use lumina::layout::Rect;
+    let mut ctx = ctx();
+    let frame_rect = Rect::new(40.0, 30.0, 320.0, 240.0);
+    let pane_rect = Rect::new(140.0, 30.0, 220.0, 240.0);
+    let radii = [24.0; 4];
+
+    let mut main = empty_main();
+    let mut outgoing = solid_screen(Color::WHITE);
+    let mut incoming = solid_screen(Color::WHITE);
+    {
+        let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
+        main.compute_layout_with_text(W as f32, H as f32, measurer)
+            .expect("main layout");
+        outgoing
+            .compute_layout_with_text(pane_rect.width, pane_rect.height, measurer)
+            .expect("outgoing layout");
+        incoming
+            .compute_layout_with_text(pane_rect.width, pane_rect.height, measurer)
+            .expect("incoming layout");
+    }
+
+    let mut st = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::Fade,
+        NavDirection::Push,
+        Transition::SMOOTH,
+    )
+    .region(pane_rect)
+    .region_rounded_clip(frame_rect, radii);
+    st.progress = 0.5;
+    main.begin_screen_transition(st);
+
+    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+
+    // Top-right and bottom-right corner pixels outside the 24px arc must stay
+    // at the dark clear background (not sharp white screen pixels).
+    let tr = px(&pixels, 358, 32);
+    let br = px(&pixels, 358, 268);
+    assert!(
+        tr.0 < 30 && tr.1 < 30 && tr.2 < 30,
+        "top-right corner must be clipped by rounded ancestor, got {tr:?}"
+    );
+    assert!(
+        br.0 < 30 && br.1 < 30 && br.2 < 30,
+        "bottom-right corner must be clipped by rounded ancestor, got {br:?}"
+    );
+
+    // Top-left of the right pane (x = 142, y = 32) is 102px inside the frame's
+    // left edge, so it must remain sharp white (flush with sidebar).
+    let pane_tl = px(&pixels, 142, 32);
+    assert!(
+        pane_tl.0 > 220 && pane_tl.1 > 220 && pane_tl.2 > 220,
+        "inner top-left corner of right pane must stay sharp white, got {pane_tl:?}"
+    );
+    // Just left of the pane scissor (x = 136, y = 120) must remain dark clear.
+    let left_of_pane = px(&pixels, 136, 120);
+    assert!(
+        left_of_pane.0 < 30 && left_of_pane.1 < 30 && left_of_pane.2 < 30,
+        "pixels left of pane scissor must remain untouched, got {left_of_pane:?}"
+    );
+}
