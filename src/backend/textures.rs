@@ -2034,7 +2034,7 @@ pub(crate) fn mip_chain_texels(width: u32, height: u32, mip_levels: u32) -> u64 
 }
 
 /// GPU bytes of an RGBA8 texture with `mip_levels` levels.
-#[cfg(any(feature = "svg", feature = "raster-images"))]
+#[cfg(feature = "raster-images")]
 fn mip_chain_bytes(width: u32, height: u32, mip_levels: u32) -> u64 {
     mip_chain_texels(width, height, mip_levels) * 4
 }

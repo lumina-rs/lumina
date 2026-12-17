@@ -159,7 +159,7 @@ fn mip_chain_texels_sums_every_level() {
     assert_eq!(mip_chain_texels(8, 2, 4), 16 + 4 + 2 + 1);
 }
 
-#[cfg(any(feature = "svg", feature = "raster-images"))]
+#[cfg(feature = "raster-images")]
 #[test]
 fn mip_chain_bytes_are_four_per_texel() {
     assert_eq!(mip_chain_bytes(4, 4, 3), (16 + 4 + 1) * 4);
