@@ -1467,9 +1467,9 @@ impl InstanceStyle {
     /// Two styles with identical bytes will always produce the same hash.
     #[inline]
     pub fn dedup_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hasher;
         let mut hasher = crate::hash::FastHasher::default();
-        bytemuck::bytes_of(self).hash(&mut hasher);
+        hasher.write(bytemuck::bytes_of(self));
         hasher.finish()
     }
 }

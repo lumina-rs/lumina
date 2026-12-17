@@ -93,6 +93,38 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** dirty ranges five or more unchanged instances apart go up as separate writes
 - **Tested by:** `dirty_ranges_does_not_coalesce_large_gaps`
 
+### `DELTA_UPLOAD_MAX_INSTANCES`
+
+`src/compositor/state.rs`
+
+- **Value:** `8_192`
+- **Unit:** count (68-byte `CompactInstance` rows per flat-path upload)
+- **Bounds:** largest compact-instance batch that runs byte-level delta comparison and mirrors the
+  previous frame on the flat render path
+- **Derived from:** measurement on Apple M4: `upload_delta` reads/writes 4× the buffer (compare +
+  write + previous-frame clone, 27.2 MB at 100k quads ≈ 1.5 ms) whereas a direct `upload` writes
+  once; 8,192 instances (557 KiB) stays above UI frame sizes while bypassing delta overhead on
+  particle/plot workloads; any value draws the same frame
+- **Past it:** the flat path uploads the contiguous buffer directly via `InstanceBuffer::upload`,
+  clearing `previous` so a later smaller frame cleanly re-seeds delta tracking; nothing drawn changes
+- **Tested by:** `compact_and_upload_past_delta_limit_uploads_in_full_and_recovers`
+
+### `AUTO_DAMAGE_MAX_QUADS`
+
+`src/compositor/render/damage_eval.rs`
+
+- **Value:** `8_192`
+- **Unit:** count (quads per unclipped flat frame)
+- **Bounds:** largest quad count on the unclipped flat path that runs automatic per-item damage
+  hashing and paint-order diffing when no explicit damage is given
+- **Derived from:** measurement on Apple M4: per-quad hashing + diffing costs ~40 ns/quad (4.0 ms at
+  100k quads, ~0.33 ms at 8,192 quads) while the flat path submits the full instance buffer to the
+  vertex shader regardless of scissor; any value draws the same frame
+- **Past it:** automatic damage tracking short-circuits to a full-viewport redraw and resets
+  previous-frame history so dropping back below the limit cleanly re-enables diffing; caller-supplied
+  explicit damage still passes through, and nothing drawn changes
+- **Tested by:** `compute_simple_frame_damage_past_auto_limit_forces_full_redraw_and_recovers`
+
 ## Layer and target pools
 
 ### `TARGETS_PER_FILTER`

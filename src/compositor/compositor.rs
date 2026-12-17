@@ -1561,6 +1561,44 @@ impl Compositor {
         self.note_dropped(super::Dropped::SimplePathBackdrop, asking);
     }
 
+    /// Single-pass simple-path backdrop scan: counts dropped composite
+    /// requests (`Dropped::SimplePathBackdrop`) and materializes reduced-
+    /// transparency solid fallbacks only when at least one quad falls back.
+    pub(crate) fn note_and_apply_simple_backdrops<'q>(
+        &mut self,
+        quads: &'q [QuadInstance],
+    ) -> std::borrow::Cow<'q, [QuadInstance]> {
+        let Some(resources) = self.resources.as_ref() else {
+            return std::borrow::Cow::Borrowed(quads);
+        };
+        let mut asking = 0usize;
+        let mut any_fallback = false;
+        let default_config = self.state.backdrop_config;
+        let preferences = self.state.preferences;
+
+        for quad in quads {
+            if !quad.has_backdrop() && quad.material_id == 0 {
+                continue;
+            }
+            match BackdropNeed::of(
+                quad,
+                resources.materials.get(quad.material_id),
+                default_config,
+                preferences,
+            ) {
+                BackdropNeed::None => {}
+                BackdropNeed::Composite => asking += 1,
+                BackdropNeed::Fallback(_) => any_fallback = true,
+            }
+        }
+
+        self.note_dropped(super::Dropped::SimplePathBackdrop, asking);
+        if !any_fallback {
+            return std::borrow::Cow::Borrowed(quads);
+        }
+        self.with_transparency_fallbacks(quads)
+    }
+
     /// `quads` with the solid fallback of each backdrop that falls back
     /// drawn beneath it, as every path that honours the transparency
     /// preference draws them.

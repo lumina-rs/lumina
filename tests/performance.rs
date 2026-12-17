@@ -253,3 +253,162 @@ fn bench_large_card_fill() {
     eprintln!("Fill pixels/frame: {total_pixels:.0}");
     eprintln!("---------------------------------------");
 }
+
+/// Benchmark: render 10k / 50k / 75k / 100k animated `QuadInstance`s via
+/// `Compositor::render_instances` (same pattern as `examples/performance/benchmark.rs`
+/// `instances` path) to measure CPU record time and total frame time across the
+/// high-instance scaling curve.
+///
+/// Run with: `cargo test --features testing --release --test performance bench_high_instance_throughput -- --ignored --nocapture`
+#[test]
+#[ignore = "requires GPU backend - run with --ignored --nocapture for timing output"]
+fn bench_high_instance_throughput() {
+    use lumina::api::Color;
+    use lumina::backend::buffers::QuadInstance;
+    use lumina::compositor::{Compositor, InstanceRenderRequest};
+    use web_time::Instant;
+
+    let (width, height) = (1280u32, 720u32);
+    let config = HeadlessConfig::new(width, height);
+    let ctx =
+        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
+
+    let target = ctx.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("Bench Target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: ctx.format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut compositor = Compositor::builder()
+        .size(width, height)
+        .scale(1.0)
+        .buffer_capacity(100_000)
+        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
+        .expect("Failed to create compositor");
+
+    let make_instances = |count: usize, t: f32, unique_colors: bool| -> Vec<QuadInstance> {
+        let mut out = Vec::with_capacity(count);
+        let cols = (count as f32).sqrt().ceil() as usize;
+        let rows = count.div_ceil(cols);
+        let padding = 4.0f32;
+        let qw = (width as f32 - padding * 2.0) / cols as f32 - padding;
+        let qh = (height as f32 - padding * 2.0) / rows as f32 - padding;
+        let size = qw.min(qh).max(4.0);
+        for i in 0..count {
+            let col = i % cols;
+            let row = i / cols;
+            let base_x = padding + col as f32 * (size + padding);
+            let base_y = padding + row as f32 * (size + padding);
+            let phase = (col as f32 * 0.3 + row as f32 * 0.2 + t * 2.0).sin();
+            let offset_x = phase * 3.0;
+            let offset_y = (phase * 1.5 + t).cos() * 2.0;
+            let color = if unique_colors {
+                let hue = ((i as f32 / count as f32) + t * 0.1) % 1.0;
+                Color::srgba(hue, 1.0 - hue * 0.5, (hue * 0.7) % 1.0, 1.0)
+            } else {
+                let palette = [Color::RED, Color::GREEN, Color::BLUE, Color::WHITE];
+                palette[i % palette.len()]
+            };
+            let radius = (size * 0.3) * ((i % 5) as f32 / 4.0);
+            out.push(
+                QuadInstance::new()
+                    .at(base_x + offset_x, base_y + offset_y)
+                    .size(size, size)
+                    .color(color)
+                    .corner_radius(radius),
+            );
+        }
+        out
+    };
+
+    eprintln!(
+        "Sizes: QuadInstance={}B, CompactInstance={}B, InstanceStyle={}B",
+        std::mem::size_of::<QuadInstance>(),
+        std::mem::size_of::<lumina::backend::buffers::CompactInstance>(),
+        std::mem::size_of::<lumina::backend::buffers::InstanceStyle>(),
+    );
+
+    for &(label, unique_colors) in &[("unique-colors", true), ("4-palette", false)] {
+        eprintln!("\n=== High-Instance Throughput ({label}) ===");
+        for &count in &[10_000usize, 50_000, 75_000, 100_000] {
+            // Warmup (grows StyleBuffer / scratch buffers)
+            for w in 0..5u32 {
+                let instances = make_instances(count, w as f32 * 0.016, unique_colors);
+                let mut encoder = ctx
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                compositor
+                    .render_instances(
+                        ctx.device(),
+                        ctx.queue(),
+                        InstanceRenderRequest {
+                            encoder: &mut encoder,
+                            output: &view,
+                            instances: &instances,
+                            clear_color: wgpu::Color::BLACK,
+                            time: w as f64 * 0.016,
+                            damage: None,
+                            texture: None,
+                            textures: None,
+                            backdrop: None,
+                        },
+                    )
+                    .expect("warmup render");
+                ctx.queue().submit(std::iter::once(encoder.finish()));
+                let _ = ctx.device().poll(wgpu::PollType::wait_indefinitely());
+            }
+
+            let iters = 20u32;
+            let mut cpu_ms = Vec::with_capacity(iters as usize);
+            let mut total_ms = Vec::with_capacity(iters as usize);
+            for k in 0..iters {
+                let t = (k + 10) as f32 * 0.016;
+                let instances = make_instances(count, t, unique_colors);
+                let frame_start = Instant::now();
+                let mut encoder = ctx
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                compositor
+                    .render_instances(
+                        ctx.device(),
+                        ctx.queue(),
+                        InstanceRenderRequest {
+                            encoder: &mut encoder,
+                            output: &view,
+                            instances: &instances,
+                            clear_color: wgpu::Color::BLACK,
+                            time: f64::from(t),
+                            damage: None,
+                            texture: None,
+                            textures: None,
+                            backdrop: None,
+                        },
+                    )
+                    .expect("bench render");
+                let record_elapsed = frame_start.elapsed();
+                ctx.queue().submit(std::iter::once(encoder.finish()));
+                let _ = ctx.device().poll(wgpu::PollType::wait_indefinitely());
+                let total_elapsed = frame_start.elapsed();
+                cpu_ms.push(record_elapsed.as_secs_f64() * 1000.0);
+                total_ms.push(total_elapsed.as_secs_f64() * 1000.0);
+            }
+            cpu_ms.sort_by(|a, b| a.total_cmp(b));
+            total_ms.sort_by(|a, b| a.total_cmp(b));
+            let mid = cpu_ms.len() / 2;
+            eprintln!(
+                "  {:>7} quads | CPU record p50={:>6.2} ms (min={:>5.2}) | CPU+GPU p50={:>6.2} ms (min={:>5.2})",
+                count, cpu_ms[mid], cpu_ms[0], total_ms[mid], total_ms[0]
+            );
+        }
+    }
+}

@@ -417,10 +417,14 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .is_some_and(|r| r.has_sdf_text_support());
-            SortedRenderData::from_items(all_quads, all_text, sdf_ready)
+            let scratch = std::mem::take(&mut self.state.sorted_quads_scratch);
+            SortedRenderData::from_items_into(all_quads, all_text, sdf_ready, scratch)
         };
         #[cfg(not(feature = "text"))]
-        let render_data = SortedRenderData::from_quads(quads);
+        let render_data = {
+            let scratch = std::mem::take(&mut self.state.sorted_quads_scratch);
+            SortedRenderData::from_quads_into(quads, scratch)
+        };
 
         self.state.current_min_z = Some(render_data.min_z);
         self.state.current_max_z = Some(render_data.max_z);

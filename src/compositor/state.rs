@@ -43,45 +43,6 @@ use crate::compositor::render::ContentSelector;
 #[cfg(feature = "text")]
 use crate::compositor::render::{BatchRef, TextBatchRange};
 
-/// A render item for the unified render queue.
-///
-/// The compositor uses painter's algorithm for correct transparency: all render
-/// items (quads and text) are sorted by z-index and rendered back-to-front.
-/// This ensures that semi-transparent quads correctly blend with content behind them.
-#[cfg(feature = "text")]
-#[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
-pub enum RenderItem {
-    /// A quad instance to render.
-    Quad(QuadInstance),
-    /// A text item to render (will be shaped into glyphs during rendering).
-    Text(QueuedText),
-}
-
-#[cfg(feature = "text")]
-impl RenderItem {
-    /// Returns the z-index for sorting.
-    pub fn z_index(&self) -> f32 {
-        match self {
-            RenderItem::Quad(q) => q.position[2],
-            RenderItem::Text(t) => t.z_index,
-        }
-    }
-
-    /// Returns the render layer for sorting.
-    ///
-    /// Both quads and text return their explicit layer. Text above a backdrop
-    /// blur boundary is promoted to `Foreground` (either by the caller or
-    /// auto-promoted in `SortedRenderData::from_items()`) so it renders sharp
-    /// on top.
-    pub fn render_layer(&self) -> RenderLayer {
-        match self {
-            RenderItem::Quad(q) => q.render_layer(),
-            RenderItem::Text(t) => t.render_layer,
-        }
-    }
-}
-
 /// Normalizes a z-index value to the [0.0005, 0.9995] range for GPU depth buffer.
 ///
 /// This function maps any z-index range (including negative values) to the valid
@@ -118,34 +79,66 @@ struct LayerOffsets {
     fg_min: f32,
 }
 
-/// Computes per-layer z-offsets from quad z-indices.
-///
-/// Ensures Background quads have z < Foreground quads have z < Overlay quads
-/// by computing the necessary offsets when layers overlap.
-fn compute_layer_offsets(quads: &[QuadInstance]) -> LayerOffsets {
-    let bg_max = quads
-        .iter()
-        .filter(|q| q.render_layer() == RenderLayer::Background)
-        .map(|q| q.position[2])
-        .fold(f32::NEG_INFINITY, f32::max);
+/// Per-layer z-offsets and order metadata extracted in one pass over `quads`.
+struct QuadScan {
+    offsets: LayerOffsets,
+    already_sorted: bool,
+    single_layer: bool,
+    min_z: f32,
+    max_z: f32,
+}
 
-    let fg_min = quads
-        .iter()
-        .filter(|q| q.render_layer() == RenderLayer::Foreground)
-        .map(|q| q.position[2])
-        .fold(f32::INFINITY, f32::min);
+/// Scans `quads` once to compute per-layer z-offsets, monotonicity, single-layer
+/// status, and raw z bounds.
+fn scan_quads(quads: &[QuadInstance]) -> QuadScan {
+    let mut bg_max = f32::NEG_INFINITY;
+    let mut fg_min = f32::INFINITY;
+    let mut fg_max = f32::NEG_INFINITY;
+    let mut overlay_min = f32::INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
 
-    let fg_max = quads
-        .iter()
-        .filter(|q| q.render_layer() == RenderLayer::Foreground)
-        .map(|q| q.position[2])
-        .fold(f32::NEG_INFINITY, f32::max);
+    let mut already_sorted = true;
+    let mut single_layer = true;
+    let mut prev_layer = RenderLayer::Background;
+    let mut prev_z = f32::NEG_INFINITY;
+    let mut first_layer = RenderLayer::Background;
 
-    let overlay_min = quads
-        .iter()
-        .filter(|q| q.render_layer() == RenderLayer::Overlay)
-        .map(|q| q.position[2])
-        .fold(f32::INFINITY, f32::min);
+    for (i, q) in quads.iter().enumerate() {
+        let layer = q.render_layer();
+        let z = q.position[2];
+
+        match layer {
+            RenderLayer::Background => bg_max = bg_max.max(z),
+            RenderLayer::Foreground => {
+                fg_min = fg_min.min(z);
+                fg_max = fg_max.max(z);
+            }
+            RenderLayer::Overlay => overlay_min = overlay_min.min(z),
+        }
+
+        min_z = min_z.min(z);
+        max_z = max_z.max(z);
+
+        if i == 0 {
+            first_layer = layer;
+        } else {
+            if layer != first_layer {
+                single_layer = false;
+            }
+            if already_sorted
+                && (z.is_nan()
+                    || matches!(
+                        cmp_layer_z(prev_layer, prev_z, layer, z),
+                        std::cmp::Ordering::Greater
+                    ))
+            {
+                already_sorted = false;
+            }
+        }
+        prev_layer = layer;
+        prev_z = z;
+    }
 
     let fg_offset = if !fg_min.is_infinite() && !bg_max.is_infinite() && fg_min <= bg_max {
         bg_max - fg_min + 1.0
@@ -169,11 +162,44 @@ fn compute_layer_offsets(quads: &[QuadInstance]) -> LayerOffsets {
         0.0
     };
 
-    LayerOffsets {
-        fg_offset,
-        overlay_offset,
-        fg_min,
+    QuadScan {
+        offsets: LayerOffsets {
+            fg_offset,
+            overlay_offset,
+            fg_min,
+        },
+        already_sorted,
+        single_layer,
+        min_z: if min_z.is_infinite() { 0.0 } else { min_z },
+        max_z: if max_z.is_infinite() { 0.0 } else { max_z },
     }
+}
+
+/// Compact 12-byte sort key for reordering [`QuadInstance`]s without moving
+/// 200-byte structs during sorting.
+#[derive(Clone, Copy)]
+struct QuadSortKey {
+    z: f32,
+    index: u32,
+    layer: RenderLayer,
+}
+
+#[cfg(feature = "text")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Quad,
+    Text,
+}
+
+/// Compact 12-byte sort key for interleaving quads and text without
+/// moving 200-byte quads or 544-byte queued texts during sorting.
+#[cfg(feature = "text")]
+#[derive(Clone, Copy)]
+struct ItemSortKey {
+    z: f32,
+    index: u32,
+    layer: RenderLayer,
+    kind: ItemKind,
 }
 
 /// A batch of consecutive render items of the same type.
@@ -280,54 +306,65 @@ fn cmp_layer_z(
         .then_with(|| a_z.partial_cmp(&b_z).unwrap_or(std::cmp::Ordering::Equal))
 }
 
-#[inline]
-fn z_bounds(zs: impl Iterator<Item = f32>) -> (f32, f32) {
-    let mut min = f32::INFINITY;
-    let mut max = f32::NEG_INFINITY;
-    for z in zs {
-        min = min.min(z);
-        max = max.max(z);
-    }
-    (
-        if min.is_infinite() { 0.0 } else { min },
-        if max.is_infinite() { 0.0 } else { max },
-    )
-}
-
-/// Extends the trailing `RenderBatch::Quads` or starts a new one for the quad
-/// at `quad_index` in `sorted_quads`.
+/// Extends the trailing `RenderBatch::Quads` or starts a new one for a quad
+/// at `quad_index` on `layer`.
 ///
 /// Batches extend across material changes because `material_id` is per-instance
 /// data resolved in the SDF fragment shader, and break only at render-layer
 /// transitions so z-threshold content selection never has to split a batch.
 /// Splitting finer (e.g. per material run) shreds mixed-material scenes into
 /// thousands of render passes and can exhaust Metal's 4096 command buffers.
+#[cfg(feature = "text")]
 #[inline]
-fn append_quad_to_batches(
-    sorted_quads: &[QuadInstance],
+fn push_quad_to_batches(
     batches: &mut Vec<RenderBatch>,
     quad_index: u32,
     layer: RenderLayer,
+    last_quad_layer: &mut Option<RenderLayer>,
 ) {
-    let can_extend = if let Some(RenderBatch::Quads { start, count }) = batches.last() {
-        sorted_quads
-            .get((*start + *count - 1) as usize)
-            .map(|prev| prev.render_layer() == layer)
-            .unwrap_or(false)
-    } else {
-        false
-    };
-
-    if can_extend {
-        if let Some(RenderBatch::Quads { count, .. }) = batches.last_mut() {
-            *count += 1;
-        }
+    if *last_quad_layer == Some(layer)
+        && let Some(RenderBatch::Quads { count, .. }) = batches.last_mut()
+    {
+        *count += 1;
     } else {
         batches.push(RenderBatch::Quads {
             start: quad_index,
             count: 1,
         });
+        *last_quad_layer = Some(layer);
     }
+}
+
+/// Builds layer-contiguous [`RenderBatch::Quads`] ranges for a sorted quad slice.
+fn build_quad_batches(sorted_quads: &[QuadInstance], single_layer: bool) -> Vec<RenderBatch> {
+    if sorted_quads.is_empty() {
+        return Vec::new();
+    }
+    if single_layer {
+        return vec![RenderBatch::Quads {
+            start: 0,
+            count: sorted_quads.len() as u32,
+        }];
+    }
+    let mut batches = Vec::with_capacity(3);
+    let mut run_start = 0u32;
+    let mut run_layer = sorted_quads[0].render_layer();
+    for (i, q) in sorted_quads.iter().enumerate().skip(1) {
+        let layer = q.render_layer();
+        if layer != run_layer {
+            batches.push(RenderBatch::Quads {
+                start: run_start,
+                count: i as u32 - run_start,
+            });
+            run_start = i as u32;
+            run_layer = layer;
+        }
+    }
+    batches.push(RenderBatch::Quads {
+        start: run_start,
+        count: sorted_quads.len() as u32 - run_start,
+    });
+    batches
 }
 
 impl SortedRenderData {
@@ -339,32 +376,79 @@ impl SortedRenderData {
     ///
     /// Available without the `text` feature for embedded/minimal builds that
     /// need backdrop blur, feedback effects, and texture compositing.
-    // Live only under `#[cfg(not(feature = "text"))]` (see render/mod.rs) and in
-    // tests; the default text-on build reaches the equivalent via `from_items`.
     #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn from_quads(quads: &[QuadInstance]) -> Self {
+        Self::from_quads_into(quads, Vec::with_capacity(quads.len()))
+    }
+
+    /// Like [`from_quads`](Self::from_quads), reusing `sorted_quads` backing
+    /// memory across frames to avoid per-frame large allocations.
+    pub(crate) fn from_quads_into(
+        quads: &[QuadInstance],
+        mut sorted_quads: Vec<QuadInstance>,
+    ) -> Self {
         validate_backdrop_layers(quads);
-        let offsets = compute_layer_offsets(quads);
-
-        let mut sorted_quads: Vec<QuadInstance> = quads
-            .iter()
-            .map(|quad| adjust_quad_z(quad, &offsets))
-            .collect();
-        sorted_quads.sort_by(|a, b| {
-            cmp_layer_z(
-                a.render_layer(),
-                a.position[2],
-                b.render_layer(),
-                b.position[2],
-            )
-        });
-
-        let (min_z, max_z) = z_bounds(sorted_quads.iter().map(|q| q.position[2]));
-
-        let mut batches: Vec<RenderBatch> = Vec::new();
-        for (i, q) in sorted_quads.iter().enumerate() {
-            append_quad_to_batches(&sorted_quads, &mut batches, i as u32, q.render_layer());
+        sorted_quads.clear();
+        if quads.is_empty() {
+            return Self {
+                sorted_quads,
+                batches: Vec::new(),
+                min_z: 0.0,
+                max_z: 0.0,
+            };
         }
+
+        let scan = scan_quads(quads);
+        let has_offsets = scan.offsets.fg_offset != 0.0 || scan.offsets.overlay_offset != 0.0;
+
+        let (min_z, max_z) = if scan.already_sorted {
+            if !has_offsets {
+                sorted_quads.extend_from_slice(quads);
+                (scan.min_z, scan.max_z)
+            } else {
+                sorted_quads.reserve(quads.len());
+                let mut min_z = f32::INFINITY;
+                let mut max_z = f32::NEG_INFINITY;
+                for quad in quads {
+                    let adjusted = adjust_quad_z(quad, &scan.offsets);
+                    min_z = min_z.min(adjusted.position[2]);
+                    max_z = max_z.max(adjusted.position[2]);
+                    sorted_quads.push(adjusted);
+                }
+                (min_z, max_z)
+            }
+        } else {
+            let mut keys: Vec<QuadSortKey> = quads
+                .iter()
+                .enumerate()
+                .map(|(i, q)| QuadSortKey {
+                    z: q.position[2],
+                    index: i as u32,
+                    layer: q.render_layer(),
+                })
+                .collect();
+            keys.sort_by(|a, b| cmp_layer_z(a.layer, a.z, b.layer, b.z));
+
+            sorted_quads.reserve(quads.len());
+            if !has_offsets {
+                for key in keys {
+                    sorted_quads.push(quads[key.index as usize]);
+                }
+                (scan.min_z, scan.max_z)
+            } else {
+                let mut min_z = f32::INFINITY;
+                let mut max_z = f32::NEG_INFINITY;
+                for key in keys {
+                    let adjusted = adjust_quad_z(&quads[key.index as usize], &scan.offsets);
+                    min_z = min_z.min(adjusted.position[2]);
+                    max_z = max_z.max(adjusted.position[2]);
+                    sorted_quads.push(adjusted);
+                }
+                (min_z, max_z)
+            }
+        };
+
+        let batches = build_quad_batches(&sorted_quads, scan.single_layer);
 
         Self {
             sorted_quads,
@@ -400,20 +484,68 @@ impl SortedRenderData {
     /// Sorted render data with quads buffer and batch list.
     #[cfg(feature = "text")]
     pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>, sdf_ready: bool) -> Self {
-        validate_backdrop_layers(quads);
-        let offsets = compute_layer_offsets(quads);
+        Self::from_items_into(quads, text, sdf_ready, Vec::with_capacity(quads.len()))
+    }
 
-        let mut items: Vec<RenderItem> = Vec::with_capacity(quads.len() + text.len());
-        items.extend(
-            quads
-                .iter()
-                .map(|quad| RenderItem::Quad(adjust_quad_z(quad, &offsets))),
-        );
+    /// Like [`from_items`](Self::from_items), reusing `sorted_quads` backing
+    /// memory across frames and sorting lightweight 12-byte keys.
+    #[cfg(feature = "text")]
+    pub(crate) fn from_items_into(
+        quads: &[QuadInstance],
+        text: Vec<QueuedText>,
+        sdf_ready: bool,
+        mut sorted_quads: Vec<QuadInstance>,
+    ) -> Self {
+        if text.is_empty() {
+            return Self::from_quads_into(quads, sorted_quads);
+        }
+
+        validate_backdrop_layers(quads);
+        let offsets = scan_quads(quads).offsets;
+
+        let mut text_slots: Vec<Option<QueuedText>> = Vec::with_capacity(text.len());
+        let mut keys: Vec<ItemSortKey> = Vec::with_capacity(quads.len() + text.len());
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        let mut already_sorted = true;
+        let mut prev_layer = RenderLayer::Background;
+        let mut prev_z = f32::NEG_INFINITY;
+        let mut has_prev = false;
+
+        let mut push_key = |key: ItemSortKey| {
+            min_z = min_z.min(key.z);
+            max_z = max_z.max(key.z);
+            if has_prev
+                && already_sorted
+                && (key.z.is_nan()
+                    || matches!(
+                        cmp_layer_z(prev_layer, prev_z, key.layer, key.z),
+                        std::cmp::Ordering::Greater
+                    ))
+            {
+                already_sorted = false;
+            }
+            prev_layer = key.layer;
+            prev_z = key.z;
+            has_prev = true;
+            keys.push(key);
+        };
+
+        for (i, quad) in quads.iter().enumerate() {
+            let layer = quad.render_layer();
+            let z = adjust_layer_z(quad.position[2], layer, &offsets);
+            push_key(ItemSortKey {
+                z,
+                index: i as u32,
+                layer,
+                kind: ItemKind::Quad,
+            });
+        }
 
         // Assign text to the correct render layer based on z-index relative to
         // foreground quads. Text with z >= min foreground z should render ON TOP
         // of backdrop blur effects, not get captured as background content.
-        for mut t in text {
+        for (i, mut t) in text.into_iter().enumerate() {
             if !offsets.fg_min.is_infinite()
                 && t.z_index >= offsets.fg_min
                 && t.render_layer == RenderLayer::Background
@@ -421,27 +553,38 @@ impl SortedRenderData {
                 t.render_layer = RenderLayer::Foreground;
             }
             t.z_index = adjust_layer_z(t.z_index, t.render_layer, &offsets);
-            items.push(RenderItem::Text(t));
+            push_key(ItemSortKey {
+                z: t.z_index,
+                index: i as u32,
+                layer: t.render_layer,
+                kind: ItemKind::Text,
+            });
+            text_slots.push(Some(t));
         }
 
-        items.sort_by(|a, b| {
-            cmp_layer_z(a.render_layer(), a.z_index(), b.render_layer(), b.z_index())
-        });
+        if !already_sorted {
+            keys.sort_by(|a, b| cmp_layer_z(a.layer, a.z, b.layer, b.z));
+        }
 
-        let (min_z, max_z) = z_bounds(items.iter().map(RenderItem::z_index));
-
-        let mut sorted_quads: Vec<QuadInstance> = Vec::with_capacity(quads.len());
+        sorted_quads.clear();
+        sorted_quads.reserve(quads.len());
         let mut batches: Vec<RenderBatch> = Vec::new();
+        let mut last_quad_layer: Option<RenderLayer> = None;
 
-        for item in items {
-            match item {
-                RenderItem::Quad(q) => {
+        for key in keys {
+            match key.kind {
+                ItemKind::Quad => {
                     let quad_index = sorted_quads.len() as u32;
-                    let layer = q.render_layer();
-                    sorted_quads.push(q);
-                    append_quad_to_batches(&sorted_quads, &mut batches, quad_index, layer);
+                    let mut quad = quads[key.index as usize];
+                    quad.position[2] = key.z;
+                    sorted_quads.push(quad);
+                    push_quad_to_batches(&mut batches, quad_index, key.layer, &mut last_quad_layer);
                 }
-                RenderItem::Text(t) => {
+                ItemKind::Text => {
+                    last_quad_layer = None;
+                    let Some(t) = text_slots[key.index as usize].take() else {
+                        continue;
+                    };
                     if let Some(config) = t.vibrant {
                         match batches.last_mut() {
                             Some(RenderBatch::VibrantText {
@@ -473,8 +616,8 @@ impl SortedRenderData {
         Self {
             sorted_quads,
             batches,
-            min_z,
-            max_z,
+            min_z: if min_z.is_infinite() { 0.0 } else { min_z },
+            max_z: if max_z.is_infinite() { 0.0 } else { max_z },
         }
     }
 
@@ -1278,6 +1421,12 @@ mod text_hit_cache_tests {
 /// Default buffer capacity for quad instances
 pub const DEFAULT_BUFFER_CAPACITY: usize = 1024;
 
+/// Largest compact-instance batch that uses per-instance delta diffing on the
+/// flat render path. Past this count, comparing and cloning the previous-frame
+/// mirror costs more CPU memory traffic than uploading the contiguous buffer
+/// directly.
+pub(crate) const DELTA_UPLOAD_MAX_INSTANCES: usize = 8_192;
+
 /// Minimum scale factor to prevent division by zero in coordinate transforms.
 ///
 /// This value is chosen to be small enough to never affect normal rendering
@@ -1605,6 +1754,10 @@ pub struct CompositorState {
     /// Reusable buffer for compact instances after style extraction (avoids per-frame allocations)
     pub compact_instance_buffer: Vec<CompactInstance>,
 
+    /// Recycled backing storage for `SortedRenderData::sorted_quads` on the flat
+    /// render path, eliminating per-frame large allocations at high quad counts.
+    pub(crate) sorted_quads_scratch: Vec<QuadInstance>,
+
     /// Per-frame text rendering state (zero-sized stub when the `text` feature
     /// is disabled).
     pub(crate) text: TextState,
@@ -1739,6 +1892,7 @@ impl CompositorState {
             solid_region_capacity: DEFAULT_SOLID_REGION_CAPACITY,
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
+            sorted_quads_scratch: Vec::new(),
             text: TextState::new(),
             stored_device: None,
             stored_queue: None,
@@ -1803,28 +1957,106 @@ impl CompositorState {
         capacity
     }
 
-    /// Scales quad instances for HiDPI and uploads to an InstanceBuffer.
+    /// Returns `data.sorted_quads`'s allocation to `sorted_quads_scratch` for
+    /// reuse on the next flat frame.
+    pub(crate) fn recycle_sorted_render_data(&mut self, mut data: SortedRenderData) {
+        data.sorted_quads.clear();
+        if data.sorted_quads.capacity() >= self.sorted_quads_scratch.capacity() {
+            self.sorted_quads_scratch = data.sorted_quads;
+        }
+    }
+
+    /// Fuses optional HiDPI scaling, z-normalization, style compaction, and GPU
+    /// upload directly into `compact_instance_buffer` without materializing a
+    /// `scaled_quad_buffer` copy.
     ///
-    /// This is the preferred method for uploading quads - each render stage
-    /// should use its own InstanceBuffer to prevent buffer overwrites.
-    ///
-    /// Returns `(instance_count, sync_result)`. `sync_result` is
-    /// [`SyncResult::Reallocated`] if the buffer grew (callers must refresh
-    /// any references to the backing `wgpu::Buffer`).
-    pub fn scale_and_upload_to_buffer(
+    /// Used by the flat render path (`prepare_flat_frame`), which reads quad
+    /// metadata from `SortedRenderData::sorted_quads` rather than
+    /// `scaled_quad_buffer`. Past [`DELTA_UPLOAD_MAX_INSTANCES`], uploads
+    /// directly via [`InstanceBuffer::upload`] instead of byte-diffing and
+    /// cloning a previous-frame mirror.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compact_and_upload_to_buffer_with_z_range(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         buffer: &mut InstanceBuffer,
         styles: &mut crate::backend::style_buffer::StyleBuffer,
         quads: &[QuadInstance],
+        global_min_z: Option<f32>,
+        global_max_z: Option<f32>,
     ) -> (usize, crate::backend::SyncResult) {
-        self.scale_and_upload_to_buffer_with_z_range(
-            device, queue, buffer, styles, quads, None, None,
-        )
+        if quads.is_empty() {
+            let (count, stats, sync) = buffer.upload_delta(device, queue, &[]);
+            self.delta_tracker.stats = stats;
+            return (count, sync);
+        }
+
+        let (min_z, max_z) = match (global_min_z, global_max_z) {
+            (Some(lo), Some(hi)) => (lo, hi),
+            _ => {
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for q in quads {
+                    lo = lo.min(q.position[2]);
+                    hi = hi.max(q.position[2]);
+                }
+                (
+                    global_min_z.unwrap_or(if lo.is_infinite() { 0.0 } else { lo }),
+                    global_max_z.unwrap_or(if hi.is_infinite() { 0.0 } else { hi }),
+                )
+            }
+        };
+
+        let needs_scaling = self.needs_scaling();
+        let scale_factor = self.scale_factor;
+        let z_range = max_z - min_z;
+        let inv_z_range = if z_range > 0.0 { 0.999 / z_range } else { 0.0 };
+
+        self.compact_instance_buffer.clear();
+        self.compact_instance_buffer.reserve(quads.len());
+        if needs_scaling {
+            for q in quads {
+                let mut scaled = q.scaled(scale_factor);
+                scaled.position[2] = if inv_z_range > 0.0 {
+                    (q.position[2] - min_z) * inv_z_range + 0.0005
+                } else {
+                    0.5
+                };
+                self.compact_instance_buffer.push(styles.compact(&scaled));
+            }
+        } else {
+            for q in quads {
+                let norm_z = if inv_z_range > 0.0 {
+                    (q.position[2] - min_z) * inv_z_range + 0.0005
+                } else {
+                    0.5
+                };
+                self.compact_instance_buffer
+                    .push(styles.compact_with_z(q, norm_z));
+            }
+        }
+
+        if self.compact_instance_buffer.len() > DELTA_UPLOAD_MAX_INSTANCES {
+            let (count, sync) = buffer.upload(device, queue, &self.compact_instance_buffer);
+            let bytes = count as u64 * std::mem::size_of::<CompactInstance>() as u64;
+            self.delta_tracker.stats = DeltaUploadStats {
+                total_instances: count as u32,
+                dirty_instances: count as u32,
+                bytes_uploaded: bytes,
+                full_upload: true,
+            };
+            (count, sync)
+        } else {
+            let (count, stats, sync) =
+                buffer.upload_delta(device, queue, &self.compact_instance_buffer);
+            self.delta_tracker.stats = stats;
+            (count, sync)
+        }
     }
 
-    /// Same as `scale_and_upload_to_buffer` but with explicit z range for consistent normalization.
+    /// Scales quad instances for HiDPI and uploads to an InstanceBuffer with
+    /// explicit z range for consistent normalization.
     ///
     /// When quads and text are interleaved, pass the global min_z and max_z from `SortedRenderData`
     /// to ensure both use the same z-normalization scale.
@@ -2926,62 +3158,6 @@ mod tests {
         assert_eq!(threshold, 0.0);
     }
 
-    #[cfg(feature = "text")]
-    #[test]
-    fn render_item_render_layer_quad() {
-        use crate::backend::buffers::QuadInstance;
-
-        let quad = QuadInstance::new().layer(RenderLayer::Overlay);
-        let item = RenderItem::Quad(quad);
-
-        assert_eq!(item.render_layer(), RenderLayer::Overlay);
-    }
-
-    #[cfg(feature = "text")]
-    #[test]
-    fn render_item_render_layer_text() {
-        let text = QueuedText {
-            content: "test".to_string(),
-            spans: Vec::new(),
-            position: [0.0, 0.0],
-            z_index: 100.0,
-            font_size: 16.0,
-            line_height: 20.0,
-            color: Color::WHITE,
-            paper: None,
-            max_width: None,
-            scalable: false,
-            style: None,
-            clip_bounds: None,
-            vibrant: None,
-            render_layer: RenderLayer::Background,
-            font_family: None,
-            letter_spacing: 0.0,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            text_scale: 1.0,
-            rotation: 0.0,
-            overflow: crate::api::TextOverflow::Clip,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_text_id: None,
-            edit_info: None,
-        };
-        let item = RenderItem::Text(text.clone());
-        assert_eq!(item.render_layer(), RenderLayer::Background);
-
-        let fg_text = QueuedText {
-            render_layer: RenderLayer::Foreground,
-            ..text
-        };
-        let item = RenderItem::Text(fg_text);
-        assert_eq!(item.render_layer(), RenderLayer::Foreground);
-    }
-
     // Delta upload tests moved to resources.rs (Phase 7: Damage-Gated Buffer Uploads).
     // The compute_dirty_ranges logic and InstanceBuffer::upload_delta live there now.
 
@@ -3282,5 +3458,117 @@ mod tests {
 
         // Flush so wgpu surfaces any overflow error that slipped past growth.
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    #[test]
+    fn from_quads_into_reuses_scratch_and_preserves_stable_tie_order() {
+        let unsorted = vec![
+            QuadInstance::new()
+                .at(1.0, 0.0)
+                .z(10.0)
+                .layer(RenderLayer::Overlay),
+            QuadInstance::new()
+                .at(2.0, 0.0)
+                .z(5.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new()
+                .at(3.0, 0.0)
+                .z(5.0)
+                .layer(RenderLayer::Background),
+            QuadInstance::new()
+                .at(4.0, 0.0)
+                .z(2.0)
+                .layer(RenderLayer::Foreground),
+            QuadInstance::new()
+                .at(5.0, 0.0)
+                .z(1.0)
+                .layer(RenderLayer::Background),
+        ];
+
+        let mut state = CompositorState::new(800, 600, 1.0);
+        let scratch = std::mem::take(&mut state.sorted_quads_scratch);
+        let sorted = SortedRenderData::from_quads_into(&unsorted, scratch);
+
+        // Background (z=1, z=5 [x=2], z=5 [x=3]), then Foreground (shifted above 5 -> 6),
+        // then Overlay (shifted above 6 -> 10).
+        let xs: Vec<f32> = sorted.sorted_quads.iter().map(|q| q.position[0]).collect();
+        assert_eq!(xs, vec![5.0, 2.0, 3.0, 4.0, 1.0]);
+        assert_eq!(sorted.batches.len(), 3);
+        assert!(sorted.sorted_quads[3].position[2] > sorted.sorted_quads[2].position[2]);
+        assert!(sorted.sorted_quads[4].position[2] > sorted.sorted_quads[3].position[2]);
+
+        let cap = sorted.sorted_quads.capacity();
+        state.recycle_sorted_render_data(sorted);
+        assert!(state.sorted_quads_scratch.is_empty());
+        assert!(state.sorted_quads_scratch.capacity() >= cap);
+    }
+
+    #[test]
+    fn compact_and_upload_past_delta_limit_uploads_in_full_and_recovers() {
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::backend::style_buffer::StyleBuffer;
+        use crate::compositor::resources::InstanceBuffer;
+
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(64, 64).software()))
+            .expect("software GPU");
+        let device = ctx.device();
+        let queue = ctx.queue();
+
+        let over = DELTA_UPLOAD_MAX_INSTANCES + 1;
+        let mut buffer = InstanceBuffer::new(device, over, "test_delta_limit");
+        let mut styles = StyleBuffer::new(device).expect("style table");
+        let mut state = CompositorState::new(800, 600, 1.0);
+
+        let many: Vec<QuadInstance> = (0..over)
+            .map(|i| QuadInstance::new().at(i as f32, 0.0).size(2.0, 2.0))
+            .collect();
+
+        // Two identical frames past the delta limit both upload directly in full.
+        for _ in 0..2 {
+            buffer.begin_frame();
+            styles.clear();
+            let (count, _sync) = state.compact_and_upload_to_buffer_with_z_range(
+                device,
+                queue,
+                &mut buffer,
+                &mut styles,
+                &many,
+                Some(0.0),
+                Some(0.0),
+            );
+            assert_eq!(count, over);
+            assert!(state.delta_tracker.stats.full_upload);
+            assert_eq!(state.delta_tracker.stats.dirty_instances, over as u32);
+        }
+
+        // Dropping back below the limit cleanly re-seeds delta tracking: first
+        // frame uploads in full, second identical frame skips GPU writes.
+        let few = &many[..16];
+        buffer.begin_frame();
+        styles.clear();
+        state.compact_and_upload_to_buffer_with_z_range(
+            device,
+            queue,
+            &mut buffer,
+            &mut styles,
+            few,
+            Some(0.0),
+            Some(0.0),
+        );
+        assert!(state.delta_tracker.stats.full_upload);
+
+        buffer.begin_frame();
+        styles.clear();
+        state.compact_and_upload_to_buffer_with_z_range(
+            device,
+            queue,
+            &mut buffer,
+            &mut styles,
+            few,
+            Some(0.0),
+            Some(0.0),
+        );
+        assert!(!state.delta_tracker.stats.full_upload);
+        assert_eq!(state.delta_tracker.stats.dirty_instances, 0);
     }
 }

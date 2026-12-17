@@ -686,7 +686,7 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer_with_z_range(
+            self.state.compact_and_upload_to_buffer_with_z_range(
                 device,
                 queue,
                 &mut resources.background_buffer,
@@ -702,12 +702,14 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state.scale_and_upload_to_buffer(
+            self.state.compact_and_upload_to_buffer_with_z_range(
                 device,
                 queue,
                 &mut resources.solid_region_buffer,
                 &mut resources.styles,
                 solid_quads,
+                None,
+                None,
             );
         }
 
@@ -752,8 +754,7 @@ impl Compositor {
         request: RenderRequest,
         instances: &[QuadInstance],
     ) -> Result<(), CompositorError> {
-        self.note_backdrops_without_a_pass(instances);
-        let drawn = self.with_transparency_fallbacks(instances);
+        let drawn = self.note_and_apply_simple_backdrops(instances);
         let instances = drawn.as_ref();
         if self.state.feedback_config.is_some() {
             return self.render_with_feedback(device, queue, request, instances);
@@ -800,6 +801,7 @@ impl Compositor {
         )?;
         if out_dmg.is_empty() {
             self.state.scene_damage.mark_persistent_scene_valid();
+            self.state.recycle_sorted_render_data(render_data);
             return Ok(());
         }
         let partial_output = (!out_dmg.is_full_viewport(width, height)).then_some(out_dmg);
@@ -820,7 +822,9 @@ impl Compositor {
         };
 
         let plan = self.plan_simple(request.clear_color, &render_data);
-        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        let result = self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx);
+        self.state.recycle_sorted_render_data(render_data);
+        result?;
         self.state.scene_damage.mark_persistent_scene_valid();
 
         Ok(())
@@ -880,6 +884,7 @@ impl Compositor {
         )?;
 
         let Some(plan) = self.plan_feedback(request.clear_color, &render_data) else {
+            self.state.recycle_sorted_render_data(render_data);
             return Ok(());
         };
 
@@ -898,7 +903,9 @@ impl Compositor {
             occlusion: None, // Feedback path does not use occlusion culling
         };
 
-        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        let result = self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx);
+        self.state.recycle_sorted_render_data(render_data);
+        result?;
         self.state.scene_damage.record_explicit_frame(
             crate::engine::PhysicalDamage::full(width, height),
             (width, height),
@@ -1188,6 +1195,7 @@ impl Compositor {
             self.state
                 .scene_damage
                 .mark_persistent_backdrop_scene_valid();
+            self.state.recycle_sorted_render_data(render_data);
             return Ok(());
         }
 
@@ -1217,7 +1225,9 @@ impl Compositor {
             occlusion,
         };
 
-        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        let result = self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx);
+        self.state.recycle_sorted_render_data(render_data);
+        result?;
         self.state.scene_damage.mark_persistent_scene_valid();
         self.state
             .scene_damage
@@ -1301,6 +1311,7 @@ impl Compositor {
         )?;
         if out_dmg.is_empty() {
             self.state.scene_damage.mark_persistent_scene_valid();
+            self.state.recycle_sorted_render_data(render_data);
             return Ok(());
         }
 
@@ -1319,7 +1330,9 @@ impl Compositor {
             occlusion: None, // Solid backdrop doesn't need occlusion culling
         };
 
-        self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx)?;
+        let result = self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx);
+        self.state.recycle_sorted_render_data(render_data);
+        result?;
         self.state.scene_damage.mark_persistent_scene_valid();
 
         Ok(())

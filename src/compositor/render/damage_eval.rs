@@ -33,6 +33,12 @@ use super::TextBatchRange;
 /// Physical radius (in device pixels) sampled by caustic shadows in `sdf.wgsl`.
 const CAUSTIC_SHADOW_SAMPLE_RADIUS_PX: u32 = 6;
 
+/// Largest quad count on the unclipped flat path that runs automatic per-item
+/// damage hashing and paint-order diffing. Past this count, CPU hashing costs
+/// exceed the GPU tile fill cost of a full-viewport redraw because the simple
+/// path submits the full instance buffer regardless of scissor.
+pub(crate) const AUTO_DAMAGE_MAX_QUADS: usize = 8_192;
+
 impl Compositor {
     pub(crate) fn scene_frame_globals(
         &self,
@@ -83,6 +89,14 @@ impl Compositor {
             return Ok(out_dmg);
         }
 
+        if render_data.sorted_quads.len() > AUTO_DAMAGE_MAX_QUADS {
+            let full = PhysicalDamage::full(width, height);
+            self.state
+                .scene_damage
+                .record_explicit_frame(full, (width, height), 0, 0);
+            return Ok(full);
+        }
+
         let globals = self.scene_frame_globals(clear_color, false);
         self.state.scene_damage.begin_frame(globals);
 
@@ -129,6 +143,14 @@ impl Compositor {
                 .scene_damage
                 .record_explicit_frame(out_dmg, (width, height), 0, 0);
             return Ok(out_dmg);
+        }
+
+        if render_data.sorted_quads.len() + solid_quads.len() > AUTO_DAMAGE_MAX_QUADS {
+            let full = PhysicalDamage::full(width, height);
+            self.state
+                .scene_damage
+                .record_explicit_frame(full, (width, height), 0, 0);
+            return Ok(full);
         }
 
         let globals = self.scene_frame_globals(clear_color, false);
@@ -960,5 +982,96 @@ mod tests {
             overlapping.union(&expected_capture).clamp(200, 200)
         );
         assert_eq!(out_miss.0, DamageRegion::new(100, 100, 40, 40));
+    }
+
+    #[test]
+    fn compute_simple_frame_damage_past_auto_limit_forces_full_redraw_and_recovers() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 160).software(),
+        ))
+        .expect("headless context");
+        let uniforms = SdfFrameUniforms::new([200.0, 160.0], 0.0, None);
+        #[cfg(feature = "text")]
+        let empty_text = HashMap::new();
+
+        let over = AUTO_DAMAGE_MAX_QUADS + 1;
+        let many: Vec<QuadInstance> = (0..over)
+            .map(|i| {
+                QuadInstance::new()
+                    .at((i % 200) as f32, (i / 200) as f32)
+                    .size(2.0, 2.0)
+                    .color(Color::RED)
+            })
+            .collect();
+        let data_many = SortedRenderData::from_quads(&many);
+        let data_one = SortedRenderData::from_quads(&many[..1]);
+
+        let comp = ctx.compositor_mut();
+        comp.state.scene_damage.mark_persistent_scene_valid();
+
+        // Past AUTO_DAMAGE_MAX_QUADS, identical automatic frames skip per-item
+        // hashing and return a full-viewport redraw.
+        for _ in 0..2 {
+            let dmg = comp
+                .compute_simple_frame_damage(
+                    None,
+                    wgpu::Color::BLACK,
+                    &uniforms,
+                    false,
+                    None,
+                    &data_many,
+                    #[cfg(feature = "text")]
+                    &empty_text,
+                )
+                .expect("over-limit auto damage");
+            assert!(dmg.is_full_viewport(200, 160));
+            assert!(comp.state.scene_damage.stats().full_redraw);
+        }
+
+        // Caller-supplied explicit damage still passes through past the limit.
+        let explicit = DamageRegion::new(10, 10, 20, 20);
+        let d_exp = comp
+            .compute_simple_frame_damage(
+                Some(&explicit),
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data_many,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("explicit damage past limit");
+        assert_eq!(d_exp.0, explicit);
+
+        // Dropping back below the limit cleanly restarts automatic diffing:
+        // first frame redraws in full, second identical frame is clean.
+        let d_seed = comp
+            .compute_simple_frame_damage(
+                None,
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data_one,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("seed small scene");
+        assert!(d_seed.is_full_viewport(200, 160));
+
+        let d_clean = comp
+            .compute_simple_frame_damage(
+                None,
+                wgpu::Color::BLACK,
+                &uniforms,
+                false,
+                None,
+                &data_one,
+                #[cfg(feature = "text")]
+                &empty_text,
+            )
+            .expect("clean small scene");
+        assert!(d_clean.is_empty());
     }
 }

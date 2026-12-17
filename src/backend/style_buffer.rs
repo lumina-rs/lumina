@@ -81,6 +81,12 @@ pub struct StyleBuffer {
     /// Quads compacted without a row since the last
     /// [`take_dropped`](Self::take_dropped).
     dropped: usize,
+    /// Styles requested in the current frame; drives the high-cardinality
+    /// deduplication bypass check once [`DEDUP_SAMPLE_THRESHOLD`] is reached.
+    compacted_count: usize,
+    /// When true, `add_or_get` appends directly without hashing or probing
+    /// `dedup_map` until the device row ceiling is reached.
+    dedup_bypassed: bool,
     dirty: bool,
 }
 
@@ -92,6 +98,11 @@ impl StyleBuffer {
     /// - Dashboard: 10-20 styles (cards, charts, labels, buttons)
     /// - Complex table: 20-40 styles (column variants × states)
     const INITIAL_CAPACITY: usize = 64;
+
+    /// Sample size before testing whether style cardinality is too high for
+    /// hash-table deduplication to pay off (unique ratio >= 75% with >= 2×
+    /// headroom under `max_rows`).
+    const DEDUP_SAMPLE_THRESHOLD: usize = 1024;
 
     /// Creates a new style buffer.
     ///
@@ -112,6 +123,8 @@ impl StyleBuffer {
             capacity,
             max_rows,
             dropped: 0,
+            compacted_count: 0,
+            dedup_bypassed: false,
             dirty: true,
         })
     }
@@ -145,17 +158,29 @@ impl StyleBuffer {
     /// nothing: an empty clip rect discards every fragment it covers. It is
     /// counted for [`take_dropped`](Self::take_dropped).
     pub fn compact(&mut self, quad: &QuadInstance) -> CompactInstance {
+        self.compact_with_z(quad, quad.position[2])
+    }
+
+    /// Like [`compact`](Self::compact), replacing the output's Z coordinate
+    /// with `normalized_z` so callers do not need to clone a 200-byte
+    /// [`QuadInstance`] just to overwrite `position[2]`.
+    #[inline]
+    pub fn compact_with_z(&mut self, quad: &QuadInstance, normalized_z: f32) -> CompactInstance {
         let id = (quad.polygon_id != super::NO_ROW && quad.material_id != super::NO_ROW)
             .then(|| self.add_or_get(InstanceStyle::from_quad(quad)))
             .flatten();
         match id {
-            Some(id) => CompactInstance::from_quad(quad, id),
+            Some(id) => {
+                let mut compact = CompactInstance::from_quad(quad, id);
+                compact.position[2] = normalized_z;
+                compact
+            }
             None => {
                 self.dropped += 1;
-                CompactInstance {
-                    clip_rect: [0.0; 4],
-                    ..CompactInstance::from_quad(quad, 0)
-                }
+                let mut compact = CompactInstance::from_quad(quad, 0);
+                compact.position[2] = normalized_z;
+                compact.clip_rect = [0.0; 4];
+                compact
             }
         }
     }
@@ -170,12 +195,37 @@ impl StyleBuffer {
     /// Uses byte-level hashing for exact deduplication. Two styles with
     /// identical field values will always share the same ID. `None` for a
     /// new style once the table is as long as the device binds.
+    ///
+    /// When a frame has high style cardinality (>= 75% unique over the first
+    /// [`DEDUP_SAMPLE_THRESHOLD`](Self::DEDUP_SAMPLE_THRESHOLD) quads) and
+    /// ample headroom under `max_rows`, deduplication is bypassed so unique
+    /// animated quads do not pay per-quad 160-byte hashing and hash-table
+    /// growth. If the table ever fills while bypassed, the dedup map is
+    /// backfilled once before any style can be dropped.
     pub fn add_or_get(&mut self, style: InstanceStyle) -> Option<u32> {
+        self.compacted_count += 1;
+
+        if self.dedup_bypassed {
+            if self.styles.len() < self.max_rows {
+                let id = self.styles.len() as u32;
+                self.styles.push(style);
+                self.dirty = true;
+                return Some(id);
+            }
+            self.backfill_dedup_map();
+            self.dedup_bypassed = false;
+        }
+
         let hash = style.dedup_hash();
 
         if let Some(&id) = self.dedup_map.get(&hash) {
-            // Verify it's a true match (not just a hash collision)
-            if self.styles.get(id as usize) == Some(&style) {
+            // Byte equality matches `dedup_hash` and compiles to SIMD `memcmp`
+            // instead of 36 scalar IEEE-754 float comparisons.
+            if self
+                .styles
+                .get(id as usize)
+                .is_some_and(|existing| bytemuck::bytes_of(existing) == bytemuck::bytes_of(&style))
+            {
                 return Some(id);
             }
             // Hash collision — fall through to add a new entry
@@ -188,7 +238,25 @@ impl StyleBuffer {
         self.styles.push(style);
         self.dedup_map.insert(hash, id);
         self.dirty = true;
+
+        if self.compacted_count == Self::DEDUP_SAMPLE_THRESHOLD
+            && self.styles.len() * 4 >= self.compacted_count * 3
+            && self.styles.len() * 2 < self.max_rows
+        {
+            self.dedup_bypassed = true;
+        }
+
         Some(id)
+    }
+
+    /// Populates `dedup_map` for rows appended while deduplication was bypassed.
+    fn backfill_dedup_map(&mut self) {
+        self.dedup_map.reserve(self.styles.len());
+        for (idx, style) in self.styles.iter().enumerate() {
+            self.dedup_map
+                .entry(style.dedup_hash())
+                .or_insert(idx as u32);
+        }
     }
 
     /// Uploads changes to GPU if dirty.
@@ -258,6 +326,8 @@ impl StyleBuffer {
     pub fn clear(&mut self) {
         self.styles.clear();
         self.dedup_map.clear();
+        self.compacted_count = 0;
+        self.dedup_bypassed = false;
         self.dirty = true;
     }
 }
@@ -676,5 +746,63 @@ mod tests {
         styles
             .sync(ctx.device(), ctx.queue())
             .expect("a table the device binds");
+    }
+
+    #[test]
+    fn high_cardinality_bypass_and_ceiling_backfill() {
+        use crate::backend::buffers::QuadInstance;
+        use crate::backend::headless::{HeadlessConfig, HeadlessContext};
+        use crate::backend::style_buffer::StyleBuffer;
+
+        // 512 KiB / 160 B = 3,276 max rows — enough headroom (> 2 * 1024) for
+        // the bypass to engage at sample 1,024 and still exercise the ceiling
+        // backfill quickly in a unit test.
+        let ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(16, 16)
+                .software()
+                .max_buffer_size(512 * 1024),
+        ))
+        .expect("software GPU with 512 KiB buffers");
+        let mut styles = StyleBuffer::new(ctx.device()).expect("style table");
+        let cap = (512 * 1024) / std::mem::size_of::<InstanceStyle>();
+        assert_eq!(cap, 3276);
+
+        let quad = |i: u32| {
+            QuadInstance::DEFAULT
+                .at(i as f32, 0.0)
+                .color(Color::srgb(i as f32 / 8192.0, 0.25, 0.5))
+        };
+
+        // 1. Low-cardinality workload past sample threshold stays deduplicated.
+        for i in 0..2000u32 {
+            let compact = styles.compact_with_z(&quad(i % 4), 0.75);
+            assert_eq!(compact.position[2], 0.75);
+        }
+        assert_eq!(styles.len(), 4);
+        assert!(!styles.dedup_bypassed);
+
+        // 2. High-cardinality workload engages bypass at 1,024 and fills cleanly.
+        styles.clear();
+        assert!(!styles.dedup_bypassed);
+        let mut first_ids = Vec::with_capacity(cap);
+        for i in 0..cap as u32 {
+            let c = styles.compact(&quad(i));
+            first_ids.push(c.style_id);
+        }
+        assert!(styles.dedup_bypassed);
+        assert_eq!(styles.len(), cap);
+        assert_eq!(styles.take_dropped(), 0);
+
+        // 3. Re-requesting a style appended *during* bypass (index 2,000) when
+        // the table is at ceiling backfills dedup_map and resolves without dropping.
+        let reused = styles.compact(&quad(2000));
+        assert!(!styles.dedup_bypassed);
+        assert_eq!(reused.style_id, first_ids[2000]);
+        assert_eq!(styles.take_dropped(), 0);
+
+        // 4. A genuinely new style past ceiling still drops cleanly.
+        let overflow = styles.compact(&quad(cap as u32 + 10));
+        assert_eq!(overflow.clip_rect, [0.0; 4]);
+        assert_eq!(styles.take_dropped(), 1);
     }
 }
