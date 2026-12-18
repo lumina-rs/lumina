@@ -120,6 +120,14 @@ cargo owner --add github:lumina-rs:publishers <crate-name>
 ### 6. GitHub Release
 Create a GitHub Release for tag `vX.Y.Z` with that release's `CHANGELOG.md` section as the body. For binary tools (`lumina-builder`, `cargo-ship-cli`), attach the packaged release artifacts.
 
+### 7. Refresh website WASM demos & downstream lockfiles
+Run this **strictly after** every crate in the release is confirmed live in the crates.io sparse index (pushing `lumina-website` early causes GitHub Pages to resolve the previous crate versions):
+```bash
+cargo update --manifest-path ../lumina-website/demo/Cargo.toml -p lumina-engine -p lumina-ui
+cargo check --manifest-path ../lumina-website/demo/Cargo.toml --target wasm32-unknown-unknown
+```
+Commit the updated `lumina-website/demo/Cargo.lock` and push `lumina-website` last so `Deploy Pages` rebuilds both the widget-gallery demo and the embedded Builder WASM app against the newly published crates. Update any local untracked sibling `Cargo.lock` files (such as `lumina-builder/Cargo.lock`) as well.
+
 ## Cross-Repo Development After `0.1.0`
 
 Committed `Cargo.toml` manifests must **not** carry relative `path = "../..."` sibling dependencies once `0.1.0` is live on crates.io — a `path` dependency causes standalone checkouts to fail resolution even when `version` is also set.
