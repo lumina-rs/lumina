@@ -506,13 +506,15 @@ fn hash_color(c: &Color, hasher: &mut impl std::hash::Hasher) {
 }
 
 /// The adjustments an override makes relative to the style it lands on:
-/// brightness and saturation on the fill, and a factor on the opacity.
+/// brightness, saturation, and a source-over overlay on the fill, and a factor
+/// on the opacity.
 ///
 /// Each is a value a later state replaces, as a later state replaces a
 /// colour, so a chain of state overrides folds them with
 /// [`then`](Self::then) and applies them once, to the style the chain
 /// resolves. Applied per override instead, a press would darken the
-/// fill its hover had already lightened.
+/// fill its hover had already lightened (or stack its overlay on top of the
+/// hover overlay).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Adjustments {
     /// Toward white (positive) or black (negative); 0 changes nothing.
@@ -521,6 +523,9 @@ pub(crate) struct Adjustments {
     saturation: f32,
     /// Multiplies the style's own opacity; 1 changes nothing.
     opacity: f32,
+    /// Tint composited over the resolved fill (and fill gradients) in sRGB;
+    /// `Color::TRANSPARENT` changes nothing.
+    background_overlay: Color,
 }
 
 impl Adjustments {
@@ -529,6 +534,7 @@ impl Adjustments {
         brightness: 0.0,
         saturation: 1.0,
         opacity: 1.0,
+        background_overlay: Color::TRANSPARENT,
     };
 
     /// These adjustments with `over`'s blended over them by `t`: each one it
@@ -539,12 +545,18 @@ impl Adjustments {
             brightness: toward(self.brightness, over.brightness),
             saturation: toward(self.saturation, over.saturation),
             opacity: toward(self.opacity, over.opacity),
+            background_overlay: over
+                .background_overlay
+                .map_or(self.background_overlay, |to| {
+                    self.background_overlay.lerp(to, t)
+                }),
         }
     }
 
     /// Applies these adjustments to `style`: brightness to its background
-    /// and every gradient it fills with, saturation to its background, and
-    /// the factor to its opacity.
+    /// and every gradient it fills with, saturation to its background,
+    /// source-over `background_overlay` onto its background and fill
+    /// gradients, and the factor to its opacity.
     pub(crate) fn apply(self, style: &mut Style) {
         let adj = self.brightness;
         if adj != 0.0 {
@@ -573,8 +585,46 @@ impl Adjustments {
             style.background.g = lerp_f32(gray, style.background.g, sat);
             style.background.b = lerp_f32(gray, style.background.b, sat);
         }
+        if self.background_overlay.a > 1e-6 {
+            let overlay = self.background_overlay;
+            style.background = composite_over_srgb(overlay, style.background);
+            if let Some(fx) = style.effects.as_deref_mut() {
+                if fx.gradient_enabled {
+                    fx.gradient_start = composite_over_srgb(overlay, fx.gradient_start);
+                    fx.gradient_end = composite_over_srgb(overlay, fx.gradient_end);
+                }
+                if let Some(gradient) = fx.inline_gradient.as_mut() {
+                    for stop in &mut gradient.stops {
+                        stop.color = composite_over_srgb(overlay, stop.color);
+                    }
+                }
+            }
+        }
         style.opacity *= self.opacity;
     }
+}
+
+/// Porter-Duff source-over of `fg` over `bg` in gamma-encoded sRGB space so
+/// overlay ramps stay monotonic under `BlendSpace::Srgb` compositing.
+fn composite_over_srgb(fg: Color, bg: Color) -> Color {
+    let a_f = fg.a.clamp(0.0, 1.0);
+    if a_f <= 1e-6 {
+        return bg;
+    }
+    let a_b = bg.a.clamp(0.0, 1.0);
+    if a_b <= 1e-6 {
+        return Color { a: a_f, ..fg };
+    }
+    let out_a = a_f + a_b * (1.0 - a_f);
+    let [fr, fg_c, fb, _] = fg.to_srgba();
+    let [br, bg_c, bb, _] = bg.to_srgba();
+    let inv = 1.0 / out_a;
+    Color::srgba(
+        (fr * a_f + br * a_b * (1.0 - a_f)) * inv,
+        (fg_c * a_f + bg_c * a_b * (1.0 - a_f)) * inv,
+        (fb * a_f + bb * a_b * (1.0 - a_f)) * inv,
+        out_a,
+    )
 }
 
 /// Lightens (`adj > 0`, toward white) or darkens (`adj < 0`, toward black)

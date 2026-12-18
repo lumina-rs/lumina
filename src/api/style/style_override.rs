@@ -39,7 +39,21 @@ use super::resolved::{Resolved, neutral_radii, px4, steps4};
 pub struct StyleOverride {
     // === Visual Properties ===
     /// Background color override.
+    ///
+    /// Replaces the resting background color by interpolating toward this
+    /// target. To layer a semi-transparent tint (such as a hover or press
+    /// wash) on top of whatever background the view already has without
+    /// dropping opacity mid-transition, use
+    /// [`background_overlay`](Self::background_overlay).
     pub background: Option<Color>,
+    /// Semi-transparent overlay composited over the resolved background (and
+    /// fill gradients) in sRGB space.
+    ///
+    /// Unlike [`background`](Self::background), this preserves the resting
+    /// fill and composites the tint on top: on [`Color::TRANSPARENT`] it
+    /// produces the overlay directly, and on opaque or translucent surfaces
+    /// it shifts monotonically without losing opacity mid-transition.
+    pub background_overlay: Option<Color>,
     /// Border width override in pixels.
     pub border_width: Option<f32>,
     /// Border color override.
@@ -135,6 +149,7 @@ macro_rules! with_override_fields {
     ($cb:ident) => {
         $cb!(
             background,
+            background_overlay,
             border_width,
             border_color,
             box_shadows,
@@ -173,10 +188,23 @@ impl StyleOverride {
         with_override_fields!(init_none)
     }
 
-    /// Sets the background color override.
+    /// Sets the background color override (replaces the resting background).
     #[inline]
     pub const fn background(mut self, color: Color) -> Self {
         self.background = Some(color);
+        self
+    }
+
+    /// Sets a semi-transparent overlay composited over the resolved background
+    /// (and fill gradients) in sRGB space.
+    ///
+    /// Prefer this over [`background`](Self::background) for hover/press washes
+    /// (`colors.hover_overlay`, `colors.press_overlay`) so opaque and
+    /// translucent surfaces stay intact and transition monotonically instead of
+    /// lerping alpha down toward the wash.
+    #[inline]
+    pub const fn background_overlay(mut self, color: Color) -> Self {
+        self.background_overlay = Some(color);
         self
     }
 
@@ -478,9 +506,10 @@ impl StyleOverride {
     /// reproduces them — the "return to the built style" target for a
     /// keyframe stop that leaves a field out.
     ///
-    /// Relative overrides (`opacity`, `brightness`, `saturation`) scale the
-    /// built value rather than replace it, so none of those are captured; nor
-    /// is a gradient or text colour the built style lacks.
+    /// Relative overrides (`opacity`, `brightness`, `saturation`,
+    /// `background_overlay`) modify the built value rather than replace it, so
+    /// none of those are captured; nor is a gradient or text colour the built
+    /// style lacks.
     pub fn from_style(style: &super::Style) -> Self {
         let (border_width, border_color) =
             style.border_edges()[0].unwrap_or((0.0, Color::TRANSPARENT));
@@ -489,6 +518,7 @@ impl StyleOverride {
             // cursor a view shows at rest already comes from that style.
             cursor: None,
             background: Some(style.background),
+            background_overlay: None,
             border_width: Some(border_width),
             border_color: Some(border_color),
             box_shadows: Some(style.box_shadows().to_vec()),
@@ -735,6 +765,11 @@ mod tests {
     fn is_empty_each_single_property() {
         // Every single field should make is_empty false
         assert!(!StyleOverride::new().background(Color::RED).is_empty());
+        assert!(
+            !StyleOverride::new()
+                .background_overlay(Color::WHITE.with_alpha(0.05))
+                .is_empty()
+        );
         assert!(!StyleOverride::new().border_width(1.0).is_empty());
         assert!(!StyleOverride::new().border_color(Color::RED).is_empty());
         assert!(

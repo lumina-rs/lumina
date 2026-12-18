@@ -1110,6 +1110,158 @@ fn style_apply_override_brightness_lightens_translucent_stops_like_a_flat_fill()
 }
 
 #[test]
+fn style_apply_override_background_overlay_on_transparent_reproduces_overlay() {
+    let overlay = Color::WHITE.with_alpha(0.05);
+    let so = StyleOverride::new().background_overlay(overlay);
+    let base = Style::new().background(Color::TRANSPARENT);
+
+    let at_zero = base.apply_override(&so, 0.0).background;
+    assert_eq!(at_zero, Color::TRANSPARENT);
+
+    let at_half = base.apply_override(&so, 0.5).background;
+    assert!((at_half.a - 0.025).abs() < 1e-6);
+    assert!((at_half.r - 1.0).abs() < 1e-6);
+    assert!((at_half.g - 1.0).abs() < 1e-6);
+    assert!((at_half.b - 1.0).abs() < 1e-6);
+
+    let at_one = base.apply_override(&so, 1.0).background;
+    assert_eq!(at_one, overlay);
+}
+
+#[test]
+fn style_apply_override_background_overlay_is_monotonic_on_opaque_and_translucent_panels() {
+    // Reproduces the exact Obsidian (#222225 @ 0.88 over #121214) and Frosted
+    // (#FFFFFF @ 0.76 over #E4E4E7) panel hover cases plus opaque surfaces.
+    let srgb_luma_over = |fg: Color, backdrop: Color| -> f32 {
+        let [fr, fg_c, fb, fa] = fg.to_srgba();
+        let [br, bg_c, bb, _] = backdrop.to_srgba();
+        let r = fr * fa + br * (1.0 - fa);
+        let g = fg_c * fa + bg_c * (1.0 - fa);
+        let b = fb * fa + bb * (1.0 - fa);
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+
+    let cases = [
+        (
+            "obsidian opaque surface",
+            Color::hex(0x1C1C1E),
+            Color::hex(0x121214),
+            Color::WHITE.with_alpha(0.05),
+            true,
+        ),
+        (
+            "obsidian translucent panel",
+            Color::hex(0x222225).with_alpha(0.88),
+            Color::hex(0x121214),
+            Color::WHITE.with_alpha(0.05),
+            true,
+        ),
+        (
+            "frosted opaque surface",
+            Color::hex(0xF2F2F7),
+            Color::hex(0xE4E4E7),
+            Color::BLACK.with_alpha(0.04),
+            false,
+        ),
+        (
+            "frosted translucent panel",
+            Color::WHITE.with_alpha(0.76),
+            Color::hex(0xE4E4E7),
+            Color::BLACK.with_alpha(0.04),
+            false,
+        ),
+    ];
+
+    for (name, base_bg, backdrop, overlay, expect_lighter) in cases {
+        let base = Style::new().background(base_bg);
+        let hover = StyleOverride::new().background_overlay(overlay);
+
+        let mut prev_luma: Option<f32> = None;
+        let mut prev_alpha = base_bg.a;
+        let mut first_luma = 0.0;
+        let mut last_luma = 0.0;
+
+        for step in 0..=20 {
+            let t = step as f32 / 20.0;
+            let bg = base.apply_override(&hover, t).background;
+            assert!(
+                bg.a + 1e-6 >= prev_alpha,
+                "{name}: alpha dropped at t={t:.2} ({prev_alpha} -> {})",
+                bg.a
+            );
+            prev_alpha = bg.a;
+
+            let luma = srgb_luma_over(bg, backdrop);
+            if step == 0 {
+                first_luma = luma;
+            }
+            if step == 20 {
+                last_luma = luma;
+            }
+            if let Some(prev) = prev_luma {
+                if expect_lighter {
+                    assert!(
+                        luma + 1e-5 >= prev,
+                        "{name}: darkened mid-transition at t={t:.2} ({prev:.5} -> {luma:.5})"
+                    );
+                } else {
+                    assert!(
+                        luma - 1e-5 <= prev,
+                        "{name}: lightened mid-transition at t={t:.2} ({prev:.5} -> {luma:.5})"
+                    );
+                }
+            }
+            prev_luma = Some(luma);
+        }
+
+        if expect_lighter {
+            assert!(
+                last_luma > first_luma + 1e-3,
+                "{name}: expected lightening ({first_luma:.5} -> {last_luma:.5})"
+            );
+        } else {
+            assert!(
+                last_luma < first_luma - 1e-3,
+                "{name}: expected darkening ({first_luma:.5} -> {last_luma:.5})"
+            );
+        }
+    }
+}
+
+#[test]
+fn style_apply_override_background_overlay_tints_gradients_and_chains_hover_to_press() {
+    let base_bg = Color::hex(0x222225).with_alpha(0.88);
+    let hover = StyleOverride::new().background_overlay(Color::WHITE.with_alpha(0.05));
+    let press = StyleOverride::new().background_overlay(Color::WHITE.with_alpha(0.10));
+
+    // Chained hover + press must replace the hover overlay (10% total), not stack (14.5%).
+    let mut chained = Style::new().background(base_bg);
+    crate::api::style::Adjustments::NONE
+        .then(&hover, 1.0)
+        .then(&press, 1.0)
+        .apply(&mut chained);
+    let press_only = Style::new().background(base_bg).apply_override(&press, 1.0);
+    assert_eq!(chained.background, press_only.background);
+
+    // Inline gradient stops receive the same source-over overlay.
+    let grad = crate::Gradient::linear(90.0)
+        .stop(base_bg, 0.0)
+        .stop(base_bg, 1.0)
+        .build();
+    let grad_result = Style::new()
+        .inline_gradient(grad)
+        .apply_override(&hover, 1.0);
+    let flat_result = Style::new().background(base_bg).apply_override(&hover, 1.0);
+    for stop in &grad_result
+        .inline_gradient_ref()
+        .expect("gradient preserved")
+        .stops
+    {
+        assert_eq!(stop.color, flat_result.background);
+    }
+}
+
+#[test]
 fn style_apply_override_saturation_desaturate() {
     let base = Style::new().background(Color::linear_rgb(1.0, 0.0, 0.0)); // Pure red
     let so = StyleOverride::new().saturation(0.0); // Grayscale
