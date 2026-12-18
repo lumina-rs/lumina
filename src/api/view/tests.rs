@@ -417,6 +417,133 @@ fn view_on_key_up_sets_handler() {
 }
 
 #[test]
+fn view_chained_key_handlers_fall_through_on_propagate_and_short_circuit_on_consume() {
+    use crate::{Key, Modifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let view = View::new()
+        .on_key_down({
+            let log = Rc::clone(&log);
+            move |e| {
+                log.borrow_mut().push("widget");
+                if matches!(e, KeyEvent::Char { .. }) {
+                    EventResult::Consume
+                } else {
+                    EventResult::Propagate
+                }
+            }
+        })
+        .on_key_down({
+            let log = Rc::clone(&log);
+            move |e| {
+                log.borrow_mut().push("caller");
+                if matches!(
+                    e,
+                    KeyEvent::Down {
+                        key: Key::Escape,
+                        ..
+                    }
+                ) {
+                    EventResult::Consume
+                } else {
+                    EventResult::Propagate
+                }
+            }
+        })
+        .on_key_up({
+            let log = Rc::clone(&log);
+            move |_| {
+                log.borrow_mut().push("up-widget");
+                EventResult::Consume
+            }
+        })
+        .on_key_up({
+            let log = Rc::clone(&log);
+            move |_| {
+                log.borrow_mut().push("up-caller");
+                EventResult::Propagate
+            }
+        });
+
+    let handlers = view.handlers().unwrap();
+    let on_down = handlers.on_key_down.as_ref().unwrap();
+    let on_up = handlers.on_key_up.as_ref().unwrap();
+
+    // Typing propagates past caller and still reaches widget.
+    assert_eq!(
+        on_down(&KeyEvent::char('a', Modifiers::default())),
+        EventResult::Consume
+    );
+    assert_eq!(*log.borrow(), vec!["caller", "widget"]);
+
+    // Escape is intercepted by caller and short-circuits widget.
+    log.borrow_mut().clear();
+    assert_eq!(
+        on_down(&KeyEvent::down(Key::Escape, Modifiers::default())),
+        EventResult::Consume
+    );
+    assert_eq!(*log.borrow(), vec!["caller"]);
+
+    // Key-up chains the same way.
+    log.borrow_mut().clear();
+    assert_eq!(
+        on_up(&KeyEvent::up(Key::A, Modifiers::default())),
+        EventResult::Consume
+    );
+    assert_eq!(*log.borrow(), vec!["up-caller", "up-widget"]);
+}
+
+#[test]
+fn view_chained_focus_and_blur_handlers_run_in_registration_order() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let view = View::new()
+        .on_focus({
+            let log = Rc::clone(&log);
+            move || {
+                log.borrow_mut().push("focus-widget");
+                EventResult::Consume
+            }
+        })
+        .on_focus({
+            let log = Rc::clone(&log);
+            move || {
+                log.borrow_mut().push("focus-caller");
+                EventResult::Propagate
+            }
+        })
+        .on_blur({
+            let log = Rc::clone(&log);
+            move || {
+                log.borrow_mut().push("blur-widget");
+                EventResult::Propagate
+            }
+        })
+        .on_blur({
+            let log = Rc::clone(&log);
+            move || {
+                log.borrow_mut().push("blur-caller");
+                EventResult::Consume
+            }
+        });
+
+    let handlers = view.handlers().unwrap();
+    assert_eq!(
+        (handlers.on_focus.as_ref().unwrap())(),
+        EventResult::Consume
+    );
+    assert_eq!((handlers.on_blur.as_ref().unwrap())(), EventResult::Consume);
+    assert_eq!(
+        *log.borrow(),
+        vec!["focus-widget", "focus-caller", "blur-widget", "blur-caller"]
+    );
+}
+
+#[test]
 fn view_on_ime_sets_handler() {
     let view = View::new().on_ime(|_| EventResult::Consume);
     assert!(view.handlers().unwrap().on_ime.is_some());

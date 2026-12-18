@@ -308,6 +308,10 @@ impl View {
 
     /// Registers a focus gained handler.
     ///
+    /// If the view already carries an `on_focus` handler (for example from a
+    /// built widget), both handlers run in registration order so chaining an
+    /// observer onto a widget never clobbers its internal focus bookkeeping.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -319,11 +323,27 @@ impl View {
     /// ```
     #[inline]
     pub fn on_focus<F: Fn() -> EventResult + 'static>(mut self, handler: F) -> Self {
-        self.ensure_handlers().on_focus = Some(Box::new(handler));
+        let slot = &mut self.ensure_handlers().on_focus;
+        *slot = Some(match slot.take() {
+            Some(prev) => Box::new(move || {
+                let prev_res = prev();
+                let next_res = handler();
+                if next_res == EventResult::Propagate {
+                    prev_res
+                } else {
+                    next_res
+                }
+            }),
+            None => Box::new(handler),
+        });
         self
     }
 
     /// Registers a focus lost handler.
+    ///
+    /// If the view already carries an `on_blur` handler (for example from a
+    /// built widget), both handlers run in registration order so chaining an
+    /// observer onto a widget never clobbers its internal blur bookkeeping.
     ///
     /// # Example
     ///
@@ -336,7 +356,19 @@ impl View {
     /// ```
     #[inline]
     pub fn on_blur<F: Fn() -> EventResult + 'static>(mut self, handler: F) -> Self {
-        self.ensure_handlers().on_blur = Some(Box::new(handler));
+        let slot = &mut self.ensure_handlers().on_blur;
+        *slot = Some(match slot.take() {
+            Some(prev) => Box::new(move || {
+                let prev_res = prev();
+                let next_res = handler();
+                if next_res == EventResult::Propagate {
+                    prev_res
+                } else {
+                    next_res
+                }
+            }),
+            None => Box::new(handler),
+        });
         self
     }
 
@@ -346,6 +378,11 @@ impl View {
     /// focused and nothing nearer the focus consumed them. Return `Propagate`
     /// for a key this view gives no meaning, so its ancestors and the app get
     /// it.
+    ///
+    /// If the view already carries an `on_key_down` handler (for example from a
+    /// built widget such as a text input or scroll view), the newly registered
+    /// handler runs first and falls through to the existing handler whenever it
+    /// returns [`EventResult::Propagate`].
     ///
     /// # Example
     ///
@@ -363,17 +400,41 @@ impl View {
     /// ```
     #[inline]
     pub fn on_key_down<F: Fn(&KeyEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
-        self.ensure_handlers().on_key_down = Some(Box::new(handler));
+        let slot = &mut self.ensure_handlers().on_key_down;
+        *slot = Some(match slot.take() {
+            Some(prev) => Box::new(move |e| {
+                let res = handler(e);
+                if res == EventResult::Propagate {
+                    prev(e)
+                } else {
+                    res
+                }
+            }),
+            None => Box::new(handler),
+        });
         self
     }
 
     /// Registers a key up handler.
     ///
     /// Receives releases while this view or a descendant is focused and nothing
-    /// nearer the focus consumed them.
+    /// nearer the focus consumed them. If an `on_key_up` handler is already
+    /// registered on this view, the newly registered handler runs first and
+    /// falls through to the existing handler on [`EventResult::Propagate`].
     #[inline]
     pub fn on_key_up<F: Fn(&KeyEvent) -> EventResult + 'static>(mut self, handler: F) -> Self {
-        self.ensure_handlers().on_key_up = Some(Box::new(handler));
+        let slot = &mut self.ensure_handlers().on_key_up;
+        *slot = Some(match slot.take() {
+            Some(prev) => Box::new(move |e| {
+                let res = handler(e);
+                if res == EventResult::Propagate {
+                    prev(e)
+                } else {
+                    res
+                }
+            }),
+            None => Box::new(handler),
+        });
         self
     }
 
