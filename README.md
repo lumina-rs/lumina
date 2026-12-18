@@ -2,7 +2,7 @@
 
 **Type-safe rendering infrastructure for Rust.**
 
-[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
 [![Rust Version](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
 
 ---
@@ -15,12 +15,12 @@ Lumina is that layer: a GPU-accelerated compositor with deterministic output on 
 
 | Property | What it means |
 |----------|---------------|
-| **`#![deny(unsafe_code)]`** | Safe Rust public API. The compositor you build on is memory-safe by construction. |
-| **Deterministic output** | Same state produces the same pixels on Linux, macOS, Windows, and WebAssembly. No platform-specific rendering paths. |
-| **Zero-copy GPU pipeline** | Instances go to the GPU as written — a pointer cast, not serialization. 50K shapes well inside a 60fps frame on the instance API; see [Why Lumina Is Fast](#why-lumina-is-fast) for what the styled API costs on top. |
+| **`unsafe_code = "forbid"`** | Safe Rust across every target, enforced by the compiler. |
+| **Consistent GPU pipeline** | One compositor and shader pipeline across Linux, macOS, Windows, and WebAssembly (system fonts and macOS small-size hinting follow platform conventions). |
+| **Zero-copy GPU pipeline** | Instances go to the GPU as written — a `bytemuck` cast, not serialization. 50K shapes well inside a 120 Hz frame on the instance API; see [Why Lumina Is Fast](#why-lumina-is-fast) for what the styled API costs on top. |
 | **Accessibility built in** | AccessKit on desktop, ARIA on web. Not a checkbox — structural. |
 | **Linux-first** | Vulkan is the primary target. SteamOS, Wayland, real hardware — not an afterthought. |
-| **Web first-class** | WebGPU is a first-class target. Same code, same quality, same pixels in the browser. |
+| **Web first-class** | WebGPU is a first-class target. Same shaders and layout in the browser. |
 
 ### Design philosophy
 
@@ -104,7 +104,7 @@ use lumina::{View, Style, Color, Radius, Shape, Space, TriangleDirection};
 let card = View::new()
     .style(
         Style::new()
-            .background(Color::from_hex(0x1a1a2e).with_alpha(0.9))
+            .background(Color::hex(0x1a1a2e).with_alpha(0.9))
             .corner_radius(Radius::Xl)
             .backdrop(24.0)  // Real background blur
             .shadow(20.0, Color::BLACK.with_alpha(0.4), [0.0, 8.0])
@@ -116,7 +116,7 @@ let dropdown_indicator = View::new()
     .style(
         Style::new()
             .shape(Shape::triangle(TriangleDirection::Down))
-            .background(Color::GRAY)
+            .background(Color::hex(0x888894))
             .size(12.0, 8.0),
     );
 
@@ -130,7 +130,7 @@ let status_dot = View::new()
 ```
 
 **What you get:**
-- 100% safe Rust public API (`#![deny(unsafe_code)]`)
+- 100% safe Rust (`unsafe_code = "forbid"` in `Cargo.toml`)
 - Fluent builder patterns—no macro magic, full IDE support
 - Spring-based animations that feel organic and are interruptible
 - Reactive state management with `Signal`, `Effect`, `Computed`
@@ -148,8 +148,7 @@ You get native text behavior on every platform without writing platform-specific
 
 - **Signed Distance Fields (SDFs)** for infinite resolution scaling
 - **Ray tracing compatible** shader design for next-gen GPU features
-- **Decoupled simulation/render loops** — physics at 240Hz, rendering at display refresh
-- **State interpolation** for buttery animations without frame-rate coupling
+- **Exact closed-form springs** — interruptible damped springs that trace the same curve at any refresh rate, paired with a 240Hz fixed-timestep simulation loop for scroll and physics state interpolation
 
 ### Accessibility Built In
 
@@ -169,38 +168,75 @@ Not an afterthought. Not a checkbox. Real accessibility:
 | Windows | DX12/Vulkan | Supported |
 | macOS | Metal | Supported |
 | iOS | Metal | Planned |
-| Android | Vulkan | Planned |
-| RISC-V Linux | Vulkan/GL | Experimental — [see plan](docs/RISC_V_SUPPORT.md) |
+| Android | Vulkan | Experimental (Vulkan, touch, IME, insets) |
+| RISC-V Linux | Vulkan/GL | Experimental — [see plan](https://github.com/lumina-rs/lumina/blob/main/docs/analyses/RISC_V_SUPPORT.md) |
 
 ## Quick Start
 
 ```toml
 [dependencies]
-lumina-engine = "0.1"   # the library is still `use lumina::…`
+lumina-engine = "0.1"   # imported in Rust as `use lumina::…`
 ```
 
 ```rust
-use lumina::{Compositor, Renderer, QuadInstance, Color};
+use lumina::app_loop::{App, AppLoop, FrameCx};
+use lumina::backend::RenderError;
+use lumina::{Color, Radius, Space, Style, TextTier, View, ViewTree};
 
-fn main() {
-    // Initialize renderer (auto-detects best backend)
-    let renderer = Renderer::new(&window).unwrap();
-    let mut compositor = Compositor::new(&renderer);
+struct HelloApp {
+    tree: Option<ViewTree>,
+}
 
-    // Build your quads
-    let quads = vec![
-        QuadInstance::new()
-            .position(100.0, 100.0)
-            .size(300.0, 200.0)
-            .color(Color::from_hex(0x6366f1))
-            .corner_radius_all(12.0)
-            .shadow(16.0, Color::BLACK.with_alpha(0.3), [0.0, 4.0]),
-    ];
+impl App for HelloApp {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        let (width, height) = renderer.size();
+        let root = View::new()
+            .style(
+                Style::new()
+                    .background(Color::hex(0x18181f))
+                    .padding(Space::Xl)
+                    .size(width, height),
+            )
+            .children([
+                View::new()
+                    .style(
+                        Style::new()
+                            .background(Color::hex(0x6366f1))
+                            .corner_radius(Radius::Lg)
+                            .shadow(16.0, Color::BLACK.with_alpha(0.3), [0.0, 4.0])
+                            .padding(Space::Lg),
+                    )
+                    .text("Hello, Lumina")
+                    .text_tier(TextTier::Title)
+                    .text_color(Color::WHITE),
+            ]);
+        let mut tree = ViewTree::new(root);
+        tree.compute_layout(width, height);
+        self.tree = Some(tree);
+        Ok(())
+    }
 
-    // Render (handles HiDPI, damage tracking, everything)
-    compositor.render(&quads, &text_instances);
+    fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
+        if let Some(tree) = &mut self.tree {
+            frame
+                .renderer
+                .frame(wgpu::Color::BLACK, frame.time)?
+                .animated_view_tree(tree)
+                .present()?;
+        }
+        Ok(())
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    AppLoop::new("Hello Lumina")
+        .size(640, 400)
+        .run(HelloApp { tree: None })?;
+    Ok(())
 }
 ```
+
+For the lower-level instanced path (`QuadInstance::new().at(x, y).size(w, h).color(Color::hex(0x6366f1)).corner_radius(12.0)`), see `examples/basics/hello_lumina.rs`. For a full interactive screen with hover/press states and design tokens, see `examples/basics/starter.rs`.
 
 ### Backdrop Blur Effect Example
 
@@ -222,10 +258,12 @@ let frosted_panel = View::new()
 Go beyond clean rectangles when your design calls for it:
 
 ```rust
+use lumina::{Color, Radius, TextureId, View};
+
 // Skewed menu item (racing game UI, action titles)
 let menu_item = View::new()
     .with_style(|s| s
-        .background(Color::from_linear_rgb(0.9, 0.1, 0.2))
+        .background(Color::linear_rgb(0.9, 0.1, 0.2))
         .skew(0.3)
         .corner_radius(Radius::Sm)
         .shadow(8.0, Color::BLACK.with_alpha(0.5), [4.0, 4.0]));
@@ -233,7 +271,7 @@ let menu_item = View::new()
 // Hand-painted edges (RPG, artistic applications)
 let parchment = View::new()
     .with_style(|s| s
-        .background(Color::from_linear_rgb(0.95, 0.9, 0.8))
+        .background(Color::linear_rgb(0.95, 0.9, 0.8))
         .wobbly_edges(1.5)
         .grunge_texture(TextureId(1), 0.4));
 ```
@@ -264,13 +302,16 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 
 | Module | Purpose | Tests Without GPU? |
 |--------|---------|-------------------|
-| `api/` | Public types (View, Style, Color, Signal) | Yes |
-| `math/` | Pure algorithms (blur, spring physics) | Yes |
+| `api/` | Public types (`View`, `Style`, `Color`, `Signal`) | Yes |
+| `app_loop/` | `winit` / headless event loop and frame pacing | Partial |
+| `math/` | Pure algorithms (blur, closed-form springs) | Yes |
 | `engine/` | Simulation loop, interpolation, damage tracking | Yes |
 | `layout/` | Taffy Flexbox/Grid integration | Yes |
-| `text/` | cosmic-text typography | Partial |
-| `backend/` | wgpu pipelines and shaders | No |
-| `compositor/` | Multi-pass render orchestration | No |
+| `text/` | `cosmic-text` typography, color emoji, optional SDF | Partial |
+| `backend/` | `wgpu` pipelines, shaders, textures, and materials | No |
+| `compositor/` | Multi-pass render orchestration and profiler | No |
+| `platform/` | Desktop dialogs/clipboard/tray, Android, Linux DRM/KMS | Platform-specific |
+| `tools/` | Inspector, hot reload, continuity recorder, timeline overlay | Partial |
 | `a11y/` | AccessKit + ARIA bridge | Platform-specific |
 | `web/` | WASM/Browser integration | wasm32 only |
 
@@ -282,14 +323,14 @@ Most UI frameworks hit a wall around a few hundred elements. Lumina is built so 
 
 ```
 Instance API   Rust [QuadInstance] ──► style split ──► GPU buffer ──► shader
-                     (168 bytes)        (68 + 128 B)    (pointer cast)
+                     (200 bytes)        (68 + 160 B)    (pointer cast)
 
 Styled API     Rust [Quad + Style] ──► to_instance ──► same path as above
-                     (2.3 KB)          (materials,
-                                        ~270 ns each)
+                (<= 416 B + <= 352 B,  (materials,
+                 cold fields boxed)     ~270 ns each)
 ```
 
-- **`QuadInstance`** is what the GPU reads, less a per-frame split into a 68-byte geometry row and a 128-byte appearance row that identical-looking quads share. Uploading it is a `bytemuck` cast of the whole slice. This is the path for anything that draws tens of thousands of shapes a frame: a plot, a particle overlay, a HUD over a game.
+- **`QuadInstance`** is what the GPU reads, less a per-frame split into a 68-byte geometry row and a 160-byte appearance row that identical-looking quads share. Uploading it is a `bytemuck` cast of the whole slice. This is the path for anything that draws tens of thousands of shapes a frame: a plot, a particle overlay, a HUD over a game.
 - **`Quad`** carries a full `Style` — borders, shadows, gradients, shape — and the compositor converts it every frame, registering materials as it goes. It costs a few hundred nanoseconds per quad on top of the instance path. A `ViewTree` app pays this per *visible* quad, which for a real screen is hundreds, not tens of thousands.
 
 Both numbers come from the same benchmark. Run it on your hardware; the table below is one machine on one day.
@@ -327,71 +368,36 @@ The instance path is CPU-light and GPU-light: 50k instances fit inside a 120 Hz 
 | Full-screen blur (1080p) | <2 ms | Dual-filter downsampling |
 | Hot path allocations | Zero | No GC pauses, predictable timing |
 
-## Competitive Advantages
+## Where Lumina Focuses
 
-Lumina isn't just another rendering library. Here's how we compare across categories:
+Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the ecosystem make deliberate, reasonable trade-offs — here is where Lumina chooses to invest:
 
-### vs. Platform Compositors (Core Animation, DirectComposition, Wayland)
+- **vs. platform compositors (Core Animation, DirectComposition, Wayland):** portable across macOS, Windows, Linux, and WebGPU with one shader pipeline, explicit GPU resource control, texture arrays, and compressed formats (`BC`/`ASTC`/`ETC2`) — at the cost of not blurring content outside your own window without OS compositor cooperation.
+- **vs. game engines (Unity, Unreal, Godot, Bevy):** smaller focused footprint (`~6 MB` stripped desktop binary with `opt-level = "z"` and bundled Inter, measured Dec 2026 on macOS aarch64), fast incremental Rust builds, and UI-first layout, text, IME, and accessibility rather than a 3D scene engine.
+- **vs. C/C++ graphics libraries (Skia, Cairo, NanoVG) and pure-Rust 2D renderers (Vello):** Skia/Cairo/NanoVG carry C/C++ build toolchains; Vello is pure Rust and excels at general 2D path rendering (including CPU fallback). Lumina is GPU-only by design and focuses on SDF primitives, multi-pass backdrop blur, optical materials, and retained-tree compositing rather than general vector-path rasterization.
+- **vs. Rust UI toolkits (egui, iced, Slint, Floem, GPUI):** As of late 2026, none of iced, egui, Slint, or Floem ships built-in multi-pass backdrop blur or optical glass materials. Lumina treats those compositor effects as shared infrastructure underneath `lumina-ui` or any framework that wants them.
 
-| Feature | Lumina | Platform Native |
-|---------|--------|-----------------|
-| Cross-platform | ✅ Same code everywhere | ❌ Per-OS implementation |
-| Texture arrays | ✅ Single bind for 256+ textures | ❌ Not exposed |
-| Explicit control | ✅ You own the GPU context | ⚠️ Hidden IPC, OS scheduling |
-| Compressed formats | ✅ BC/ASTC/ETC2 | ⚠️ Platform-dependent |
+### Notable Engine Capabilities
 
-### vs. Game Engines (Unity, Unreal, Godot, Bevy)
+| Capability | What It Enables |
+|---|---|
+| **TextureArray** | Render 256+ different textures with one bind group switch for icons, tiles, or thumbnails |
+| **StreamingTexture** | Double-buffered 4K texture uploads without frame stalls for video or camera feeds |
+| **TextureStagingBuffer** | Non-blocking background texture uploads synchronized on the GPU timeline |
+| **Portable blur & glass pipeline** | Multi-pass Gaussian/Kawase backdrop blur, vibrancy, and refractive displacement across Vulkan, Metal, DX12, and WebGPU |
+| **HDR textures & swapchains (`hdr` feature)** | 16-bit float textures and configurable tone mapping for wide-gamut/HDR displays |
+| **SDF shapes + textures** | Analytical rounded rects, squircles, stars, and polygons with texture blending in one draw call |
+| **GPU pass profiling (`profiler` feature)** | App-facing per-pass GPU timestamps (`wgpu-profiler`) plus CPU phase, damage, and cache telemetry |
+| **Agent-drivable devtools (`lumina-devtools`)** | WebSocket + MCP server for launching, inspecting, driving, profiling, and screenshotting apps |
 
-| Feature | Lumina | Game Engines |
-|---------|--------|--------------|
-| Binary size | ✅ ~2MB | ❌ 50-100MB+ |
-| Compile time | ✅ Incremental Rust | ❌ Minutes to hours |
-| UI focus | ✅ Built for compositors | ⚠️ 3D-first, UI bolted on |
-| Library vs Framework | ✅ Use what you need | ❌ All or nothing |
+### Future Exploration
 
-### vs. UI Frameworks (Qt, GTK, Electron, egui, iced)
-
-| Feature | Lumina | UI Frameworks |
-|---------|--------|---------------|
-| Direct GPU | ✅ Native wgpu access | ⚠️ Abstraction layers |
-| Memory control | ✅ Explicit lifecycle | ⚠️ Implicit/GC |
-| Embeddable | ✅ Use inside any framework | ⚠️ Usually top-level only |
-| Runtime deps | ✅ None | ❌ Qt/GLib/Chromium/etc |
-
-### vs. Graphics Libraries (Skia, Cairo, NanoVG, vello)
-
-| Feature | Lumina | Graphics Libs |
-|---------|--------|---------------|
-| Pure Rust | ✅ No C/C++ deps | ❌ C/C++ core |
-| SDF native | ✅ Shapes are SDFs | ⚠️ Path tessellation |
-| Compositor-aware | ✅ Built for layers | ⚠️ Drawing primitives |
-| Build complexity | ✅ `cargo build` | ❌ cmake, bindgen, etc |
-
-### Unique to Lumina
-
-Features you won't find elsewhere:
-
-| Feature | What It Enables |
-|---------|-----------------|
-| **TextureArray** | Render 256+ different textures with ONE bind group switch—games need this for icons/tiles |
-| **StreamingTexture** | Double-buffered 4K textures at 144Hz without stalls—critical for video/camera feeds |
-| **TextureStagingBuffer** | Non-blocking texture uploads—load in background, copy on GPU timeline |
-| **Unified blur pipeline** | Same Gaussian blur API works on NVIDIA, AMD, Intel, Apple Silicon, and WebGPU |
-| **SDF shapes + textures** | Combine crisp vector shapes with texture blending in one draw call |
-| **GPU pass profiling** | Per-pass GPU timestamps as an app-facing API—no other Rust UI framework exposes this |
-| **Agent-drivable devtools** | MCP server: AI agents launch, inspect, drive, and screenshot your app for automated visual QA |
-
-### Planned Exclusive Features
-
-Advanced capabilities we're working on that others don't have:
-
-| Feature | Use Case |
-|---------|----------|
-| **GPU mipmap generation** | 10x faster than CPU—regenerate mipmaps for dynamic textures every frame |
-| **Runtime atlas packing** | Auto-consolidate small textures to reduce draw calls at runtime |
-| **Priority texture streaming** | Load visible textures first, defer offscreen—like game engines but for UI |
-| **HDR texture pipeline** | 16-bit float textures with tone mapping for HDR displays |
-| **Sparse virtual textures** | 100K×100K images loading only visible tiles—for maps, zoomable UIs |
+| Area | Use Case |
+|---|---|
+| **GPU mipmap generation** | Regenerate mipmaps on-GPU for dynamic textures every frame |
+| **Runtime atlas packing** | Auto-consolidate small textures to reduce bind switches at runtime |
+| **Priority texture streaming** | Prioritize visible textures and defer offscreen loads |
+| **Sparse virtual textures** | Very large tiled images (maps, zoomable canvases) loading only visible tiles |
 
 ## Roadmap
 
@@ -432,8 +438,9 @@ Advanced capabilities we're working on that others don't have:
 
 ### What's Next
 
-- **Inspector redesign** — tree navigation and a rich panel in lumina-ui (today's inspector is single-element)
-- **Hot reload beyond themes** — today only theme files reload live
+- **On-device DRM/KMS & modest-hardware verification** — profiling on laptop iGPU / handheld hardware and verifying Linux DRM/KMS on physical displays
+- **iOS/iPadOS text calibration** — calibrating web/mobile glyph contrast and hinting on Apple touch devices
+- **Hot reload beyond themes** — today theme files reload live; broader view/asset hot reload is future work
 
 ## How Lumina Fits In
 
@@ -500,24 +507,25 @@ Bug reports and feature requests are welcome without a patch — open an [issue]
 
 ### Quick Reference
 
-- `#![deny(unsafe_code)]` in public API
-- `#![warn(missing_docs)]` for all public items
+- `unsafe_code = "forbid"` across the entire crate (every target)
+- `missing_docs = "warn"` for all public items
+- `unwrap_used` / `expect_used` / `panic` denied in library code via `Cargo.toml` + `clippy.toml` (`cargo lint`)
 - Pure logic in `math/` for GPU-free testing
 - All changes must maintain test coverage
 - Visual changes require visual tests
 
 ## Security
 
-Lumina's architecture eliminates entire vulnerability classes by design:
+Lumina's architecture shrinks the UI attack surface by design:
 
-- **`#![deny(unsafe_code)]`** enforced crate-wide, with no exceptions
-- **No panics in production code** — `Result` and `Option` everywhere, enforced by audit (see `docs/PANIC_AUDIT.md`)
+- **`unsafe_code = "forbid"`** enforced crate-wide across every target, with no exceptions
+- **No panics in production code** — `Result` and `Option` everywhere, enforced by Clippy `unwrap_used` / `expect_used` / `panic = "deny"`
 - **Dependencies scanned** with `cargo-deny` (advisories, licenses, bans) and `cargo-audit` (RustSec CVE database)
 - **Bounded GPU buffers** with compile-time size limits — no unbounded allocations in the render hot path
 - **No C dependencies in core** — no bindgen, no FFI surface area to audit
-- **No browser engine** — XSS, CSRF, clickjacking, prototype pollution, and DOM-based attacks are structurally impossible
+- **No browser engine** — XSS, CSRF, clickjacking, prototype pollution, and DOM-based attacks are structurally absent from the UI runtime
 
-For the full security posture and ongoing hardening work, see `docs/analyses/SECURITY_AUDIT.md`.
+For the full security posture and ongoing hardening work, see [docs/analyses/SECURITY_AUDIT.md](https://github.com/lumina-rs/lumina/blob/main/docs/analyses/SECURITY_AUDIT.md).
 
 Found a security issue? Please report it privately via GitHub Security Advisories on the repository.
 
@@ -527,17 +535,21 @@ Found a security issue? Please report it privately via GitHub Security Advisorie
 |-------|-----|
 | `wgpu` | Portable GPU abstraction (Vulkan/Metal/DX12/WebGPU) |
 | `winit` | Cross-platform windowing |
-| `taffy` | Pure Rust Flexbox/Grid (used by Bevy) |
-| `cosmic-text` | Text shaping from System76 |
-| `accesskit` | Native accessibility |
-| `glam` | SIMD math (Bevy ecosystem) |
+| `taffy` | Pure Rust Flexbox/Grid |
+| `glam` | SIMD math |
 | `bytemuck` | Zero-cost buffer casting |
-| `image` | PNG decoding |
-| `rfd` | Native file dialogs (optional, `desktop` feature) |
-| `tray-icon` | System tray (optional, `desktop` feature) |
-| `arboard` | Clipboard (optional, `desktop` feature) |
+| `cosmic-text` + `wuff` | Pure-Rust text shaping and WOFF/WOFF2 decoding (optional, `text` feature) |
+| `accesskit` | Native accessibility (optional, `a11y` feature) |
+| `image` | Raster image decoding — PNG/JPEG/WebP (`raster-images`), extra formats (`raster-images-extra`), PNG-only (`png`) |
+| `resvg` | Pure-Rust SVG rasterization (optional, `svg` feature) |
+| `fontdf` | Pure-Rust SDF font atlas generation (optional, `text-sdf` feature) |
+| `skrifa` + `tiny-skia` | COLRv1 color emoji & color-font rendering (optional, `color-fonts` feature) |
+| `wgpu-profiler` | Per-pass GPU timestamp queries (optional, `profiler` feature) |
+| `arboard` | Clipboard (optional, `clipboard` / `desktop` feature) |
+| `rfd` | Native file dialogs (optional, `file-dialogs` / `desktop` feature) |
+| `tray-icon` | System tray (optional, `desktop` feature; links GTK3 on Linux) |
 
-No C dependencies in the core. No cmake. No pkg-config nightmares.
+No C dependencies in the core compositor. Opt out of `desktop` (`default-features = false`) when you don't need system tray or native file dialogs.
 
 ## AI built, human stewarded
 
