@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
+### Fixed
+- `View::on_key_down`, `View::on_key_up`, `View::on_focus`, and `View::on_blur` now chain with any existing handler on the view instead of silently overwriting it. Chaining a key or focus/blur handler onto a built widget (such as `text_input(...).build().on_key_down(...)`) no longer clobbers the widget's built-in typing or focus bookkeeping: newly attached key handlers run first and fall through to the existing handler on `EventResult::Propagate`, and focus/blur handlers run in registration order.
+
 ## [0.1.1] - 2026-12-18
 
 ### Added
