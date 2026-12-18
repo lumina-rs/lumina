@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+### Added
+- **Full reactive feature ladder** (zero `unsafe`, zero `Any`/downcasting):
+  - `untrack`, `Signal::mutate`, `Signal::update_unchecked`, `Computed::with`, `Computed::with_untracked`, and `Computed::version`.
+  - `LinkedSignal` / `linked_signal` (`new` and `from_source`) for derived state that supports local overrides and resets cleanly when its source changes.
+  - Scoped reactive ownership via `Owner`, `create_root`, `on_cleanup`, and `Effect::dispose`.
+  - Fine-grained reactive stores (`Store<T>`, `StoreField`, `OptionField`) and companion `lumina-macros` crate (`#[derive(Store)]`, behind default feature `macros`).
+  - Async data primitives (`Resource<T, E>`, `ResourceState`) with `drain_async_tasks`, `set_task_spawner`, `set_task_waker`, and `AppLoop` integration (native + `wasm32` `Resource::new_local`).
+- `Scroller::shift_vertical_offset` and `Scroller::scroll_target` for scroll-anchor compensation without interrupting momentum, gesture samples, or in-flight animated scrolls.
+
+### Fixed
+- Guarded `Effect` and `Computed` evaluation against caught panics so unwinding never leaves nodes wedged in `Computing`.
+- Pruned dead `Store` field triggers before notifying subscribers, and cancelled abandoned native `Resource` task appliers on `Owner` cleanup.
+- Cross-linked `Signal::set_unchecked`, `mutate`, and `update_unchecked` from `Signal::set` rustdoc for non-`PartialEq` state.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added
