@@ -691,17 +691,17 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
     .expect("headless context");
     crate::common::frame::blend_text_coverage_as_it_is(ctx.compositor_mut());
     let origin = [24.0, 40.0];
-    let text = |scale: f32, ink: f32, vibrant: Option<VibrantTextConfig>| PositionedText {
-        text_scale: scale,
-        rotation: 0.0,
-        vibrant,
-        ..label(
+    let text = |scale: f32, ink: f32, vibrant: Option<VibrantTextConfig>| {
+        let mut item = label(
             "Scaled Edges",
             [origin[0], origin[1], 352.0, 60.0],
             24.0,
             1.0,
             [ink, ink, ink, 1.0],
-        )
+        );
+        item.text_scale = scale;
+        item.vibrant = vibrant;
+        item
     };
     // Vibrant text adapts to what is drawn before it, so each frame lays its
     // ground as a quad first.
@@ -721,19 +721,15 @@ fn scaled_text_keeps_its_anti_aliased_edges() {
     let upright = coverage(1.0);
     let scaled = coverage(SCALE);
     let config = VibrantTextConfig::default();
-    let styled = draw(
-        PositionedText {
-            shadow: Some(TextShadow {
-                color: Color::TRANSPARENT,
-                // Its quad pads by the offset, less than the half texel a
-                // stretched glyph's filter reaches.
-                offset: [0.25, 0.25],
-                blur: 0.0,
-            }),
-            ..text(SCALE, 1.0, None)
-        },
-        Color::BLACK,
-    );
+    let mut styled_text = text(SCALE, 1.0, None);
+    styled_text.shadow = Some(TextShadow {
+        color: Color::TRANSPARENT,
+        // Its quad pads by the offset, less than the half texel a
+        // stretched glyph's filter reaches.
+        offset: [0.25, 0.25],
+        blur: 0.0,
+    });
+    let styled = draw(styled_text, Color::BLACK);
     let vibrant = draw(text(SCALE, 1.0, Some(config)), Color::BLACK);
     scaled.on_black.capture("styled_text/scaled_edges");
 

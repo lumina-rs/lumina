@@ -94,15 +94,13 @@ fn backdrop_stripe_mix(
     // Pure blur: no tint, no vibrancy, no noise — the sampled pixel must be
     // the blur's own output, nothing composited on top. σ ≫ the 32px stripe
     // period, so the field fully converges to the half-mix.
-    let config = BackdropConfig {
-        blur_radius: 24.0,
-        algorithm,
-        filter_space,
-        vibrancy: 1.0,
-        brightness: 0.0,
-        noise_intensity: 0.0,
-        ..BackdropConfig::default()
-    };
+    let config = BackdropConfig::default()
+        .blur_radius(24.0)
+        .algorithm(algorithm)
+        .filter_space(filter_space)
+        .vibrancy(1.0)
+        .brightness(0.0)
+        .noise_intensity(0.0);
     let regions = [BackdropRegion::new(0.0, 0.0, W as f32, H as f32, config)];
 
     let pixels = harness

@@ -36,6 +36,7 @@ use super::Edge;
 ///     .with_offset(0.0, -20.0);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ViewTransition {
     /// Opacity at progress=0 (0.0 = transparent, 1.0 = opaque).
     ///
@@ -74,6 +75,16 @@ impl Default for ViewTransition {
 }
 
 impl ViewTransition {
+    /// Creates an identity transition (no opacity, scale, or offset change).
+    pub fn identity() -> Self {
+        Self {
+            opacity: 1.0,
+            scale: 1.0,
+            scale_anchor: [0.5, 0.5],
+            offset: [0.0, 0.0],
+        }
+    }
+
     /// Creates a fade-only transition (opacity: 0 → 1).
     pub fn fade() -> Self {
         Self::default()

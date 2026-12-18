@@ -54,16 +54,16 @@ fn baseline(ctx: &mut HeadlessContext, size: f32) -> f32 {
 fn letters(size: f32, top: f32, zoom: f32, ink: f32) -> Vec<PositionedText> {
     LETTERS
         .iter()
-        .map(|&(letter, x)| PositionedText {
-            text_scale: zoom,
-            rotation: 0.0,
-            ..label(
+        .map(|&(letter, x)| {
+            let mut item = label(
                 letter,
                 [x, top, size, line_height(size)],
                 size,
                 1.0,
                 [ink, ink, ink, 1.0],
-            )
+            );
+            item.text_scale = zoom;
+            item
         })
         .collect()
 }
@@ -146,16 +146,16 @@ fn a_letter_past_the_largest_raster_is_that_raster_enlarged() {
 
     let styled: Vec<PositionedText> = letters(large, large_top, 1.0, 1.0)
         .into_iter()
-        .map(|text| PositionedText {
+        .map(|mut text| {
             // A shadow nothing can see sends the run through the outlined
             // shader. Its quad pads by the offset, less than the half texel a
             // stretched glyph's filter reaches.
-            shadow: Some(TextShadow {
+            text.shadow = Some(TextShadow {
                 color: Color::TRANSPARENT,
                 offset: [0.25, 0.25],
                 blur: 0.0,
-            }),
-            ..text
+            });
+            text
         })
         .collect();
     let (styled, styled_stretched) = draw(&mut ctx, styled, Color::BLACK);
@@ -175,9 +175,9 @@ fn a_letter_past_the_largest_raster_is_that_raster_enlarged() {
     let config = VibrantTextConfig::default();
     let vibrant: Vec<PositionedText> = letters(large, large_top, 1.0, 1.0)
         .into_iter()
-        .map(|text| PositionedText {
-            vibrant: Some(config),
-            ..text
+        .map(|mut text| {
+            text.vibrant = Some(config);
+            text
         })
         .collect();
     let (vibrant, vibrant_stretched) = draw(&mut ctx, vibrant, Color::BLACK);

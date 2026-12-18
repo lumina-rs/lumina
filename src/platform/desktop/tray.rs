@@ -48,6 +48,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 /// Error type for tray operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TrayError {
     /// Failed to create the tray icon.
     #[error("Failed to create tray icon: {0}")]
@@ -71,6 +72,7 @@ pub enum TrayError {
 /// let disabled_item = TrayMenuItem::new("update", "No Updates").disabled();
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TrayMenuItem {
     /// Unique identifier for this menu item.
     pub id: String,
@@ -101,6 +103,7 @@ impl TrayMenuItem {
 ///
 /// Can be either a menu item or a separator.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum TrayMenuEntry {
     /// A clickable menu item.
     Item(TrayMenuItem),
@@ -130,7 +133,7 @@ impl TrayMenuEntry {
 /// # Example
 ///
 /// ```rust
-/// use lumina::{TrayConfig, TrayMenuItem, TrayMenuEntry};
+/// use lumina::TrayConfig;
 ///
 /// // Create a simple 16x16 red icon
 /// let mut icon_rgba = Vec::with_capacity(16 * 16 * 4);
@@ -138,18 +141,12 @@ impl TrayMenuEntry {
 ///     icon_rgba.extend_from_slice(&[255, 0, 0, 255]); // RGBA red
 /// }
 ///
-/// let config = TrayConfig {
-///     tooltip: "My App".to_string(),
-///     icon_rgba,
-///     icon_width: 16,
-///     icon_height: 16,
-///     menu_items: vec![
-///         TrayMenuEntry::item("action", "Do Something"),
-///         TrayMenuEntry::separator(),
-///         TrayMenuEntry::item("quit", "Quit"),
-///     ],
-/// };
+/// let config = TrayConfig::new("My App", icon_rgba, 16, 16)
+///     .item("action", "Do Something")
+///     .separator()
+///     .item("quit", "Quit");
 /// ```
+#[non_exhaustive]
 pub struct TrayConfig {
     /// Tooltip text shown when hovering over the icon.
     pub tooltip: String,

@@ -5,6 +5,7 @@
 /// Use this to apply affine transforms (skew, rotation, scale) to text
 /// for effects like synthetic italics, rotated labels, or stretched text.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct TextTransform {
     /// Horizontal skew/shear factor (e.g., -0.3 for italic)
     pub skew: f32,

@@ -27,7 +27,8 @@
 
 /// Timing result for a single render pass.
 #[cfg(feature = "gpu-profiler")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct GpuPassTiming {
     /// Human-readable pass label (e.g., "sdf_render", "blur").
     pub label: String,
@@ -37,7 +38,8 @@ pub struct GpuPassTiming {
 
 /// Summary of GPU timing for an entire frame.
 #[cfg(feature = "gpu-profiler")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct GpuFrameTiming {
     /// Per-pass timing results.
     pub passes: Vec<GpuPassTiming>,

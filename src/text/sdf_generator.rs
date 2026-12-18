@@ -45,6 +45,7 @@ impl Default for SdfGeneratorConfig {
 }
 
 /// Result of generating an SDF glyph.
+#[non_exhaustive]
 pub struct GeneratedSdfGlyph {
     /// MTSDF pixel data (RGBA8, 4 bytes per pixel)
     pub data: Vec<u8>,

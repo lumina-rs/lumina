@@ -458,6 +458,7 @@ impl DamageTracker {
 
 /// Per-frame damage tracking and backdrop blur cache statistics.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct DamageStats {
     /// Number of dirty regions recorded before merging (`0` on clean frames,
     /// `1` when upgraded to a full-viewport redraw).

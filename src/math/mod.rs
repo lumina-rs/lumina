@@ -17,15 +17,20 @@ pub mod animation_events;
 mod blur;
 pub mod color_difference;
 pub mod corner_radius;
+#[doc(hidden)]
 pub mod glyph_dilation;
+#[doc(hidden)]
 pub mod hdr_transfer;
 pub mod keyframe;
+#[doc(hidden)]
 pub mod material;
 pub mod pixel_snap;
 pub mod projection;
 pub mod quaternion;
+#[doc(hidden)]
 pub mod sdf;
 mod spring;
+#[doc(hidden)]
 pub mod text_blend;
 pub mod timing;
 pub mod transform;

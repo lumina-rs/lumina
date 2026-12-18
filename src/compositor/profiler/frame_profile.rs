@@ -13,6 +13,7 @@ use crate::compositor::resources::DeltaUploadStats;
 /// Produced by [`Profiler::end_frame`](super::Profiler::end_frame) and
 /// stored in the [`ProfileHistory`](super::ProfileHistory) ring buffer.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FrameProfile {
     /// Monotonically increasing frame number.
     pub frame_number: u64,

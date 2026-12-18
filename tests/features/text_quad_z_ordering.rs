@@ -10,7 +10,6 @@
 
 use crate::common::frame::Frame;
 use crate::common::zorder::{Fill, Layer, Scene, label, mask};
-use lumina::TextOverflow;
 use lumina::VibrantTextConfig;
 use lumina::api::{Color, View};
 use lumina::backend::buffers::QuadInstance;
@@ -37,6 +36,21 @@ const CARD_COLOR: Color = Color::rgb(51, 51, 64);
 const WHITE: [f32; 4] = [1.0; 4];
 
 /// ISOLATION TEST: Just 3 text items, no quads - do all render?
+fn layer_text(text: &str, x: f32, y: f32, z_index: f32, color: [f32; 4]) -> PositionedText {
+    let mut item = PositionedText::default();
+    item.view_id = dummy_view_id();
+    item.text = text.to_string();
+    item.x = x;
+    item.y = y;
+    item.z_index = z_index;
+    item.width = 100.0;
+    item.height = 30.0;
+    item.font_size = 18.0;
+    item.line_height = 1.2;
+    item.color = color;
+    item
+}
+
 #[test]
 #[ignore = "requires GPU backend"]
 fn isolation_text_only_no_quads() {
@@ -45,108 +59,9 @@ fn isolation_text_only_no_quads() {
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 1".to_string(),
-            spans: Vec::new(),
-            x: 50.0,
-            y: 50.0,
-            z_index: 10.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [1.0, 1.0, 1.0, 1.0], // white
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 2".to_string(),
-            spans: Vec::new(),
-            x: 150.0,
-            y: 120.0,
-            z_index: 100.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [1.0, 1.0, 0.0, 1.0], // yellow
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 3".to_string(),
-            spans: Vec::new(),
-            x: 250.0,
-            y: 200.0,
-            z_index: 300.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [0.0, 1.0, 1.0, 1.0], // cyan
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
+        layer_text("Layer 1", 50.0, 50.0, 10.0, [1.0, 1.0, 1.0, 1.0]), // white
+        layer_text("Layer 2", 150.0, 120.0, 100.0, [1.0, 1.0, 0.0, 1.0]), // yellow
+        layer_text("Layer 3", 250.0, 200.0, 300.0, [0.0, 1.0, 1.0, 1.0]), // cyan
     ];
 
     ctx.compositor_mut().queue_positioned_text(text);
@@ -190,108 +105,9 @@ fn isolation_text_with_one_quad() {
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 1".to_string(),
-            spans: Vec::new(),
-            x: 50.0,
-            y: 50.0,
-            z_index: 10.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [1.0, 1.0, 1.0, 1.0], // white
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 2".to_string(),
-            spans: Vec::new(),
-            x: 150.0,
-            y: 120.0,
-            z_index: 100.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [1.0, 1.0, 0.0, 1.0], // yellow
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 3".to_string(),
-            spans: Vec::new(),
-            x: 250.0,
-            y: 200.0,
-            z_index: 300.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [0.0, 1.0, 1.0, 1.0], // cyan
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
+        layer_text("Layer 1", 50.0, 50.0, 10.0, [1.0, 1.0, 1.0, 1.0]), // white
+        layer_text("Layer 2", 150.0, 120.0, 100.0, [1.0, 1.0, 0.0, 1.0]), // yellow
+        layer_text("Layer 3", 250.0, 200.0, 300.0, [0.0, 1.0, 1.0, 1.0]), // cyan
     ];
 
     // ONE quad at z=50 (between Layer 1 z=10 and Layer 2 z=100)
@@ -344,108 +160,9 @@ fn isolation_text_with_three_quads() {
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
     let text = vec![
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 1".to_string(),
-            spans: Vec::new(),
-            x: 50.0,
-            y: 50.0,
-            z_index: 10.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [1.0, 1.0, 1.0, 1.0], // white
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 2".to_string(),
-            spans: Vec::new(),
-            x: 150.0,
-            y: 120.0,
-            z_index: 100.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [1.0, 1.0, 0.0, 1.0], // yellow
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
-        PositionedText {
-            view_id: dummy_view_id(),
-            text: "Layer 3".to_string(),
-            spans: Vec::new(),
-            x: 250.0,
-            y: 200.0,
-            z_index: 300.0,
-            width: 100.0,
-            height: 30.0,
-            font_size: 18.0,
-            line_height: 1.2,
-            color: [0.0, 1.0, 1.0, 1.0], // cyan
-            paper: None,
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: None,
-            font_weight: None,
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: false,
-        },
+        layer_text("Layer 1", 50.0, 50.0, 10.0, [1.0, 1.0, 1.0, 1.0]), // white
+        layer_text("Layer 2", 150.0, 120.0, 100.0, [1.0, 1.0, 0.0, 1.0]), // yellow
+        layer_text("Layer 3", 250.0, 200.0, 300.0, [0.0, 1.0, 1.0, 1.0]), // cyan
     ];
 
     // 3 quads at z=50, z=200, z=250
@@ -702,16 +419,15 @@ fn vibrant_text_draws_between_the_quads_around_its_z() {
         z: 100.0,
         color: Color::rgba(0, 0, 0, 128),
     };
-    let text = [PositionedText {
-        vibrant: Some(VibrantTextConfig::default()),
-        ..label(
-            "Vibrant Menu",
-            [100.0, 120.0, 200.0, 40.0],
-            24.0,
-            50.0,
-            WHITE,
-        )
-    }];
+    let mut vibrant_menu = label(
+        "Vibrant Menu",
+        [100.0, 120.0, 200.0, 40.0],
+        24.0,
+        50.0,
+        WHITE,
+    );
+    vibrant_menu.vibrant = Some(VibrantTextConfig::default());
+    let text = [vibrant_menu];
 
     let frame = render(&mut ctx, &[red, scrim], &text);
     frame.capture("text_quad_z/vibrant_text_interleaved");
@@ -771,10 +487,8 @@ fn vibrant_text_under_a_modal_scrim_is_dimmed_with_it() {
             color: Color::rgb(51, 51, 64),
         },
     ];
-    let menu = PositionedText {
-        vibrant: Some(VibrantTextConfig::default()),
-        ..label("Main Menu", [20.0, 50.0, 150.0, 40.0], 20.0, 10.0, WHITE)
-    };
+    let mut menu = label("Main Menu", [20.0, 50.0, 150.0, 40.0], 20.0, 10.0, WHITE);
+    menu.vibrant = Some(VibrantTextConfig::default());
     let title = label(
         "Confirm Action",
         [120.0, 110.0, 180.0, 40.0],

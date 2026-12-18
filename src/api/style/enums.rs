@@ -32,6 +32,7 @@ impl TextureId {
 ///     .blend_mode(BlendMode::Multiply);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum BlendMode {
     /// Standard alpha blending (src over dst).
     /// Output = src * src_alpha + dst * (1 - src_alpha)
@@ -241,6 +242,7 @@ pub enum AlignContent {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum Dimension {
     /// Automatic sizing based on content.
     #[default]

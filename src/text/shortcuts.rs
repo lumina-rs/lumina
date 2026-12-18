@@ -28,6 +28,7 @@ use crate::api::shortcuts::Key;
 /// These actions are platform-aware and map to the appropriate keyboard
 /// shortcuts on each platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextEditAction {
     // === Selection Actions ===
     /// Select all text (Cmd+A / Ctrl+A)

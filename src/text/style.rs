@@ -22,6 +22,7 @@ use crate::backend::buffers::GlyphLayer;
 /// );
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct TextStyle {
     /// Fill color [r, g, b, a]
     pub fill: [f32; 4],

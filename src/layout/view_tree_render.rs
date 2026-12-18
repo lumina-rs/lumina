@@ -196,6 +196,7 @@ mod continuous_animation_tests {
 /// the textures back via [`ViewTree::apply_image_textures`].
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SvgImageRequest {
     /// The view carrying the SVG source.
     pub view_id: ViewId,
@@ -215,6 +216,7 @@ pub struct SvgImageRequest {
 /// [`ViewTree::apply_image_textures`].
 #[cfg(feature = "raster-images")]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RasterImageRequest {
     /// The view carrying the raster source.
     pub view_id: ViewId,
@@ -237,6 +239,7 @@ pub struct RasterImageRequest {
 /// into the view's style via [`ViewTree::apply_image_textures`], and queues the
 /// canvas to paint before the frame composites.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct GpuCanvasRequest {
     /// The view carrying the GPU canvas.
     pub view_id: ViewId,

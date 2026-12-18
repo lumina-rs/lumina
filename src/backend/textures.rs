@@ -85,6 +85,7 @@ pub use streaming::StreamingTexture;
 
 /// Texture loading and update errors.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TextureError {
     /// Failed to decode image data.
     #[error("Failed to decode image: {0}")]
@@ -164,6 +165,7 @@ pub type RedrawWaker = std::sync::Arc<dyn Fn() + Send + Sync>;
 /// One knob rather than a "generate" flag beside a "sample" flag, because
 /// three of the four combinations those would allow are not meaningful.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Mipmaps {
     /// No chain: a single level, sampled bilinearly.
     #[default]
@@ -2007,6 +2009,7 @@ impl TextureManager {
 
 /// Information about a loaded texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TextureInfo {
     /// Texture width in pixels.
     pub width: u32,

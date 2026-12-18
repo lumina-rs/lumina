@@ -254,15 +254,13 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass(
             "Black Glass",
             "Luxury dark with subtle depth",
-            BackdropConfig {
-                blur_radius: 16.0,
-                vibrancy: 1.2,
-                brightness: -0.25,
-                effect_strength: 0.92,
-                tint: Color::srgba(0.05, 0.05, 0.08, 0.87),
-                noise_intensity: 0.03,
-                ..Default::default()
-            },
+            BackdropConfig::default()
+                .blur_radius(16.0)
+                .vibrancy(1.2)
+                .brightness(-0.25)
+                .effect_strength(0.92)
+                .tint(Color::srgba(0.05, 0.05, 0.08, 0.87))
+                .noise_intensity(0.03),
         )
         .with_border(0.5, Color::srgba(1.0, 1.0, 1.0, 0.12))
         .with_shadow(20.0, Color::srgba(0.0, 0.0, 0.0, 0.5), 0.0, 10.0)
@@ -273,13 +271,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass(
             "Neon Cyan",
             "Cyberpunk panel with glowing edge",
-            BackdropConfig {
-                blur_radius: 16.0,
-                brightness: -0.3,
-                effect_strength: 0.9,
-                tint: Color::srgba(0.02, 0.08, 0.12, 0.84),
-                ..Default::default()
-            },
+            BackdropConfig::default()
+                .blur_radius(16.0)
+                .brightness(-0.3)
+                .effect_strength(0.9)
+                .tint(Color::srgba(0.02, 0.08, 0.12, 0.84)),
         )
         .category("Neon")
         .with_border(2.0, Color::srgba(0.0, 0.9, 1.0, 0.9))
@@ -287,13 +283,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass(
             "Neon Magenta",
             "Cyberpunk panel with magenta glow",
-            BackdropConfig {
-                blur_radius: 16.0,
-                brightness: -0.3,
-                effect_strength: 0.9,
-                tint: Color::srgba(0.1, 0.02, 0.08, 0.86),
-                ..Default::default()
-            },
+            BackdropConfig::default()
+                .blur_radius(16.0)
+                .brightness(-0.3)
+                .effect_strength(0.9)
+                .tint(Color::srgba(0.1, 0.02, 0.08, 0.86)),
         )
         .category("Neon")
         .with_border(2.0, Color::srgba(1.0, 0.0, 0.8, 0.9))
@@ -474,12 +468,10 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass(
             "Force Field",
             "Energy shield with distortion",
-            BackdropConfig {
-                blur_radius: 6.0,
-                vibrancy: 1.2,
-                effect_strength: 0.0,
-                ..Default::default()
-            },
+            BackdropConfig::default()
+                .blur_radius(6.0)
+                .vibrancy(1.2)
+                .effect_strength(0.0),
         )
         .category("Effect")
         .with_simple_gradient(
@@ -491,13 +483,11 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass(
             "Underwater",
             "View through water",
-            BackdropConfig {
-                blur_radius: 12.0,
-                vibrancy: 1.2,
-                effect_strength: 0.5,
-                tint: Color::srgba(0.1, 0.3, 0.5, 0.37),
-                ..Default::default()
-            },
+            BackdropConfig::default()
+                .blur_radius(12.0)
+                .vibrancy(1.2)
+                .effect_strength(0.5)
+                .tint(Color::srgba(0.1, 0.3, 0.5, 0.37)),
         )
         .category("Effect")
         .with_simple_gradient(
@@ -577,14 +567,12 @@ fn create_material_definitions() -> Vec<MaterialDef> {
         MaterialDef::glass(
             "Frosted Ice",
             "Frozen window effect",
-            BackdropConfig {
-                blur_radius: 30.0,
-                vibrancy: 0.9,
-                effect_strength: 0.7,
-                tint: Color::srgba(0.85, 0.92, 0.98, 0.06),
-                noise_intensity: 0.04,
-                ..Default::default()
-            },
+            BackdropConfig::default()
+                .blur_radius(30.0)
+                .vibrancy(0.9)
+                .effect_strength(0.7)
+                .tint(Color::srgba(0.85, 0.92, 0.98, 0.06))
+                .noise_intensity(0.04),
         )
         .category("Effect")
         .with_simple_gradient(

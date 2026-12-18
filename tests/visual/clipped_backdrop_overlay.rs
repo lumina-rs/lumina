@@ -20,13 +20,9 @@ pub(crate) fn check_overlay_panel(harness: &mut CompositorTestHarness) {
             .expect("render");
         Frame::new(pixels, W, H)
     };
-    let overlay = render(&[
-        group(checkerboard()),
-        ClippedQuadGroup {
-            overlay_index: Some(0),
-            ..group(vec![glass(PANEL)])
-        },
-    ]);
+    let mut overlay_group = group(vec![glass(PANEL)]);
+    overlay_group.overlay_index = Some(0);
+    let overlay = render(&[group(checkerboard()), overlay_group]);
     overlay.capture("clipped_backdrop_overlay/single_panel");
     let main_tree = render(&[group(checkerboard()), group(vec![glass(PANEL)])]);
 
@@ -50,30 +46,25 @@ pub(crate) fn check_overlay_panel(harness: &mut CompositorTestHarness) {
 pub(crate) fn check_overlay_text(harness: &mut CompositorTestHarness) {
     // Uniform dark main tree; glass panel at (140, 60) 200x160 in overlay 0.
     let groups = || {
-        vec![
-            ClippedQuadGroup {
-                quads: vec![
-                    Quad::new()
-                        .at(0.0, 0.0)
-                        .z(0.0)
-                        .size(400.0, 300.0)
-                        .color(Color::srgb(0.1, 0.12, 0.18)),
-                ],
-                ..Default::default()
-            },
-            ClippedQuadGroup {
-                quads: vec![
-                    Quad::new()
-                        .at(140.0, 60.0)
-                        .z(1.0)
-                        .size(200.0, 160.0)
-                        .corner_radius(24.0)
-                        .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
-                ],
-                overlay_index: Some(0),
-                ..Default::default()
-            },
-        ]
+        let mut main = ClippedQuadGroup::default();
+        main.quads = vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .z(0.0)
+                .size(400.0, 300.0)
+                .color(Color::srgb(0.1, 0.12, 0.18)),
+        ];
+        let mut overlay = ClippedQuadGroup::default();
+        overlay.quads = vec![
+            Quad::new()
+                .at(140.0, 60.0)
+                .z(1.0)
+                .size(200.0, 160.0)
+                .corner_radius(24.0)
+                .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
+        ];
+        overlay.overlay_index = Some(0);
+        vec![main, overlay]
     };
     let queue_text = |harness: &mut CompositorTestHarness| {
         // Under the overlay panel — must reach scene_tex before Phase N.

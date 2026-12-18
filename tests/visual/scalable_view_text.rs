@@ -12,7 +12,6 @@
 use crate::common::coverage::Coverage;
 use crate::common::frame::{Frame, over};
 use crate::common::scalable::{field_step, filter_step};
-use lumina::TextOverflow;
 use lumina::api::{Color, Quad, View};
 use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
@@ -25,54 +24,33 @@ const SIZE: f32 = 28.0;
 
 /// A label at (24, 40), 28 px on a 34 px line, as `PositionedText`.
 fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> PositionedText {
-    PositionedText {
-        view_id: View::new().id(),
-        text: TEXT.to_string(),
-        spans: Vec::new(),
-        x: 24.0,
-        y: 40.0,
-        z_index: 1.0,
-        width: 352.0,
-        height: 60.0,
-        font_size: SIZE,
-        line_height: 34.0,
-        color: colour.into(),
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        letter_spacing: 0.0,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: scroll_key.map(std::sync::Arc::from),
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable,
-    }
+    let mut item = PositionedText::default();
+    item.view_id = View::new().id();
+    item.text = TEXT.to_string();
+    item.x = 24.0;
+    item.y = 40.0;
+    item.z_index = 1.0;
+    item.width = 352.0;
+    item.height = 60.0;
+    item.font_size = SIZE;
+    item.line_height = 34.0;
+    item.color = colour.into();
+    item.scroll_container_key = scroll_key.map(std::sync::Arc::from);
+    item.scalable = scalable;
+    item
 }
 
 /// A dark card under the whole frame.
 fn background_group() -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        quads: vec![
-            Quad::new()
-                .at(0.0, 0.0)
-                .z(0.0)
-                .size(W as f32, H as f32)
-                .color(Color::rgb(18, 18, 31)),
-        ],
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.quads = vec![
+        Quad::new()
+            .at(0.0, 0.0)
+            .z(0.0)
+            .size(W as f32, H as f32)
+            .color(Color::rgb(18, 18, 31)),
+    ];
+    g
 }
 
 fn harness() -> CompositorTestHarness {
@@ -220,21 +198,17 @@ fn scalable_view_text_rendering() {
         let key = "sdf_scroll".to_string();
         let bounds = [16.0, 16.0, 368.0, 118.0];
         let groups = |scroll_container_key: Option<String>| {
-            vec![
-                background_group(),
-                ClippedQuadGroup {
-                    clip_rect: Some(bounds),
-                    quads: vec![
-                        Quad::new()
-                            .at(16.0, 16.0)
-                            .z(0.5)
-                            .size(368.0, 118.0)
-                            .color(Color::rgb(CARD[0], CARD[1], CARD[2])),
-                    ],
-                    scroll_container_key: scroll_container_key.map(std::sync::Arc::from),
-                    ..Default::default()
-                },
-            ]
+            let mut g = ClippedQuadGroup::default();
+            g.clip_rect = Some(bounds);
+            g.quads = vec![
+                Quad::new()
+                    .at(16.0, 16.0)
+                    .z(0.5)
+                    .size(368.0, 118.0)
+                    .color(Color::rgb(CARD[0], CARD[1], CARD[2])),
+            ];
+            g.scroll_container_key = scroll_container_key.map(std::sync::Arc::from);
+            vec![background_group(), g]
         };
         let text = |scroll_key: Option<String>| {
             let mut text = label(Color::WHITE, scroll_key, true);
@@ -246,22 +220,12 @@ fn scalable_view_text_rendering() {
         harness
             .compositor_mut()
             .queue_positioned_text(text(Some(key.clone())));
+        let mut info = ScrollContainerInfo::default();
+        info.key = key.clone();
+        info.bounds = bounds;
+        info.clip = bounds;
         let scrolled = harness
-            .render_clipped_groups_cached(
-                &groups(Some(key.clone())),
-                wgpu::Color::BLACK,
-                1,
-                &[ScrollContainerInfo {
-                    key,
-                    bounds,
-                    clip: bounds,
-                    offset: (0.0, 0.0),
-                    overscan: [0.0; 4],
-                    z: 0.0,
-                    clip_rounded_rect: None,
-                }],
-                true,
-            )
+            .render_clipped_groups_cached(&groups(Some(key)), wgpu::Color::BLACK, 1, &[info], true)
             .expect("render");
         let scrolled = Frame::new(scrolled, W, H);
         scrolled.capture("scalable_view_text/scroll_rtt");

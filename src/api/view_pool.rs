@@ -34,6 +34,7 @@ use super::view::View;
 
 /// Tracks pool utilization for performance tuning.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct ViewPoolMetrics {
     /// Number of views acquired from the pool (reused).
     pub acquires_recycled: u64,

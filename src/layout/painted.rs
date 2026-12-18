@@ -30,6 +30,7 @@ const INVISIBLE: f32 = 0.001;
 
 /// One view as painted on the current frame.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct PaintedRegion {
     /// The view's engine key: its own `.key()`, or the path auto-key every
     /// tree assigns. Carriers ([`Carrier`]) refer to views by it. Overlay
@@ -101,6 +102,7 @@ impl PaintedRegion {
 /// A region painted outside any tree (a morph, a ghost, an overlay or screen
 /// root) is relative to the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Local {
     /// The painted box in the parent's content frame.
     pub rect: Rect,
@@ -131,6 +133,7 @@ impl Local {
 /// Each one ends exactly where the live view is, so the hand-over between a
 /// carried region and its live view is seamless by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Carrier {
     /// Flying in a shared-element morph, or inside a view that is.
     SharedMorph,

@@ -108,6 +108,7 @@ impl GameHudApp {
             MaterialQuality::Balanced => "Balanced",
             MaterialQuality::Quality => "Quality",
             MaterialQuality::Ultra => "Ultra",
+            _ => "Custom",
         }
     }
 
@@ -117,18 +118,18 @@ impl GameHudApp {
             MaterialQuality::Balanced => (18.0, 0.75, 1.35, 0.015),
             MaterialQuality::Quality => (26.0, 1.0, 1.5, 0.02),
             MaterialQuality::Ultra => (36.0, 1.0, 1.65, 0.03),
+            _ => (18.0, 0.75, 1.35, 0.015),
         };
-        BackdropConfig {
-            blur_radius,
-            capture_scale,
-            algorithm: BlurAlgorithm::Kawase,
-            vibrancy,
-            brightness: 0.05,
-            noise_intensity,
-            filter_space: lumina::BlendSpace::Linear,
-            adaptive,
-            ..Default::default()
-        }
+        let mut config = BackdropConfig::default()
+            .blur_radius(blur_radius)
+            .capture_scale(capture_scale)
+            .algorithm(BlurAlgorithm::Kawase)
+            .vibrancy(vibrancy)
+            .brightness(0.05)
+            .noise_intensity(noise_intensity)
+            .filter_space(lumina::BlendSpace::Linear);
+        config.adaptive = adaptive;
+        config
     }
 
     fn cycle_blend_mode(mode: VibrancyBlendMode) -> VibrancyBlendMode {
@@ -137,7 +138,7 @@ impl GameHudApp {
             VibrancyBlendMode::Lighten => VibrancyBlendMode::Darken,
             VibrancyBlendMode::Darken => VibrancyBlendMode::Overlay,
             VibrancyBlendMode::Overlay => VibrancyBlendMode::SoftLight,
-            VibrancyBlendMode::SoftLight => VibrancyBlendMode::Auto,
+            VibrancyBlendMode::SoftLight | _ => VibrancyBlendMode::Auto,
         }
     }
 

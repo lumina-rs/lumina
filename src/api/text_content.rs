@@ -288,6 +288,7 @@ impl TextOutline {
 /// config with no text-engine dependency, referenced from `PositionedText`
 /// unconditionally.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct VibrantTextConfig {
     /// Primary color used for dark backgrounds (usually white/light).
     pub primary_color: [f32; 4],
@@ -403,6 +404,7 @@ pub enum FontStyle {
 ///
 /// All fields are optional - `None` means inherit from the parent TextContent.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SpanStyle {
     /// Override font size (in logical pixels).
     pub font_size: Option<f32>,
@@ -1110,6 +1112,7 @@ pub enum TextValign {
 /// [`View::truncate`](crate::View::truncate). Nothing defaults to clipping,
 /// which drops text with no visual indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TextOverflow {
     /// Text is clipped at View bounds with no visual indicator. An editor
     /// that scrolls its own text wants this; a label never does.
@@ -1166,6 +1169,7 @@ impl TextOverflow {
 ///     .align(TextAlign::Center);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct TextContent {
     /// The text string to display.
     pub text: String,

@@ -53,6 +53,7 @@ pub enum DeviceClass {
 
 /// What the app should do in response to a session signal, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SessionAction {
     /// Release every held key, button and touch on all input devices, and
     /// stop reading them. Section 2's cancel path.

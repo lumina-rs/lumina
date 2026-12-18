@@ -38,6 +38,7 @@ use arboard::Clipboard as ArboardClipboard;
 
 /// Error type for clipboard operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClipboardError {
     /// Failed to access the clipboard.
     #[error("Clipboard access failed: {0}")]

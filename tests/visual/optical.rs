@@ -579,9 +579,10 @@ fn cursor_lighting_tracks_pointer_across_paths() {
                     .with_material(mat),
             )
     };
-    let unclipped_group = |quad: Quad| ClippedQuadGroup {
-        quads: vec![quad],
-        ..Default::default()
+    let unclipped_group = |quad: Quad| {
+        let mut g = ClippedQuadGroup::default();
+        g.quads = vec![quad];
+        g
     };
 
     // 1. Clipped path across consecutive frames on one context (exercises
@@ -681,21 +682,14 @@ fn cursor_lighting_tracks_pointer_across_paths() {
     //    when the cursor moves.
     let mut scroll_ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(400, 300)))
         .expect("scroll headless context");
-    let scroll_group = ClippedQuadGroup {
-        clip_rect: Some([0.0, 0.0, 400.0, 300.0]),
-        quads: vec![full_quad],
-        scroll_container_key: Some("scroller".into()),
-        ..Default::default()
-    };
-    let scroll_info = ScrollContainerInfo {
-        key: "scroller".into(),
-        bounds: [0.0, 0.0, 400.0, 300.0],
-        clip: [0.0, 0.0, 400.0, 300.0],
-        offset: (0.0, 0.0),
-        overscan: [0.0; 4],
-        z: 0.0,
-        clip_rounded_rect: None,
-    };
+    let mut scroll_group = ClippedQuadGroup::default();
+    scroll_group.clip_rect = Some([0.0, 0.0, 400.0, 300.0]);
+    scroll_group.quads = vec![full_quad];
+    scroll_group.scroll_container_key = Some("scroller".into());
+    let mut scroll_info = ScrollContainerInfo::default();
+    scroll_info.key = "scroller".into();
+    scroll_info.bounds = [0.0, 0.0, 400.0, 300.0];
+    scroll_info.clip = [0.0, 0.0, 400.0, 300.0];
     let render_scroll = |ctx: &mut HeadlessContext, cursor: &CursorPosition| {
         let device = ctx.device().clone();
         let queue = ctx.queue().clone();

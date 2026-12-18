@@ -319,6 +319,7 @@ fn canvas_fit(canvas: &HtmlCanvasElement, device: &wgpu::Device) -> allocate::Fr
 
 /// Errors that can occur during web context operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum WebError {
     /// No window object available (not running in browser).
     #[error("No window object available - not running in a browser context")]

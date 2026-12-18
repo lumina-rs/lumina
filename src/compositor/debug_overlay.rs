@@ -23,6 +23,7 @@
 /// Each variant replaces the fragment shader's normal color output with
 /// a diagnostic visualization. The `None` variant (default) renders normally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum DebugOverlayMode {
     /// Normal rendering (no debug overlay).
     #[default]

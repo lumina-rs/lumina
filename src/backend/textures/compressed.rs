@@ -21,6 +21,7 @@ use super::*;
 /// 2. Check [`is_supported`](Self::is_supported) at runtime
 /// 3. Load with [`TextureManager::load_compressed`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CompressedFormat {
     /// BC1 (DXT1) - 4:1 compression, 1-bit alpha. Desktop only.
     Bc1,

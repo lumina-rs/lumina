@@ -627,15 +627,8 @@ fn two_transformed_text_trees_composite_independently() {
             .compute_layout_with_text(380.0, 120.0, measurer)
             .expect("layout blue");
     }
-    red_tree.set_transform(RenderTransform {
-        opacity: 0.7,
-        ..Default::default()
-    });
-    blue_tree.set_transform(RenderTransform {
-        offset: (0.0, 100.0),
-        opacity: 0.7,
-        ..Default::default()
-    });
+    red_tree.set_transform(RenderTransform::new().opacity(0.7));
+    blue_tree.set_transform(RenderTransform::with_offset(0.0, 100.0).opacity(0.7));
 
     let pixels = ctx
         .frame(bg)

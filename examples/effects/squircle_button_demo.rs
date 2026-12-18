@@ -132,6 +132,7 @@ impl ButtonSettings {
             DisplacementShape::HeatHaze => "HeatHaze (Animated)",
             DisplacementShape::Swirl => "Swirl (Animated)",
             DisplacementShape::EdgeBand => "EdgeBand (measured glass)",
+            _ => "Other",
         }
     }
 
@@ -144,6 +145,7 @@ impl ButtonSettings {
             DisplacementShape::HeatHaze => "HeatHaze",
             DisplacementShape::Swirl => "Swirl",
             DisplacementShape::EdgeBand => "EdgeBand",
+            _ => "Other",
         }
     }
 
@@ -152,6 +154,7 @@ impl ButtonSettings {
             LightingMode::Static => "Static",
             LightingMode::Cursor => "Cursor-Reactive",
             LightingMode::Animated => "Animated",
+            _ => "Other",
         }
     }
 
@@ -173,7 +176,7 @@ impl ButtonSettings {
             DisplacementShape::Ripple => DisplacementShape::HeatHaze,
             DisplacementShape::HeatHaze => DisplacementShape::Swirl,
             DisplacementShape::Swirl => DisplacementShape::EdgeBand,
-            DisplacementShape::EdgeBand => DisplacementShape::None,
+            DisplacementShape::EdgeBand | _ => DisplacementShape::None,
         };
     }
 
@@ -181,7 +184,7 @@ impl ButtonSettings {
         self.lighting_mode = match self.lighting_mode {
             LightingMode::Static => LightingMode::Cursor,
             LightingMode::Cursor => LightingMode::Animated,
-            LightingMode::Animated => LightingMode::Static,
+            LightingMode::Animated | _ => LightingMode::Static,
         };
     }
 

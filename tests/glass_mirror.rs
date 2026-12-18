@@ -133,10 +133,9 @@ fn glass_colour_stage_is_independent_of_the_target_format() {
         let auto = harness
             .render_auto_backdrop(&quads(), wgpu::Color::BLACK, 0.0)
             .expect("auto path");
-        let groups = vec![ClippedQuadGroup {
-            quads: quads(),
-            ..Default::default()
-        }];
+        let mut group = ClippedQuadGroup::default();
+        group.quads = quads();
+        let groups = vec![group];
         let clipped = harness
             .render_clipped_groups(&groups, wgpu::Color::BLACK)
             .expect("clipped path");

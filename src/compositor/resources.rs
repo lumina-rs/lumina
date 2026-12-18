@@ -546,6 +546,7 @@ const COALESCE_GAP_THRESHOLD: usize = 4;
 /// A static UI should show 0 `bytes_uploaded`; a single hover change should show
 /// only the bytes for the affected instances.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct DeltaUploadStats {
     /// Total instances in the buffer this frame.
     pub total_instances: u32,

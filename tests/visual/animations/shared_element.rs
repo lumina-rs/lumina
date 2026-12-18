@@ -633,27 +633,23 @@ fn an_isolated_sum_of_one_content_is_that_content() {
             .gradient_angle_degrees(0.0)
     };
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+    let mut plain_group = ClippedQuadGroup::default();
+    plain_group.quads = vec![ramp()];
     let plain = harness
-        .render_clipped_groups(
-            &[ClippedQuadGroup {
-                quads: vec![ramp()],
-                ..Default::default()
-            }],
-            wgpu::Color::BLACK,
-        )
+        .render_clipped_groups(&[plain_group], wgpu::Color::BLACK)
         .expect("render");
 
-    let layer = |id: u64, weight: f32, last: bool| ClippedQuadGroup {
-        quads: vec![ramp()],
-        isolated_layer: Some(IsolatedLayer {
-            sum: 1,
-            id,
-            bounds: [0.0, 0.0, W as f32, H as f32],
-            corner_radii: [0.0; 4],
-            weight,
-            last,
-        }),
-        ..Default::default()
+    let layer = |id: u64, weight: f32, last: bool| {
+        let mut isolated = IsolatedLayer::default();
+        isolated.sum = 1;
+        isolated.id = id;
+        isolated.bounds = [0.0, 0.0, W as f32, H as f32];
+        isolated.weight = weight;
+        isolated.last = last;
+        let mut g = ClippedQuadGroup::default();
+        g.quads = vec![ramp()];
+        g.isolated_layer = Some(isolated);
+        g
     };
     let two_layers =
         [0.1, 0.25, 0.381_203_1, 0.5, 0.75].map(|weight: f32| vec![weight, 1.0 - weight]);

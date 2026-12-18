@@ -130,6 +130,7 @@ impl Placed {
                     matches!(cap, lumina::api::CapStyle::Round),
                 )
             }
+            other => unreachable!("unsupported Shape: {other:?}"),
         }
     }
 

@@ -78,6 +78,7 @@ trait Seat {
 
 /// What logind tells the session controller, decoded.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SessionEvent {
     /// A device is being taken away. `Pause` wants
     /// [`LogindSession::pause_complete`] once the app has stopped using it.
@@ -108,6 +109,7 @@ pub enum SessionEvent {
 
 /// Why the session could not be set up or used.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum SessionError {
     /// No system bus, or logind is not on it: not a systemd machine, or a
     /// container. The DRM route then owns the console it started on.

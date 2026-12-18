@@ -129,40 +129,18 @@ fn bright_interior_pixels(pixels: &[u8], inset: u32) -> usize {
 /// (scroll RTT and overlay phases hand-build their groups, so the text is
 /// hand-queued too).
 fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::PositionedText {
-    lumina::layout::PositionedText {
-        view_id: View::new().id(),
-        text: "XOXO".to_string(),
-        spans: Vec::new(),
-        x: 20.0,
-        y: 30.0,
-        z_index: z,
-        width: 120.0,
-        height: 40.0,
-        font_size: 32.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: lumina::api::text_content::TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: scroll_key.map(std::sync::Arc::from),
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    }
+    let mut item = lumina::layout::PositionedText::default();
+    item.view_id = View::new().id();
+    item.text = "XOXO".to_string();
+    item.x = 20.0;
+    item.y = 30.0;
+    item.z_index = z;
+    item.width = 120.0;
+    item.height = 40.0;
+    item.font_size = 32.0;
+    item.line_height = 1.2;
+    item.scroll_container_key = scroll_key.map(std::sync::Arc::from);
+    item
 }
 
 /// Counts bright (glyph-white) pixels in a rect of an RGBA buffer.
@@ -190,38 +168,27 @@ fn render_cover_over_container(
     use lumina::api::{Quad, Style};
     use lumina::layout::{ClippedQuadGroup, ScrollContainerInfo};
 
-    let quad = |x: f32, w: f32, z: f32, color: Color| Quad {
-        position: [x, 0.0, z],
-        size: [w, H as f32],
-        style: Style::new().background(color),
-        render_layer: Default::default(),
-        camera: None,
+    let quad = |x: f32, w: f32, z: f32, color: Color| {
+        Quad::new()
+            .at(x, 0.0)
+            .z(z)
+            .size(w, H as f32)
+            .with_style(Style::new().background(color))
     };
-    let groups = vec![
-        ClippedQuadGroup {
-            quads: vec![quad(0.0, W as f32, 0.0, Color::rgb(10, 10, 10))],
-            ..Default::default()
-        },
-        ClippedQuadGroup {
-            clip_rect: Some([0.0, 0.0, 160.0, H as f32]),
-            quads: vec![quad(0.0, 160.0, 0.0, Color::rgb(220, 30, 30))],
-            scroll_container_key: Some(std::sync::Arc::from(key)),
-            ..Default::default()
-        },
-        ClippedQuadGroup {
-            quads: vec![quad(80.0, 100.0, cover_z, Color::rgb(30, 200, 30))],
-            ..Default::default()
-        },
-    ];
-    let infos = vec![ScrollContainerInfo {
-        key: key.to_string(),
-        bounds: [0.0, 0.0, 160.0, H as f32],
-        clip: [0.0, 0.0, 160.0, H as f32],
-        offset: (0.0, 0.0),
-        overscan: [0.0; 4],
-        z: 0.0,
-        clip_rounded_rect: None,
-    }];
+    let mut bg = ClippedQuadGroup::default();
+    bg.quads = vec![quad(0.0, W as f32, 0.0, Color::rgb(10, 10, 10))];
+    let mut container = ClippedQuadGroup::default();
+    container.clip_rect = Some([0.0, 0.0, 160.0, H as f32]);
+    container.quads = vec![quad(0.0, 160.0, 0.0, Color::rgb(220, 30, 30))];
+    container.scroll_container_key = Some(std::sync::Arc::from(key));
+    let mut cover = ClippedQuadGroup::default();
+    cover.quads = vec![quad(80.0, 100.0, cover_z, Color::rgb(30, 200, 30))];
+    let groups = vec![bg, container, cover];
+    let mut info = ScrollContainerInfo::default();
+    info.key = key.to_string();
+    info.bounds = [0.0, 0.0, 160.0, H as f32];
+    info.clip = [0.0, 0.0, 160.0, H as f32];
+    let infos = vec![info];
 
     harness
         .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &infos, true)
@@ -294,35 +261,25 @@ fn clipped_z_order_contract() {
         harness
             .compositor_mut()
             .queue_positioned_text(vec![positioned_text(0.0, Some("scroller_text"))]);
-        let floor = Quad {
-            position: [0.0, 0.0, 0.0],
-            size: [160.0, 90.0],
-            style: Style::new().background(Color::rgb(10, 10, 10)),
-            render_layer: Default::default(),
-            camera: None,
-        };
-        let cover = Quad {
-            position: [0.0, 0.0, 1.0],
-            size: [160.0, 90.0],
-            style: Style::new().background(Color::rgb(220, 30, 30)),
-            render_layer: Default::default(),
-            camera: None,
-        };
-        let groups = vec![ClippedQuadGroup {
-            clip_rect: Some([0.0, 0.0, 160.0, 90.0]),
-            quads: vec![floor, cover],
-            scroll_container_key: Some(std::sync::Arc::from("scroller_text")),
-            ..Default::default()
-        }];
-        let infos = vec![ScrollContainerInfo {
-            key: "scroller_text".to_string(),
-            bounds: [0.0, 0.0, 160.0, 90.0],
-            clip: [0.0, 0.0, 160.0, 90.0],
-            offset: (0.0, 0.0),
-            overscan: [0.0; 4],
-            z: 0.0,
-            clip_rounded_rect: None,
-        }];
+        let floor = Quad::new()
+            .at(0.0, 0.0)
+            .size(160.0, 90.0)
+            .with_style(Style::new().background(Color::rgb(10, 10, 10)));
+        let cover = Quad::new()
+            .at(0.0, 0.0)
+            .z(1.0)
+            .size(160.0, 90.0)
+            .with_style(Style::new().background(Color::rgb(220, 30, 30)));
+        let mut group = ClippedQuadGroup::default();
+        group.clip_rect = Some([0.0, 0.0, 160.0, 90.0]);
+        group.quads = vec![floor, cover];
+        group.scroll_container_key = Some(std::sync::Arc::from("scroller_text"));
+        let groups = vec![group];
+        let mut info = ScrollContainerInfo::default();
+        info.key = "scroller_text".to_string();
+        info.bounds = [0.0, 0.0, 160.0, 90.0];
+        info.clip = [0.0, 0.0, 160.0, 90.0];
+        let infos = vec![info];
         let pixels = harness
             .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &infos, true)
             .expect("render scroll scene");
@@ -364,31 +321,21 @@ fn clipped_z_order_contract() {
         harness
             .compositor_mut()
             .queue_positioned_text(vec![positioned_text(1200.0, None)]);
-        let floor = Quad {
-            position: [0.0, 0.0, 0.0],
-            size: [W as f32, H as f32],
-            style: Style::new().background(Color::rgb(10, 10, 10)),
-            render_layer: Default::default(),
-            camera: None,
-        };
-        let cover = Quad {
-            position: [0.0, 0.0, 1500.0],
-            size: [W as f32, H as f32],
-            style: Style::new().background(Color::rgb(220, 30, 30)),
-            render_layer: Default::default(),
-            camera: None,
-        };
-        let groups = vec![
-            ClippedQuadGroup {
-                quads: vec![floor],
-                ..Default::default()
-            },
-            ClippedQuadGroup {
-                quads: vec![cover],
-                overlay_index: Some(0),
-                ..Default::default()
-            },
-        ];
+        let floor = Quad::new()
+            .at(0.0, 0.0)
+            .size(W as f32, H as f32)
+            .with_style(Style::new().background(Color::rgb(10, 10, 10)));
+        let cover = Quad::new()
+            .at(0.0, 0.0)
+            .z(1500.0)
+            .size(W as f32, H as f32)
+            .with_style(Style::new().background(Color::rgb(220, 30, 30)));
+        let mut floor_group = ClippedQuadGroup::default();
+        floor_group.quads = vec![floor];
+        let mut cover_group = ClippedQuadGroup::default();
+        cover_group.quads = vec![cover];
+        cover_group.overlay_index = Some(0);
+        let groups = vec![floor_group, cover_group];
         let pixels = harness
             .render_clipped_groups(&groups, wgpu::Color::BLACK)
             .expect("render overlay scene");

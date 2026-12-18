@@ -8,6 +8,7 @@ use crate::ColorScheme;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum LightingMode {
     /// Highlights are static, based on `light_position`.
     #[default]
@@ -45,6 +46,7 @@ impl LightingMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum SurfaceEffect {
     /// Static refraction pattern - subtle glass/ice look.
     #[default]
@@ -108,6 +110,7 @@ impl SurfaceEffect {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
+#[non_exhaustive]
 pub enum DisplacementShape {
     /// No UV displacement (default). Backdrop sampled at original coordinates.
     #[default]
@@ -195,6 +198,7 @@ impl DisplacementShape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum GlassVariant {
     /// Heavy frosted glass: content behind it is unreadable, its colours
     /// bleed through. Panels, sidebars, cards.
@@ -394,6 +398,7 @@ impl GlassFit {
 
 /// Error type for material operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum MaterialError {
     /// Failed to create material buffer.
     #[error("Failed to create material buffer: {0}")]

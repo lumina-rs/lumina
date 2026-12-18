@@ -114,6 +114,7 @@ impl FileFilter {
 ///     .filter(FileFilter::ALL);
 /// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct FileDialogConfig {
     /// Dialog title
     pub title: Option<String>,

@@ -9,7 +9,8 @@
 use std::cell::RefCell;
 
 /// A single CPU timing measurement.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct CpuSpan {
     /// Human-readable label (e.g., "layout", "buffer_upload").
     pub label: &'static str,

@@ -288,11 +288,9 @@ fn check_each_algorithm_blurs_into_a_gaussian(
 
     let scene = raster(&SCENE, W, H);
     for case in cases {
-        let config = BackdropConfig {
-            blur_radius: case.sigma,
-            algorithm: case.algorithm,
-            ..BackdropConfig::default()
-        };
+        let config = BackdropConfig::default()
+            .blur_radius(case.sigma)
+            .algorithm(case.algorithm);
         let frame = render(harness, background, &[CENTRE_PANEL.region(config)], &[]);
         frame.capture(case.name);
         assert_unchanged_outside(&frame, plain, &[CENTRE_PANEL], case.name);
@@ -318,11 +316,9 @@ fn check_algorithms_land_on_same_sigma_and_kawase_escalates(
     background: &[QuadInstance],
 ) {
     let mut render = |algorithm, blur_radius| {
-        let config = BackdropConfig {
-            blur_radius,
-            algorithm,
-            ..BackdropConfig::default()
-        };
+        let config = BackdropConfig::default()
+            .blur_radius(blur_radius)
+            .algorithm(algorithm);
         harness
             .render_with_backdrop(
                 background,
@@ -624,10 +620,7 @@ fn check_frosted_glass_colours_and_dithers_its_blur(
 ) {
     const PANEL: Panel = Panel::new(100.0, 75.0, 200.0, 150.0, 12.0);
     let frosted = BackdropConfig::frosted_glass();
-    let quiet = BackdropConfig {
-        noise_intensity: 0.0,
-        ..frosted
-    };
+    let quiet = frosted.noise_intensity(0.0);
     let overlay = Color::WHITE.with_alpha(0.1);
 
     let mut draw = |config: &BackdropConfig, foreground: &[QuadInstance]| {
@@ -704,10 +697,7 @@ fn check_vibrant_dark_darkens_its_blur_through_its_tint(harness: &mut Compositor
         Fill::new(150, 150, 100, 100, Color::rgb(77, 77, 204)),
     ];
     let dark = BackdropConfig::vibrant_dark();
-    let quiet = BackdropConfig {
-        noise_intensity: 0.0,
-        ..dark
-    };
+    let quiet = dark.noise_intensity(0.0);
 
     let background = quads(&light);
     let draw = |harness: &mut CompositorTestHarness, config: &BackdropConfig| {

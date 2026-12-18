@@ -26,6 +26,7 @@
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum GridTrack {
     /// Sized by content (CSS `auto`).
     Auto,
@@ -212,6 +213,7 @@ impl std::fmt::Display for RepeatCount {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum TrackBound {
     /// Sized by content (CSS `auto`).
     Auto,
@@ -306,6 +308,7 @@ impl From<u16> for RepeatCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum GridPlacement {
     /// Auto-placement (default) — the parent's
     /// [`GridAutoFlow`] decides where the item lands.

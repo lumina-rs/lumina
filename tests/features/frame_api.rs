@@ -5,7 +5,6 @@
 
 use crate::common::frame::Frame;
 use crate::common::zorder::{Layer, Scene, label, mask};
-use lumina::TextOverflow;
 use lumina::api::{Color, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::PositionedText;
@@ -28,40 +27,15 @@ fn dummy_view_id() -> lumina::ViewId {
 /// Test that PositionedText can be created with all required fields.
 #[test]
 fn positioned_text_construction() {
-    let text = PositionedText {
-        view_id: dummy_view_id(),
-        text: "Hello".to_string(),
-        spans: Vec::new(),
-        x: 10.0,
-        y: 20.0,
-        z_index: 0.0,
-        width: 100.0,
-        height: 30.0,
-        font_size: 16.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    };
+    let mut text = PositionedText::default();
+    text.view_id = dummy_view_id();
+    text.text = "Hello".to_string();
+    text.x = 10.0;
+    text.y = 20.0;
+    text.width = 100.0;
+    text.height = 30.0;
+    text.font_size = 16.0;
+    text.line_height = 1.2;
 
     assert_eq!(text.text, "Hello");
     assert_eq!(text.x, 10.0);
@@ -72,40 +46,15 @@ fn positioned_text_construction() {
 /// Test that PositionedText with_offset creates correct offsets.
 #[test]
 fn positioned_text_with_offset() {
-    let text = PositionedText {
-        view_id: dummy_view_id(),
-        text: "Test".to_string(),
-        spans: Vec::new(),
-        x: 100.0,
-        y: 50.0,
-        z_index: 0.0,
-        width: 200.0,
-        height: 30.0,
-        font_size: 24.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    };
+    let mut text = PositionedText::default();
+    text.view_id = dummy_view_id();
+    text.text = "Test".to_string();
+    text.x = 100.0;
+    text.y = 50.0;
+    text.width = 200.0;
+    text.height = 30.0;
+    text.font_size = 24.0;
+    text.line_height = 1.2;
 
     let offset_text = text.with_offset(25.0, 15.0);
     assert_eq!(offset_text.x, 125.0);
@@ -276,19 +225,14 @@ fn positioned_text_styles_draw_as_the_text_builder_does() {
     let yellow = [1.0, 0.9, 0.2, 1.0];
     let shadowed = label("Shadowed", [50.0, 60.0, 300.0, 50.0], 36.0, 0.0, [1.0; 4]);
     let outlined = label("Outlined", [50.0, 130.0, 300.0, 50.0], 36.0, 0.0, yellow);
-    let styled = vec![
-        PositionedText {
-            shadow: Some(TextShadow::new(
-                Color::linear(0.0, 0.0, 0.0, 0.7),
-                [3.0, 3.0],
-            )),
-            ..shadowed.clone()
-        },
-        PositionedText {
-            outline: Some(TextOutline::new(Color::BLACK, 2.0)),
-            ..outlined.clone()
-        },
-    ];
+    let mut shadowed_styled = shadowed.clone();
+    shadowed_styled.shadow = Some(TextShadow::new(
+        Color::linear(0.0, 0.0, 0.0, 0.7),
+        [3.0, 3.0],
+    ));
+    let mut outlined_styled = outlined.clone();
+    outlined_styled.outline = Some(TextOutline::new(Color::BLACK, 2.0));
+    let styled = vec![shadowed_styled, outlined_styled];
 
     ctx.compositor_mut().queue_positioned_text(styled);
     let frame = render_text(&mut ctx, clear);

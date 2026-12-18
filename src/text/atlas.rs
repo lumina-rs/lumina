@@ -152,6 +152,7 @@ pub(super) struct Bearing {
 /// Use this to monitor atlas health at runtime. Available via
 /// [`GlyphAtlas::stats()`] and [`SdfAtlas::stats()`](super::SdfAtlas::stats).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AtlasStats {
     /// Current atlas size in pixels (width = height).
     pub current_size: u32,
@@ -177,6 +178,7 @@ pub struct AtlasStats {
 
 /// Error when glyph atlas operations fail.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum AtlasError {
     /// The glyphs the current frame draws fill the atlas at its maximum size,
     /// or the glyph alone is larger than it.

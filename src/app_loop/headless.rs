@@ -30,6 +30,7 @@ const DEFAULT_FPS: u32 = 60;
 
 /// Configuration for windowless headless rendering through [`AppLoop`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SnapConfig {
     /// Optional final output PNG path (`--snap` / `LUMINA_CAPTURE_PNG`).
     pub path: Option<PathBuf>,

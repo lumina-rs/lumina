@@ -178,6 +178,7 @@ pub use headless::{
 
 /// Errors that end an [`AppLoop::run`] before the window closes normally.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum AppLoopError {
     /// The winit event loop could not be created or ran into an OS error.
     #[error("event loop error: {0}")]
@@ -195,6 +196,7 @@ pub enum AppLoopError {
 
 /// What a frame's render callback needs: the renderer plus this frame's
 /// paced timing.
+#[non_exhaustive]
 pub struct FrameCx<'a, 'window> {
     /// The renderer. Call `renderer.frame(clear, cx.time)?…present()`.
     pub renderer: &'a mut Renderer<'window>,

@@ -929,10 +929,7 @@ fn fixture_layout(ctx: &mut HeadlessContext, root: View) -> ViewTree {
 /// The fixture drawn as one image whose transform changes nothing else.
 fn image_of_fixture(ctx: &mut HeadlessContext) -> ViewTree {
     let mut tree = image_fixture(ctx);
-    tree.set_transform(RenderTransform {
-        force_rtt: true,
-        ..RenderTransform::new()
-    });
+    tree.set_transform(RenderTransform::new().force_rtt(true));
     assert!(tree.needs_rtt());
     tree
 }
@@ -1107,10 +1104,7 @@ fn a_trees_image_draws_its_scalable_text_at_every_scale() {
         let width = ctx.dimensions().0;
         let fixture = scalable_image_fixture(&mut ctx);
         let mut image_tree = scalable_image_fixture(&mut ctx);
-        image_tree.set_transform(RenderTransform {
-            force_rtt: true,
-            ..RenderTransform::new()
-        });
+        image_tree.set_transform(RenderTransform::new().force_rtt(true));
         let direct = ctx
             .frame(CLEAR)
             .animated_clipped_view_tree(&backdrop(), 0.0)

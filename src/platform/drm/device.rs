@@ -20,6 +20,7 @@ pub struct CrtcHandle(pub(crate) u32);
 
 /// Information about a display connector.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConnectorInfo {
     /// The connector handle for use with DisplayConfig.
     pub handle: ConnectorHandle,
@@ -37,6 +38,7 @@ pub struct ConnectorInfo {
 
 /// Type of display connector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConnectorType {
     /// Unknown connector type.
     Unknown,
@@ -79,6 +81,7 @@ pub struct ModeInfo {
 
 /// Errors that can occur when working with DRM devices.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum DrmError {
     /// No DRM device was found on the system.
     #[error("no DRM device found - ensure /dev/dri/card* exists")]

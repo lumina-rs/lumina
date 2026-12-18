@@ -345,17 +345,16 @@ fn sdf_outline_bands() {
     // and gap along both semi-axes.
     {
         let rotation = 30.0_f32.to_radians();
-        let quads = outlined(Quad {
-            position: [40.0, 60.0, 0.0],
-            size: [120.0, 80.0],
-            style: Style::new()
-                .background(FACE)
-                .shape(Shape::Ellipse)
-                .rotate(rotation)
-                .outline(3.0, RING)
-                .outline_offset(2.0),
-            ..Quad::new()
-        });
+        let quads = outlined(
+            Quad::new().at(40.0, 60.0).size(120.0, 80.0).with_style(
+                Style::new()
+                    .background(FACE)
+                    .shape(Shape::Ellipse)
+                    .rotate(rotation)
+                    .outline(3.0, RING)
+                    .outline_offset(2.0),
+            ),
+        );
         let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
 
         let (cx, cy) = (100.0, 100.0);
@@ -381,17 +380,16 @@ fn sdf_outline_bands() {
     // 2. A squircle's corner bulges out past a circular one, so the ring
     // bulges with it along the diagonal.
     {
-        let quads = outlined(Quad {
-            position: [40.0, 40.0, 0.0],
-            size: [120.0, 120.0],
-            style: Style::new()
-                .background(FACE)
-                .corner_radius(Radius::Px(48.0))
-                .with_material(Material::new().corner_smoothing(1.0))
-                .outline(3.0, RING)
-                .outline_offset(3.0),
-            ..Quad::new()
-        });
+        let quads = outlined(
+            Quad::new().at(40.0, 40.0).size(120.0, 120.0).with_style(
+                Style::new()
+                    .background(FACE)
+                    .corner_radius(Radius::Px(48.0))
+                    .with_material(Material::new().corner_smoothing(1.0))
+                    .outline(3.0, RING)
+                    .outline_offset(3.0),
+            ),
+        );
         let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
 
         let (cx, cy) = (100.0, 100.0);
@@ -422,32 +420,33 @@ fn sdf_outline_bands() {
     // pixel renders as it did unselected and only the band differs.
     {
         let mut scene: Vec<Quad> = (0..12)
-            .map(|i| Quad {
-                position: [i as f32 * 20.0, 0.0, 0.0],
-                size: [20.0, H as f32],
-                style: Style::new().background(if i % 2 == 0 {
-                    Color::srgb(0.2, 0.6, 0.9)
-                } else {
-                    Color::srgb(0.9, 0.7, 0.2)
-                }),
-                ..Quad::new()
+            .map(|i| {
+                Quad::new()
+                    .at(i as f32 * 20.0, 0.0)
+                    .size(20.0, H as f32)
+                    .with_style(Style::new().background(if i % 2 == 0 {
+                        Color::srgb(0.2, 0.6, 0.9)
+                    } else {
+                        Color::srgb(0.9, 0.7, 0.2)
+                    }))
             })
             .collect();
-        let lens = Quad {
-            position: [50.0, 60.0, 1.0],
-            size: [100.0, 80.0],
-            style: Style::new()
-                .corner_radius(Radius::Px(24.0))
-                .rotate(20.0_f32.to_radians())
-                .with_material(
-                    Material::new()
-                        .backdrop_blur(BackdropConfig::default().blur_radius(8.0))
-                        .border(2.0, FACE),
-                )
-                .outline(3.0, RING)
-                .outline_offset(2.0),
-            ..Quad::new()
-        };
+        let lens = Quad::new()
+            .at(50.0, 60.0)
+            .z(1.0)
+            .size(100.0, 80.0)
+            .with_style(
+                Style::new()
+                    .corner_radius(Radius::Px(24.0))
+                    .rotate(20.0_f32.to_radians())
+                    .with_material(
+                        Material::new()
+                            .backdrop_blur(BackdropConfig::default().blur_radius(8.0))
+                            .border(2.0, FACE),
+                    )
+                    .outline(3.0, RING)
+                    .outline_offset(2.0),
+            );
         let outline = lens.outline_clone().expect("visible outline");
         scene.push(lens);
 
@@ -515,20 +514,16 @@ fn sdf_outline_bands() {
 
     // 4. The band paints above a later sibling at the element's own z.
     {
-        let first = Quad {
-            position: [20.0, 20.0, 0.0],
-            size: [100.0, 80.0],
-            style: Style::new().background(FACE).outline(4.0, RING),
-            ..Quad::new()
-        };
+        let first = Quad::new()
+            .at(20.0, 20.0)
+            .size(100.0, 80.0)
+            .with_style(Style::new().background(FACE).outline(4.0, RING));
         let outline = first.outline_clone().expect("visible outline");
         assert_eq!(outline.position[2], OUTLINE_Z_LIFT);
-        let later = Quad {
-            position: [120.0, 20.0, 0.0],
-            size: [100.0, 80.0],
-            style: Style::new().background(Color::srgb(0.3, 0.3, 0.9)),
-            ..Quad::new()
-        };
+        let later = Quad::new()
+            .at(120.0, 20.0)
+            .size(100.0, 80.0)
+            .with_style(Style::new().background(Color::srgb(0.3, 0.3, 0.9)));
         let quads = vec![first, later, outline];
         let pixels = harness.render_quads(&quads, CLEAR).expect("Render failed");
 

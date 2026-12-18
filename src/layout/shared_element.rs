@@ -87,6 +87,7 @@ const MORPH_Z_EPSILON: f32 = 0.01;
 /// One endpoint of a morph: the element's laid-out geometry, the visual style
 /// of its own quad, and its frozen subtree content.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SharedElementSnapshot {
     /// Absolute laid-out bounds (layout space).
     pub bounds: Rect,
@@ -367,6 +368,7 @@ impl SharedElementMorph {
 /// A morph sampled at a progress: the interpolated container geometry plus
 /// the two content rect-maps and their cross-fade weights.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MorphFrame {
     /// Interpolated container box (per-component rect lerp — exact for
     /// boxes).
@@ -516,6 +518,7 @@ impl SharedElementMorph {
 
 /// Where a [`SharedElementTransition`]'s progress comes from.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum MorphDriver {
     /// Standalone (rebuild case): the transition owns its spring. Targets
     /// `1.0` from construction, or `0.0`/`1.0` chosen by

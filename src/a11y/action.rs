@@ -10,6 +10,7 @@ use crate::api::ViewId;
 /// resolves DOM events on its shadow elements to the same ones, so the frame
 /// loop performs both through one path.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum AccessibilityAction {
     /// Focus the specified view
     Focus(ViewId),

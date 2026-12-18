@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// (hardware sRGB decode for the 8-bit sRGB formats, linear floats for
 /// [`Rgba16Float`](Self::Rgba16Float)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum CanvasFormat {
     /// 8-bit RGBA with sRGB transfer (`wgpu::TextureFormat::Rgba8UnormSrgb`).
     ///
@@ -111,6 +112,7 @@ impl GpuCanvasId {
 /// canvas content has not changed and [`resized`](Self::resized) is `false`,
 /// return without recording a pass — `target` retains its pixels from the
 /// previous frame.
+#[non_exhaustive]
 pub struct CanvasContext<'a> {
     /// Shared GPU device for creating pipelines, buffers, and auxiliary
     /// targets (such as an MSAA colour attachment).

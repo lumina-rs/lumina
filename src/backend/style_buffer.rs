@@ -32,6 +32,7 @@ use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance};
 
 /// Error type for style buffer operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum StyleError {
     /// GPU buffer creation failed.
     #[error("Style buffer creation failed: {0}")]

@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 
 /// Recognized touch gesture.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum TouchGesture {
     /// Single tap at a point.
     Tap {

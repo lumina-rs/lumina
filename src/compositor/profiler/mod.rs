@@ -236,6 +236,7 @@ impl std::fmt::Debug for Profiler {
 ///
 /// Aggregates all the statistics that the compositor collects during
 /// a frame, so the profiler doesn't need to reach into compositor internals.
+#[non_exhaustive]
 pub struct FrameSnapshot {
     /// GPU timing from the previous frame.
     #[cfg(feature = "gpu-profiler")]

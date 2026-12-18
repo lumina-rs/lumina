@@ -141,6 +141,7 @@ pub(crate) struct CachedRun<'a> {
 
 /// Per-frame cache statistics.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TextInstanceCacheStats {
     /// Cache hits this frame.
     pub hits: u64,

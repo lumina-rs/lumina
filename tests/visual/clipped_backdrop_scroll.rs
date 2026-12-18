@@ -13,32 +13,30 @@ use lumina::layout::{AlphaMaskRegion, ClippedQuadGroup, ScrollContainerInfo};
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{ColorScheme, GlassVariant};
 
+fn scroll_info(key: String, bounds: [f32; 4], overscan: [f32; 4], z: f32) -> ScrollContainerInfo {
+    let mut info = ScrollContainerInfo::default();
+    info.key = key;
+    info.bounds = bounds;
+    info.clip = bounds;
+    info.overscan = overscan;
+    info.z = z;
+    info
+}
+
 /// A glass panel in a scroll container over a main-tree checkerboard frosts
 /// the checkerboard behind it identically to the same panel in a plain group:
 /// in CSS a scroll container is no backdrop root.
 pub(crate) fn check_scroll_panel(harness: &mut CompositorTestHarness) {
     let key = "scroll".to_string();
     let viewport = [0.0, 0.0, W as f32, H as f32];
+    let mut panel_group = group(vec![glass(PANEL)]);
+    panel_group.scroll_container_key = Some(std::sync::Arc::from(key.as_str()));
     let scrolled = harness
         .render_clipped_groups_cached(
-            &[
-                group(checkerboard()),
-                ClippedQuadGroup {
-                    scroll_container_key: Some(std::sync::Arc::from(key.as_str())),
-                    ..group(vec![glass(PANEL)])
-                },
-            ],
+            &[group(checkerboard()), panel_group],
             wgpu::Color::BLACK,
             1,
-            &[ScrollContainerInfo {
-                key,
-                bounds: viewport,
-                clip: viewport,
-                offset: (0.0, 0.0),
-                overscan: [0.0; 4],
-                z: 0.0,
-                clip_rounded_rect: None,
-            }],
+            &[scroll_info(key, viewport, [0.0; 4], 0.0)],
             true,
         )
         .expect("render");
@@ -81,45 +79,26 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
             height: 140.0,
             radius: 16.0,
         });
+        let mut scrolled_group = ClippedQuadGroup::default();
+        // Overscan-expanded clip (what ViewTree emits for a
+        // cached container); the compositor must tighten it to
+        // `ScrollContainerInfo::clip`.
+        scrolled_group.clip_rect = Some([0.0, 0.0, W as f32, H as f32]);
+        scrolled_group.scroll_container_key = Some(std::sync::Arc::from(key.as_str()));
+        scrolled_group.quads = vec![overscan_quad.clone(), panel.clone()];
         let scrolled = harness
             .render_clipped_groups_cached(
-                &[
-                    group(checkerboard()),
-                    ClippedQuadGroup {
-                        // Overscan-expanded clip (what ViewTree emits for a
-                        // cached container); the compositor must tighten it to
-                        // `ScrollContainerInfo::clip`.
-                        clip_rect: Some([0.0, 0.0, W as f32, H as f32]),
-                        scroll_container_key: Some(std::sync::Arc::from(key.as_str())),
-                        quads: vec![overscan_quad.clone(), panel.clone()],
-                        ..Default::default()
-                    },
-                ],
+                &[group(checkerboard()), scrolled_group],
                 wgpu::Color::BLACK,
                 1,
-                &[ScrollContainerInfo {
-                    key,
-                    bounds: clip,
-                    clip,
-                    offset: (0.0, 0.0),
-                    overscan: [100.0, 60.0, 160.0, 120.0],
-                    z: 0.0,
-                    clip_rounded_rect: None,
-                }],
+                &[scroll_info(key, clip, [100.0, 60.0, 160.0, 120.0], 0.0)],
                 true,
             )
             .expect("render clipped scroll");
-        let plain = render(
-            harness,
-            &[
-                group(checkerboard()),
-                ClippedQuadGroup {
-                    clip_rect: Some(clip),
-                    quads: vec![overscan_quad, panel],
-                    ..Default::default()
-                },
-            ],
-        );
+        let mut plain_group = ClippedQuadGroup::default();
+        plain_group.clip_rect = Some(clip);
+        plain_group.quads = vec![overscan_quad, panel];
+        let plain = render(harness, &[group(checkerboard()), plain_group]);
         compare_renders(
             "clipped_backdrop_scroll/viewport_clip",
             &plain.pixels,
@@ -152,44 +131,22 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
             radius: 16.0,
         });
 
+        let mut outer_group = ClippedQuadGroup::default();
+        outer_group.clip_rect = Some(outer_bounds);
+        outer_group.scroll_container_key = Some(std::sync::Arc::from(outer_key.as_str()));
+        outer_group.quads = vec![outer_bar.clone()];
+        let mut inner_group = ClippedQuadGroup::default();
+        inner_group.clip_rect = Some(inner_bounds);
+        inner_group.scroll_container_key = Some(std::sync::Arc::from(inner_key.as_str()));
+        inner_group.quads = vec![inner_glass.clone()];
         let nested = harness
             .render_clipped_groups_cached(
-                &[
-                    group(checkerboard()),
-                    ClippedQuadGroup {
-                        clip_rect: Some(outer_bounds),
-                        scroll_container_key: Some(std::sync::Arc::from(outer_key.as_str())),
-                        quads: vec![outer_bar.clone()],
-                        ..Default::default()
-                    },
-                    ClippedQuadGroup {
-                        clip_rect: Some(inner_bounds),
-                        scroll_container_key: Some(std::sync::Arc::from(inner_key.as_str())),
-                        quads: vec![inner_glass.clone()],
-                        ..Default::default()
-                    },
-                ],
+                &[group(checkerboard()), outer_group, inner_group],
                 wgpu::Color::BLACK,
                 1,
                 &[
-                    ScrollContainerInfo {
-                        key: outer_key,
-                        bounds: outer_bounds,
-                        clip: outer_bounds,
-                        offset: (0.0, 0.0),
-                        overscan: [0.0; 4],
-                        z: 0.0,
-                        clip_rounded_rect: None,
-                    },
-                    ScrollContainerInfo {
-                        key: inner_key,
-                        bounds: inner_bounds,
-                        clip: inner_bounds,
-                        offset: (0.0, 0.0),
-                        overscan: [0.0; 4],
-                        z: 0.5,
-                        clip_rounded_rect: None,
-                    },
+                    scroll_info(outer_key, outer_bounds, [0.0; 4], 0.0),
+                    scroll_info(inner_key, inner_bounds, [0.0; 4], 0.5),
                 ],
                 true,
             )
@@ -197,22 +154,13 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
         let nested_frame = Frame::new(nested, W, H);
         nested_frame.capture("clipped_backdrop_scroll/nested");
 
-        let plain = render(
-            harness,
-            &[
-                group(checkerboard()),
-                ClippedQuadGroup {
-                    clip_rect: Some(outer_bounds),
-                    quads: vec![outer_bar],
-                    ..Default::default()
-                },
-                ClippedQuadGroup {
-                    clip_rect: Some(inner_bounds),
-                    quads: vec![inner_glass],
-                    ..Default::default()
-                },
-            ],
-        );
+        let mut plain_outer = ClippedQuadGroup::default();
+        plain_outer.clip_rect = Some(outer_bounds);
+        plain_outer.quads = vec![outer_bar];
+        let mut plain_inner = ClippedQuadGroup::default();
+        plain_inner.clip_rect = Some(inner_bounds);
+        plain_inner.quads = vec![inner_glass];
+        let plain = render(harness, &[group(checkerboard()), plain_outer, plain_inner]);
         compare_renders(
             "clipped_backdrop_scroll/nested",
             &plain.pixels,
@@ -243,44 +191,25 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
             height: mask_bounds[3],
             radius: 20.0,
         });
+        let mut masked_group = ClippedQuadGroup::default();
+        masked_group.clip_rect = Some([0.0, 0.0, W as f32, H as f32]);
+        masked_group.alpha_mask = Some(mask.clone());
+        masked_group.scroll_container_key = Some(std::sync::Arc::from(key.as_str()));
+        masked_group.quads = vec![card_glass.clone()];
         let scrolled = harness
             .render_clipped_groups_cached(
-                &[
-                    group(checkerboard()),
-                    ClippedQuadGroup {
-                        clip_rect: Some([0.0, 0.0, W as f32, H as f32]),
-                        alpha_mask: Some(mask.clone()),
-                        scroll_container_key: Some(std::sync::Arc::from(key.as_str())),
-                        quads: vec![card_glass.clone()],
-                        ..Default::default()
-                    },
-                ],
+                &[group(checkerboard()), masked_group],
                 wgpu::Color::BLACK,
                 1,
-                &[ScrollContainerInfo {
-                    key,
-                    bounds: clip,
-                    clip,
-                    offset: (0.0, 0.0),
-                    overscan: [100.0, 70.0, 100.0, 130.0],
-                    z: 0.0,
-                    clip_rounded_rect: None,
-                }],
+                &[scroll_info(key, clip, [100.0, 70.0, 100.0, 130.0], 0.0)],
                 true,
             )
             .expect("render masked clipped scroll");
-        let plain = render(
-            harness,
-            &[
-                group(checkerboard()),
-                ClippedQuadGroup {
-                    clip_rect: Some(clip),
-                    alpha_mask: Some(mask),
-                    quads: vec![card_glass],
-                    ..Default::default()
-                },
-            ],
-        );
+        let mut plain_group = ClippedQuadGroup::default();
+        plain_group.clip_rect = Some(clip);
+        plain_group.alpha_mask = Some(mask);
+        plain_group.quads = vec![card_glass];
+        let plain = render(harness, &[group(checkerboard()), plain_group]);
         compare_renders(
             "clipped_backdrop_scroll/alpha_mask_clip",
             &plain.pixels,
@@ -307,84 +236,49 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
 /// such glyphs past the far plane and silently dropping them (the auto
 /// path folds text into max_z and never had the bug).
 pub(crate) fn check_scroll_text(harness: &mut CompositorTestHarness) {
-    use lumina::TextOverflow;
     use lumina::api::View;
     use lumina::layout::PositionedText;
 
     let scroll_key = "text_scroll".to_string();
     let bounds = [260.0, 160.0, 120.0, 100.0];
 
+    // Inside the container: an opaque dark card plus a glass panel, so
+    // the text renders into an RTT that also runs the backdrop sub-pass.
+    let mut container_group = ClippedQuadGroup::default();
+    container_group.clip_rect = Some(bounds);
+    container_group.quads = vec![
+        Quad::new()
+            .at(260.0, 160.0)
+            .z(0.5)
+            .size(120.0, 100.0)
+            .color(Color::srgb(0.08, 0.08, 0.14)),
+        Quad::new()
+            .at(270.0, 170.0)
+            .z(1.0)
+            .size(100.0, 40.0)
+            .corner_radius(12.0)
+            .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
+    ];
+    container_group.scroll_container_key = Some(std::sync::Arc::from(scroll_key.as_str()));
     let groups = vec![
         // Checkerboard scene content the backdrop panel samples.
-        ClippedQuadGroup {
-            quads: checkerboard(),
-            ..Default::default()
-        },
-        // Inside the container: an opaque dark card plus a glass panel, so
-        // the text renders into an RTT that also runs the backdrop sub-pass.
-        ClippedQuadGroup {
-            clip_rect: Some(bounds),
-            quads: vec![
-                Quad::new()
-                    .at(260.0, 160.0)
-                    .z(0.5)
-                    .size(120.0, 100.0)
-                    .color(Color::srgb(0.08, 0.08, 0.14)),
-                Quad::new()
-                    .at(270.0, 170.0)
-                    .z(1.0)
-                    .size(100.0, 40.0)
-                    .corner_radius(12.0)
-                    .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
-            ],
-            scroll_container_key: Some(std::sync::Arc::from(scroll_key.as_str())),
-            ..Default::default()
-        },
+        group(checkerboard()),
+        container_group,
     ];
-    let scroll_containers = vec![ScrollContainerInfo {
-        key: scroll_key.clone(),
-        bounds,
-        clip: bounds,
-        offset: (0.0, 0.0),
-        overscan: [0.0; 4],
-        z: 0.0,
-        clip_rounded_rect: None,
-    }];
+    let scroll_containers = vec![scroll_info(scroll_key.clone(), bounds, [0.0; 4], 0.0)];
 
-    let text = PositionedText {
-        view_id: View::new().id(),
-        text: "Panel".to_string(),
-        spans: Vec::new(),
-        x: 268.0,
-        y: 222.0,
-        z_index: 1.5,
-        width: 104.0,
-        height: 30.0,
-        font_size: 22.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: Some(bounds),
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: Some(std::sync::Arc::from(scroll_key)),
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    };
+    let mut text = PositionedText::default();
+    text.view_id = View::new().id();
+    text.text = "Panel".to_string();
+    text.x = 268.0;
+    text.y = 222.0;
+    text.z_index = 1.5;
+    text.width = 104.0;
+    text.height = 30.0;
+    text.font_size = 22.0;
+    text.line_height = 1.2;
+    text.clip_bounds = Some(bounds);
+    text.scroll_container_key = Some(std::sync::Arc::from(scroll_key));
     harness.compositor_mut().queue_positioned_text(vec![text]);
 
     let pixels = harness

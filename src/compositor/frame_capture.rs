@@ -18,6 +18,7 @@
 
 /// A complete snapshot of one frame's render state.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FrameCapture {
     /// Monotonically increasing frame number.
     pub frame_number: u64,
@@ -41,6 +42,7 @@ pub struct FrameCapture {
 
 /// One phase of the render pipeline.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CapturePhase {
     /// Human-readable phase name (e.g. "shape_pass", "blur_h", "composite").
     pub name: String,

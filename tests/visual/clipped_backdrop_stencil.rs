@@ -41,19 +41,15 @@ fn ellipse_distance(x: u32, y: u32) -> f32 {
 pub(crate) fn check_stencil_clip(harness: &mut CompositorTestHarness, bare: &Frame) {
     let mut quads = checkerboard();
     quads.push(glass(PANEL));
-    let clipped = render(
-        harness,
-        &[ClippedQuadGroup {
-            clip_shapes: vec![ClipRegion {
-                shape: Shape::Ellipse,
-                bounds: ELLIPSE,
-                corner_radii: [0.0; 4],
-                depth: 1,
-            }],
-            quads: quads.clone(),
-            ..Default::default()
-        }],
-    );
+    let mut clipped_group = ClippedQuadGroup::default();
+    clipped_group.clip_shapes = vec![ClipRegion {
+        shape: Shape::Ellipse,
+        bounds: ELLIPSE,
+        corner_radii: [0.0; 4],
+        depth: 1,
+    }];
+    clipped_group.quads = quads.clone();
+    let clipped = render(harness, &[clipped_group]);
     clipped.capture("clipped_backdrop_stencil/ellipse");
 
     let outside: Vec<(u32, u32)> = clipped

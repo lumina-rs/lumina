@@ -32,6 +32,7 @@ use crate::backend::materials::QuadMaterial;
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum RenderLayer {
     /// Rendered before backdrop blur. Default for most quads.
     #[default]

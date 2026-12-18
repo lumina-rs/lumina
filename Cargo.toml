@@ -341,10 +341,6 @@ default-fonts = []
 # Enables TextureManager::load_svg() for rendering SVG files to textures
 svg = ["dep:resvg"]
 
-# Platform backend trait for external platform integrations (e.g., Redox/Orbital)
-# Exposes PlatformBackend trait that external crates can implement
-platform-trait = []
-
 # Derive Serialize/Deserialize on core style types (Dimension, AlignItems, etc.)
 serde = ["dep:serde"]
 

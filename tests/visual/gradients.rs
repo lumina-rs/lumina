@@ -754,6 +754,7 @@ fn each_interpolation_space_mixes_through_the_style_api() {
             ColorSpace::LinearSrgb => base.in_srgb_linear(),
             ColorSpace::Srgb => base.in_srgb(),
             ColorSpace::Oklab => base.in_oklab(),
+            other => unreachable!("unsupported ColorSpace: {other:?}"),
         }
         .build()
     });

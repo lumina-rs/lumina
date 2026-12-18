@@ -79,6 +79,7 @@ impl Default for RecorderConfig {
 /// Registered spring metadata (stored once, not per-frame).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "devtools", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct SpringInfo {
     /// Display name for the spring
     pub name: String,
@@ -170,6 +171,7 @@ impl SpringSnapshot {
 
 /// A single recorded frame.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PhysicsFrame {
     /// Milliseconds since recording started.
     pub timestamp_ms: u32,
@@ -256,6 +258,7 @@ impl std::fmt::Debug for PhysicsFrame {
 
 /// Exportable recording data (for JSON serialization).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RecordingExport {
     /// Spring metadata
     pub springs: Vec<SpringInfo>,

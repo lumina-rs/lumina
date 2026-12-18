@@ -305,13 +305,9 @@ fn vibrant_text_adapts_to_its_backdrop() {
     // 1. Vibrant text takes its secondary colour over light stripes and its
     // primary over dark ones, each line in its own config.
     {
-        let blue = VibrantTextConfig {
-            primary_color: [0.8, 0.9, 1.0, 1.0],
-            secondary_color: [0.0, 0.1, 0.3, 1.0],
-            lum_min: 0.3,
-            lum_max: 0.7,
-            contrast_boost: 0.2,
-        };
+        let blue = VibrantTextConfig::with_colors([0.8, 0.9, 1.0, 1.0], [0.0, 0.1, 0.3, 1.0])
+            .with_thresholds(0.3, 0.7)
+            .with_contrast_boost(0.2);
         let auto = VibrantTextConfig::default();
         let lines = [
             Line {

@@ -59,6 +59,7 @@ use super::Color;
 ///     .with_color(Color::linear_rgb(0.0, 0.0, 1.0));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct TextDecoration {
     /// Whether to draw an underline below the text.
     pub underline: bool,

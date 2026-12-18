@@ -25,17 +25,12 @@ const BADGE: [u32; 4] = [10, 20, 140, 60];
 /// A main-tree floor under a tree overlay that covers the whole surface in
 /// red, at an overlay z far above anything on the main tree.
 fn floor_and_red_overlay() -> Vec<ClippedQuadGroup> {
-    vec![
-        ClippedQuadGroup {
-            quads: vec![solid([0, 0, W, H], 0.0, Color::rgb(10, 10, 10))],
-            ..Default::default()
-        },
-        ClippedQuadGroup {
-            quads: vec![solid([0, 0, W, H], 1000.0, Color::rgb(220, 30, 30))],
-            overlay_index: Some(0),
-            ..Default::default()
-        },
-    ]
+    let mut floor = ClippedQuadGroup::default();
+    floor.quads = vec![solid([0, 0, W, H], 0.0, Color::rgb(10, 10, 10))];
+    let mut overlay = ClippedQuadGroup::default();
+    overlay.quads = vec![solid([0, 0, W, H], 1000.0, Color::rgb(220, 30, 30))];
+    overlay.overlay_index = Some(0);
+    vec![floor, overlay]
 }
 
 fn solid(rect: [u32; 4], z: f32, color: Color) -> Quad {
@@ -49,40 +44,17 @@ fn solid(rect: [u32; 4], z: f32, color: Color) -> Quad {
 /// White glyphs on the overlay layer at z 0 — below every tree overlay by z,
 /// so only the layer can put them on top.
 fn overlay_layer_label() -> PositionedText {
-    PositionedText {
-        view_id: View::new().id(),
-        text: "XOXO".to_string(),
-        spans: Vec::new(),
-        x: 20.0,
-        y: 30.0,
-        z_index: 0.0,
-        width: 120.0,
-        height: 40.0,
-        font_size: 32.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: lumina::api::text_content::TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: RenderLayer::Overlay,
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    }
+    let mut item = PositionedText::default();
+    item.view_id = View::new().id();
+    item.text = "XOXO".to_string();
+    item.x = 20.0;
+    item.y = 30.0;
+    item.width = 120.0;
+    item.height = 40.0;
+    item.font_size = 32.0;
+    item.line_height = 1.2;
+    item.render_layer = RenderLayer::Overlay;
+    item
 }
 
 fn render(
@@ -129,14 +101,10 @@ fn overlay_layer_draws_above_tree_overlays() {
 
     // The label alone, white over black with that paper stated, stores its
     // coverage as the byte.
-    let black_floor = ClippedQuadGroup {
-        quads: vec![solid([0, 0, W, H], 0.0, Color::BLACK)],
-        ..Default::default()
-    };
-    let on_black = PositionedText {
-        paper: Some([0.0; 3]),
-        ..overlay_layer_label()
-    };
+    let mut black_floor = ClippedQuadGroup::default();
+    black_floor.quads = vec![solid([0, 0, W, H], 0.0, Color::BLACK)];
+    let mut on_black = overlay_layer_label();
+    on_black.paper = Some([0.0; 3]);
     let mask = Frame::new(render(&mut harness, &[black_floor], vec![on_black]), W, H);
 
     let rect = |r: [u32; 4]| r.map(|v| v as f32);

@@ -86,19 +86,9 @@ fn sample(plane: &[f32], width: u32, x: i64, y: i64) -> f32 {
 }
 
 fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        filter: None,
-        clip_rect: None,
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads,
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.quads = quads;
+    g
 }
 
 /// A full-canvas opaque background, drawn first so the filter composites over it.
@@ -787,41 +777,17 @@ const TH: u32 = 72;
 /// so the compositor routes its glyphs into that layer's RTT.
 #[cfg(feature = "text")]
 fn label(text: &str, x: f32, y: f32, filter: Option<&FilterRegion>) -> PositionedText {
-    use lumina::api::{TextOverflow, ViewId};
-    PositionedText {
-        view_id: ViewId(0),
-        text: text.to_string(),
-        spans: Vec::new(),
-        x,
-        y,
-        z_index: 1.0,
-        width: TW as f32,
-        height: 48.0,
-        font_size: 36.0,
-        line_height: 42.0,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        letter_spacing: 0.0,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: filter.map(|f| f.identity()),
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    }
+    let mut item = PositionedText::default();
+    item.text = text.to_string();
+    item.x = x;
+    item.y = y;
+    item.z_index = 1.0;
+    item.width = TW as f32;
+    item.height = 48.0;
+    item.font_size = 36.0;
+    item.line_height = 42.0;
+    item.filter_layer = filter.map(|f| f.identity());
+    item
 }
 
 /// A filtered text layer: a group carrying `chain` over `bounds` with no quads of
@@ -871,7 +837,7 @@ fn text_surface() -> ClippedQuadGroup {
 #[test]
 #[ignore = "requires GPU backend"]
 fn filter_text_cache_and_styled_text() {
-    use lumina::api::{TextOutline, TextOverflow, ViewId};
+    use lumina::api::TextOutline;
 
     let mut harness =
         pollster::block_on(CompositorTestHarness::new_with_text(TW, TH)).expect("harness");
@@ -950,42 +916,13 @@ fn filter_text_cache_and_styled_text() {
 
     // 3. Styled text (outline) takes the styled-pipeline RTT path and blurs.
     reset_cache(&mut harness, TW, TH);
-    let styled = |filter: Option<&FilterRegion>| PositionedText {
-        outline: Some(TextOutline {
+    let styled = |filter: Option<&FilterRegion>| {
+        let mut item = label("Glow", 24.0, 16.0, filter);
+        item.outline = Some(TextOutline {
             color: Color::srgb(0.2, 0.5, 1.0),
             width: 2.0,
-        }),
-        view_id: ViewId(0),
-        text: "Glow".to_string(),
-        spans: Vec::new(),
-        x: 24.0,
-        y: 16.0,
-        z_index: 1.0,
-        width: TW as f32,
-        height: 48.0,
-        font_size: 36.0,
-        line_height: 42.0,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        vibrant: None,
-        font_family: None,
-        letter_spacing: 0.0,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: filter.map(|f| f.identity()),
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
+        });
+        item
     };
 
     harness

@@ -104,10 +104,9 @@ pub(crate) fn glass(shape: Rounded) -> Quad {
 
 /// An unclipped group in the main tree.
 pub(crate) fn group(quads: Vec<Quad>) -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        quads,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.quads = quads;
+    g
 }
 
 pub(crate) fn harness() -> CompositorTestHarness {
@@ -389,10 +388,9 @@ fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
         ]
     };
     let group = |quads| {
-        vec![ClippedQuadGroup {
-            quads,
-            ..Default::default()
-        }]
+        let mut g = ClippedQuadGroup::default();
+        g.quads = quads;
+        vec![g]
     };
     // "Behind" sits under the panel; z selects which side of the backdrop
     // composite it lands on. "Outside" is the plain main-pass control.

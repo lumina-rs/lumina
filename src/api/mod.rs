@@ -29,9 +29,10 @@ mod foreign_texture;
 pub mod gesture;
 mod gpu_canvas;
 pub mod ime;
+#[doc(hidden)]
 pub mod ime_driver;
 mod perspective;
-pub mod platform_keys;
+mod platform_keys;
 mod platform_output;
 mod preferences;
 mod quad;
@@ -68,15 +69,12 @@ pub use design::{
     font_weight_from_u16,
 };
 pub use display::DisplayConfig;
-pub use drag::{
-    DEFAULT_DRAG_THRESHOLD, DragConfig, DragData, DragEffect, DragEvent, DragSource, DragState,
-    DropResult, DropTarget,
-};
+pub use drag::{DEFAULT_DRAG_THRESHOLD, DragConfig, DragData, DragSource, DragState, DropTarget};
 pub use events::{
     Event, EventResult, FilterResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers,
     PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
 };
-pub use file_drop::{FileDropHandler, FileDropState, FileFilter};
+pub use file_drop::{FileDropFilter, FileDropHandler, FileDropState};
 pub use filter::{
     BlurRamp, ColorMatrix, Filter, FilterChain, FilterSegment, MAX_PROGRESSIVE_SIGMA,
 };

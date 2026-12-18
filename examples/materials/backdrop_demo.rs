@@ -239,14 +239,12 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
 impl App for BackdropApp {
     fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
         // Configure global backdrop settings.
-        renderer
-            .compositor_mut()
-            .set_backdrop_config(lumina::compositor::BackdropConfig {
-                blur_radius: self.blur_radius,
-                capture_scale: 0.5,
-                effect_strength: 0.9,
-                ..Default::default()
-            });
+        renderer.compositor_mut().set_backdrop_config(
+            lumina::compositor::BackdropConfig::default()
+                .blur_radius(self.blur_radius)
+                .capture_scale(0.5)
+                .effect_strength(0.9),
+        );
 
         self.rebuild_view_tree(renderer);
 

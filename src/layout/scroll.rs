@@ -40,6 +40,7 @@ use crate::math::spring_step;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum OverscrollMode {
     /// Rubber-band bounce (macOS/iOS).
     Bounce,

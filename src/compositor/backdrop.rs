@@ -18,6 +18,7 @@ use crate::compositor::config::BackdropConfig;
 /// rounded-rect, which silently masked nothing and filled the whole bounding
 /// box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ClipShape {
     /// Rounded rectangle (the default). Corner radii live on the region.
     #[default]
@@ -80,6 +81,7 @@ impl ClipShape {
 /// the entire screen. Each region has its own configuration, allowing
 /// for different blur strengths, vibrancy, etc. per element.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct BackdropRegion {
     /// Un-rotated bounding rectangle in logical pixels: (x, y, width, height).
     ///
@@ -352,6 +354,7 @@ impl BackdropRegion {
 /// Use this with [`partition_quads`] to split a quad list into background,
 /// foreground, and overlay groups based on their [`RenderLayer`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PartitionedQuads<'a> {
     /// Background layer quads (render first, will be blurred).
     pub background: Vec<&'a QuadInstance>,

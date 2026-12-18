@@ -34,6 +34,7 @@
 /// and Cmd on macOS, following platform conventions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Modifier {
     /// Ctrl on Windows/Linux, Cmd on macOS.
     /// Use this for standard shortcuts like Save, Open, Copy, etc.
@@ -112,6 +113,7 @@ impl Modifier {
 /// A physical keyboard key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Key {
     // Letters
     /// The A key

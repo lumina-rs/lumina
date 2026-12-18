@@ -20,6 +20,7 @@
 /// else (a [`Compositor`](crate::compositor::Compositor) built directly, a
 /// headless frame) starts undilated, on every platform alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum GlyphDilation {
     /// Draw outlines as designed.
     #[default]

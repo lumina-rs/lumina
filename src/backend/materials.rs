@@ -413,7 +413,7 @@ pub struct QuadMaterial {
 /// `from_default_material_reads_library_defaults`). That is why the
 /// noise-stability bit is stored *inverted*: `noise_stable` defaults to
 /// `true`, so the bit records the non-default state.
-pub mod backdrop_flags {
+pub(crate) mod backdrop_flags {
     /// Inverse of `BackdropConfig::noise_stable` (which defaults to true).
     pub const NOISE_UNSTABLE: u32 = 1 << 0;
     /// `BackdropConfig::blue_noise`.
@@ -529,6 +529,7 @@ pub struct Shadow {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum ShadowMode {
     /// Standard solid-color shadow (default). The shadow renders in the
     /// color given to [`Material::shadow`] / [`Material::box_shadow`].

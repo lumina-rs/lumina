@@ -40,46 +40,40 @@ fn render_magnifier_scene(
     }
     harness.compositor_mut().set_preferences(prefs);
 
-    let groups = vec![
-        ClippedQuadGroup {
-            quads: vec![
-                // Full dark background
-                Quad::new()
-                    .at(0.0, 0.0)
-                    .z(0.0)
-                    .size(W as f32, H as f32)
-                    .color(bg),
-                // Lower blue band y = 120..200
-                Quad::new()
-                    .at(0.0, 120.0)
-                    .z(0.1)
-                    .size(W as f32, 80.0)
-                    .color(band_blue),
-                // Crisp 20 px red vertical stripe centered at x = 200 (x = 190..210)
-                Quad::new()
-                    .at(190.0, 120.0)
-                    .z(0.2)
-                    .size(20.0, 80.0)
-                    .color(stripe_red),
-            ],
-            ..Default::default()
-        },
-        ClippedQuadGroup {
-            quads: vec![
-                Quad::new()
-                    .at(140.0, 30.0)
-                    .z(1.0)
-                    .size(120.0, 80.0)
-                    .with_style(lumina::api::Style::new().shape(Shape::Ellipse))
-                    .with_material(
-                        Material::magnifier(scale, offset)
-                            .border(2.0, Color::WHITE.with_alpha(0.8)),
-                    ),
-            ],
-            overlay_index: Some(0),
-            ..Default::default()
-        },
+    let mut bg_group = ClippedQuadGroup::default();
+    bg_group.quads = vec![
+        // Full dark background
+        Quad::new()
+            .at(0.0, 0.0)
+            .z(0.0)
+            .size(W as f32, H as f32)
+            .color(bg),
+        // Lower blue band y = 120..200
+        Quad::new()
+            .at(0.0, 120.0)
+            .z(0.1)
+            .size(W as f32, 80.0)
+            .color(band_blue),
+        // Crisp 20 px red vertical stripe centered at x = 200 (x = 190..210)
+        Quad::new()
+            .at(190.0, 120.0)
+            .z(0.2)
+            .size(20.0, 80.0)
+            .color(stripe_red),
     ];
+    let mut lens_group = ClippedQuadGroup::default();
+    lens_group.quads = vec![
+        Quad::new()
+            .at(140.0, 30.0)
+            .z(1.0)
+            .size(120.0, 80.0)
+            .with_style(lumina::api::Style::new().shape(Shape::Ellipse))
+            .with_material(
+                Material::magnifier(scale, offset).border(2.0, Color::WHITE.with_alpha(0.8)),
+            ),
+    ];
+    lens_group.overlay_index = Some(0);
+    let groups = vec![bg_group, lens_group];
 
     let pixels = harness
         .render_clipped_groups_cached(&groups, wgpu::Color::BLACK, 1, &[], true)

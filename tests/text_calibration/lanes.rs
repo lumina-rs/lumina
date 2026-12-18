@@ -1,10 +1,10 @@
 //! Lumina's own text, one renderer per lane and blend space.
 
+use lumina::View;
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 use lumina::layout::PositionedText;
 use lumina::text::{GlyphContrast, GlyphDilation, GlyphHinting};
-use lumina::{TextOverflow, View};
 
 use crate::specimen::{Cell, DrawError, Renderer, Sheet, Specimen};
 
@@ -107,42 +107,24 @@ impl Lane {
         let ink = Color::rgb(r, g, b);
         let [r, g, b] = specimen.colours.paper;
         let paper = Color::rgb(r, g, b);
-        PositionedText {
-            view_id: View::new().id(),
-            text: specimen.text.to_string(),
-            spans: Vec::new(),
-            x,
-            y,
-            z_index: 1.0,
-            width: width - x,
-            height: height - y,
-            font_size: specimen.size,
-            line_height: specimen.size * 1.25,
-            color: [ink.r, ink.g, ink.b, 1.0],
-            // Stated, as a tree states it for text on a solid fill: a
-            // linear target's lanes are measured as an interface draws them.
-            paper: Some([paper.r, paper.g, paper.b]),
-            overflow: TextOverflow::Clip,
-            clip_bounds: None,
-            shadow: None,
-            outline: None,
-            vibrant: None,
-            font_family: Some(specimen.face.family.clone()),
-            font_weight: Some(specimen.face.weight),
-            font_style: None,
-            font_features: None,
-            letter_spacing: 0.0,
-            render_layer: Default::default(),
-            text_scale: 1.0,
-            rotation: 0.0,
-            scroll_container_key: None,
-            filter_layer: None,
-            isolated_layer: None,
-            screen_layer: None,
-            view_key: None,
-            edit_info: None,
-            scalable: self.scalable(),
-        }
+        let mut item = PositionedText::default();
+        item.view_id = View::new().id();
+        item.text = specimen.text.to_string();
+        item.x = x;
+        item.y = y;
+        item.z_index = 1.0;
+        item.width = width - x;
+        item.height = height - y;
+        item.font_size = specimen.size;
+        item.line_height = specimen.size * 1.25;
+        item.color = [ink.r, ink.g, ink.b, 1.0];
+        // Stated, as a tree states it for text on a solid fill: a
+        // linear target's lanes are measured as an interface draws them.
+        item.paper = Some([paper.r, paper.g, paper.b]);
+        item.font_family = Some(specimen.face.family.clone());
+        item.font_weight = Some(specimen.face.weight);
+        item.scalable = self.scalable();
+        item
     }
 }
 
@@ -190,10 +172,12 @@ impl Renderer for Lane {
         let dilated = match self.dilation {
             GlyphDilation::Undilated => "",
             GlyphDilation::ByInkAndSize => " dilated",
+            _ => " other-dilation",
         };
         let contrast = match self.contrast {
             GlyphContrast::Unadjusted => "",
             GlyphContrast::DirectWrite => " DirectWrite",
+            _ => " other-contrast",
         };
         format!("lumina {glyphs}{dilated}{contrast}, {target} target")
     }

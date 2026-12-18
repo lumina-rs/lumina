@@ -64,7 +64,7 @@ use lumina::text::{
     prev_grapheme, prev_word,
 };
 // Platform key conversions (From<KeyCode> for Key, From<ModifiersState> for Modifiers)
-// are automatically available via lumina::api::platform_keys
+// are implemented in lumina.
 use lumina::api::events::Modifiers;
 use lumina::{
     Clipboard, Color, Quad, Radius, RichText, Space, SpanStyle, StyledSpan, TextOverflow, TextSpan,
@@ -1790,6 +1790,7 @@ impl App for RichTextEditorApp {
                             }
                             // Tab / Shift+Tab are intercepted above to cycle samples.
                             TextEditAction::InsertTab => {}
+                            _ => {}
                         }
                         self.state.last_activity = Instant::now();
                         return;

@@ -48,6 +48,7 @@ pub struct PersistentNode {
 /// Used for tracing instrumentation to summarize what happened during
 /// a tree rebuild.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DiffStats {
     /// Nodes created fresh (no previous key match).
     pub nodes_created: usize,

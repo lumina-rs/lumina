@@ -232,6 +232,7 @@ impl ColorPalette {
 /// - Percentage: `"50%"`
 /// - Auto sizing: `"auto"`
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[non_exhaustive]
 pub struct StyleDef {
     // === Layout Properties ===
     /// Width of the view. Examples: `"100px"`, `"50%"`, `"auto"`

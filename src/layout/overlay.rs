@@ -166,6 +166,7 @@ impl Backdrop {
 
 /// How the keyboard reaches the views of an [`OverlayLayer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum OverlayFocus {
     /// Every key goes to this layer alone: Tab stays within it, and nothing
     /// beneath it can be reached from the keyboard. A modal.

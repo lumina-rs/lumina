@@ -23,6 +23,7 @@ use super::readback::ReadbackError;
 /// without clipping, switch the tone mapping operator away from
 /// `Passthrough` before requesting the screenshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Screenshot {
     /// Width in physical pixels.
     pub width: u32,
@@ -34,6 +35,7 @@ pub struct Screenshot {
 
 /// Why a requested screenshot could not be produced.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ScreenshotError {
     /// The surface cannot be read back on this device or format.
     #[error("surface cannot be read back: {0}")]

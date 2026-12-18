@@ -42,6 +42,7 @@
 /// Each command can be applied to a text buffer and returns an inverse
 /// command that undoes the operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EditCommand {
     /// Insert text at a byte offset.
     Insert(InsertText),

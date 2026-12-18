@@ -16,6 +16,7 @@ use super::LayoutError;
 /// Used for text nodes with wrapping enabled, where the size depends
 /// on the available width determined during layout.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum NodeContext {
     /// A text node that needs measurement during layout.
     Text {

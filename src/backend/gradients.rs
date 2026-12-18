@@ -58,6 +58,7 @@ use crate::api::Color;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
+#[non_exhaustive]
 pub enum GradientType {
     /// Linear gradient along a direction vector.
     ///
@@ -81,6 +82,7 @@ pub enum GradientType {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
+#[non_exhaustive]
 pub enum GradientTile {
     /// Clamp to edge colors (no repeat).
     #[default]
@@ -99,6 +101,7 @@ pub enum GradientTile {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
+#[non_exhaustive]
 pub enum ColorSpace {
     /// Linear-light sRGB interpolation (CSS `in srgb-linear`; the default, fast).
     ///
@@ -739,6 +742,7 @@ impl Gradient {
 
 /// Error type for gradient operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum GradientError {
     /// Failed to create GPU buffer.
     #[error("Failed to create gradient buffer: {0}")]

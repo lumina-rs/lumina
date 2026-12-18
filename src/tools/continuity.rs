@@ -117,6 +117,7 @@ impl ContinuityRecorder {
 
 /// What a recording found.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContinuityReport {
     /// Jumps while some other region moved continuously: the guideline's
     /// failure, a part that snaps beside a part that glides.
@@ -140,6 +141,7 @@ impl ContinuityReport {
 
 /// One region's jump on one frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Discontinuity {
     /// The region's readable name.
     pub name: String,
@@ -157,6 +159,7 @@ pub struct Discontinuity {
 
 /// A kind of jump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Change {
     /// Arrived painted, with nothing fading or carrying it in.
     Appeared,

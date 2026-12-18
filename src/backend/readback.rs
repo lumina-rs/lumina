@@ -9,6 +9,7 @@ use super::allocate::{self, OverDeviceLimit};
 
 /// Errors that can occur during texture readback.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReadbackError {
     /// Failed to map the staging buffer for reading.
     #[error("Buffer mapping failed: {0}")]

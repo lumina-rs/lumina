@@ -124,6 +124,7 @@ fn operator_name(op: ToneMapOperator) -> &'static str {
         ToneMapOperator::AcesFilmic => "ACES Filmic",
         ToneMapOperator::Reinhard => "Reinhard",
         ToneMapOperator::Passthrough => "Passthrough",
+        _ => "Other",
     }
 }
 

@@ -63,6 +63,7 @@
 /// assert!(ease.evaluate(0.75) > 0.75);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub enum TimingFunction {
     /// Linear interpolation (no easing).
     ///

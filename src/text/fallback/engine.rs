@@ -31,6 +31,7 @@ use super::{FallbackResolver, FetchFailure, FetchState, FontSlice, FontSliceMani
 
 /// A family CSS manifest to fetch (expect UTF-8 CSS text).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CssFetch {
     /// Family the CSS describes — echo it back in
     /// [`FallbackEngine::css_arrived`].
@@ -42,6 +43,7 @@ pub struct CssFetch {
 /// A font slice to fetch (expect font bytes; TTF/OTF/WOFF2 — `load_font`
 /// is format-transparent).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FontFetch {
     /// Family the slice belongs to, for logging.
     pub family: String,
@@ -61,6 +63,7 @@ impl FontFetch {
 /// What the caller should fetch right now. Both lists are deduplicated and
 /// already marked in-flight; executing a plan twice would double-fetch.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FetchPlan {
     /// Family CSS manifests to fetch.
     pub css: Vec<CssFetch>,

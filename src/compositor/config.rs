@@ -29,6 +29,7 @@ pub(crate) const SOLID_FALLBACK_DARK: Color = Color::rgb(51, 51, 51);
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[repr(u32)]
+#[non_exhaustive]
 pub enum BlurAlgorithm {
     /// Classic Gaussian blur with separable passes: exact, O(σ) taps per
     /// pixel, the reference the others are calibrated against.
@@ -58,6 +59,7 @@ impl BlurAlgorithm {
 
 /// Material quality presets for performance scaling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MaterialQuality {
     /// Fastest. Kawase 2 iterations, gamma-space blur.
     /// Target: integrated GPU, mobile, battery-conscious.
@@ -85,6 +87,7 @@ pub enum MaterialQuality {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum VibrancyBlendMode {
     /// Select lighten/darken based on neighborhood average luminance.
     ///
@@ -300,6 +303,7 @@ impl AdaptiveVibrancyConfig {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct BackdropConfig {
     // === Blur Settings ===
     /// Gaussian-equivalent σ of the blur in logical pixels, whichever
@@ -1377,6 +1381,7 @@ impl BackdropConfig {
 /// Use this when integrating Lumina with a game engine to render UI
 /// as an overlay texture that can be composited over the game scene.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct OverlayConfig {
     /// Texture format to use (must match game's format).
     pub format: wgpu::TextureFormat,

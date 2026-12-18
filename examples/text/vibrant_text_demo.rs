@@ -95,13 +95,11 @@ impl App for VibrantTextApp {
             .text("Vibrant Custom (Blue Tint)")
             .at(20.0, 130.0)
             .size(24.0)
-            .vibrant(VibrantTextConfig {
-                primary_color: [0.8, 0.9, 1.0, 1.0],
-                secondary_color: [0.0, 0.2, 0.4, 1.0],
-                lum_min: 0.3,
-                lum_max: 0.7,
-                contrast_boost: 0.3,
-            })
+            .vibrant(
+                VibrantTextConfig::with_colors([0.8, 0.9, 1.0, 1.0], [0.0, 0.2, 0.4, 1.0])
+                    .with_thresholds(0.3, 0.7)
+                    .with_contrast_boost(0.3),
+            )
             .queue();
 
         // Row of vibrant text across stripes

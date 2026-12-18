@@ -45,6 +45,7 @@ pub enum ExitMode {
 /// [`View::transition_out`](crate::View::transition_out), and
 /// [`View::animate_layout`](crate::View::animate_layout).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ChildAnimation {
     /// Away-state a child animates *from* on enter (and the fallback exit shape).
     pub enter: ViewTransition,

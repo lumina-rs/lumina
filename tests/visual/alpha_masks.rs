@@ -69,19 +69,10 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 fn group(alpha_mask: Option<&Mask>, quads: Vec<Quad>) -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        filter: None,
-        clip_rect: None,
-        clip_shapes: vec![],
-        alpha_mask: alpha_mask.map(Mask::region),
-        quads,
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.alpha_mask = alpha_mask.map(Mask::region);
+    g.quads = quads;
+    g
 }
 
 /// A quad filling `[x, y, width, height]` in `color`.

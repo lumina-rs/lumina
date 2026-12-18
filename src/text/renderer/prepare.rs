@@ -24,6 +24,7 @@ use super::*;
 /// );
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct TextPrepareOptions {
     /// Additional horizontal advance after each glyph (spaces counted) in
     /// logical pixels, matching layout measurement.

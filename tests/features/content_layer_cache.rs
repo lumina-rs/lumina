@@ -1179,7 +1179,6 @@ fn backdrop_blur_inside_alpha_mask_matches_uncached_render() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn vibrant_text_renders_inside_cached_container() {
-    use lumina::TextOverflow;
     use lumina::api::{Quad, Style, View};
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::compositor::VibrantTextConfig;
@@ -1190,66 +1189,36 @@ fn vibrant_text_renders_inside_cached_container() {
         pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
 
     // Vibrant text routed to the cached container.
-    let text = PositionedText {
-        view_id: View::new().id(),
-        text: "VIBRANT".to_string(),
-        spans: Vec::new(),
-        x: 10.0,
-        y: 30.0,
-        z_index: 1.0,
-        width: 130.0,
-        height: 30.0,
-        font_size: 22.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: Some(VibrantTextConfig::default()),
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: Some(std::sync::Arc::from("scroller")),
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    };
+    let mut text = PositionedText::default();
+    text.view_id = View::new().id();
+    text.text = "VIBRANT".to_string();
+    text.x = 10.0;
+    text.y = 30.0;
+    text.z_index = 1.0;
+    text.width = 130.0;
+    text.height = 30.0;
+    text.font_size = 22.0;
+    text.line_height = 1.2;
+    text.vibrant = Some(VibrantTextConfig::default());
+    text.scroll_container_key = Some(std::sync::Arc::from("scroller"));
     ctx.compositor_mut().queue_positioned_text(vec![text]);
 
     // A dark opaque backdrop quad inside the container, so the vibrant
     // shader adapts toward the primary (white) color.
-    let backdrop_quad = Quad {
-        position: [0.0, 0.0, 0.0],
-        size: [150.0, 100.0],
-        style: Style::new().background(Color::srgb(0.05, 0.05, 0.1)),
-        render_layer: Default::default(),
-        camera: None,
-    };
-    let groups = vec![ClippedQuadGroup {
-        clip_rect: Some([0.0, 0.0, 150.0, 100.0]),
-        quads: vec![backdrop_quad],
-        scroll_container_key: Some(std::sync::Arc::from("scroller")),
-        ..Default::default()
-    }];
-    let infos = vec![ScrollContainerInfo {
-        key: "scroller".to_string(),
-        bounds: [0.0, 0.0, 150.0, 100.0],
-        clip: [0.0, 0.0, 150.0, 100.0],
-        offset: (0.0, 0.0),
-        overscan: [0.0; 4],
-        z: 0.0,
-        clip_rounded_rect: None,
-    }];
+    let backdrop_quad = Quad::new()
+        .at(0.0, 0.0)
+        .size(150.0, 100.0)
+        .with_style(Style::new().background(Color::srgb(0.05, 0.05, 0.1)));
+    let mut group = ClippedQuadGroup::default();
+    group.clip_rect = Some([0.0, 0.0, 150.0, 100.0]);
+    group.quads = vec![backdrop_quad];
+    group.scroll_container_key = Some(std::sync::Arc::from("scroller"));
+    let groups = vec![group];
+    let mut info = ScrollContainerInfo::default();
+    info.key = "scroller".to_string();
+    info.bounds = [0.0, 0.0, 150.0, 100.0];
+    info.clip = [0.0, 0.0, 150.0, 100.0];
+    let infos = vec![info];
 
     let device = ctx.device().clone();
     let queue = ctx.queue().clone();
@@ -1418,7 +1387,6 @@ fn vibrant_text_matches_uncached_render() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn text_renders_inside_cached_container() {
-    use lumina::TextOverflow;
     use lumina::api::{Quad, Style, View};
     use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
     use lumina::layout::{ClippedQuadGroup, PositionedText, ScrollContainerInfo};
@@ -1427,39 +1395,20 @@ fn text_renders_inside_cached_container() {
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("headless context with text");
 
-    let make_text = |scroll_key: Option<String>| PositionedText {
-        view_id: View::new().id(),
-        text: "HELLO PANELS".to_string(),
-        spans: Vec::new(),
-        x: 165.0,
-        y: 55.0,
-        z_index: 1.0,
-        width: 130.0,
-        height: 30.0,
-        font_size: 22.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: Some([160.0, 30.0, 150.0, 100.0]),
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: scroll_key.map(std::sync::Arc::from),
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
+    let make_text = |scroll_key: Option<String>| {
+        let mut item = PositionedText::default();
+        item.view_id = View::new().id();
+        item.text = "HELLO PANELS".to_string();
+        item.x = 165.0;
+        item.y = 55.0;
+        item.z_index = 1.0;
+        item.width = 130.0;
+        item.height = 30.0;
+        item.font_size = 22.0;
+        item.line_height = 1.2;
+        item.clip_bounds = Some([160.0, 30.0, 150.0, 100.0]);
+        item.scroll_container_key = scroll_key.map(std::sync::Arc::from);
+        item
     };
 
     let bright_pixels = |pixels: &[u8]| -> usize {
@@ -1479,29 +1428,23 @@ fn text_renders_inside_cached_container() {
     let mut render = |scroll_key: Option<String>| -> Vec<u8> {
         ctx.compositor_mut()
             .queue_positioned_text(vec![make_text(scroll_key.clone())]);
-        let quad = Quad {
-            position: [160.0, 30.0, 0.0],
-            size: [150.0, 100.0],
-            style: Style::new().background(Color::srgb(0.05, 0.05, 0.1)),
-            render_layer: Default::default(),
-            camera: None,
-        };
-        let groups = vec![ClippedQuadGroup {
-            clip_rect: Some([160.0, 30.0, 150.0, 100.0]),
-            quads: vec![quad],
-            scroll_container_key: scroll_key.as_deref().map(std::sync::Arc::from),
-            ..Default::default()
-        }];
+        let quad = Quad::new()
+            .at(160.0, 30.0)
+            .size(150.0, 100.0)
+            .with_style(Style::new().background(Color::srgb(0.05, 0.05, 0.1)));
+        let mut group = ClippedQuadGroup::default();
+        group.clip_rect = Some([160.0, 30.0, 150.0, 100.0]);
+        group.quads = vec![quad];
+        group.scroll_container_key = scroll_key.as_deref().map(std::sync::Arc::from);
+        let groups = vec![group];
         let infos: Vec<ScrollContainerInfo> = scroll_key
             .iter()
-            .map(|k| ScrollContainerInfo {
-                key: k.clone(),
-                bounds: [160.0, 30.0, 150.0, 100.0],
-                clip: [160.0, 30.0, 150.0, 100.0],
-                offset: (0.0, 0.0),
-                overscan: [0.0; 4],
-                z: 0.0,
-                clip_rounded_rect: None,
+            .map(|k| {
+                let mut info = ScrollContainerInfo::default();
+                info.key = k.clone();
+                info.bounds = [160.0, 30.0, 150.0, 100.0];
+                info.clip = [160.0, 30.0, 150.0, 100.0];
+                info
             })
             .collect();
         let device = ctx.device().clone();

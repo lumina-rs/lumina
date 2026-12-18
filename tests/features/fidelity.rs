@@ -84,10 +84,7 @@ fn refused(frame: Result<Vec<u8>, HeadlessError>) -> FidelityReport {
 /// `tree` drawn as one image, moved by `offset`: a tree's root ignores its
 /// own insets, so the transform places it.
 fn as_image(mut tree: ViewTree, (x, y): (f32, f32)) -> ViewTree {
-    tree.set_transform(RenderTransform {
-        force_rtt: true,
-        ..RenderTransform::with_offset(x, y)
-    });
+    tree.set_transform(RenderTransform::with_offset(x, y).force_rtt(true));
     tree
 }
 
@@ -562,10 +559,7 @@ fn a_screen_showing_more_than_the_device_holds_is_reported_dropped() {
     let outgoing = laid_out(&mut ctx, tall());
     let incoming = laid_out(&mut ctx, tall());
     // Anchored at the top edge, so the shrunk screen lands in the window.
-    let shrunk = lumina::ViewTransition {
-        scale_anchor: [0.5, 0.0],
-        ..lumina::ViewTransition::scale(0.1)
-    };
+    let shrunk = lumina::ViewTransition::scale(0.1).with_anchor(0.5, 0.0);
     let mut transition = ScreenTransition::new(
         outgoing,
         incoming,
@@ -818,10 +812,8 @@ fn text_past_the_largest_raster_draws_on_every_raster_path() {
     assert_pangram_drew_stretched(&ctx, &pixels, "outlined text");
 
     let mut ctx = context(HeadlessConfig::new(W, H).with_vibrant_text());
-    let config = lumina::VibrantTextConfig {
-        primary_color: [1.0; 4],
-        ..Default::default()
-    };
+    let mut config = lumina::VibrantTextConfig::default();
+    config.primary_color = [1.0; 4];
     let tree = laid_out(&mut ctx, window(vec![pangram(SIZE).text_vibrant(config)]));
     let pixels = ctx
         .render_clipped_view_tree(&tree, CLEAR)

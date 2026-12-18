@@ -15,6 +15,7 @@ use evdev::{Device, KeyCode, PropType};
 /// Input events from devices. Positions are physical pixels on the screen
 /// the [`InputProcessor`] was sized for, origin top-left.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum InputEvent {
     /// Mouse/pointer relative motion.
     PointerMotion {
@@ -116,6 +117,7 @@ pub enum TouchEventType {
 
 /// Errors that can occur during input processing.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum InputError {
     /// Failed to enumerate input devices.
     #[error("failed to enumerate input devices: {0}")]

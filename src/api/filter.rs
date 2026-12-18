@@ -45,6 +45,7 @@ use crate::api::Color;
 /// [`Filter::then`] into a [`FilterChain`], which folds the whole list into one
 /// [`ColorMatrix`] for a single-pass GPU apply.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Filter {
     /// Brightness. `1.0` unchanged, `0.0` black, `2.0` double. CSS `brightness()`.
     Brightness(f32),
@@ -110,6 +111,7 @@ pub const MAX_PROGRESSIVE_SIGMA: f32 = 64.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum BlurRamp {
     /// Ramp value = the pixel's projection onto the `from → to` segment,
     /// clamped to `[0, 1]`: 0 at `from` and everything behind it, 1 at `to` and
@@ -564,6 +566,7 @@ impl FilterChain {
 /// [`FilterChain::segments`]): a folded colour run is one
 /// [`Color`](FilterSegment::Color) matrix pass; each spatial op is its own pass.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum FilterSegment {
     /// A maximal run of consecutive colour ops, folded into one matrix.
     Color(ColorMatrix),

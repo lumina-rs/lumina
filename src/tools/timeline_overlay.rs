@@ -85,6 +85,7 @@ impl Default for TimelineConfig {
 
 /// Hit test result for timeline interaction.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum TimelineHit {
     /// Click missed the timeline overlay
     None,

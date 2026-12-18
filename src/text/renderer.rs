@@ -348,6 +348,7 @@ fn coverage(image: cosmic_text::SwashImage) -> Vec<u8> {
 
 /// Statistics for buffer cache performance monitoring.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct BufferCacheStats {
     /// Number of cache hits this session.
     pub hits: u64,

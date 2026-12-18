@@ -57,6 +57,7 @@ fn retry_delay(failures: u32) -> Duration {
 
 /// Why a font fetch failed, which decides whether it is tried again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FetchFailure {
     /// The fetch may succeed later: no connection, a dropped response, or a
     /// server too busy or broken to answer now (HTTP 408, 425, 429, 5xx).
@@ -81,6 +82,7 @@ impl FetchFailure {
 /// One fetchable font subset, mirroring a CSS `@font-face` rule with
 /// `unicode-range`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FontSlice {
     /// Family the slice belongs to (e.g. `"Noto Sans JP"`). Informational —
     /// the loaded font's own naming tables drive fontdb registration.

@@ -69,6 +69,7 @@ pub mod tools;
 // Test utilities (available in tests and with testing feature)
 #[cfg(any(test, feature = "testing"))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[doc(hidden)]
 pub mod testing;
 
 // Accessibility re-exports (requires a11y feature)
@@ -111,11 +112,8 @@ pub use api::{
     DisplayConfig,
     DragConfig,
     DragData,
-    DragEffect,
-    DragEvent,
     DragSource,
     DragState,
-    DropResult,
     DropTarget,
     Edge,
     Effect,
@@ -287,9 +285,6 @@ pub use backend::{
 };
 // Backend re-exports - compositing/filter color space
 pub use backend::BlendSpace;
-// Platform trait re-exports (requires platform-trait feature)
-#[cfg(feature = "platform-trait")]
-pub use backend::{PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers};
 
 // Web-specific re-exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]

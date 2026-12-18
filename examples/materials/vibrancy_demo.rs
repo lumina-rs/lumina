@@ -139,37 +139,35 @@ impl VibrancyApp {
         let blur_scale = self.blur_radius / 20.0;
         let vibrancy_delta = self.vibrancy - 1.6;
         let noise_delta = self.noise_intensity - 0.025;
-        BackdropConfig {
-            algorithm: self.blur_algorithm,
-            blur_radius: (base.blur_radius * blur_scale).clamp(1.0, 60.0),
-            vibrancy: (base.vibrancy + vibrancy_delta).clamp(0.0, 3.0),
-            brightness: (base.brightness + self.brightness).clamp(-0.5, 0.5),
-            noise_intensity: (base.noise_intensity + noise_delta).clamp(0.0, 0.15),
-            filter_space: if self.linear_space {
+        let mut config = base
+            .algorithm(self.blur_algorithm)
+            .blur_radius((base.blur_radius * blur_scale).clamp(1.0, 60.0))
+            .vibrancy((base.vibrancy + vibrancy_delta).clamp(0.0, 3.0))
+            .brightness((base.brightness + self.brightness).clamp(-0.5, 0.5))
+            .noise_intensity((base.noise_intensity + noise_delta).clamp(0.0, 0.15))
+            .filter_space(if self.linear_space {
                 lumina::BlendSpace::Linear
             } else {
                 lumina::BlendSpace::Srgb
-            },
-            reduced_transparency: self.reduced_transparency,
-            ..base
-        }
+            });
+        config.reduced_transparency = self.reduced_transparency;
+        config
     }
 
     fn global_backdrop_config(&self) -> BackdropConfig {
-        BackdropConfig {
-            algorithm: self.blur_algorithm,
-            blur_radius: self.blur_radius,
-            vibrancy: self.vibrancy,
-            brightness: self.brightness,
-            noise_intensity: self.noise_intensity,
-            filter_space: if self.linear_space {
+        let mut config = BackdropConfig::default()
+            .algorithm(self.blur_algorithm)
+            .blur_radius(self.blur_radius)
+            .vibrancy(self.vibrancy)
+            .brightness(self.brightness)
+            .noise_intensity(self.noise_intensity)
+            .filter_space(if self.linear_space {
                 lumina::BlendSpace::Linear
             } else {
                 lumina::BlendSpace::Srgb
-            },
-            reduced_transparency: self.reduced_transparency,
-            ..Default::default()
-        }
+            });
+        config.reduced_transparency = self.reduced_transparency;
+        config
     }
 
     fn sync_materials(&mut self, renderer: &mut Renderer) {
@@ -183,11 +181,9 @@ impl VibrancyApp {
         let (w, h) = renderer.size();
         let configs = self.presets.map(|p| self.effective_preset_config(p.config));
         let global_cfg = self.global_backdrop_config();
-        let info_cfg = BackdropConfig {
-            blur_radius: (self.blur_radius * 0.8).clamp(1.0, 60.0),
-            tint: Color::srgba(0.08, 0.09, 0.14, 0.86),
-            ..global_cfg
-        };
+        let info_cfg = global_cfg
+            .blur_radius((self.blur_radius * 0.8).clamp(1.0, 60.0))
+            .tint(Color::srgba(0.08, 0.09, 0.14, 0.86));
         self.view_tree = Some(create_panel_view_tree(
             w,
             h,
@@ -215,6 +211,7 @@ impl VibrancyApp {
             BlurAlgorithm::Gaussian => "Gaussian (Quality)",
             BlurAlgorithm::Kawase => "Kawase (Balanced)",
             BlurAlgorithm::DualFilter => "DualFilter (Fast)",
+            _ => "Other",
         };
         println!("\n--- Current Settings ---");
         println!("Algorithm: {}", algo_name);
@@ -671,6 +668,7 @@ impl App for VibrancyApp {
                 BlurAlgorithm::Gaussian => "Gaussian",
                 BlurAlgorithm::Kawase => "Kawase",
                 BlurAlgorithm::DualFilter => "DualFilter",
+                _ => "Other",
             };
             let title = if self.paused {
                 "Visual Vibrancy Engine (PAUSED)"
@@ -759,6 +757,7 @@ impl App for VibrancyApp {
                 BlurAlgorithm::Gaussian => "Gaussian",
                 BlurAlgorithm::Kawase => "Kawase",
                 BlurAlgorithm::DualFilter => "DualFilter",
+                _ => "Other",
             };
             println!(
                 "FPS: {:.1} | {} | Radius: {:.0} | Vibrancy: {:.1}",

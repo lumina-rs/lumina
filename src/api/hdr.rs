@@ -22,6 +22,7 @@
 /// let op = ToneMapOperator::Reinhard;
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ToneMapOperator {
     /// ACES Filmic — cinematic highlight rolloff with good saturation.
     ///
@@ -60,6 +61,7 @@ impl ToneMapOperator {
 /// [`Renderer::display_target`](crate::Renderer::display_target); the tonemap
 /// pass encodes for it and screenshots decode from it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DisplayEncoding {
     /// Standard dynamic range: BT.709 primaries, the surface's sRGB view
     /// applies the transfer function. Values above 1.0 clip.

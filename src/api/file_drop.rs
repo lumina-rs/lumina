@@ -32,7 +32,7 @@
 use std::path::PathBuf;
 
 /// Type alias for file acceptance filter predicates.
-pub type FileFilter = Box<dyn Fn(&PathBuf) -> bool + Send + Sync>;
+pub type FileDropFilter = Box<dyn Fn(&PathBuf) -> bool + Send + Sync>;
 
 /// State of a drag operation.
 ///
@@ -125,7 +125,7 @@ impl FileDropState {
 /// ```
 pub struct FileDropHandler {
     state: FileDropState,
-    accept_filter: Option<FileFilter>,
+    accept_filter: Option<FileDropFilter>,
 }
 
 impl FileDropHandler {

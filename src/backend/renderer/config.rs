@@ -9,6 +9,7 @@ use crate::compositor::CompositorError;
 /// Mirrors the failure variants of [`wgpu::Surface::get_current_texture`] so
 /// applications can react to each case without matching on error strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SurfaceFailure {
     /// Acquisition timed out. Transient — skip the frame and try again.
     Timeout,
@@ -42,6 +43,7 @@ impl std::fmt::Display for SurfaceFailure {
 
 /// Errors that can occur during rendering.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum RenderError {
     /// Failed to request GPU adapter
     #[error("failed to request GPU adapter")]
@@ -95,6 +97,7 @@ pub enum RenderError {
 ///
 /// Different modes trade off between latency, tearing, and frame pacing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum PresentationMode {
     /// VSync enabled - frames wait for display refresh (no tearing, higher latency).
     Vsync,
@@ -190,6 +193,7 @@ impl PresentationMode {
 /// let (renderer, window) = Renderer::create_window_with_config(attrs, event_loop, config).await?;
 /// ```
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct RendererConfig {
     /// Presentation mode. Default: Mailbox.
     pub presentation_mode: PresentationMode,

@@ -55,6 +55,7 @@ use std::rc::Rc;
 ///
 /// These events can be handled via callbacks or observed through a Signal.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub enum AnimationEvent {
     /// Animation has started playing.
     Started,

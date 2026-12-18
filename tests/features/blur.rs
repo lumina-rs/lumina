@@ -75,22 +75,13 @@ fn backdrop_config_presets() {
 /// Test that algorithm selection works correctly
 #[test]
 fn blur_algorithm_selection() {
-    let gaussian = BackdropConfig {
-        algorithm: BlurAlgorithm::Gaussian,
-        ..Default::default()
-    };
+    let gaussian = BackdropConfig::default().algorithm(BlurAlgorithm::Gaussian);
     assert_eq!(gaussian.algorithm, BlurAlgorithm::Gaussian);
 
-    let kawase = BackdropConfig {
-        algorithm: BlurAlgorithm::Kawase,
-        ..Default::default()
-    };
+    let kawase = BackdropConfig::default().algorithm(BlurAlgorithm::Kawase);
     assert_eq!(kawase.algorithm, BlurAlgorithm::Kawase);
 
-    let dual_filter = BackdropConfig {
-        algorithm: BlurAlgorithm::DualFilter,
-        ..Default::default()
-    };
+    let dual_filter = BackdropConfig::default().algorithm(BlurAlgorithm::DualFilter);
     assert_eq!(dual_filter.algorithm, BlurAlgorithm::DualFilter);
 }
 
@@ -338,19 +329,9 @@ fn clipped_path_over_budget_trims_regions_not_the_frame() {
     use lumina::testing::CompositorTestHarness;
 
     fn group(quads: Vec<Quad>) -> ClippedQuadGroup {
-        ClippedQuadGroup {
-            filter: None,
-            clip_rect: None,
-            clip_shapes: vec![],
-            alpha_mask: None,
-            quads,
-            overlay_index: None,
-            screen_layer: None,
-            shared_element: false,
-            isolated_layer: None,
-            scroll_container_key: None,
-            ..Default::default()
-        }
+        let mut g = ClippedQuadGroup::default();
+        g.quads = quads;
+        g
     }
 
     let mut harness = pollster::block_on(CompositorTestHarness::with_backdrop_regions(800, 600, 4))

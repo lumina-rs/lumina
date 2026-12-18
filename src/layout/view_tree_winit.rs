@@ -120,6 +120,7 @@ enum TouchMode {
 /// on top of whatever the tree just did with the same event. Dispatches
 /// that do not report consumption (IME, touch) leave it `false`.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct EventResponse {
     /// Whether a view or engine interaction consumed the event.
     pub consumed: bool,
@@ -133,6 +134,7 @@ pub struct EventResponse {
 /// Produced by [`ViewTree::focused_ime`]; `Some` means the focused view
 /// accepts IME input (it has an `on_ime` handler).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FocusedIme {
     /// Content type the view declared via
     /// [`View::ime_content`](crate::api::View::ime_content), if any.

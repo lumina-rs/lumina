@@ -208,6 +208,7 @@ enum WarmedPipeline {
 ///
 /// Updated by render methods, read by the profiler for [`FrameProfile`].
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct RenderStats {
     /// Total quad instances rendered.
     pub quad_count: u32,

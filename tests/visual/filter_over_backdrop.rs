@@ -48,10 +48,9 @@ fn checkerboard_sized(w: u32, h: u32) -> ClippedQuadGroup {
             }
         }
     }
-    ClippedQuadGroup {
-        quads,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.quads = quads;
+    g
 }
 
 /// The card as one isolation group: a glass (backdrop-blur) quad, or an
@@ -72,11 +71,10 @@ fn card_at(
         Some(material) => quad.with_material(material),
         None => quad.color(Color::srgb(0.85, 0.88, 0.95)),
     };
-    ClippedQuadGroup {
-        filter: chain.map(|chain| FilterRegion::new(chain, bounds)),
-        quads: vec![quad],
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.filter = chain.map(|chain| FilterRegion::new(chain, bounds));
+    g.quads = vec![quad];
+    g
 }
 
 /// Mean absolute luminance deviation over `[x0, x1) × [y0, y1)` of an
@@ -358,31 +356,29 @@ fn check_layer_strata_interleave(harness: &mut CompositorTestHarness) {
     let red = Color::srgb(1.0, 0.05, 0.05);
     let blue = Color::srgb(0.05, 0.2, 1.0);
     let [cx, cy, cw, ch] = CARD;
-    let layer = ClippedQuadGroup {
-        filter: Some(FilterRegion::new(
-            FilterChain::new(Filter::Blur(3.0)),
-            LAYER,
-        )),
-        quads: vec![
-            Quad::new()
-                .at(25.0, 60.0)
-                .z(0.5)
-                .size(60.0, 30.0)
-                .color(red),
-            Quad::new()
-                .at(cx, cy)
-                .z(1.0)
-                .size(cw, ch)
-                .corner_radius(16.0)
-                .with_material(frost),
-            Quad::new()
-                .at(115.0, 90.0)
-                .z(2.0)
-                .size(60.0, 30.0)
-                .color(blue),
-        ],
-        ..Default::default()
-    };
+    let mut layer = ClippedQuadGroup::default();
+    layer.filter = Some(FilterRegion::new(
+        FilterChain::new(Filter::Blur(3.0)),
+        LAYER,
+    ));
+    layer.quads = vec![
+        Quad::new()
+            .at(25.0, 60.0)
+            .z(0.5)
+            .size(60.0, 30.0)
+            .color(red),
+        Quad::new()
+            .at(cx, cy)
+            .z(1.0)
+            .size(cw, ch)
+            .corner_radius(16.0)
+            .with_material(frost),
+        Quad::new()
+            .at(115.0, 90.0)
+            .z(2.0)
+            .size(60.0, 30.0)
+            .color(blue),
+    ];
 
     let pixels = harness
         .render_clipped_groups(&[checkerboard(), layer], wgpu::Color::BLACK)

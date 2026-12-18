@@ -8,7 +8,6 @@
 //! (a quad) was painted over by subsequent text glyphs. The fix: edit
 //! decoration quads render in a dedicated post-text pass.
 
-use lumina::TextOverflow;
 use lumina::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
 use lumina::api::{Color, Quad, Style, View};
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
@@ -29,40 +28,18 @@ fn dummy_view_id() -> lumina::ViewId {
 }
 
 fn make_text(text: &str, edit_info: Option<TextEditInfo>) -> PositionedText {
-    PositionedText {
-        view_id: dummy_view_id(),
-        text: text.to_string(),
-        spans: Vec::new(),
-        x: 20.0,
-        y: 30.0,
-        z_index: 1.0,
-        width: 260.0,
-        height: 30.0,
-        font_size: 20.0,
-        line_height: 1.2,
-        color: [1.0, 1.0, 1.0, 1.0],
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info,
-        scalable: false,
-    }
+    let mut item = PositionedText::default();
+    item.view_id = dummy_view_id();
+    item.text = text.to_string();
+    item.x = 20.0;
+    item.y = 30.0;
+    item.z_index = 1.0;
+    item.width = 260.0;
+    item.height = 30.0;
+    item.font_size = 20.0;
+    item.line_height = 1.2;
+    item.edit_info = edit_info;
+    item
 }
 
 fn caret_info(byte_offset: usize, color: Color) -> TextEditInfo {
@@ -305,25 +282,16 @@ fn caret_renders_in_clipped_path() {
     )];
     ctx.compositor_mut().queue_positioned_text(text);
 
-    let groups = vec![ClippedQuadGroup {
-        filter: None,
-        clip_rect: Some([0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32]),
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads: vec![Quad {
-            position: [10.0, 20.0, 0.5],
-            size: [280.0, 60.0],
-            style: Style::new().background(Color::srgb(0.2, 0.2, 0.2)),
-            render_layer: Default::default(),
-            camera: None,
-        }],
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }];
+    let mut group = ClippedQuadGroup::default();
+    group.clip_rect = Some([0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32]);
+    group.quads = vec![
+        Quad::new()
+            .at(10.0, 20.0)
+            .z(0.5)
+            .size(280.0, 60.0)
+            .with_style(Style::new().background(Color::srgb(0.2, 0.2, 0.2))),
+    ];
+    let groups = vec![group];
 
     let pixels = ctx
         .render_clipped_groups(&groups, BG_COLOR)
@@ -348,25 +316,16 @@ fn selection_renders_in_clipped_path() {
     )];
     ctx.compositor_mut().queue_positioned_text(text);
 
-    let groups = vec![ClippedQuadGroup {
-        filter: None,
-        clip_rect: Some([0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32]),
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads: vec![Quad {
-            position: [10.0, 20.0, 0.5],
-            size: [280.0, 60.0],
-            style: Style::new().background(Color::srgb(0.2, 0.2, 0.2)),
-            render_layer: Default::default(),
-            camera: None,
-        }],
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }];
+    let mut group = ClippedQuadGroup::default();
+    group.clip_rect = Some([0.0, 0.0, TEST_WIDTH as f32, TEST_HEIGHT as f32]);
+    group.quads = vec![
+        Quad::new()
+            .at(10.0, 20.0)
+            .z(0.5)
+            .size(280.0, 60.0)
+            .with_style(Style::new().background(Color::srgb(0.2, 0.2, 0.2))),
+    ];
+    let groups = vec![group];
 
     let pixels = ctx
         .render_clipped_groups(&groups, BG_COLOR)

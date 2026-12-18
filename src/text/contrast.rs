@@ -18,6 +18,7 @@
 /// headless frame) starts [`Unadjusted`](Self::Unadjusted), on every platform
 /// alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum GlyphContrast {
     /// Blend glyph coverage as rasterized, without platform contrast shaping.
     #[default]

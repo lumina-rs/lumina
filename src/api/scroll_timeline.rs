@@ -98,6 +98,7 @@ pub enum TimelineKind {
 /// Build one with [`ScrollTimeline::scroll`] or [`ScrollTimeline::view`] and
 /// attach it with [`View::scroll_timeline`](crate::api::View::scroll_timeline).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ScrollTimeline {
     /// The container whose position is measured.
     pub source: ScrollSource,
@@ -232,6 +233,7 @@ fn ratio(numerator: f32, denominator: f32) -> f32 {
 /// The inputs to [`ScrollTimeline::progress`], projected onto the timeline's
 /// axis in layout space.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct TimelineGeometry {
     /// The container's scroll position: how far its content has moved
     /// towards the leading edge. Zero at rest, positive when scrolled.

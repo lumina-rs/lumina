@@ -32,6 +32,7 @@ use super::shelf_packer::{Full, ShelfPacker};
 
 /// Metrics for an SDF glyph, used to properly position and scale during rendering.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SdfGlyphMetrics {
     /// Width of the glyph in the atlas (pixels)
     pub width: u32,
@@ -55,6 +56,7 @@ pub struct SdfGlyphMetrics {
 
 /// Location and metrics for a cached SDF glyph.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SdfGlyphLocation {
     /// X position in atlas (pixels)
     pub x: u32,
@@ -88,6 +90,7 @@ impl SdfGlyphLocation {
 
 /// Error when SDF atlas operations fail.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum SdfAtlasError {
     /// The glyphs the current frame draws fill the atlas at its maximum size,
     /// or the glyph alone is larger than it.

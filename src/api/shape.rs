@@ -72,6 +72,7 @@ pub const CALLOUT_POINTER_HEIGHT_MIN: f32 = 2.0;
 
 /// Error type for invalid shape construction.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ShapeError {
     /// Polygon has fewer than 3 vertices.
     TooFewVertices {
@@ -206,6 +207,7 @@ pub enum TriangleDirection {
 ///     .stroke_pattern(StrokePattern::dashed(4.0, 4.0).with_offset(time * 30.0));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct StrokePattern {
     /// Length of each dash in pixels.
     pub dash: f32,
@@ -299,6 +301,7 @@ impl Default for StrokePattern {
 ///     .build(200.0, 100.0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct CalloutConfig {
     /// Which edge the pointer extends from.
     pub edge: Edge,
@@ -396,6 +399,7 @@ impl CalloutConfig {
 ///     .padding(Space::Lg)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum DeferredShape {
     /// A callout shape that will be built with the view's resolved dimensions.
     Callout(CalloutConfig),
@@ -464,6 +468,7 @@ pub struct PolygonShape {
 /// Style::new().shape(Shape::star(5, 0.4)).size(32.0, 32.0);
 /// ```
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub enum Shape {
     /// Rounded rectangle (default). Corner radii controlled via Style.
     ///

@@ -193,7 +193,7 @@ pub struct View {
 }
 
 /// Unique identifier for a view in the view graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ViewId(pub u64);
 
 /// An SVG source rasterized at the view's laid-out size.

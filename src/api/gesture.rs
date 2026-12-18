@@ -50,6 +50,7 @@ pub enum PanEdge {
 /// Configuration for a pan recognizer attached with
 /// [`View::on_pan`](crate::api::View::on_pan).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct PanGesture {
     /// The tracked axis.
     pub axis: PanAxis,

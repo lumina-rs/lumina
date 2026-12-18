@@ -913,14 +913,12 @@ impl VisualizerApp {
             // Sleek circular optical crystal lens framing the harmonic core,
             // refracting the ribbons and nebula clouds drifting behind it.
             let lens_r = min_dim * (0.205 + self.audio.bass * 0.018);
-            let lens_cfg = BackdropConfig {
-                blur_radius: 14.0,
-                vibrancy: 1.45,
-                brightness: 0.02,
-                noise_intensity: 0.012,
-                tint: self.palette.glass_tint(),
-                ..Default::default()
-            };
+            let lens_cfg = BackdropConfig::default()
+                .blur_radius(14.0)
+                .vibrancy(1.45)
+                .brightness(0.02)
+                .noise_intensity(0.012)
+                .tint(self.palette.glass_tint());
             let rim_col = self.palette.sample(0.75, 0.75 + energy * 0.25, t);
             quads.push(
                 Quad::new()

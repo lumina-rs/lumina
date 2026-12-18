@@ -33,6 +33,22 @@ fn scrim_over_mask() -> Quad {
         .with_style(Style::new().background(Color::BLACK.with_alpha(0.5)))
 }
 
+fn masked_group(quads: Vec<Quad>, mask: AlphaMaskRegion) -> ClippedQuadGroup {
+    let mut g = group(quads);
+    g.alpha_mask = Some(mask);
+    g
+}
+
+fn masked_filtered_group(
+    quads: Vec<Quad>,
+    mask: AlphaMaskRegion,
+    filter: FilterRegion,
+) -> ClippedQuadGroup {
+    let mut g = masked_group(quads, mask);
+    g.filter = Some(filter);
+    g
+}
+
 /// A glass panel in an alpha-mask group after the checkerboard's: outside
 /// the mask the panel is gone and the checkerboard bare, inside it the
 /// frost is the unmasked panel's.
@@ -47,10 +63,7 @@ pub(crate) fn check_alpha_mask(harness: &mut CompositorTestHarness, bare: &Frame
         harness,
         &[
             group(checkerboard()),
-            ClippedQuadGroup {
-                alpha_mask: Some(mask_region.clone()),
-                ..group(vec![glass(PANEL)])
-            },
+            masked_group(vec![glass(PANEL)], mask_region.clone()),
         ],
     );
     masked.capture("clipped_backdrop_alpha_mask/rounded");
@@ -90,40 +103,31 @@ pub(crate) fn check_alpha_mask(harness: &mut CompositorTestHarness, bare: &Frame
         harness,
         &[
             group(checkerboard()),
-            ClippedQuadGroup {
-                alpha_mask: Some(mask_region.clone()),
-                ..group(vec![scrim_over_mask(), glass(PANEL)])
-            },
+            masked_group(vec![scrim_over_mask(), glass(PANEL)], mask_region.clone()),
         ],
     );
     let coalesced_scrim_glass = render(
         harness,
         &[
             group(checkerboard()),
-            ClippedQuadGroup {
-                alpha_mask: Some(mask_region.clone()),
-                ..group(vec![scrim_over_mask()])
-            },
-            ClippedQuadGroup {
-                alpha_mask: Some(mask_region.clone()),
-                ..group(vec![glass(PANEL)])
-            },
+            masked_group(vec![scrim_over_mask()], mask_region.clone()),
+            masked_group(vec![glass(PANEL)], mask_region.clone()),
         ],
     );
     let fading_scrim_glass = render(
         harness,
         &[
             group(checkerboard()),
-            ClippedQuadGroup {
-                alpha_mask: Some(mask_region.clone()),
-                filter: Some(FilterRegion::fade(MASK.bounds(), 0.998)),
-                ..group(vec![scrim_over_mask()])
-            },
-            ClippedQuadGroup {
-                alpha_mask: Some(mask_region),
-                filter: Some(FilterRegion::fade(PANEL.bounds(), 0.998)),
-                ..group(vec![glass(PANEL)])
-            },
+            masked_filtered_group(
+                vec![scrim_over_mask()],
+                mask_region.clone(),
+                FilterRegion::fade(MASK.bounds(), 0.998),
+            ),
+            masked_filtered_group(
+                vec![glass(PANEL)],
+                mask_region,
+                FilterRegion::fade(PANEL.bounds(), 0.998),
+            ),
         ],
     );
     // Stay inside both the mask and the glass panel, well clear of the mask's
@@ -170,14 +174,8 @@ pub(crate) fn check_alpha_mask(harness: &mut CompositorTestHarness, bare: &Frame
         harness,
         &[
             group(checkerboard()),
-            ClippedQuadGroup {
-                alpha_mask: Some(feathered_mask.clone()),
-                ..group(vec![scrim_over_mask()])
-            },
-            ClippedQuadGroup {
-                alpha_mask: Some(feathered_mask),
-                ..group(vec![glass(PANEL)])
-            },
+            masked_group(vec![scrim_over_mask()], feathered_mask.clone()),
+            masked_group(vec![glass(PANEL)], feathered_mask),
         ],
     );
     assert_close_where(

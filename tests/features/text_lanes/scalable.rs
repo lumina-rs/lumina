@@ -21,10 +21,9 @@ fn card_quad() -> Quad {
 }
 
 fn scalable_label(scalable: bool) -> PositionedText {
-    PositionedText {
-        scalable,
-        ..label("Scalable", [20.0, 20.0, 200.0, 40.0], 28.0, 2.0, WHITE)
-    }
+    let mut item = label("Scalable", [20.0, 20.0, 200.0, 40.0], 28.0, 2.0, WHITE);
+    item.scalable = scalable;
+    item
 }
 
 /// Scalable text on the card through the clipped path, which has drawn it
@@ -35,10 +34,9 @@ fn scalable_on_the_clipped_path() -> Frame {
     harness
         .compositor_mut()
         .queue_positioned_text(vec![scalable_label(true)]);
-    let groups = [ClippedQuadGroup {
-        quads: vec![card_quad()],
-        ..ClippedQuadGroup::default()
-    }];
+    let mut group = ClippedQuadGroup::default();
+    group.quads = vec![card_quad()];
+    let groups = [group];
     Frame::new(
         harness
             .render_clipped_groups(&groups, CLEAR)

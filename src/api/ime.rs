@@ -189,6 +189,7 @@ impl ImeState {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImeEvent {
     /// IME has been enabled and is ready for composition.
     ///
@@ -349,6 +350,7 @@ impl ImeEvent {
 /// Android's `EditorInfo.inputType` mapping so native drivers consume the
 /// same declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ImeContentType {
     /// What kind of content the field holds.
     pub kind: ImeContentKind,
@@ -383,6 +385,7 @@ impl ImeContentType {
 
 /// What kind of content an editable field holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ImeContentKind {
     /// Free-form text (sentence capitalization on where the platform does it).
     #[default]
@@ -402,6 +405,7 @@ pub enum ImeContentKind {
 
 /// The action the enter key advertises on platform keyboards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ImeAction {
     /// No specific action; platforms show their default enter key.
     #[default]
@@ -466,6 +470,7 @@ pub struct ImeSurroundingText {
 ///     .with_thickness(2.0);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct PreeditStyle {
     /// Whether to show an underline under preedit text.
     pub underline: bool,

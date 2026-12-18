@@ -29,6 +29,7 @@ use super::shortcuts::Key;
 ///     })
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct PointerEvent {
     /// X position in logical (window) coordinates.
     pub x: f32,
@@ -148,6 +149,7 @@ impl PointerEvent {
 /// Used to distinguish between mouse, touch, and pen input when handling
 /// pointer events, allowing for input-specific behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum PointerType {
     /// Mouse pointer input.
     #[default]
@@ -226,6 +228,7 @@ pub enum EventResult {
 /// Represents key down, key up, and character input events with modifier state.
 /// Uses the same `Key` type as the keyboard shortcut system.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum KeyEvent {
     /// A key was pressed down.
     Down {
@@ -308,6 +311,7 @@ impl KeyEvent {
 ///     })
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct ScrollEvent {
     /// X position where scroll occurred (logical coordinates).
     pub x: f32,
@@ -442,6 +446,7 @@ impl ScrollEvent {
 /// depending on the platform. Use this phase to decide whether to apply custom
 /// momentum physics or defer to OS-provided momentum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ScrollPhase {
     /// Scroll gesture just started (finger touched trackpad).
     Started,
@@ -497,6 +502,7 @@ pub enum GesturePhase {
 ///     })
 /// ```
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct MagnifyEvent {
     /// X position where the gesture occurred (logical coordinates).
     pub x: f32,
@@ -646,6 +652,7 @@ pub enum FilterResult {
 ///
 /// Wraps all input event types so that a single filter closure can inspect
 /// any event before it reaches the handler.
+#[non_exhaustive]
 pub enum Event<'a> {
     /// A pointer event (click, down, up, move, enter, leave, etc.).
     Pointer(&'a PointerEvent, PointerEventKind),
@@ -659,6 +666,7 @@ pub enum Event<'a> {
 
 /// The kind of pointer event for dispatch purposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PointerEventKind {
     /// Pointer button was pressed down.
     Down,

@@ -289,10 +289,7 @@ fn a_transformed_tree_wider_than_the_device_draws_primitive_by_primitive() {
         let mut tree = laid_out(
             View::new().with_style(|s| s.width(600.0).height(100.0).background(Color::RED)),
         );
-        tree.set_transform(RenderTransform {
-            force_rtt: true,
-            ..RenderTransform::with_offset(10.0, 20.0)
-        });
+        tree.set_transform(RenderTransform::with_offset(10.0, 20.0).force_rtt(true));
         tree
     };
     for (side, degraded) in [(Some(SIDE), 1), (None, 0)] {

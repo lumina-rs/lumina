@@ -128,7 +128,7 @@ fn per_region_blur_pool_allocation() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn no_memory_leaks_on_repeated_renders() {
-    use lumina::api::{Quad, Style};
+    use lumina::api::Quad;
     use lumina::compositor::{Compositor, RenderRequest};
 
     let config = HeadlessConfig::new(400, 300).software();
@@ -159,13 +159,7 @@ fn no_memory_leaks_on_repeated_renders() {
 
     // Render 100 frames
     for _ in 0..100 {
-        let quads = vec![Quad {
-            position: [50.0, 50.0, 0.0],
-            size: [100.0, 100.0],
-            style: Style::default(),
-            render_layer: Default::default(),
-            camera: None,
-        }];
+        let quads = vec![Quad::new().at(50.0, 50.0).size(100.0, 100.0)];
 
         let mut encoder = ctx
             .device()

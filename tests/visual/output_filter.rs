@@ -37,19 +37,9 @@ fn scene() -> Vec<Quad> {
 /// The same fill as a trivial (unclipped) clipped group, to drive the clipped
 /// finalize path.
 fn clipped_scene() -> Vec<ClippedQuadGroup> {
-    vec![ClippedQuadGroup {
-        filter: None,
-        clip_rect: None,
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads: scene(),
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }]
+    let mut g = ClippedQuadGroup::default();
+    g.quads = scene();
+    vec![g]
 }
 
 /// Centre-pixel (R, G, B) bytes of an `Rgba8UnormSrgb` readback buffer.

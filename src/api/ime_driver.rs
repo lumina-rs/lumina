@@ -19,6 +19,7 @@ use super::shortcuts::Key;
 /// Drivers queue these in arrival order — a committed string queued before a
 /// forwarded key must reach the widget first, so both kinds share one stream.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum TextInputEvent {
     /// An IME lifecycle or composition event.
     Ime(ImeEvent),
@@ -36,6 +37,7 @@ pub enum TextInputEvent {
 /// vocabulary is keyed on modifier chords the driver can't synthesize
 /// portably, so the driver reports the base intent.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextEditOp {
     /// Insert text at the caret (typing, paste, drop).
     Insert(String),

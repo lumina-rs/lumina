@@ -67,11 +67,9 @@ fn each_blur_algorithm_draws_the_same_built_in_its_first_frame() {
             &[Pipeline::Blur],
         ),
     ] {
-        let config = BackdropConfig {
-            blur_radius: 12.0,
-            algorithm,
-            ..BackdropConfig::default()
-        };
+        let config = BackdropConfig::default()
+            .blur_radius(12.0)
+            .algorithm(algorithm);
         let regions = [BackdropRegion::new(30.0, 20.0, 100.0, 80.0, config)];
         let render = |harness: &mut CompositorTestHarness| {
             harness
@@ -125,16 +123,11 @@ fn a_clipped_glass_panel_draws_the_same_built_in_its_first_frame() {
         .size(100.0, 80.0)
         .corner_radius(12.0)
         .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light));
-    let groups = [
-        ClippedQuadGroup {
-            quads: background,
-            ..Default::default()
-        },
-        ClippedQuadGroup {
-            quads: vec![glass],
-            ..Default::default()
-        },
-    ];
+    let mut bg_group = ClippedQuadGroup::default();
+    bg_group.quads = background;
+    let mut glass_group = ClippedQuadGroup::default();
+    glass_group.quads = vec![glass];
+    let groups = [bg_group, glass_group];
     let render = |harness: &mut CompositorTestHarness| {
         harness
             .render_clipped_groups(&groups, wgpu::Color::BLACK)

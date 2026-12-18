@@ -18,6 +18,7 @@
 /// else (a [`Compositor`](crate::compositor::Compositor) built directly, a
 /// headless frame) starts hinted, on every platform alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum GlyphHinting {
     /// Fit outlines to the pixel grid.
     #[default]

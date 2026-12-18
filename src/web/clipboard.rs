@@ -35,6 +35,7 @@ use web_sys::window;
 
 /// Error type for web clipboard operations.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum WebClipboardError {
     /// The Clipboard API is not available in this browser.
     NotSupported,

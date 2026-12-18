@@ -12,7 +12,6 @@
 //!
 //! - **Desktop**: Uses [`Renderer`] with winit window integration
 //! - **Web/WASM**: Uses [`WebContext`] with HTML canvas integration
-//! - **Custom platforms**: Implement [`PlatformBackend`] trait (requires `platform-trait` feature)
 
 /// Result of a buffer sync operation.
 ///
@@ -126,7 +125,7 @@ pub(crate) const MAX_FRAME_LATENCY: u32 = 2;
 
 pub(crate) mod allocate;
 pub mod blend_space;
-pub mod blue_noise;
+pub(crate) mod blue_noise;
 pub mod buffers;
 pub mod cursors;
 mod frame_scene;
@@ -146,16 +145,13 @@ pub mod readback;
 pub mod render_targets;
 mod runs;
 pub mod screenshot;
+#[doc(hidden)]
 pub mod shaders;
 pub mod style_buffer;
 mod table_rows;
 pub mod textures;
 
 mod renderer;
-
-// Platform backend trait for external integrations
-#[cfg(feature = "platform-trait")]
-pub mod platform_trait;
 
 // Web-specific backend (only on wasm32)
 #[cfg(target_arch = "wasm32")]
@@ -201,12 +197,6 @@ pub use textures::{
 // Web-specific exports (only on wasm32)
 #[cfg(target_arch = "wasm32")]
 pub use web::{WebContext, WebError};
-
-// Platform trait exports (requires platform-trait feature)
-#[cfg(feature = "platform-trait")]
-pub use platform_trait::{
-    PlatformBackend, PlatformError, PlatformEvent, PlatformKey, PlatformModifiers,
-};
 
 #[cfg(test)]
 mod tests {

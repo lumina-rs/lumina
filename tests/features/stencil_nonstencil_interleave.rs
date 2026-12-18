@@ -13,41 +13,23 @@ use lumina::testing::CompositorTestHarness;
 
 /// Helper: a non-stencil group with a single colored quad.
 fn plain_group(x: f32, y: f32, w: f32, h: f32, color: Color) -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        filter: None,
-        clip_rect: None,
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads: vec![Quad::new().at(x, y).size(w, h).color(color)],
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.quads = vec![Quad::new().at(x, y).size(w, h).color(color)];
+    g
 }
 
 /// Helper: a stencil-clipped group (simulates overflow:hidden + border-radius).
 fn stencil_group(bounds: [f32; 4], corner_radii: [f32; 4], quads: Vec<Quad>) -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        filter: None,
-        clip_rect: Some(bounds),
-        clip_shapes: vec![ClipRegion {
-            shape: Shape::RoundedRect,
-            bounds,
-            corner_radii,
-            depth: 1,
-        }],
-        alpha_mask: None,
-        quads,
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.clip_rect = Some(bounds);
+    g.clip_shapes = vec![ClipRegion {
+        shape: Shape::RoundedRect,
+        bounds,
+        corner_radii,
+        depth: 1,
+    }];
+    g.quads = quads;
+    g
 }
 
 /// Non-stencil group appearing AFTER a stencil group in the array should
@@ -215,15 +197,16 @@ fn empty_stencil_group_keeps_later_clip_shapes_aligned() {
     let mut harness =
         pollster::block_on(CompositorTestHarness::new(200, 100)).expect("Failed to create harness");
 
-    let clipped_to = |bounds: [f32; 4], quads: Vec<Quad>| ClippedQuadGroup {
-        clip_shapes: vec![ClipRegion {
+    let clipped_to = |bounds: [f32; 4], quads: Vec<Quad>| {
+        let mut g = ClippedQuadGroup::default();
+        g.clip_shapes = vec![ClipRegion {
             shape: Shape::RoundedRect,
             bounds,
             corner_radii: [0.0; 4],
             depth: 1,
-        }],
-        quads,
-        ..Default::default()
+        }];
+        g.quads = quads;
+        g
     };
     let groups = vec![
         clipped_to([0.0, 0.0, 100.0, 100.0], Vec::new()),

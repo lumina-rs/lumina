@@ -256,6 +256,7 @@ impl HotReloader {
 
 /// Errors that can occur during hot-reload operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum HotReloadError {
     /// The specified directory does not exist.
     #[error("Directory not found: {0}")]

@@ -81,10 +81,7 @@ impl Sampled {
         rows: &[QuadInstance],
         config: &BackdropConfig,
     ) -> Self {
-        let region = [PANEL.region(BackdropConfig {
-            capture_scale: 1.0,
-            ..*config
-        })];
+        let region = [PANEL.region(config.capture_scale(1.0))];
         let x = render(harness, columns, &region, &[]);
         let y = render(harness, rows, &region, &[]);
         Self { x, y }
@@ -200,13 +197,11 @@ fn assert_mirror_symmetric(sampled: &Sampled, tolerance: f32, what: &str) {
 }
 
 fn shape(displacement_shape: u32, blur_radius: f32, strength: f32, ior: f32) -> BackdropConfig {
-    BackdropConfig {
-        blur_radius,
-        displacement_shape,
-        displacement_strength: strength,
-        displacement_ior: ior,
-        ..BackdropConfig::default()
-    }
+    let mut cfg = BackdropConfig::default().blur_radius(blur_radius);
+    cfg.displacement_shape = displacement_shape;
+    cfg.displacement_strength = strength;
+    cfg.displacement_ior = ior;
+    cfg
 }
 
 /// The striped scene each shape was drawn over before, for review: vertical

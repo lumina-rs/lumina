@@ -350,10 +350,7 @@ fn backdrop_regions_at_the_frames_edges_blur_what_it_holds() {
     };
 
     let frosted = BackdropConfig::frosted_glass();
-    let grainless = BackdropConfig {
-        noise_intensity: 0.0,
-        ..BackdropConfig::frosted_glass()
-    };
+    let grainless = BackdropConfig::frosted_glass().noise_intensity(0.0);
     let mut harness = harness(width as u32, height as u32);
     let (background, regions) = scene_at(0.0, 0.0, [width, height], &frosted);
     render_backdrop(&mut harness, &background, &regions, &[], [1.0; 3])
@@ -427,11 +424,9 @@ fn a_backdrop_without_blur_composites_the_scene_unchanged() {
     ];
     let overlay = RoundedRect::uniform([75.0, 50.0, 150.0, 100.0], 12.0)
         .instance(Color::WHITE.with_alpha(0.3));
-    let config = BackdropConfig {
-        blur_radius: 0.0,
-        capture_scale: 1.0,
-        ..BackdropConfig::default()
-    };
+    let config = BackdropConfig::default()
+        .blur_radius(0.0)
+        .capture_scale(1.0);
     let region = BackdropRegion::new(75.0, 50.0, 150.0, 100.0, config).with_corner_radius(12.0);
 
     let with_region = render_backdrop(&mut harness, &background, &[region], &[overlay], [1.0; 3]);

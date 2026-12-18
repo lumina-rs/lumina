@@ -46,24 +46,16 @@ fn stencil_group(
     corner_radii: [f32; 4],
     quads: Vec<Quad>,
 ) -> ClippedQuadGroup {
-    ClippedQuadGroup {
-        filter: None,
-        clip_rect: Some(bounds),
-        clip_shapes: vec![ClipRegion {
-            shape: clip_shape,
-            bounds,
-            corner_radii,
-            depth: 1,
-        }],
-        alpha_mask: None,
-        quads,
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }
+    let mut g = ClippedQuadGroup::default();
+    g.clip_rect = Some(bounds);
+    g.clip_shapes = vec![ClipRegion {
+        shape: clip_shape,
+        bounds,
+        corner_radii,
+        depth: 1,
+    }];
+    g.quads = quads;
+    g
 }
 
 /// Draws a quad filling `bounds` in `color`, stencil-clipped to `shape` in
@@ -142,19 +134,9 @@ fn rectangular_stencil_clip_equals_scissor_clip() {
     ];
 
     let stencil = stencil_group(Shape::RoundedRect, bounds, [0.0; 4], quads.clone());
-    let scissor = ClippedQuadGroup {
-        filter: None,
-        clip_rect: Some(bounds),
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads,
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    };
+    let mut scissor = ClippedQuadGroup::default();
+    scissor.clip_rect = Some(bounds);
+    scissor.quads = quads;
 
     for scale in [1.0f32, 2.0] {
         let width = (200.0 * scale) as u32;

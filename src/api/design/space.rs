@@ -53,6 +53,7 @@ impl Default for SpacingScale {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum Space {
     /// Zero spacing: children or edges touch flush.
     None,

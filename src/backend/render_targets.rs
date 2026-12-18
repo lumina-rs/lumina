@@ -74,6 +74,7 @@ impl DepthStencilMode {
 
 /// Why a depth/stencil buffer could not be created.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DepthStencilError {
     /// `DepthStencilMode::None` has no format to create.
     #[error("DepthStencilBuffer requires a non-None mode")]
@@ -304,6 +305,7 @@ pub fn compositor_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFo
 /// [`negotiate_hdr_surface`].
 #[cfg(feature = "hdr")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SurfaceNegotiation {
     /// Format for `SurfaceConfiguration`.
     pub surface_format: wgpu::TextureFormat,

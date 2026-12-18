@@ -49,6 +49,7 @@ impl TableRow for PolygonData {
 
 /// Error type for polygon buffer operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PolygonError {
     /// Failed to create polygon buffer.
     #[error("Failed to create polygon buffer: {0}")]

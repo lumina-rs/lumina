@@ -26,6 +26,7 @@ use std::collections::HashSet;
 /// Each variant corresponds to a render pipeline that can be pre-warmed
 /// during compositor initialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Pipeline {
     /// SDF shape rendering (rounded rects, shadows, borders).
     Sdf,

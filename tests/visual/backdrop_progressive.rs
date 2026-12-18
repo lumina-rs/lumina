@@ -141,16 +141,11 @@ fn ramped_backdrop_blurs_toward_the_top() {
         .z(1.0)
         .size(w, h)
         .with_material(Material::new().backdrop_blur(region_config()));
-    let groups = [
-        ClippedQuadGroup {
-            quads: stripes_quads(),
-            ..Default::default()
-        },
-        ClippedQuadGroup {
-            quads: vec![glass],
-            ..Default::default()
-        },
-    ];
+    let mut stripes = ClippedQuadGroup::default();
+    stripes.quads = stripes_quads();
+    let mut panel = ClippedQuadGroup::default();
+    panel.quads = vec![glass];
+    let groups = [stripes, panel];
     let pixels = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("render");

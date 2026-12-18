@@ -76,19 +76,9 @@ fn polygon_backdrop_composites_on_the_clipped_path() {
         .render_auto_backdrop(&scene(), wgpu::Color::BLACK, 0.0)
         .expect("auto path");
     lumina::testing::capture("backdrop_polygon_clip/auto", &auto, W, H).expect("capture");
-    let groups = vec![ClippedQuadGroup {
-        filter: None,
-        clip_rect: None,
-        clip_shapes: vec![],
-        alpha_mask: None,
-        quads: scene(),
-        overlay_index: None,
-        screen_layer: None,
-        shared_element: false,
-        isolated_layer: None,
-        scroll_container_key: None,
-        ..Default::default()
-    }];
+    let mut group = ClippedQuadGroup::default();
+    group.quads = scene();
+    let groups = vec![group];
     let clipped = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)
         .expect("clipped path");

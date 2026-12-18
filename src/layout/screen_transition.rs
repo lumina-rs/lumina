@@ -116,6 +116,7 @@ pub enum NavDirection {
 /// own progress `0`, which [`ViewTransition::interpolate`] then animates to
 /// identity at progress `1`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ScreenTransitionStyle {
     /// Slide-over: the on-top screen slides along the trailing edge; the screen
     /// beneath parallaxes by `parallax` of the region width toward the leading
@@ -613,6 +614,7 @@ impl ScreenTransition {
 /// [`resolve_screen_transition`](super::OverlayResolver::resolve_screen_transition),
 /// which is called once per layout. The default resolver returns
 /// [`Clear`](Self::Clear), so existing resolvers opt out for free.
+#[non_exhaustive]
 pub enum ScreenTransitionResolution {
     /// Install a new transition (replacing any in-flight one — see
     /// [`ViewTree::begin_screen_transition`]). Boxed because a transition owns
@@ -705,6 +707,7 @@ pub fn collect_screen_transition_render_data(
 /// the transform is what moves every frame. A consumer that has no target to
 /// render into folds the transform back into the content with
 /// [`apply_to_content`](Self::apply_to_content).
+#[non_exhaustive]
 pub struct ScreenLayerRenderData {
     /// Which screen this is — back = 0, front = 1, matching
     /// [`ClippedQuadGroup::screen_layer`](super::ClippedQuadGroup::screen_layer).

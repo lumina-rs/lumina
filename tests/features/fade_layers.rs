@@ -568,11 +568,7 @@ fn a_fade_layer_in_a_sliding_fading_overlay() {
                 .style(Style::new().width(WIDTH as f32).height(HEIGHT as f32))
                 .children(toast_opacity.map(|_| toast));
             let mut layer = OverlayLayer::new("toasts", ViewTree::new(overlay_root).expect("tree"))
-                .entry(ViewTransition {
-                    opacity: start_opacity,
-                    offset: [40.0, 0.0],
-                    ..Default::default()
-                });
+                .entry(ViewTransition::modal(1.0, start_opacity).with_offset(40.0, 0.0));
             layer.animation_progress = PROGRESS;
 
             let main = clipping_root().child(

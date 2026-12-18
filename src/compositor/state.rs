@@ -1046,7 +1046,8 @@ impl QueuedText {
 /// wraps contributes one row per wrap — so the y coordinate selects the row
 /// before x is searched within it.
 #[cfg(feature = "text")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct TextHitCache {
     /// Absolute screen position of the text origin [x, y].
     pub text_origin: [f32; 2],

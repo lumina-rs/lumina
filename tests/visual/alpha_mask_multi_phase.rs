@@ -57,49 +57,25 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
         feather: 1.0,
     };
 
-    let groups = vec![
-        // Main tree: large alpha-mask group with a solid red fill.
-        ClippedQuadGroup {
-            filter: None,
-            clip_rect: None,
-            clip_shapes: vec![],
-            alpha_mask: Some(main_mask),
-            quads: vec![
-                Quad::new()
-                    .at(50.0, 50.0)
-                    .size(100.0, 100.0)
-                    .color(Color::srgb(1.0, 0.0, 0.0)),
-            ],
-            overlay_index: None,
-            screen_layer: None,
-            shared_element: false,
-            isolated_layer: None,
-            scroll_container_key: None,
-            ..Default::default()
-        },
-        // Overlay (phase 1): small alpha-mask group with a blue fill in a
-        // different position. Whatever the overlay writes to the shared
-        // foreground_buffer must NOT corrupt the main group's mask data.
-        ClippedQuadGroup {
-            filter: None,
-            clip_rect: None,
-            clip_shapes: vec![],
-            alpha_mask: Some(overlay_mask),
-            quads: vec![
-                Quad::new()
-                    .at(10.0, 10.0)
-                    .z(1000.0)
-                    .size(30.0, 30.0)
-                    .color(Color::srgb(0.0, 0.0, 1.0)),
-            ],
-            overlay_index: Some(0),
-            screen_layer: None,
-            shared_element: false,
-            isolated_layer: None,
-            scroll_container_key: None,
-            ..Default::default()
-        },
+    let mut main_group = ClippedQuadGroup::default();
+    main_group.alpha_mask = Some(main_mask);
+    main_group.quads = vec![
+        Quad::new()
+            .at(50.0, 50.0)
+            .size(100.0, 100.0)
+            .color(Color::srgb(1.0, 0.0, 0.0)),
     ];
+    let mut overlay_group = ClippedQuadGroup::default();
+    overlay_group.alpha_mask = Some(overlay_mask);
+    overlay_group.quads = vec![
+        Quad::new()
+            .at(10.0, 10.0)
+            .z(1000.0)
+            .size(30.0, 30.0)
+            .color(Color::srgb(0.0, 0.0, 1.0)),
+    ];
+    overlay_group.overlay_index = Some(0);
+    let groups = vec![main_group, overlay_group];
 
     let pixels = harness
         .render_clipped_groups(&groups, wgpu::Color::WHITE)

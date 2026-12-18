@@ -58,6 +58,7 @@ use crate::layout::ViewTree;
 
 /// Error type for web accessibility operations.
 #[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
 pub enum WebA11yError {
     /// No window object available (not in browser context)
     #[error("No window object available - not running in a browser context")]

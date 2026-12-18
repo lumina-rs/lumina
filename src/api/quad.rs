@@ -62,6 +62,7 @@ pub const OUTLINE_Z_LIFT: f32 = 0.001;
 /// Use `Quad` when you're rendering directly to the GPU without the View/Layout
 /// system (game engine overlays, custom compositors, performance-critical rendering).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Quad {
     /// Position [x, y, z] in logical pixels.
     /// z is used for depth ordering (higher values render on top).

@@ -24,6 +24,7 @@ use crate::api::{FontWeight, View};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum TextTier {
     /// Hero numbers, splash screens.
     Display,
@@ -86,6 +87,7 @@ impl TextTier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum TextWeightRole {
     /// [`TypeScale::body_weight`].
     Body,

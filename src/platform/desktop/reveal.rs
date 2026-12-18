@@ -26,6 +26,7 @@ use std::process::{Command, Stdio};
 
 /// Errors returned by [`reveal_in_file_manager`].
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RevealError {
     /// The target path does not exist on disk.
     #[error("path does not exist: {}", .0.display())]

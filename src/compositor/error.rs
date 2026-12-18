@@ -4,6 +4,7 @@ use crate::backend::pipelines::Pipeline;
 
 /// Errors that can occur during compositor operations.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CompositorError {
     /// The compositor has not been initialized.
     ///

@@ -16,6 +16,7 @@ use super::materials::{LightingMode, Material, Shadow, ShadowMode, SurfaceEffect
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum MaterialGradientKind {
     /// Linear sweep along `angle_degrees` (`0` = left-to-right, `90` = top-to-bottom).
     #[default]

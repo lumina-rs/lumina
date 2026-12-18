@@ -66,6 +66,7 @@ pub fn sample(gradient: &GradientDefinition, t: f32) -> [f32; 4] {
             let backward = cycles.floor().rem_euclid(2.0) == 1.0;
             period * if backward { 1.0 - along } else { along }
         }
+        other => unreachable!("unsupported GradientTile: {other:?}"),
     };
 
     // The span `t` lies in starts at the last stop at or before it; past
@@ -101,6 +102,7 @@ pub fn mix(space: ColorSpace, from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] 
             let (a, b) = (oklab(rgb(from)), oklab(rgb(to)));
             linear_from_oklab([0, 1, 2].map(|i| lerp(a[i], b[i]))).map(|c| c.clamp(0.0, 1.0))
         }
+        other => unreachable!("unsupported ColorSpace: {other:?}"),
     };
     [rgb[0], rgb[1], rgb[2], alpha]
 }

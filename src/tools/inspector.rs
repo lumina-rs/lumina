@@ -42,7 +42,8 @@ use tracing::info;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Text properties for an inspected element.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TextInspectorData {
     /// The text content, elided past the panel's preview length
     pub content: String,
@@ -61,7 +62,8 @@ pub struct TextInspectorData {
 }
 
 /// Accessibility attributes for an inspected element.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct A11yInspectorData {
     /// The semantic role (e.g., "Button", "TextField")
     pub role: String,
@@ -84,7 +86,8 @@ pub struct A11yInspectorData {
 /// Contains all the information needed to display the inspector overlay
 /// and log node details. Includes layout, appearance, and render data
 /// extracted from the view's [`Style`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct InspectorData {
     /// The view ID being inspected
     pub view_id: ViewId,
@@ -218,6 +221,7 @@ pub struct InspectorData {
 /// all_quads.extend(overlay.quads);
 /// renderer.compositor_mut().queue_positioned_text(&overlay.text);
 /// ```
+#[non_exhaustive]
 pub struct InspectorOverlay {
     /// Quads for bounds visualization, panel backgrounds, badge.
     /// All quads are set to [`RenderLayer::Overlay`].

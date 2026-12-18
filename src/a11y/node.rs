@@ -14,6 +14,7 @@ const PUBLISHED_PASSWORD_BULLET: &str = "\u{2022}";
 ///
 /// Maps to AccessKit roles for OS accessibility integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Role {
     /// Generic container (default)
     #[default]
@@ -222,6 +223,7 @@ pub enum SortDirection {
 /// are the same: a trigger says what *kind* of thing appears, not merely that
 /// something does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HasPopup {
     /// A menu of commands or choices — a menu button, a select's trigger.
     Menu,
@@ -260,6 +262,7 @@ pub enum HasPopup {
 /// A field's caret and selection are not attributes: they are published from
 /// the edit state on the view holding its text, as the frame drew it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AccessibilityAttrs {
     /// Human-readable name/label (required for most interactive elements)
     pub label: Option<String>,

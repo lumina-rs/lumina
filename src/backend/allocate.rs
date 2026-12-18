@@ -25,6 +25,7 @@ use std::fmt;
 
 /// The limit a refused texture or buffer would pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DeviceLimit {
     /// `max_texture_dimension_1d`, `_2d` or `_3d`: texels along one side.
     TextureSide,
@@ -69,6 +70,7 @@ impl fmt::Display for DeviceLimit {
     "`{label}` needs {requested} {}, past the device's {limit} of {allowed}",
     limit.unit()
 )]
+#[non_exhaustive]
 pub struct OverDeviceLimit {
     /// The resource's label, or `unlabelled`.
     pub label: String,

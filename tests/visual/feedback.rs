@@ -416,11 +416,11 @@ fn feedback_additive_blend_and_ghost_decay() {
 fn quads_and_instances_feed_back_alike() {
     let quads: Vec<Quad> = squares()
         .into_iter()
-        .map(|(instance, [r, g, b])| Quad {
-            position: [instance.position[0], instance.position[1], 0.0],
-            size: [80.0, 80.0],
-            style: Style::new().background(Color::rgb(r, g, b)),
-            ..Quad::new()
+        .map(|(instance, [r, g, b])| {
+            Quad::new()
+                .at(instance.position[0], instance.position[1])
+                .size(80.0, 80.0)
+                .with_style(Style::new().background(Color::rgb(r, g, b)))
         })
         .collect();
     let mut harness = harness(FeedbackConfig::tunnel());

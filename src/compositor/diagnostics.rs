@@ -17,6 +17,7 @@ use crate::backend::buffers::QuadInstance;
 
 /// Summary of a quad buffer upload, emitted as a trace event.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct QuadUploadSummary {
     /// Number of quad instances uploaded.
     pub instance_count: u32,
@@ -85,6 +86,7 @@ impl QuadUploadSummary {
 
 /// Summary of a text buffer upload, emitted as a trace event.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TextUploadSummary {
     /// Number of glyph instances uploaded.
     pub glyph_count: u32,

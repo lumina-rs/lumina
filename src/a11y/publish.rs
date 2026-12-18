@@ -92,6 +92,7 @@ impl PublishedNodeId {
 /// revealing. Replacing a value is advertised from the attributes themselves
 /// (`editable`), so it is not repeated here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Advertised {
     /// The view has a click handler, so it can be activated.
     pub click: bool,

@@ -43,6 +43,7 @@ use super::CursorStyle;
 /// lumina::platform::winit::apply_cursor(&window, output.cursor);
 /// ```
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct PlatformOutput {
     /// Cursor to display, if changed from the current frame's hover state.
     ///

@@ -70,6 +70,7 @@ pub enum TransitionContent {
 ///     .animate(ContinuousAnimation::Pulse { frequency: 1.5, min: 0.3, max: 1.0 })
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ContinuousAnimation {
     /// Continuous rotation at the given speed in revolutions per second.
     /// Positive values rotate clockwise.
@@ -150,6 +151,7 @@ pub enum ContinuousAnimation {
 /// during rendering. Multiple states can be active simultaneously
 /// (e.g., a view can be both focused and hovered).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum InteractionState {
     /// Mouse cursor is over the view.
     Hover,

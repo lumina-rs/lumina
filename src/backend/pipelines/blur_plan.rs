@@ -68,6 +68,7 @@ pub struct DualFilterPlan {
 
 /// The passes that produce a requested σ.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum BlurPlan {
     /// Separable Gaussian at `sigma` slot texels.
     Gaussian {

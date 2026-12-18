@@ -53,6 +53,7 @@ impl Default for Density {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum TextDensity {
     /// One step smaller: dense tables, tool palettes, inspector panels.
     Compact,

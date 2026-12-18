@@ -9,7 +9,6 @@
 //! prediction that lays text over something holds to within two levels.
 
 use super::frame::{Frame, over};
-use lumina::TextOverflow;
 use lumina::api::{Color, View};
 use lumina::backend::buffers::QuadInstance;
 use lumina::backend::headless::HeadlessContext;
@@ -166,13 +165,11 @@ impl<'a> Scene<'a> {
 /// the encoded values, which is the coverage itself.
 pub fn mask(ctx: &mut HeadlessContext, text: &PositionedText) -> Frame {
     let (width, height) = ctx.dimensions();
-    let white = PositionedText {
-        color: [1.0; 4],
-        paper: Some([0.0; 3]),
-        z_index: 1.0,
-        vibrant: None,
-        ..text.clone()
-    };
+    let mut white = text.clone();
+    white.color = [1.0; 4];
+    white.paper = Some([0.0; 3]);
+    white.z_index = 1.0;
+    white.vibrant = None;
     let backing = QuadInstance::new()
         .size(width as f32, height as f32)
         .color(Color::BLACK);
@@ -192,38 +189,16 @@ pub fn label(
     color: [f32; 4],
 ) -> PositionedText {
     let [x, y, width, height] = rect;
-    PositionedText {
-        view_id: View::new().id(),
-        text: text.to_string(),
-        spans: Vec::new(),
-        x,
-        y,
-        z_index: z,
-        width,
-        height,
-        font_size,
-        line_height: font_size * 1.2,
-        color,
-        paper: None,
-        overflow: TextOverflow::Clip,
-        clip_bounds: None,
-        shadow: None,
-        outline: None,
-        vibrant: None,
-        font_family: None,
-        font_weight: None,
-        font_style: None,
-        font_features: None,
-        letter_spacing: 0.0,
-        render_layer: Default::default(),
-        text_scale: 1.0,
-        rotation: 0.0,
-        scroll_container_key: None,
-        filter_layer: None,
-        isolated_layer: None,
-        screen_layer: None,
-        view_key: None,
-        edit_info: None,
-        scalable: false,
-    }
+    let mut item = PositionedText::default();
+    item.view_id = View::new().id();
+    item.text = text.to_string();
+    item.x = x;
+    item.y = y;
+    item.z_index = z;
+    item.width = width;
+    item.height = height;
+    item.font_size = font_size;
+    item.line_height = font_size * 1.2;
+    item.color = color;
+    item
 }

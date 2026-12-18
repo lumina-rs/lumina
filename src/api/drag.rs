@@ -36,9 +36,9 @@
 //!
 //! The drag system is split into two layers:
 //!
-//! - **Public types** (this module): `DragData`, `DragState`, `DropResult`,
-//!   `DragEffect`, `DragConfig`, `DragSource`, `DropTarget`. These are what
-//!   framework authors interact with via `View` builder methods.
+//! - **Public types** (this module): `DragData`, `DragState`, `DragConfig`,
+//!   `DragSource`, `DropTarget`. These are what framework authors interact with
+//!   via `View` builder methods.
 //!
 //! - **State machine** (`layout::drag`): `DragInteraction` manages the lifecycle
 //!   internally within `ViewTree`. Framework authors never touch it directly.
@@ -48,7 +48,6 @@ use std::rc::Rc;
 
 use crate::api::events::EventResult;
 use crate::api::style::StyleOverride;
-use crate::api::view::ViewId;
 
 // ==========================================================================
 // DragData — type-erased payload
@@ -142,90 +141,6 @@ pub enum DragState {
 }
 
 // ==========================================================================
-// DropResult — how a drag ended
-// ==========================================================================
-
-/// How a drag operation ended.
-#[derive(Debug)]
-pub enum DropResult {
-    /// Successfully dropped on a valid target.
-    Dropped {
-        /// The drop target view.
-        target_id: ViewId,
-        /// Drop position in window coordinates.
-        x: f32,
-        /// Drop position in window coordinates.
-        y: f32,
-    },
-    /// Drag was cancelled (Escape key, or dropped outside a valid target).
-    Cancelled,
-}
-
-// ==========================================================================
-// DragEffect — cursor feedback
-// ==========================================================================
-
-/// The semantic effect of the current drag operation.
-///
-/// Determines which cursor icon is shown during drag:
-/// - `Move` → `CursorStyle::Grabbing`
-/// - `Copy` → `CursorStyle::Copy`
-/// - `None` → `CursorStyle::NoDrop`
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DragEffect {
-    /// Move the dragged item to the target.
-    #[default]
-    Move,
-    /// Copy the dragged item to the target.
-    Copy,
-    /// No valid drop target — cursor shows "not allowed."
-    None,
-}
-
-// ==========================================================================
-// DragEvent — lifecycle events
-// ==========================================================================
-
-/// Lifecycle event emitted during a drag operation.
-///
-/// Framework authors can observe these for global drag monitoring
-/// (e.g., showing a drag preview overlay).
-#[derive(Debug)]
-#[allow(dead_code)] // Fields used by framework authors, not internally
-pub enum DragEvent {
-    /// Drag threshold exceeded — drag is now active.
-    Started {
-        /// The drag source view.
-        source_id: ViewId,
-        /// Current cursor position.
-        x: f32,
-        /// Current cursor position.
-        y: f32,
-    },
-    /// Cursor moved during an active drag.
-    Moved {
-        /// Current cursor position.
-        x: f32,
-        /// Current cursor position.
-        y: f32,
-        /// The drop target currently under the cursor, if any.
-        over_target: Option<ViewId>,
-    },
-    /// Cursor entered a valid drop target's bounds.
-    EnteredTarget {
-        /// The drop target view.
-        target_id: ViewId,
-    },
-    /// Cursor left a valid drop target's bounds.
-    LeftTarget {
-        /// The drop target view that was left.
-        target_id: ViewId,
-    },
-    /// Drag operation ended.
-    Ended(DropResult),
-}
-
-// ==========================================================================
 // Acceptance predicate
 // ==========================================================================
 
@@ -249,6 +164,7 @@ pub fn accepts<T: 'static>() -> impl Fn(&DragData) -> bool {
 // ==========================================================================
 
 /// Registration data for a drag source.
+#[non_exhaustive]
 pub struct DragSource {
     /// The payload to attach to the drag operation.
     pub data: DragData,
@@ -273,6 +189,7 @@ pub type DragEnterHandler = Box<dyn Fn(&DragData) -> EventResult>;
 pub type DragLeaveHandler = Box<dyn Fn() -> EventResult>;
 
 /// Registration data for a drop target.
+#[non_exhaustive]
 pub struct DropTarget {
     /// Predicate determining whether this target accepts the given payload.
     pub accepts: AcceptsFn,
@@ -282,6 +199,7 @@ pub struct DropTarget {
 ///
 /// Stored as `Option<Box<DragConfig>>` on [`View`] to avoid bloating
 /// the common case (most views are neither drag sources nor drop targets).
+#[non_exhaustive]
 pub struct DragConfig {
     /// If set, this view is a drag source.
     pub source: Option<DragSource>,
@@ -490,11 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn drag_effect_default_is_move() {
-        assert_eq!(DragEffect::default(), DragEffect::Move);
-    }
-
-    #[test]
     fn drag_config_new_is_empty() {
         let config = DragConfig::new();
         assert!(config.source.is_none());
@@ -537,70 +450,5 @@ mod tests {
     #[test]
     fn default_drag_threshold_is_five() {
         assert_eq!(DEFAULT_DRAG_THRESHOLD, 5.0);
-    }
-
-    #[test]
-    fn drop_result_dropped_debug() {
-        let result = DropResult::Dropped {
-            target_id: ViewId(1),
-            x: 100.0,
-            y: 200.0,
-        };
-        let debug = format!("{:?}", result);
-        assert!(debug.contains("Dropped"));
-    }
-
-    #[test]
-    fn drop_result_cancelled_debug() {
-        let result = DropResult::Cancelled;
-        let debug = format!("{:?}", result);
-        assert!(debug.contains("Cancelled"));
-    }
-
-    #[test]
-    fn drag_event_debug() {
-        let event = DragEvent::Started {
-            source_id: ViewId(1),
-            x: 10.0,
-            y: 20.0,
-        };
-        let debug = format!("{:?}", event);
-        assert!(debug.contains("Started"));
-    }
-
-    #[test]
-    fn drag_event_entered_target_debug() {
-        let event = DragEvent::EnteredTarget {
-            target_id: ViewId(2),
-        };
-        let debug = format!("{:?}", event);
-        assert!(debug.contains("EnteredTarget"));
-    }
-
-    #[test]
-    fn drag_event_left_target_debug() {
-        let event = DragEvent::LeftTarget {
-            target_id: ViewId(2),
-        };
-        let debug = format!("{:?}", event);
-        assert!(debug.contains("LeftTarget"));
-    }
-
-    #[test]
-    fn drag_event_moved_debug() {
-        let event = DragEvent::Moved {
-            x: 50.0,
-            y: 60.0,
-            over_target: Some(ViewId(3)),
-        };
-        let debug = format!("{:?}", event);
-        assert!(debug.contains("Moved"));
-    }
-
-    #[test]
-    fn drag_event_ended_debug() {
-        let event = DragEvent::Ended(DropResult::Cancelled);
-        let debug = format!("{:?}", event);
-        assert!(debug.contains("Ended"));
     }
 }

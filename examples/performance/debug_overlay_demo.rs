@@ -161,6 +161,7 @@ impl DebugOverlayApp {
             DebugOverlayMode::RenderLayerView => "Render Layer View",
             DebugOverlayMode::MaterialIdView => "Material ID View",
             DebugOverlayMode::Wireframe => "Wireframe",
+            _ => "Other",
         }
     }
 
@@ -258,6 +259,7 @@ impl App for DebugOverlayApp {
                     DebugOverlayMode::RenderLayerView => "Layers",
                     DebugOverlayMode::MaterialIdView => "Materials",
                     DebugOverlayMode::Wireframe => "Wireframe",
+                    _ => "Other",
                 },
                 if self.frame_capture_active.load(Ordering::Relaxed) {
                     "ON"

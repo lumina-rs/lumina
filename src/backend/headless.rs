@@ -48,6 +48,7 @@ use crate::layout::{InteractionContext, PositionedText, ViewTree};
 /// [`HeadlessContext::adapter_info`], so a golden mismatch can always be tied
 /// to the GPU that produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HeadlessAdapter {
     /// The adapter the windowed [`Renderer`](crate::backend::Renderer) would
     /// pick: a discrete GPU on a primary backend (Vulkan, Metal, DX12) first,
@@ -88,6 +89,7 @@ impl HeadlessAdapter {
 
 /// Configuration for headless rendering.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HeadlessConfig {
     /// Width in physical pixels.
     pub width: u32,
@@ -412,6 +414,7 @@ impl HeadlessConfig {
 
 /// Errors that can occur during headless rendering.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum HeadlessError {
     /// No GPU adapter is available at all
     #[error("no GPU adapter is available")]

@@ -21,6 +21,7 @@ const FPS_WINDOW_SECS: f64 = 1.0;
 
 /// Rolling statistics for a single metric.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct RollingStat {
     /// Minimum value in the window.
     pub min: f64,
@@ -34,6 +35,7 @@ pub struct RollingStat {
 
 /// Summary statistics computed from the profile history.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ProfileSummary {
     /// Wall-clock frame time statistics (microseconds).
     pub frame_time: RollingStat,

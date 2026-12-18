@@ -5,6 +5,7 @@
 /// These shader-based distortions are applied to the feedback texture
 /// before compositing, creating classic visual effects.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub enum WarpMode {
     /// No distortion - feedback is applied without spatial transformation.
     #[default]

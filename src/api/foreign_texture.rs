@@ -59,6 +59,7 @@ impl ForeignTextureId {
 
 /// Why a foreign texture could not be registered or updated.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ForeignTextureError {
     /// The SDF pipeline works in linear light, which sampling gives only for
     /// sRGB-encoded 8-bit and float formats; a plain UNORM texture would be
