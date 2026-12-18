@@ -118,6 +118,10 @@ impl<T: Clone + 'static> Signal<T> {
     /// run (at most once, seeing fully settled values) by the time this
     /// returns. Also marks the frame as needing a redraw via the activity
     /// tracking system, so idle frame suppression wakes automatically.
+    ///
+    /// For types that do not implement `PartialEq`, use
+    /// [`set_unchecked`](Self::set_unchecked) (or [`mutate`](Self::mutate) /
+    /// [`update_unchecked`](Self::update_unchecked) for in-place edits).
     pub fn set(&self, value: T)
     where
         T: PartialEq,
