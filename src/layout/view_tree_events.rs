@@ -1480,9 +1480,12 @@ impl ViewTree {
         event: ScrollEvent,
     ) -> ScrollDelivery {
         // A lift with no momentum after it leaves its latch behind, so a new
-        // gesture forgets every tree's before routing, or its moves would go
-        // to wherever the last gesture ended.
-        if event.phase == ScrollPhase::Started && !event.momentum {
+        // gesture (or a phaseless wheel event) forgets every tree's latch
+        // before routing, or later moves would go to wherever the last gesture
+        // ended.
+        if (event.phase == ScrollPhase::Started && !event.momentum)
+            || event.phase == ScrollPhase::Unknown
+        {
             self.release_scroll_latches();
         }
 

@@ -311,3 +311,111 @@ fn a_new_gesture_forgets_a_latch_left_in_another_tree() {
     assert_eq!(popover_log.entries(), ["popover", "popover"]);
     assert_eq!(n.log.entries(), ["outer", "outer"]);
 }
+
+#[test]
+fn winit_phaseless_moved_wheels_never_latch_across_panels() {
+    use winit::dpi::PhysicalPosition;
+    use winit::event::{DeviceId, MouseScrollDelta, TouchPhase, WindowEvent};
+
+    // Two side-by-side scrollable panels (left: 0..200, right: 200..400),
+    // mirroring Builder's Layers and Inspector panes.
+    let log = Log::default();
+    let room = Rc::new(Cell::new(true));
+    let left = scroller("left", &log, &room).style(sized(200.0, 300.0));
+    let right = scroller("right", &log, &room).style(sized(200.0, 300.0));
+    let root = View::new()
+        .style(sized(400.0, 300.0).row())
+        .children([left, right]);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+    let mut state = InteractionContext::new();
+
+    let wheel = WindowEvent::MouseWheel {
+        device_id: DeviceId::dummy(),
+        delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -40.0)),
+        // Web, Windows, X11, and discrete Wayland mouse wheels all send
+        // TouchPhase::Moved with no preceding TouchPhase::Started.
+        phase: TouchPhase::Moved,
+    };
+
+    // Move over the left panel and scroll.
+    tree.handle_window_event(
+        &mut state,
+        &WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(100.0, 150.0),
+        },
+    );
+    tree.handle_window_event(&mut state, &wheel);
+    assert_eq!(
+        tree.scroll_latch, None,
+        "phaseless TouchPhase::Moved must map to ScrollPhase::Unknown and not latch"
+    );
+
+    // Move over the right panel and scroll: must route to right, not stay stuck on left.
+    tree.handle_window_event(
+        &mut state,
+        &WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(300.0, 150.0),
+        },
+    );
+    tree.handle_window_event(&mut state, &wheel);
+
+    assert_eq!(log.entries(), ["left", "right"]);
+    assert_eq!(tree.scroll_latch, None);
+}
+
+#[test]
+fn winit_phased_gesture_still_latches_and_unknown_wheel_clears_stale_latch() {
+    use winit::dpi::PhysicalPosition;
+    use winit::event::{DeviceId, MouseScrollDelta, TouchPhase, WindowEvent};
+
+    let log = Log::default();
+    let room = Rc::new(Cell::new(true));
+    let left = scroller("left", &log, &room).style(sized(200.0, 300.0));
+    let right = scroller("right", &log, &room).style(sized(200.0, 300.0));
+    let root = View::new()
+        .style(sized(400.0, 300.0).row())
+        .children([left, right]);
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+    let mut state = InteractionContext::new();
+
+    let wheel = |phase| WindowEvent::MouseWheel {
+        device_id: DeviceId::dummy(),
+        delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -24.0)),
+        phase,
+    };
+
+    // Start a phased trackpad gesture over the left panel.
+    tree.handle_window_event(
+        &mut state,
+        &WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(100.0, 150.0),
+        },
+    );
+    tree.handle_window_event(&mut state, &wheel(TouchPhase::Started));
+    assert_eq!(tree.scroll_latch.as_deref(), Some("left"));
+
+    // Mid-gesture move after pointer drifts right stays latched to left.
+    tree.handle_window_event(
+        &mut state,
+        &WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(300.0, 150.0),
+        },
+    );
+    tree.handle_window_event(&mut state, &wheel(TouchPhase::Moved));
+    tree.handle_window_event(&mut state, &wheel(TouchPhase::Ended));
+
+    // A subsequent phaseless wheel (Moved after Ended, no Started) over the
+    // right panel clears the leftover latch and scrolls right.
+    tree.handle_window_event(&mut state, &wheel(TouchPhase::Moved));
+
+    assert_eq!(log.entries(), ["left", "left", "left", "right"]);
+    assert_eq!(tree.scroll_latch, None);
+}

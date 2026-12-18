@@ -537,11 +537,22 @@ impl ViewTree {
                     MouseScrollDelta::PixelDelta(pos) => (pos.x as f32, pos.y as f32, true),
                 };
 
+                // winit's `TouchPhase` has no `Unknown` variant: Web, Windows,
+                // X11, and mouse-wheel backends report `TouchPhase::Moved` with
+                // no preceding `Started` or trailing `Ended`. Only map
+                // `Moved`/`Ended` to phased events while a `Started` gesture is
+                // open; otherwise emit `ScrollPhase::Unknown` so phaseless
+                // wheels never latch permanently onto the first scroller.
+                let in_phased_gesture = matches!(
+                    self.last_scroll_phase,
+                    ScrollPhase::Started | ScrollPhase::Moved
+                );
                 let scroll_phase = match phase {
                     TouchPhase::Started => ScrollPhase::Started,
-                    TouchPhase::Moved => ScrollPhase::Moved,
-                    TouchPhase::Ended => ScrollPhase::Ended,
+                    TouchPhase::Moved if in_phased_gesture => ScrollPhase::Moved,
+                    TouchPhase::Ended if in_phased_gesture => ScrollPhase::Ended,
                     TouchPhase::Cancelled => ScrollPhase::Cancelled,
+                    TouchPhase::Moved | TouchPhase::Ended => ScrollPhase::Unknown,
                 };
 
                 // Reconstruct OS momentum from the event lifecycle (winit collapses
