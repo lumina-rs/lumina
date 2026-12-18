@@ -831,6 +831,40 @@ impl Scroller {
         self.content_width
     }
 
+    /// Current vertical scroll target for an in-flight animated scroll, if any.
+    pub fn scroll_target(&self) -> Option<f32> {
+        self.vertical.scroll_target
+    }
+
+    /// Shifts the vertical scroll coordinate system by `delta` pixels without
+    /// interrupting momentum, gesture samples, or an in-flight animated scroll.
+    ///
+    /// Use this when content above the viewport changes height (such as a
+    /// virtualized list replacing an estimated row height with a measured one,
+    /// or prepending items) so visible content stays stationary on screen.
+    /// Update [`set_vertical_bounds`](Self::set_vertical_bounds) with the new
+    /// content height first so clamping uses the updated range.
+    pub fn shift_vertical_offset(&mut self, delta: f32) {
+        if !delta.is_finite() || delta == 0.0 {
+            return;
+        }
+        let max_scroll = (self.content_height - self.viewport_height).max(0.0);
+        let overscrolled = (self.vertical.offset - self.vertical.raw_offset).abs() > 0.001;
+        if overscrolled {
+            self.vertical.raw_offset += delta;
+            self.vertical.offset = self
+                .vertical
+                .display_offset(max_scroll, self.viewport_height);
+        } else {
+            let shifted = (self.vertical.raw_offset + delta).clamp(0.0, max_scroll);
+            self.vertical.raw_offset = shifted;
+            self.vertical.offset = shifted;
+        }
+        if let Some(target) = self.vertical.scroll_target.as_mut() {
+            *target = (*target + delta).clamp(0.0, max_scroll);
+        }
+    }
+
     /// Sets the vertical scroll offset directly (stops any momentum).
     #[doc(hidden)]
     pub fn set_offset(&mut self, offset: f32) {
@@ -2196,6 +2230,37 @@ mod tests {
         assert!(!scroll.can_consume_vertical(&event));
         assert!(scroll.can_consume_horizontal(&event));
         assert!(scroll.can_consume(&event));
+    }
+
+    #[test]
+    fn shift_vertical_offset_preserves_momentum_and_target() {
+        let mut scroll = Scroller::new().with_manual_clock();
+        scroll.set_vertical_bounds(1000.0, 200.0);
+        scroll.set_offset(300.0);
+        scroll.set_velocity(-450.0);
+        scroll.scroll_to(100.0, true);
+        assert_eq!(scroll.scroll_target(), Some(100.0));
+
+        // Content above grew by 80px: update bounds, then shift coordinate space.
+        scroll.set_vertical_bounds(1080.0, 200.0);
+        scroll.shift_vertical_offset(80.0);
+
+        assert_eq!(scroll.offset(), 380.0);
+        assert_eq!(scroll.velocity(), -450.0);
+        assert_eq!(scroll.scroll_target(), Some(180.0));
+
+        // Shrinking content above clamps cleanly at 0 without overscroll bounce.
+        scroll.set_vertical_bounds(600.0, 200.0);
+        scroll.shift_vertical_offset(-500.0);
+        assert_eq!(scroll.offset(), 0.0);
+        assert_eq!(scroll.scroll_target(), Some(0.0));
+
+        // Non-finite or zero deltas are no-ops.
+        scroll.set_offset(120.0);
+        scroll.shift_vertical_offset(f32::NAN);
+        scroll.shift_vertical_offset(f32::INFINITY);
+        scroll.shift_vertical_offset(0.0);
+        assert_eq!(scroll.offset(), 120.0);
     }
 
     // -------------------------------------------------------------------------
