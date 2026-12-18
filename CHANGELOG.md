@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
+
+### Added
+- GPU-only `wgpu` UI compositor and `Renderer` / `AppLoop` runtime (`#![forbid(unsafe_code)]`, panic-free library lints, pure-Rust core).
+- Instanced SDF shape rendering (rounded rects, ellipses, lines, polygons, arcs), per-edge rounded SDF borders, CSS-grade linear/radial/conic gradients, shadows, backdrop blur, measured glass materials, filters, and perspective transforms.
+- Optional HDR pipeline (`hdr` feature: `Rgba16Float` intermediate, tone mapping, threshold bloom, scRGB and HDR10 PQ surfaces).
+- Text shaping and layout via `cosmic-text` and `taffy` (Flexbox + CSS Grid), cross-OS calibrated raster text (CoreGraphics, DirectWrite, FreeType, and WebGPU browsers), optional MSDF scalable text (`text-sdf` via `fontdf`), color emoji (`color-fonts`), styled spans, and bundled Inter fonts (`default-fonts`).
+- Fine-grained reactive graph (`Signal`, `Effect`, `Computed`, `batch`), closed-form exact springs, presence/layout animations, shared-element transitions, and interactive gestures.
+- Incremental damage tracking, `SceneCache` replay, lazy pipeline initialization, and headless `AppLoop` PNG/video capture (`--snap`).
+- Cross-platform desktop, Web/WASM (WebGPU + ARIA + multiline WebIME), Android (`android-text-input` + `lumina-android-insets`), and Linux DRM/KMS + `evdev` support.
+- Accessibility via AccessKit on desktop and ARIA live mirror on web.
+- Zero-stored-golden visual test harness (`testing` feature) and live inspector/continuity protocol (`devtools` feature).
