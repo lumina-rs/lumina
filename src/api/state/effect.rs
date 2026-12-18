@@ -142,14 +142,22 @@ impl EffectInner {
             return;
         }
         // `Computing` doubles as the self-write guard: a callback (or cleanup)
-        // writing a signal it also reads must not reschedule itself.
+        // writing a signal it also reads must not reschedule itself. The guard
+        // resets `state` to `Clean` on panic unwind (e.g. inside an
+        // `error_boundary`) so the effect is never left permanently wedged.
+        struct ComputingGuard<'a>(&'a Cell<NodeState>);
+        impl Drop for ComputingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(NodeState::Clean);
+            }
+        }
         self.state.set(NodeState::Computing);
+        let _computing_guard = ComputingGuard(&self.state);
 
         // Dispose child effects and run cleanups from the previous run before
         // executing the callback again.
         self.owner.clear_for_rerun();
         if self.disposed.get() {
-            self.state.set(NodeState::Clean);
             return;
         }
 
@@ -160,7 +168,6 @@ impl EffectInner {
         // If the callback disposed this effect (or an ancestor disposed it),
         // do not attach fresh subscriptions.
         if self.disposed.get() {
-            self.state.set(NodeState::Clean);
             return;
         }
 
@@ -174,8 +181,6 @@ impl EffectInner {
             &self.sources.borrow(),
         );
         resolve_stale_sources(&self.sources);
-
-        self.state.set(NodeState::Clean);
     }
 }
 

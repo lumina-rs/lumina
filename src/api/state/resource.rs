@@ -110,7 +110,7 @@ mod runtime {
         });
     }
 
-    pub(super) fn spawn<T, E, Fut>(fut: Fut, apply: impl FnOnce(Result<T, E>) + 'static)
+    pub(super) fn spawn<T, E, Fut>(fut: Fut, apply: impl FnOnce(Result<T, E>) + 'static) -> u64
     where
         T: Send + 'static,
         E: Send + 'static,
@@ -156,6 +156,20 @@ mod runtime {
                     pollster::block_on(task);
                 });
         }
+        task_id
+    }
+
+    /// Removes a superseded or disposed task's applier so abandoned futures
+    /// never leak closures in the thread-local queue.
+    pub(super) fn cancel(task_id: u64) {
+        TASK_QUEUE.with(|q| {
+            q.borrow_mut().appliers.remove(&task_id);
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_applier_count() -> usize {
+        TASK_QUEUE.with(|q| q.borrow().appliers.len())
     }
 
     pub(super) fn drain() -> usize {
@@ -232,6 +246,13 @@ pub fn drain_async_tasks() -> usize {
     }
 }
 
+/// Test-only introspection: number of live pending applier closures in the
+/// native thread-local task queue.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn pending_applier_count() -> usize {
+    runtime::pending_applier_count()
+}
+
 struct ResourceInner<T, E> {
     state: Signal<ResourceState<T, E>>,
     generation: Rc<Cell<u64>>,
@@ -288,13 +309,6 @@ where
                 let gen_id = generation.get().wrapping_add(1);
                 generation.set(gen_id);
 
-                // Invalidate this generation if the effect re-runs or is
-                // disposed before the in-flight future completes.
-                let gen_for_cleanup = Rc::clone(&generation);
-                on_cleanup(move || {
-                    gen_for_cleanup.set(gen_for_cleanup.get().wrapping_add(1));
-                });
-
                 // Transition Ready(v) -> Reloading(v) to avoid blank flashes.
                 let next_loading = state.with_untracked(|cur| match cur {
                     ResourceState::Ready(v) | ResourceState::Reloading(v) => {
@@ -318,7 +332,17 @@ where
                 };
 
                 #[cfg(not(target_arch = "wasm32"))]
-                runtime::spawn(fut, apply);
+                let task_id = runtime::spawn(fut, apply);
+
+                // Invalidate this generation (and drop any queued native
+                // applier) if the effect re-runs or is disposed before the
+                // in-flight future completes.
+                let gen_for_cleanup = Rc::clone(&generation);
+                on_cleanup(move || {
+                    gen_for_cleanup.set(gen_for_cleanup.get().wrapping_add(1));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    runtime::cancel(task_id);
+                });
 
                 #[cfg(target_arch = "wasm32")]
                 wasm_bindgen_futures::spawn_local(async move {

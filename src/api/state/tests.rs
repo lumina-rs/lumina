@@ -2285,3 +2285,331 @@ fn resource_default_background_thread_spawner_and_waker_deliver_result() {
     assert!(drain_async_tasks() >= 1);
     assert_eq!(res.state(), ResourceState::Ready(42));
 }
+
+// =========================================================================
+// Hardening: Edge cases, unwind recovery, leak pruning, and composition seams
+// =========================================================================
+
+#[cfg(feature = "macros")]
+#[test]
+fn store_swap_remove_pop_clear_deep_nesting_and_trigger_pruning() {
+    #[derive(crate::Store, Clone, PartialEq, Debug)]
+    #[store(crate = crate)]
+    struct Leaf {
+        val: i32,
+    }
+
+    #[derive(crate::Store, Clone, PartialEq, Debug)]
+    #[store(crate = crate)]
+    struct Middle {
+        leaf: Leaf,
+        tags: Vec<String>,
+    }
+
+    #[derive(crate::Store, Clone, PartialEq, Debug)]
+    #[store(crate = crate)]
+    struct Root {
+        nested: Middle,
+        rows: Vec<Leaf>,
+    }
+
+    let store = Store::new(Root {
+        nested: Middle {
+            leaf: Leaf { val: 1 },
+            tags: vec!["a".into()],
+        },
+        rows: vec![
+            Leaf { val: 10 },
+            Leaf { val: 20 },
+            Leaf { val: 30 },
+            Leaf { val: 40 },
+        ],
+    });
+
+    // 3-level deep nested field lens.
+    let deep_runs = Rc::new(Cell::new(0));
+    let _e_deep = Effect::new({
+        let store = store.clone();
+        let deep_runs = deep_runs.clone();
+        move || {
+            let _ = store.nested().leaf().val().get();
+            deep_runs.set(deep_runs.get() + 1);
+        }
+    });
+    assert_eq!(deep_runs.get(), 1);
+    store.nested().leaf().val().set(2);
+    assert_eq!(deep_runs.get(), 2);
+
+    // Whole-store replacement notifies deep nested observers.
+    store.set(Root {
+        nested: Middle {
+            leaf: Leaf { val: 99 },
+            tags: vec!["x".into()],
+        },
+        rows: vec![
+            Leaf { val: 10 },
+            Leaf { val: 20 },
+            Leaf { val: 30 },
+            Leaf { val: 40 },
+        ],
+    });
+    assert_eq!(deep_runs.get(), 3);
+    assert_eq!(store.nested().leaf().val().get_untracked(), 99);
+
+    // `swap_remove(0)` wakes len, row 0, and last row (3) ONLY — rows 1 and 2 stay asleep!
+    let r0 = Rc::new(Cell::new(0));
+    let r1 = Rc::new(Cell::new(0));
+    let r2 = Rc::new(Cell::new(0));
+    let r3 = Rc::new(Cell::new(0));
+    let rlen = Rc::new(Cell::new(0));
+    let e0 = Effect::new({
+        let store = store.clone();
+        let r0 = r0.clone();
+        move || {
+            let _ = store.rows().at(0).val().get();
+            r0.set(r0.get() + 1);
+        }
+    });
+    let e1 = Effect::new({
+        let store = store.clone();
+        let r1 = r1.clone();
+        move || {
+            let _ = store.rows().at(1).val().get();
+            r1.set(r1.get() + 1);
+        }
+    });
+    let e2 = Effect::new({
+        let store = store.clone();
+        let r2 = r2.clone();
+        move || {
+            let _ = store.rows().at(2).val().get();
+            r2.set(r2.get() + 1);
+        }
+    });
+    let e3 = Effect::new({
+        let store = store.clone();
+        let r3 = r3.clone();
+        move || {
+            let _ = store.rows().at(3).val().get();
+            r3.set(r3.get() + 1);
+        }
+    });
+    let elen = Effect::new({
+        let store = store.clone();
+        let rlen = rlen.clone();
+        move || {
+            let _ = store.rows().len();
+            rlen.set(rlen.get() + 1);
+        }
+    });
+
+    assert_eq!(store.rows().swap_remove(0), Some(Leaf { val: 10 }));
+    assert_eq!(r0.get(), 2);
+    assert_eq!(r1.get(), 1); // Untouched!
+    assert_eq!(r2.get(), 1); // Untouched!
+    assert_eq!(r3.get(), 2); // Was last index!
+    assert_eq!(rlen.get(), 2);
+
+    // `pop()` wakes len and the popped slot (2), leaving rows 0 and 1 asleep.
+    assert_eq!(store.rows().pop(), Some(Leaf { val: 30 }));
+    assert_eq!(r0.get(), 2);
+    assert_eq!(r1.get(), 1);
+    assert_eq!(r2.get(), 2);
+    assert_eq!(rlen.get(), 3);
+
+    // `clear()` empties and notifies remaining live row observers + len.
+    store.rows().clear();
+    assert!(store.rows().is_empty());
+    assert_eq!(r0.get(), 3);
+    assert_eq!(r1.get(), 2);
+    assert_eq!(rlen.get(), 4);
+
+    // Trigger-registry leak test: drop all row effects + churn 200 ephemeral
+    // effects, then trigger a write and verify dead paths are pruned to 0.
+    drop((_e_deep, e0, e1, e2, e3, elen));
+    for i in 0..200 {
+        let e = Effect::new({
+            let store = store.clone();
+            move || {
+                let _ = store.rows().at(i).val().get();
+            }
+        });
+        drop(e);
+    }
+    store.nested().leaf().val().set(100);
+    assert_eq!(store.trigger_counts(), (0, 0));
+}
+
+#[cfg(feature = "macros")]
+#[test]
+fn store_reentrant_effect_writing_sibling_field_settles_without_borrow_conflict() {
+    #[derive(crate::Store, Clone, PartialEq)]
+    #[store(crate = crate)]
+    struct Pair {
+        a: i32,
+        b: i32,
+    }
+
+    let store = Store::new(Pair { a: 1, b: 0 });
+    let observed_b = Rc::new(Cell::new(0));
+
+    let _sync_b = Effect::new({
+        let store = store.clone();
+        move || {
+            let a = store.a().get();
+            store.b().set(a * 10);
+        }
+    });
+    let _watch_b = Effect::new({
+        let store = store.clone();
+        let observed_b = observed_b.clone();
+        move || {
+            observed_b.set(store.b().get());
+        }
+    });
+
+    assert_eq!(observed_b.get(), 10);
+    store.a().set(7);
+    assert_eq!(observed_b.get(), 70);
+}
+
+#[test]
+fn caught_panic_inside_effect_or_computed_does_not_wedge_node_in_computing() {
+    let should_panic = Signal::new(false);
+    let value = Signal::new(1_i32);
+
+    // Computed panic recovery (simulates error_boundary catch_unwind).
+    let derived = Computed::new({
+        let should_panic = should_panic.clone();
+        let value = value.clone();
+        move || {
+            if should_panic.get() {
+                panic!("simulated computed panic");
+            }
+            value.get() * 2
+        }
+    });
+    assert_eq!(derived.get(), 2);
+
+    should_panic.set(true);
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| derived.get()));
+    assert!(res.is_err());
+
+    // Clear panic flag: Computed MUST recover cleanly, not stay wedged or stale.
+    should_panic.set(false);
+    value.set(5);
+    assert_eq!(derived.get(), 10);
+
+    // Effect panic recovery.
+    let eff_panic = Signal::new(false);
+    let eff_val = Signal::new(1_i32);
+    let eff_seen = Rc::new(Cell::new(0));
+    let _e = Effect::new({
+        let eff_panic = eff_panic.clone();
+        let eff_val = eff_val.clone();
+        let eff_seen = eff_seen.clone();
+        move || {
+            let p = eff_panic.get();
+            let v = eff_val.get();
+            if p {
+                panic!("simulated effect panic");
+            }
+            eff_seen.set(v);
+        }
+    });
+    assert_eq!(eff_seen.get(), 1);
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eff_panic.set(true);
+    }));
+    assert!(res.is_err());
+
+    // Recover: clearing flag and updating `eff_val` must run the effect again.
+    eff_panic.set(false);
+    eff_val.set(42);
+    assert_eq!(eff_seen.get(), 42);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn resource_superseded_and_abandoned_futures_do_not_leak_appliers() {
+    struct SpawnerGuard;
+    impl Drop for SpawnerGuard {
+        fn drop(&mut self) {
+            set_task_spawner(None);
+            drain_async_tasks();
+        }
+    }
+
+    // Spawner that intentionally drops/abandons every future without running it.
+    set_task_spawner(Some(Rc::new(|_abandoned_fut| {})));
+    let _guard = SpawnerGuard;
+
+    let src = Signal::new(0_i32);
+    let (res, root) = create_root({
+        let src = src.clone();
+        move || Resource::new(move || src.get(), |n| async move { Ok::<i32, String>(n) })
+    });
+
+    // Trigger 100 rapid updates; each superseded task's applier must be evicted
+    // immediately by `on_cleanup` so at most 1 applier is ever live.
+    for i in 1..=100 {
+        src.set(i);
+        assert_eq!(super::resource::pending_applier_count(), 1);
+    }
+
+    // Disposing the owner evicts the final pending applier as well.
+    root.dispose();
+    assert!(res.is_disposed());
+    assert_eq!(super::resource::pending_applier_count(), 0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn resource_created_inside_parent_effect_cancels_when_parent_reruns() {
+    struct SpawnerGuard;
+    impl Drop for SpawnerGuard {
+        fn drop(&mut self) {
+            set_task_spawner(None);
+            drain_async_tasks();
+        }
+    }
+
+    let pending: Rc<RefCell<Vec<BoxFuture>>> = Rc::new(RefCell::new(Vec::new()));
+    set_task_spawner(Some(Rc::new({
+        let pending = Rc::clone(&pending);
+        move |fut| pending.borrow_mut().push(fut)
+    })));
+    let _guard = SpawnerGuard;
+
+    let screen = Signal::new(1_i32);
+    let captured: Rc<RefCell<Vec<Resource<i32, String>>>> = Rc::new(RefCell::new(Vec::new()));
+    let _parent = Effect::new({
+        let screen = screen.clone();
+        let captured = Rc::clone(&captured);
+        move || {
+            let s = screen.get();
+            let res = Resource::new(move || s, |n| async move { Ok::<i32, String>(n * 100) });
+            captured.borrow_mut().push(res);
+        }
+    });
+
+    assert_eq!(pending.borrow().len(), 1);
+    let f1 = pending.borrow_mut().remove(0);
+
+    // Parent re-runs: old Resource's inner effect is disposed and its future invalidated.
+    screen.set(2);
+    assert!(captured.borrow()[0].is_disposed());
+    assert!(!captured.borrow()[1].is_disposed());
+
+    // Resolving the old screen's future does nothing.
+    pollster::block_on(f1);
+    assert_eq!(drain_async_tasks(), 0);
+    assert_eq!(captured.borrow()[0].state(), ResourceState::Loading);
+
+    // Resolving the new screen's future populates it cleanly.
+    let f2 = pending.borrow_mut().remove(0);
+    pollster::block_on(f2);
+    assert_eq!(drain_async_tasks(), 1);
+    assert_eq!(captured.borrow()[1].state(), ResourceState::Ready(200));
+}

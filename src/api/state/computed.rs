@@ -201,8 +201,25 @@ impl<T: Clone + PartialEq + 'static> ComputedInner<T> {
     fn recompute(self: &Rc<Self>) {
         // `Computing` is both the re-entrancy guard (a cyclic read returns
         // the cached value instead of recursing) and the self-write guard
-        // (marks targeting this node while it runs are dropped).
+        // (marks targeting this node while it runs are dropped). If `compute`
+        // unwinds (e.g. caught by an error boundary), reset to `Dirty` so the
+        // memo is neither wedged in `Computing` nor falsely marked `Clean`.
+        struct UnwindDirtyGuard<'a> {
+            state: &'a Cell<NodeState>,
+            armed: bool,
+        }
+        impl Drop for UnwindDirtyGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.state.set(NodeState::Dirty);
+                }
+            }
+        }
         self.state.set(NodeState::Computing);
+        let mut unwind_guard = UnwindDirtyGuard {
+            state: &self.state,
+            armed: true,
+        };
         self.owner.clear_for_rerun();
 
         let (new_value, new_sources) = run_with_owner(Some(Rc::clone(&self.owner)), || {
@@ -229,6 +246,7 @@ impl<T: Clone + PartialEq + 'static> ComputedInner<T> {
             self.version.set(self.version.get() + 1);
         }
 
+        unwind_guard.armed = false;
         self.state.set(NodeState::Clean);
     }
 }

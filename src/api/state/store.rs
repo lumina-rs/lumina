@@ -188,6 +188,7 @@ impl TriggerRegistry {
     /// itself, and all existing descendants under `path`, plus any `len`
     /// triggers at or under `path`).
     fn collect_write(&mut self, path: &StorePath) -> Vec<Rc<TriggerNode>> {
+        self.prune_dead();
         let mut to_notify = Vec::new();
 
         for prefix in path.ancestor_prefixes() {
@@ -206,7 +207,6 @@ impl TriggerRegistry {
             }
         }
 
-        self.prune_dead();
         to_notify
     }
 
@@ -218,6 +218,7 @@ impl TriggerRegistry {
         vec_path: &StorePath,
         slot_index: usize,
     ) -> Vec<Rc<TriggerNode>> {
+        self.prune_dead();
         let mut to_notify = Vec::new();
         let slot_path = vec_path.child(PathSegment::Index(slot_index));
 
@@ -240,7 +241,6 @@ impl TriggerRegistry {
             }
         }
 
-        self.prune_dead();
         to_notify
     }
 
@@ -251,6 +251,7 @@ impl TriggerRegistry {
         vec_path: &StorePath,
         from_index: usize,
     ) -> Vec<Rc<TriggerNode>> {
+        self.prune_dead();
         let mut to_notify = Vec::new();
 
         if let Some(len_node) = self.len.get(vec_path) {
@@ -276,7 +277,6 @@ impl TriggerRegistry {
             }
         }
 
-        self.prune_dead();
         to_notify
     }
 
@@ -288,6 +288,7 @@ impl TriggerRegistry {
         index: usize,
         last: usize,
     ) -> Vec<Rc<TriggerNode>> {
+        self.prune_dead();
         let mut to_notify = Vec::new();
 
         if let Some(len_node) = self.len.get(vec_path) {
@@ -313,7 +314,6 @@ impl TriggerRegistry {
             }
         }
 
-        self.prune_dead();
         to_notify
     }
 
@@ -510,6 +510,13 @@ impl<T: 'static> Store<T> {
             get_ref: Rc::new(get_ref),
             get_mut: Rc::new(get_mut),
         }
+    }
+
+    /// Test-only introspection: `(subtree_trigger_count, len_trigger_count)`.
+    #[cfg(test)]
+    pub(super) fn trigger_counts(&self) -> (usize, usize) {
+        let t = self.inner.triggers.borrow();
+        (t.subtree.len(), t.len.len())
     }
 }
 
