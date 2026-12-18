@@ -244,6 +244,8 @@ cargo check --no-default-features --features "platform-drm,text"
 cargo run --example hello
 ```
 
+You don't need to edit `CHANGELOG.md` in your PR (concurrent PRs conflict on it); summarize any user-visible change in your PR description and a maintainer will update `## [Unreleased]` on merge.
+
 ## Good First Issues
 
 - Improve error messages in the compositor
