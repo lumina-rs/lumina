@@ -650,6 +650,7 @@ impl Compositor {
         let any_has_backdrop = group_indices
             .iter()
             .any(|&cgi| group_ranges[cgi].has_backdrop());
+        let mut mask_written = false;
 
         if any_has_backdrop {
             // Per-stratum rendering so the encoder is free for backdrop
@@ -734,10 +735,38 @@ impl Compositor {
                     if !stratum.backdrop_regions.is_empty()
                         && let Some((cx, cy, cw, ch)) = content_scissor
                     {
-                        // A stratum with count=0 before the first backdrop quad
-                        // must still clear the RTT so the composite doesn't land
-                        // on stale pool pixels and the next stratum loads over it.
-                        if !rtt_cleared {
+                        if rtt_cleared {
+                            // Preceding strata in this alpha-mask set live only
+                            // in `rtt_view`, whereas the backdrop sub-pass
+                            // samples `surface`. Flush them to `surface` first
+                            // so glass inside a rounded-clipped container blurs
+                            // siblings behind it (such as an overlay scrim),
+                            // then clear `rtt_view` so the final blit does not
+                            // composite those strata twice.
+                            self.composite_alpha_mask_rtt(
+                                encoder,
+                                &device,
+                                &queue,
+                                surface,
+                                &rtt_view,
+                                mask_view.as_ref(),
+                                (tex_w, tex_h),
+                                &window,
+                                mode,
+                                frame_uniforms,
+                                composite_scissor,
+                                &mut mask_written,
+                            )?;
+                            clear_to_transparent(
+                                encoder,
+                                &rtt_view,
+                                "Alpha Mask RTT Clear (post-flush)",
+                            );
+                        } else {
+                            // A stratum with count=0 before the first backdrop
+                            // quad must still clear the RTT so the composite
+                            // doesn't land on stale pool pixels and the next
+                            // stratum loads over it.
                             clear_to_transparent(
                                 encoder,
                                 &rtt_view,
@@ -849,6 +878,41 @@ impl Compositor {
             );
         }
 
+        self.composite_alpha_mask_rtt(
+            encoder,
+            &device,
+            &queue,
+            surface,
+            &rtt_view,
+            mask_view.as_ref(),
+            (tex_w, tex_h),
+            &window,
+            mode,
+            frame_uniforms,
+            composite_scissor,
+            &mut mask_written,
+        )
+    }
+
+    /// Composites `rtt_view` into `surface` through `mode`'s mask, lazily
+    /// rasterizing `mask_view` once for `AlphaMaskMode::TextureMask` when the
+    /// same set flushes mid-way before a backdrop sub-pass.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_alpha_mask_rtt(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        surface: ClippedSurface<'_>,
+        rtt_view: &wgpu::TextureView,
+        mask_view: Option<&wgpu::TextureView>,
+        (tex_w, tex_h): (u32, u32),
+        window: &MaskWindow,
+        mode: AlphaMaskMode,
+        frame_uniforms: &SdfFrameUniforms,
+        composite_scissor: Option<[u32; 4]>,
+        mask_written: &mut bool,
+    ) -> Result<(), CompositorError> {
         let [origin_x, origin_y] = surface.origin();
         let (target_w, target_h) = surface.dims();
         let source_rect = [
@@ -880,10 +944,10 @@ impl Compositor {
                         .ok_or(CompositorError::NotInitialized)?;
                     resources.blit_pipeline.encode_positioned_pooled(
                         encoder,
-                        &queue,
-                        &device,
+                        queue,
+                        device,
                         &BlitPositionedParams {
-                            source: &rtt_view,
+                            source: rtt_view,
                             target: surface.view(),
                             source_rect,
                             dest_rect,
@@ -909,91 +973,98 @@ impl Compositor {
                     CompositorError::RenderFailed("missing alpha mask texture view".into())
                 })?;
 
-                // --- Pass 2: Render mask shape (once) ---
-                // Over the whole texture too, so the mask's pixels line up with the
-                // content's.
-                let mask_uniforms =
-                    frame_uniforms.for_rtt([tex_w as f32, tex_h as f32], [0.0, 0.0]);
-                let mask_frame_bind_group = {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    resources
-                        .sdf_pipeline
-                        .create_frame_bind_group(&device, &mask_uniforms, None)
-                };
+                if !*mask_written {
+                    // --- Pass 2: Render mask shape (once) ---
+                    // Over the whole texture too, so the mask's pixels line up
+                    // with the content's.
+                    let mask_uniforms =
+                        frame_uniforms.for_rtt([tex_w as f32, tex_h as f32], [0.0, 0.0]);
+                    let mask_frame_bind_group = {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources
+                            .sdf_pipeline
+                            .create_frame_bind_group(device, &mask_uniforms, None)
+                    };
 
-                {
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    let mask_write_pipeline =
-                        resources.sdf_mask_write.as_ref().ok_or_else(|| {
-                            CompositorError::RenderFailed(
-                                "mask write pipeline not initialized".into(),
-                            )
-                        })?;
+                    {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let mask_write_pipeline =
+                            resources.sdf_mask_write.as_ref().ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "mask write pipeline not initialized".into(),
+                                )
+                            })?;
 
-                    crate::compositor::gpu_timestamps::with_timestamped_pass(
-                        self.gpu_timestamps.as_ref(),
-                        "alpha_mask_write",
-                        encoder,
-                        |encoder, timestamp_writes| {
-                            let mut mask_pass =
-                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                    label: Some("Alpha Mask Write Pass"),
-                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                        view: &mask_view,
-                                        resolve_target: None,
-                                        ops: wgpu::Operations {
-                                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                            store: wgpu::StoreOp::Store,
-                                        },
-                                        depth_slice: None,
-                                    })],
-                                    depth_stencil_attachment: None,
-                                    timestamp_writes,
-                                    occlusion_query_set: None,
-                                    multiview_mask: None,
-                                });
+                        crate::compositor::gpu_timestamps::with_timestamped_pass(
+                            self.gpu_timestamps.as_ref(),
+                            "alpha_mask_write",
+                            encoder,
+                            |encoder, timestamp_writes| {
+                                let mut mask_pass =
+                                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                        label: Some("Alpha Mask Write Pass"),
+                                        color_attachments: &[Some(
+                                            wgpu::RenderPassColorAttachment {
+                                                view: mask_view,
+                                                resolve_target: None,
+                                                ops: wgpu::Operations {
+                                                    load: wgpu::LoadOp::Clear(
+                                                        wgpu::Color::TRANSPARENT,
+                                                    ),
+                                                    store: wgpu::StoreOp::Store,
+                                                },
+                                                depth_slice: None,
+                                            },
+                                        )],
+                                        depth_stencil_attachment: None,
+                                        timestamp_writes,
+                                        occlusion_query_set: None,
+                                        multiview_mask: None,
+                                    });
 
-                            mask_pass.set_pipeline(mask_write_pipeline.pipeline());
-                            mask_pass.set_scissor_rect(
-                                0,
-                                0,
-                                window.size.0.min(tex_w),
-                                window.size.1.min(tex_h),
-                            );
-                            mask_pass.set_bind_group(
-                                0,
-                                resources.sdf_pipeline.dummy_texture_bind_group(),
-                                &[],
-                            );
-                            mask_pass.set_bind_group(
-                                1,
-                                &resources.materials_gradients_bind_group,
-                                &[],
-                            );
-                            mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
-                            mask_pass.set_vertex_buffer(
-                                0,
-                                resources.sdf_pipeline.vertex_buffer().slice(..),
-                            );
-                            resources.foreground_buffer.draw(
-                                &mut mask_pass,
-                                mask_instance_start..mask_instance_start + mask_instance_count,
-                            );
-                        },
-                    );
-                    self.add_capture_render_target();
-                    self.record_capture_phase(
-                        "alpha_mask_write",
-                        1,
-                        mask_instance_count,
-                        (tex_w, tex_h),
-                    );
+                                mask_pass.set_pipeline(mask_write_pipeline.pipeline());
+                                mask_pass.set_scissor_rect(
+                                    0,
+                                    0,
+                                    window.size.0.min(tex_w),
+                                    window.size.1.min(tex_h),
+                                );
+                                mask_pass.set_bind_group(
+                                    0,
+                                    resources.sdf_pipeline.dummy_texture_bind_group(),
+                                    &[],
+                                );
+                                mask_pass.set_bind_group(
+                                    1,
+                                    &resources.materials_gradients_bind_group,
+                                    &[],
+                                );
+                                mask_pass.set_bind_group(2, &mask_frame_bind_group, &[]);
+                                mask_pass.set_vertex_buffer(
+                                    0,
+                                    resources.sdf_pipeline.vertex_buffer().slice(..),
+                                );
+                                resources.foreground_buffer.draw(
+                                    &mut mask_pass,
+                                    mask_instance_start..mask_instance_start + mask_instance_count,
+                                );
+                            },
+                        );
+                        self.add_capture_render_target();
+                        self.record_capture_phase(
+                            "alpha_mask_write",
+                            1,
+                            mask_instance_count,
+                            (tex_w, tex_h),
+                        );
+                    }
+                    *mask_written = true;
                 }
 
                 // --- Pass 3: Masked blit into target surface ---
@@ -1007,10 +1078,10 @@ impl Compositor {
                     })?;
                     masked_blit.encode(
                         encoder,
-                        &device,
+                        device,
                         &MaskedBlitParams {
-                            source: &rtt_view,
-                            mask: &mask_view,
+                            source: rtt_view,
+                            mask: mask_view,
                             target: surface.view(),
                             source_rect,
                             dest_rect,
