@@ -18,16 +18,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Repo layout: lumina reaches fontdf via `path = "../fontdf"` and
-# android-text-input via `path = "../android-text-input"`. Cargo loads
-# path-dependency manifests during resolution even when the dependency is
-# optional or target-gated, so *every* job needs both siblings present —
-# and actions/checkout can't write outside the workspace, so lumina checks
-# out into a subdirectory with its siblings beside it. Both are private;
-# FONTDF_DEPLOY_KEY and ANDROID_TEXT_INPUT_DEPLOY_KEY hold the private halves
-# of read-only deploy keys registered on lumina-rs/fontdf and
-# lumina-rs/android-text-input.
-
 jobs:
   # Every job in ci.yml runs on Linux, so a `#[cfg(target_os = "windows")]` arm is
   # compiled by nothing: the native menu bar's Windows path stopped building
@@ -36,28 +26,12 @@ jobs:
   # targets gate themselves on `target_os = "linux"` so `--all-targets` holds.
   windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          workspaces: lumina
       - run: cargo check --all-features --all-targets
       - run: cargo clippy --all-features --all-targets -- -D warnings
 
@@ -69,28 +43,12 @@ jobs:
   # for a negative cfg; only `--no-default-features` reaches it.
   feature-matrix:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          workspaces: lumina
       # --all-features enables `desktop`: tray-icon links gtk3 on Linux.
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
       # Prebuilt binary. `cargo install` builds it from source whenever the
@@ -147,23 +105,8 @@ jobs:
   # enforces uniformity (naga compiles that analysis out — see the test).
   wasm:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -171,8 +114,8 @@ jobs:
         with:
           cache-on-failure: true
           workspaces: |
-            lumina
-            lumina/examples/web_demo
+            .
+            examples/web_demo
       - run: cargo check --target wasm32-unknown-unknown --no-default-features --features text,webgpu
       # The browser gate is a native test binary built with the default
       # features, whose desktop stack links GTK.
@@ -199,36 +142,20 @@ jobs:
             | tar -xz -C "$HOME/.cargo/bin" trunk
       - name: Trunk-build the browser demo (runs wasm-bindgen)
         run: trunk build
-        working-directory: lumina/examples/web_demo
+        working-directory: examples/web_demo
 
   # Android target check: prevents `#[cfg(target_os = "android")]` and desktop
   # gate rot (arboard/rfd/tray-icon must stay excluded on Android).
   android:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          workspaces: lumina
       - run: cargo check --target aarch64-linux-android --features vulkan
         env: { RUSTFLAGS: "-D warnings" }
       - run: cargo check --target aarch64-linux-android --no-default-features --features text,default-fonts,svg,vulkan

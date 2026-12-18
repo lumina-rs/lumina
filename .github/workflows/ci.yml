@@ -8,54 +8,23 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Back-to-back pushes cancel the run they superseded: the org's Actions
-# minutes are the free tier's, and a stacked run tests a commit nobody will
-# look at.
+# Back-to-back pushes cancel the run they superseded so stacked runs don't
+# waste runner time testing superseded commits.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Repo layout: lumina reaches fontdf via `path = "../fontdf"` and
-# android-text-input via `path = "../android-text-input"`. Cargo loads
-# path-dependency manifests during resolution even when the dependency is
-# optional or target-gated, so *every* job needs both siblings present —
-# and actions/checkout can't write outside the workspace, so lumina checks
-# out into a subdirectory with its siblings beside it. Both are private;
-# FONTDF_DEPLOY_KEY and ANDROID_TEXT_INPUT_DEPLOY_KEY hold the private halves
-# of read-only deploy keys registered on lumina-rs/fontdf and
-# lumina-rs/android-text-input.
-
 jobs:
   check:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      # cache-on-failure: the save step is otherwise skipped when the job
-      # fails, so a run that fails on a lint after a cold build throws the
-      # whole build away and the next push starts cold again (Sep 2026: eight
-      # 23–26-minute runs in a row for exactly this reason).
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          workspaces: lumina
       # Formatting first: it builds nothing and needs no system packages, so
       # a misformatted push fails in seconds.
       - run: cargo fmt --check
@@ -80,28 +49,12 @@ jobs:
 
   security:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          workspaces: lumina
       # Prebuilt binaries, for the reason given on cargo-hack above.
       - uses: taiki-e/install-action@v2
         with:

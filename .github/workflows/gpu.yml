@@ -24,10 +24,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Repo layout: lumina reaches fontdf via `path = "../fontdf"` and
-# android-text-input via `path = "../android-text-input"`, so both siblings
-# check out beside lumina inside the workspace (see ci.yml).
-
 jobs:
   lavapipe:
     # Pinned, not ubuntu-latest: lavapipe's output moves with Mesa, and the
@@ -37,23 +33,8 @@ jobs:
     # leaves room for a runner three quarters slower, and a hung run stops
     # here.
     timeout-minutes: 75
-    defaults:
-      run:
-        working-directory: lumina
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: lumina
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/fontdf
-          ssh-key: ${{ secrets.FONTDF_DEPLOY_KEY }}
-          path: fontdf
-      - uses: actions/checkout@v4
-        with:
-          repository: lumina-rs/android-text-input
-          ssh-key: ${{ secrets.ANDROID_TEXT_INPUT_DEPLOY_KEY }}
-          path: android-text-input
       # Build dependencies of the default features, and lavapipe itself
       # (mesa-vulkan-drivers). Mesa's version goes in the log: a tolerance
       # derived here is this lavapipe's precision.
@@ -66,7 +47,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          workspaces: lumina
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -90,6 +70,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: render-mismatch
-          path: lumina/target/render-mismatch/
+          path: target/render-mismatch/
           retention-days: 7
           if-no-files-found: ignore
