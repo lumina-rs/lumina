@@ -1,5 +1,5 @@
 [package]
-name = "lumina-macros"
+name = "lumina-engine-macros"
 version = "0.1.0"
 edition = "2024"
 description = "Procedural macros for Lumina (derive(Store) fine-grained reactive field lenses)"
