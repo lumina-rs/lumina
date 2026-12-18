@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-18
+
 ### Fixed
 - Transformed view trees drawn as offscreen images (`RenderTransform` scale/opacity) now render their screen transitions, shared-element morphs, overlays, and overlay cursors instead of returning early and reporting `Dropped::TransformedTreeOverlays`.
 - Text-only overlays on the clipped path now route by explicit overlay phase index instead of magic z-band thresholds, creating their overlay phase with no quad groups (eliminating `Dropped::OverlayText`) and keeping high-z (`>= 1000`) main-tree text in the main phase.
