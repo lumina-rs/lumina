@@ -158,6 +158,7 @@ impl Logind {
                     }
                 }
                 SessionEvent::Lock | SessionEvent::Unlock => {}
+                _ => {}
             }
         }
         Ok(if self.state.is_active() {
@@ -218,6 +219,7 @@ impl Logind {
                     println!("logind: {} is gone", path.display());
                 }
             }
+            _ => {}
         }
         Ok(())
     }
