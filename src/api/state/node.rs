@@ -167,6 +167,30 @@ pub(super) fn run_tracked<R>(f: impl FnOnce() -> R) -> (R, Vec<SourceEdge>) {
     (result, scope.pop())
 }
 
+/// Suspends dependency tracking for the duration of `f`.
+///
+/// Any tracked reads performed directly inside `f` do not subscribe the
+/// enclosing `Effect` or `Computed`. Nested `Computed` resolutions still run
+/// under their own fresh tracking scope so stale memos stay subscribed to
+/// their own sources without adding an edge to the caller.
+pub(super) fn run_untracked<R>(f: impl FnOnce() -> R) -> R {
+    struct UntrackScope {
+        prev: Option<Vec<SourceEdge>>,
+    }
+
+    impl Drop for UntrackScope {
+        fn drop(&mut self) {
+            ACTIVE_SOURCES.with(|a| {
+                *a.borrow_mut() = self.prev.take();
+            });
+        }
+    }
+
+    let prev = ACTIVE_SOURCES.with(|a| a.borrow_mut().take());
+    let _guard = UntrackScope { prev };
+    f()
+}
+
 /// Reconciles a node's observer back-edges after a run: newly-read sources
 /// gain an edge to `observer`, sources the run no longer read lose theirs.
 /// The removal half is what keeps a stale dependency from waking this node

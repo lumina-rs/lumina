@@ -9,6 +9,7 @@ use super::node::{
     NodeState, ReactiveNode, SourceEdge, any_source_changed, resolve_stale_sources, retrack,
     run_tracked, track_read,
 };
+use super::owner::{OwnerNode, run_with_owner};
 
 /// A lazy, change-only derived signal (a memo).
 ///
@@ -75,6 +76,14 @@ pub(super) struct ComputedInner<T> {
     sources: RefCell<Vec<SourceEdge>>,
     /// Who reads this node (weak upward edges).
     observers: RefCell<Vec<Weak<dyn ReactiveNode>>>,
+    /// Ownership scope for cleanups/children created inside `compute`.
+    owner: Rc<OwnerNode>,
+}
+
+impl<T> Drop for ComputedInner<T> {
+    fn drop(&mut self) {
+        self.owner.dispose();
+    }
 }
 
 impl<T: Clone + PartialEq + 'static> Computed<T> {
@@ -95,6 +104,7 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
                 state: Cell::new(NodeState::Dirty),
                 sources: RefCell::new(Vec::new()),
                 observers: RefCell::new(Vec::new()),
+                owner: OwnerNode::new(),
             }),
         }
     }
@@ -122,17 +132,55 @@ impl<T: Clone + PartialEq + 'static> Computed<T> {
         self.read_settled()
     }
 
+    /// Borrows the settled derived value without cloning, tracking this access.
+    ///
+    /// Resolves the node first, registers a dependency on the enclosing
+    /// reactive scope, and passes `&T` to `f`. Prefer this over [`get`](Self::get)
+    /// when the derived value is large (such as a `Vec` or `String`).
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        Rc::clone(&self.inner).resolve();
+        track_read(Rc::clone(&self.inner) as Rc<dyn ReactiveNode>);
+        self.with_settled(f)
+    }
+
+    /// Borrows the settled derived value without cloning or tracking
+    /// dependencies.
+    ///
+    /// Resolves the node first — untracked never means stale.
+    pub fn with_untracked<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        Rc::clone(&self.inner).resolve();
+        self.with_settled(f)
+    }
+
+    /// Returns this computed node's monotonic value version.
+    ///
+    /// Bumped only when a recompute produces a value that differs per
+    /// `PartialEq`. Useful for O(1) cache validation alongside
+    /// [`with_untracked`](Self::with_untracked). Note that this reads the
+    /// currently cached version without forcing a resolve.
+    pub fn version(&self) -> u64 {
+        self.inner.version.get()
+    }
+
     /// Clones the cached value after a resolve.
     fn read_settled(&self) -> T {
-        if let Some(value) = self.inner.value.borrow().as_ref() {
-            return value.clone();
+        self.with_settled(Clone::clone)
+    }
+
+    /// Borrows the cached value after a resolve without cloning.
+    fn with_settled<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        if self.inner.value.borrow().is_some() {
+            let value = self.inner.value.borrow();
+            if let Some(v) = value.as_ref() {
+                return f(v);
+            }
         }
         // Only reachable when a compute cycle re-enters this node before its
         // first value exists (resolve hit the Computing guard with an empty
-        // cache). Running the compute directly mirrors the old eager core,
-        // which recursed unboundedly on the same programmer error, rather
-        // than inventing a panic.
-        (self.inner.compute)()
+        // cache). Running the compute directly mirrors the old eager core
+        // rather than inventing a panic.
+        let fallback = (self.inner.compute)();
+        f(&fallback)
     }
 
     /// Number of live observer edges — test-only introspection.
@@ -155,8 +203,11 @@ impl<T: Clone + PartialEq + 'static> ComputedInner<T> {
         // the cached value instead of recursing) and the self-write guard
         // (marks targeting this node while it runs are dropped).
         self.state.set(NodeState::Computing);
+        self.owner.clear_for_rerun();
 
-        let (new_value, new_sources) = run_tracked(|| (self.compute)());
+        let (new_value, new_sources) = run_with_owner(Some(Rc::clone(&self.owner)), || {
+            run_tracked(|| (self.compute)())
+        });
 
         let old_sources = std::mem::replace(&mut *self.sources.borrow_mut(), new_sources);
         let self_dyn: Rc<dyn ReactiveNode> = Rc::clone(self) as Rc<dyn ReactiveNode>;

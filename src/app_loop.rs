@@ -449,6 +449,10 @@ impl AppLoop {
         }
         let event_loop = EventLoop::new()?;
         event_loop.set_control_flow(ControlFlow::Wait);
+        let task_proxy = event_loop.create_proxy();
+        crate::set_task_waker(Some(Arc::new(move || {
+            let _ = task_proxy.send_event(());
+        })));
         let mut runner = Runner {
             config: self,
             window: None,
@@ -467,6 +471,7 @@ impl AppLoop {
             profiler_key_held: false,
         };
         event_loop.run_app(&mut runner)?;
+        crate::set_task_waker(None);
         match runner.error {
             Some(err) => Err(err),
             None => Ok(()),
@@ -710,7 +715,22 @@ impl<A: App> ApplicationHandler for Runner<A> {
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        let completed = crate::drain_async_tasks();
+        if completed > 0
+            && let Some(window) = self.window.as_ref()
+        {
+            window.request_redraw();
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let completed = crate::drain_async_tasks();
+        if completed > 0
+            && let Some(window) = self.window.as_ref()
+        {
+            window.request_redraw();
+        }
         self.schedule(event_loop);
     }
 }

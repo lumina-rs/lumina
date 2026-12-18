@@ -57,8 +57,12 @@
 
 mod computed;
 mod effect;
+mod linked;
 mod node;
+mod owner;
+mod resource;
 mod signal;
+mod store;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod proptests;
@@ -67,7 +71,23 @@ mod tests;
 
 pub use computed::Computed;
 pub use effect::Effect;
+pub use linked::{LinkedSignal, linked_signal};
+pub use owner::{Owner, create_root, on_cleanup};
+#[cfg(not(target_arch = "wasm32"))]
+pub use resource::{BoxFuture, set_task_spawner, set_task_waker};
+pub use resource::{Resource, ResourceState, drain_async_tasks};
 pub use signal::{Signal, SignalId};
+pub use store::{OptionField, PathSegment, Store, StoreField, StorePath};
+
+/// Runs `f` with dependency tracking suspended.
+///
+/// Signals, memos, and stores read directly inside `f` will not subscribe the
+/// enclosing [`Effect`] or [`Computed`]. A stale [`Computed`] read inside
+/// `untrack` still resolves and tracks *its own* dependencies, without adding
+/// an edge to the caller.
+pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
+    node::run_untracked(f)
+}
 
 /// Creates a memo (lazy, cached, change-only computed value) from a function.
 ///

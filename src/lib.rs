@@ -157,6 +157,7 @@ pub use api::{
     JustifyContent,
     Key,
     KeyEvent,
+    LinkedSignal,
     MAX_POLYGON_VERTICES,
     MagnifyEvent,
     MagnifyHandler,
@@ -165,12 +166,15 @@ pub use api::{
     MotionPreference,
     // Quad (direct GPU rendering with fluent API)
     OUTLINE_Z_LIFT,
+    OptionField,
     Overflow,
+    Owner,
     POLYLINE_MITER_LIMIT,
     PanAxis,
     PanEdge,
     PanGesture,
     PanPhase,
+    PathSegment,
     PerspectiveCamera,
     PointerEvent,
     PointerEventKind,
@@ -180,6 +184,8 @@ pub use api::{
     PreeditStyle,
     Quad,
     RepeatCount,
+    Resource,
+    ResourceState,
     RichText,
     Rotation3D,
     ScrollEvent,
@@ -197,6 +203,9 @@ pub use api::{
     SignalId,
     SpanStyle,
     StateTransitions,
+    Store,
+    StoreField,
+    StorePath,
     StrokePattern,
     Style,
     StyleOverride,
@@ -230,12 +239,19 @@ pub use api::{
     ViewRange,
     ViewTransition,
     batch,
+    create_root,
+    drain_async_tasks,
     effect,
     line_boundary_at,
+    linked_signal,
     memo,
+    on_cleanup,
     srgb_u8_to_linear,
+    untrack,
     word_boundary_at,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use api::{BoxFuture, set_task_spawner, set_task_waker};
 // The user's display preferences
 pub use api::{
     ColorScheme, ContrastPreference, PreferenceOverrides, SystemPreferences, TransparencyPreference,
@@ -246,6 +262,12 @@ pub use api::{
     TextMetrics, TextTier, TextTierStyle, TextWeightRole, TypeRamp, TypeScale,
     font_weight_from_u16,
 };
+
+// Procedural derive macros (e.g. `#[derive(Store)]`).
+// Note: in Rust, a derive macro and a struct of the same name live in separate
+// namespaces (macro vs type), so `use lumina::Store;` imports both!
+#[cfg(feature = "macros")]
+pub use lumina_macros::Store;
 
 // Backend re-exports - buffer types
 pub use backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};

@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/lumina-android-insets"]
+members = [".", "crates/lumina-android-insets", "crates/lumina-macros"]
 
 [package]
 name = "lumina-engine"
@@ -129,6 +129,9 @@ toml = { version = "0.9.8", optional = true }
 # File system watching for hot-reload
 notify = { version = "8.0.0", optional = true }
 unicode-segmentation = "1.12.0"
+
+# Derive macros (e.g. `#[derive(Store)]`)
+lumina-macros = { version = "0.1", path = "crates/lumina-macros", optional = true }
 
 [dev-dependencies]
 pollster = "1.0.1"
@@ -293,8 +296,11 @@ tray-icon = { version = "0.21.2", optional = true, default-features = false }
 arboard = { version = "3.6.1", optional = true, features = ["wayland-data-control"] }
 
 [features]
-# Default: full desktop experience with text, accessibility, and raster image decoding
-default = ["desktop", "a11y", "text", "default-fonts", "raster-images"]
+# Default: full desktop experience with text, accessibility, raster images, and derive macros
+default = ["desktop", "a11y", "text", "default-fonts", "raster-images", "macros"]
+
+# Derive macros (`#[derive(Store)]`)
+macros = ["dep:lumina-macros"]
 
 # === Core Optional Components ===
 

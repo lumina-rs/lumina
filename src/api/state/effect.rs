@@ -8,6 +8,7 @@ use super::node::{
     NodeState, ReactiveNode, SourceEdge, any_source_changed, enqueue_effect, resolve_stale_sources,
     retrack, run_tracked,
 };
+use super::owner::{Disposable, OwnerNode, attach_disposable, run_with_owner};
 
 /// A side effect that automatically re-runs when its dependencies change.
 ///
@@ -19,7 +20,16 @@ use super::node::{
 /// # Lifecycle
 ///
 /// Effects run immediately when created and again whenever a dependency
-/// changes. When an `Effect` is dropped, it stops running.
+/// changes:
+///
+/// - Created **outside** any reactive owner, the returned `Effect` handle owns
+///   the effect: dropping it disposes any child effects and cleanups and
+///   unsubscribes it everywhere.
+/// - Created **inside** an active owner ([`create_root`](super::create_root),
+///   an enclosing `Effect`, or a [`Computed`](super::Computed)), the enclosing
+///   owner keeps the effect alive even if the returned handle is ignored, and
+///   disposes it automatically before re-running or when the owner is disposed.
+///   Call [`dispose`](Self::dispose) to stop an owned effect early.
 ///
 /// # Example
 ///
@@ -42,9 +52,13 @@ use super::node::{
 /// ```
 pub struct Effect {
     /// Keeps the node alive; the graph holds only weak references to it, so
-    /// dropping the last handle unsubscribes the effect everywhere.
-    #[allow(dead_code)]
+    /// dropping a standalone handle (or disposing its owner) unsubscribes the
+    /// effect everywhere.
     inner: Rc<EffectInner>,
+    /// True when attached to an enclosing `OwnerNode` at construction time.
+    /// Owned effects are disposed by their parent owner (or via `dispose()`),
+    /// not when the returned temporary handle is dropped.
+    owned_by_parent: bool,
 }
 
 pub(super) struct EffectInner {
@@ -52,6 +66,11 @@ pub(super) struct EffectInner {
     state: Cell<NodeState>,
     /// What the last run read, in read order (strong downward edges).
     sources: RefCell<Vec<SourceEdge>>,
+    /// Ownership scope for child effects and `on_cleanup` callbacks registered
+    /// during this effect's runs.
+    owner: Rc<OwnerNode>,
+    /// Set once disposed; prevents queued or future resolves from running.
+    disposed: Cell<bool>,
 }
 
 impl Effect {
@@ -67,24 +86,83 @@ impl Effect {
             callback: Box::new(callback),
             state: Cell::new(NodeState::Dirty),
             sources: RefCell::new(Vec::new()),
+            owner: OwnerNode::new(),
+            disposed: Cell::new(false),
         });
 
-        // First run happens now, tracking dependencies.
+        let owned_by_parent = attach_disposable(Box::new(Rc::clone(&inner)));
+
+        // First run happens now, tracking dependencies under this effect's owner.
         Rc::clone(&inner).resolve();
 
-        Self { inner }
+        Self {
+            inner,
+            owned_by_parent,
+        }
+    }
+
+    /// Immediately stops this effect, disposes any child effects depth-first,
+    /// runs its registered [`on_cleanup`](super::on_cleanup) callbacks, and
+    /// unsubscribes from all sources. Idempotent.
+    pub fn dispose(&self) {
+        self.inner.dispose();
+    }
+
+    /// Returns `true` if this effect has been disposed.
+    pub fn is_disposed(&self) -> bool {
+        self.inner.disposed.get()
+    }
+}
+
+impl Drop for Effect {
+    fn drop(&mut self) {
+        if !self.owned_by_parent {
+            self.inner.dispose();
+        }
     }
 }
 
 impl EffectInner {
+    /// Disposes this effect and its child ownership tree, detaching all source
+    /// subscriptions. Safe to call multiple times or from inside a cleanup.
+    pub(super) fn dispose(self: &Rc<Self>) {
+        if self.disposed.replace(true) {
+            return;
+        }
+        self.owner.dispose();
+        let old_sources = std::mem::take(&mut *self.sources.borrow_mut());
+        let self_dyn: Rc<dyn ReactiveNode> = Rc::clone(self) as Rc<dyn ReactiveNode>;
+        retrack(&Rc::downgrade(&self_dyn), &old_sources, &[]);
+        self.state.set(NodeState::Clean);
+    }
+
     /// Runs the callback under tracking and re-tracks dependency edges.
     fn run(self: &Rc<Self>) {
-        // `Computing` doubles as the self-write guard: a callback writing a
-        // signal it also reads must not reschedule itself (the previous
-        // core's `running` flag had the same contract).
+        if self.disposed.get() {
+            return;
+        }
+        // `Computing` doubles as the self-write guard: a callback (or cleanup)
+        // writing a signal it also reads must not reschedule itself.
         self.state.set(NodeState::Computing);
 
-        let ((), new_sources) = run_tracked(|| (self.callback)());
+        // Dispose child effects and run cleanups from the previous run before
+        // executing the callback again.
+        self.owner.clear_for_rerun();
+        if self.disposed.get() {
+            self.state.set(NodeState::Clean);
+            return;
+        }
+
+        let ((), new_sources) = run_with_owner(Some(Rc::clone(&self.owner)), || {
+            run_tracked(|| (self.callback)())
+        });
+
+        // If the callback disposed this effect (or an ancestor disposed it),
+        // do not attach fresh subscriptions.
+        if self.disposed.get() {
+            self.state.set(NodeState::Clean);
+            return;
+        }
 
         let old_sources = std::mem::replace(&mut *self.sources.borrow_mut(), new_sources);
         let self_dyn: Rc<dyn ReactiveNode> = Rc::clone(self) as Rc<dyn ReactiveNode>;
@@ -101,8 +179,17 @@ impl EffectInner {
     }
 }
 
+impl Disposable for Rc<EffectInner> {
+    fn dispose_owned(&self) {
+        self.dispose();
+    }
+}
+
 impl ReactiveNode for EffectInner {
     fn resolve(self: Rc<Self>) {
+        if self.disposed.get() {
+            return;
+        }
         match self.state.get() {
             NodeState::Clean => return,
             // Re-entrant resolve of a running effect is only reachable

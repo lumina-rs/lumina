@@ -164,6 +164,11 @@ impl<T: Clone + 'static> Signal<T> {
     /// Updates the value using a function, notifying observers if changed.
     ///
     /// Also marks the frame as needing a redraw if the value changed.
+    ///
+    /// Note: this clones the previous value to check `PartialEq`. For large
+    /// values (such as document trees or collections), prefer [`mutate`](Self::mutate)
+    /// or [`update_unchecked`](Self::update_unchecked) to mutate in place
+    /// without cloning.
     pub fn update<F>(&self, f: F)
     where
         F: FnOnce(&mut T),
@@ -179,6 +184,46 @@ impl<T: Clone + 'static> Signal<T> {
             crate::engine::activity::mark_signals_dirty();
             self.inner.notify();
         }
+    }
+
+    /// Mutates the value in place without cloning, unconditionally notifying
+    /// observers afterward.
+    ///
+    /// Use this for large values or types that do not implement `PartialEq`
+    /// when you know the mutation changes the value. The internal borrow is
+    /// released before notifying observers so downstream effects can safely
+    /// read this signal.
+    pub fn update_unchecked<F>(&self, f: F)
+    where
+        F: FnOnce(&mut T),
+    {
+        {
+            let mut value = self.inner.value.borrow_mut();
+            f(&mut value);
+        }
+        crate::engine::activity::mark_signals_dirty();
+        self.inner.notify();
+    }
+
+    /// Mutates the value in place without cloning, notifying observers only
+    /// when `f` returns `true`.
+    ///
+    /// Returns the `bool` produced by `f`. Prefer this over [`update`](Self::update)
+    /// when mutating large values where cloning `T` for equality comparison is
+    /// undesirable.
+    pub fn mutate<F>(&self, f: F) -> bool
+    where
+        F: FnOnce(&mut T) -> bool,
+    {
+        let changed = {
+            let mut value = self.inner.value.borrow_mut();
+            f(&mut value)
+        };
+        if changed {
+            crate::engine::activity::mark_signals_dirty();
+            self.inner.notify();
+        }
+        changed
     }
 
     /// Returns the signal's unique identifier.

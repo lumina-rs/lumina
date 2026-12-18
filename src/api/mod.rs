@@ -105,7 +105,13 @@ pub use shape::{
     StrokePattern, TriangleDirection,
 };
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
-pub use state::{Computed, Effect, Signal, SignalId, batch, effect, memo};
+#[cfg(not(target_arch = "wasm32"))]
+pub use state::{BoxFuture, set_task_spawner, set_task_waker};
+pub use state::{
+    Computed, Effect, LinkedSignal, OptionField, Owner, PathSegment, Resource, ResourceState,
+    Signal, SignalId, Store, StoreField, StorePath, batch, create_root, drain_async_tasks, effect,
+    linked_signal, memo, on_cleanup, untrack,
+};
 pub(crate) use style::{Adjustments, VisualStyleSnapshot};
 pub use style::{
     AlignContent, AlignItems, BlendMode, BoxSizing, Dimension, Display, EdgeBorders, FlexDirection,
