@@ -166,31 +166,106 @@ fn a_transformed_tree_past_the_image_budget_draws_primitive_by_primitive() {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_transformed_trees_overlays_are_reported_dropped() {
+fn a_transformed_trees_overlays_and_transitions_draw() {
     let mut ctx = text_context();
     let mut tree = ViewTree::new(window(vec![boxed(20.0, 20.0, Color::RED, None)])).expect("tree");
-    let card = ViewTree::new(window(vec![boxed(150.0, 100.0, Color::BLUE, None)])).expect("card");
+    let card = ViewTree::new(window(vec![
+        boxed(150.0, 100.0, Color::BLUE, None).child(
+            View::new()
+                .text("Hi")
+                .font_size(24.0)
+                .text_color(Color::WHITE),
+        ),
+    ]))
+    .expect("card");
     let mut layer = OverlayLayer::new("card", card);
     layer.animation_progress = 1.0;
     tree.set_overlay(layer);
     lay_out(&mut ctx, &mut tree);
     tree.set_transform(RenderTransform::new().scale(0.9));
 
-    let report = refused(ctx.frame(CLEAR).view_tree(&tree).render());
-    assert_eq!(
-        report.dropped(Dropped::TransformedTreeOverlays),
-        1,
-        "{report}"
-    );
-
-    ctx.allow_dropped(
-        Dropped::TransformedTreeOverlays,
-        "a tree drawn as one image renders its content alone",
-    );
-    ctx.frame(CLEAR)
+    let pixels = ctx
+        .frame(CLEAR)
         .view_tree(&tree)
         .render()
-        .expect("an allowed drop returns the frame");
+        .expect("transformed tree with overlay must draw without dropping");
+    assert_eq!(
+        ctx.last_fidelity_report()
+            .dropped(Dropped::TransformedTreeOverlays),
+        0,
+        "{}",
+        ctx.last_fidelity_report()
+    );
+
+    // Main content's red box (scaled 0.9 around tree center (200, 150) ->
+    // (20, 20) moves toward center to ~(38, 33), center around (74, 60)).
+    let red_idx = ((60 * W + 74) * 4) as usize;
+    assert!(
+        pixels[red_idx] > 200 && pixels[red_idx + 1] < 32 && pixels[red_idx + 2] < 32,
+        "transformed tree's main content must draw, got {:?}",
+        &pixels[red_idx..red_idx + 4]
+    );
+    // Overlay's blue card at (150..230, 100..160) must draw above the tree.
+    let blue_idx = ((150 * W + 215) * 4) as usize;
+    assert!(
+        pixels[blue_idx] < 32 && pixels[blue_idx + 1] < 32 && pixels[blue_idx + 2] > 200,
+        "transformed tree's overlay quad must draw, got {:?}",
+        &pixels[blue_idx..blue_idx + 4]
+    );
+    // Overlay's white text inside (150..230, 100..160) must draw.
+    let white_glyph_pixels = (100..160)
+        .flat_map(|y| (150..230).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * W + x) * 4) as usize;
+            pixels[at] > 180 && pixels[at + 1] > 180 && pixels[at + 2] > 180
+        })
+        .count();
+    assert!(
+        white_glyph_pixels > 10,
+        "transformed tree's overlay text must draw, got {white_glyph_pixels} bright pixels"
+    );
+
+    // Also verify a transformed tree with an active screen transition draws
+    // the transition cleanly with zero drops.
+    let outgoing = laid_out(&mut ctx, window(vec![boxed(40.0, 40.0, Color::RED, None)]));
+    let incoming = laid_out(
+        &mut ctx,
+        window(vec![boxed(260.0, 180.0, Color::GREEN, None)]),
+    );
+    let mut transition = ScreenTransition::new(
+        outgoing,
+        incoming,
+        ScreenTransitionStyle::Fade,
+        NavDirection::Push,
+        Transition::SMOOTH,
+    );
+    transition.progress = 1.0;
+    let mut trans_tree =
+        ViewTree::new(window(vec![boxed(20.0, 20.0, Color::RED, None)])).expect("tree");
+    lay_out(&mut ctx, &mut trans_tree);
+    trans_tree.begin_screen_transition(transition);
+    trans_tree.set_transform(RenderTransform::new().scale(0.9));
+
+    let trans_pixels = ctx
+        .frame(CLEAR)
+        .view_tree(&trans_tree)
+        .render()
+        .expect("transformed tree with screen transition must draw without dropping");
+    assert_eq!(
+        ctx.last_fidelity_report()
+            .dropped(Dropped::TransformedTreeOverlays),
+        0,
+        "{}",
+        ctx.last_fidelity_report()
+    );
+    let green_idx = ((210 * W + 300) * 4) as usize;
+    assert!(
+        trans_pixels[green_idx] < 32
+            && trans_pixels[green_idx + 1] > 200
+            && trans_pixels[green_idx + 2] < 32,
+        "transformed tree's screen transition must draw, got {:?}",
+        &trans_pixels[green_idx..green_idx + 4]
+    );
 }
 
 /// A route of `count` heroes in a grid, each `size` across and labelled
@@ -610,24 +685,111 @@ fn vibrant_text_in_a_filter_is_reported_dropped() {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn text_above_every_overlay_is_reported_dropped() {
+fn text_only_overlay_and_high_z_main_text_both_draw() {
     let mut ctx = text_context();
+
+    // 1. A text-only overlay (no backdrop, no background quad) over a dark
+    //    main tree must create its own overlay phase and render its glyphs
+    //    with zero drops.
+    let mut tree =
+        ViewTree::new(window(vec![boxed(0.0, 0.0, Color::rgb(20, 20, 40), None)])).expect("tree");
+    let overlay_tree = ViewTree::new(window(vec![
+        View::new()
+            .text("OverlayOnly")
+            .font_size(24.0)
+            .text_color(Color::WHITE)
+            .style(Style::new().absolute().left(20.0).top(20.0)),
+    ]))
+    .expect("overlay tree");
+    let mut layer = OverlayLayer::new("text-only", overlay_tree);
+    layer.animation_progress = 1.0;
+    tree.set_overlay(layer);
+    lay_out(&mut ctx, &mut tree);
+
+    let pixels = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("text-only overlay must draw without dropping");
+    assert_eq!(
+        ctx.last_fidelity_report().dropped(Dropped::OverlayText),
+        0,
+        "{}",
+        ctx.last_fidelity_report()
+    );
+    let bright = (15..60)
+        .flat_map(|y| (15..200).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * W + x) * 4) as usize;
+            pixels[at] > 180 && pixels[at + 1] > 180 && pixels[at + 2] > 180
+        })
+        .count();
+    assert!(
+        bright > 20,
+        "text-only overlay glyphs must render on the clipped path, got {bright} bright pixels"
+    );
+
+    // 2. A text-only overlay 0 followed by an opaque overlay 1 covering the
+    //    same region: overlay 1 must draw *above* overlay 0's text.
+    let cover_tree = ViewTree::new(window(vec![
+        View::new().style(
+            Style::new()
+                .absolute()
+                .left(0.0)
+                .top(0.0)
+                .width(240.0)
+                .height(80.0)
+                .background(Color::BLUE),
+        ),
+    ]))
+    .expect("cover tree");
+    let mut cover_layer = OverlayLayer::new("cover", cover_tree);
+    cover_layer.animation_progress = 1.0;
+    tree.set_overlay(cover_layer);
+    lay_out(&mut ctx, &mut tree);
+    let covered = ctx
+        .render_clipped_view_tree(&tree, CLEAR)
+        .expect("stacked overlays must draw without dropping");
+    let leaked_white = (15..60)
+        .flat_map(|y| (15..200).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * W + x) * 4) as usize;
+            covered[at] > 100
+        })
+        .count();
+    assert_eq!(
+        leaked_white, 0,
+        "overlay 1's opaque cover must occlude text-only overlay 0 beneath it"
+    );
+
+    // 3. Main-tree text with z >= 1000 stays in the main phase (no drop and
+    //    no bleed above an opaque overlay).
     let high = View::new()
         .text("High")
-        .font_size(14.0)
+        .font_size(24.0)
         .text_color(Color::WHITE)
-        .style(Style::new().z_index(1500.0));
-    let tree = laid_out(&mut ctx, window(vec![high]));
+        .style(Style::new().absolute().left(20.0).top(20.0).z_index(1500.0));
+    let mut high_tree = ViewTree::new(window(vec![high])).expect("high tree");
+    lay_out(&mut ctx, &mut high_tree);
 
-    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
-    assert_eq!(report.dropped(Dropped::OverlayText), 1, "{report}");
-
-    ctx.allow_dropped(
-        Dropped::OverlayText,
-        "base text at z 1500 lands in an overlay band with no overlay",
+    let high_pixels = ctx
+        .render_clipped_view_tree(&high_tree, CLEAR)
+        .expect("high-z main-tree text must draw in the main phase");
+    assert_eq!(
+        ctx.last_fidelity_report().dropped(Dropped::OverlayText),
+        0,
+        "{}",
+        ctx.last_fidelity_report()
     );
-    ctx.render_clipped_view_tree(&tree, CLEAR)
-        .expect("an allowed drop returns the frame");
+    let high_bright = (15..60)
+        .flat_map(|y| (15..120).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * W + x) * 4) as usize;
+            high_pixels[at] > 180 && high_pixels[at + 1] > 180 && high_pixels[at + 2] > 180
+        })
+        .count();
+    assert!(
+        high_bright > 10,
+        "high-z main-tree text must render, got {high_bright} bright pixels"
+    );
 }
 
 #[test]

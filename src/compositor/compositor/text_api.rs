@@ -123,6 +123,19 @@ impl Compositor {
     /// feature.
     #[cfg(feature = "text")]
     pub fn queue_layer_text(&mut self, text_items: Vec<PositionedText>, layer: Option<&str>) {
+        self.queue_overlay_text(text_items, layer, None);
+    }
+
+    /// Queues one tree's text, tagging items with `overlay_index` when they
+    /// belong to a tree overlay so the clipped path routes them to that
+    /// overlay's phase even when the overlay emits no quad groups.
+    #[cfg(feature = "text")]
+    pub(crate) fn queue_overlay_text(
+        &mut self,
+        text_items: Vec<PositionedText>,
+        layer: Option<&str>,
+        overlay_index: Option<usize>,
+    ) {
         use crate::compositor::state::QueuedText;
         use crate::text::TextStyle;
 
@@ -187,6 +200,7 @@ impl Compositor {
                 filter_layer: item.filter_layer,
                 isolated_layer: item.isolated_layer,
                 screen_layer: item.screen_layer,
+                overlay_index,
                 edit_text_id: item
                     .edit_info
                     .as_ref()

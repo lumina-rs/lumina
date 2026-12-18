@@ -291,6 +291,7 @@ impl Compositor {
                 .iter()
                 .filter(|g| kept_quads(g).next().is_some() || g.filter.is_some())
                 .filter_map(|g| g.overlay_index)
+                .chain(self.state.text.overlay_phase_indices())
                 .map(|i| i + 1)
                 .max()
                 .unwrap_or(0),

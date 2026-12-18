@@ -1637,10 +1637,10 @@ impl<'c> HeadlessFrame<'c> {
         self
     }
     /// Adds a laid-out tree, as [`Frame::view_tree`](crate::Frame::view_tree)
-    /// does: its content, then its screen transition, shared-element morphs
-    /// and overlays above it — or, when its transform draws it as one image,
-    /// that image. Trees accumulate, later calls drawing above earlier ones
-    /// at equal z.
+    /// does: its content (or, when its transform draws it as one image, that
+    /// image), then its screen transition, shared-element morphs and overlays
+    /// above it. Trees accumulate, later calls drawing above earlier ones at
+    /// equal z.
     pub fn view_tree(mut self, tree: &ViewTree) -> Self {
         self.scene.add_tree(
             &mut self.ctx.compositor,

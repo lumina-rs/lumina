@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Transformed view trees drawn as offscreen images (`RenderTransform` scale/opacity) now render their screen transitions, shared-element morphs, overlays, and overlay cursors instead of returning early and reporting `Dropped::TransformedTreeOverlays`.
+- Text-only overlays on the clipped path now route by explicit overlay phase index instead of magic z-band thresholds, creating their overlay phase with no quad groups (eliminating `Dropped::OverlayText`) and keeping high-z (`>= 1000`) main-tree text in the main phase.
+- `ContentLayerCache` now tracks live texture generation handles for managed textures (and flags dynamic textures), invalidating cached scroll RTTs and strip reuse immediately on in-place `TextureManager::update`, `update_region`, `resize`, or `remove` without requiring a `ViewTree` rebuild.
+- Zero-opacity backdrop regions now short-circuit before blur/composite passes in `backdrop_subpass`, and premultiply-fallback glass fades (under stencil clips and with inner clips) are verified end to end.
+
 ## [0.1.2] - 2026-12-18
 
 ### Fixed

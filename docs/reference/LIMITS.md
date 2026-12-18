@@ -793,28 +793,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `1000.0`
 - **Unit:** z units
-- **Bounds:** the z band each overlay owns: overlay `i`'s backdrop draws at `1000 × (i + 1)`, its
-  content from one above
-- **Derived from:** none. "which leaves room for a whole UI below each" (audit L14). It must equal
-  `OVERLAY_Z_OFFSET` in `compositor/clip_planning.rs`, which routes text by z; nothing ties them
+- **Bounds:** the z band each overlay owns on the flat path: overlay `i`'s backdrop draws at
+  `1000 × (i + 1)`, its content from one above
+- **Derived from:** none. "which leaves room for a whole UI below each" (audit L14)
 - **Past it:** base content at z ≥ 1000 sorts among overlay 0 on the flat path. On the clipped path
-  its quads stay below, but its text joins overlay ⌊z/1000⌋ − 1, or is not drawn if there is none
-  (`Dropped::OverlayText`)
-- **Tested by:** `text_above_every_overlay_is_reported_dropped`
-
-### `OVERLAY_Z_OFFSET`
-
-`src/compositor/clip_planning.rs`
-
-- **Value:** `1000.0`
-- **Unit:** z units
-- **Bounds:** the z at which the clipped path routes text out of the main phase into an overlay's:
-  overlay `i` takes text in `[1000 × (i + 1), 1000 × (i + 2))`
-- **Derived from:** none. It must equal `OVERLAY_Z_STEP` in `backend/frame_scene.rs`, which places
-  the overlays, and nothing ties the two (audit L14)
-- **Past it:** base text at z 1000 or more joins an overlay's phase, above that overlay's backdrop;
-  with no overlay at its band it is not drawn (`Dropped::OverlayText`)
-- **Tested by:** `text_above_every_overlay_is_reported_dropped`
+  overlays are routed by explicit phase tag, so base quads and text stay in the main phase
+- **Tested by:** `text_only_overlay_and_high_z_main_text_both_draw`
 
 ### `OVERLAY_MIN_OPACITY`
 

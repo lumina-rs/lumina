@@ -2167,3 +2167,163 @@ fn overscan_crossing_strip_copy_matches_full_render() {
         "second overscan crossing (recycled ping-pong target) must match full render pixel-for-pixel"
     );
 }
+
+/// An owned texture updated in place via `TextureManager::update` or
+/// `update_region` (without rebuilding the `ViewTree`) must invalidate the
+/// `ContentLayerCache` for the scroll container that samples it, so the scroll
+/// RTT re-renders with the new pixels instead of freezing on the stale texture.
+#[test]
+#[ignore = "requires GPU backend"]
+fn in_place_texture_updates_invalidate_cached_scroll_container() {
+    use lumina::api::Style;
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::layout::{InteractionContext, ViewTree};
+    use lumina::{Overflow, TextureManager};
+
+    const W: u32 = 240;
+    const H: u32 = 160;
+    const CLEAR: Color = Color::BLACK;
+
+    let mut ctx =
+        pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H))).expect("headless ctx");
+    let device = ctx.device().clone();
+    let queue = ctx.queue().clone();
+    let layout = ctx
+        .texture_bind_group_layout()
+        .expect("texture layout")
+        .clone();
+    let target_view = ctx.render_target().view.clone();
+
+    let solid = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut buf = Vec::with_capacity(16 * 16 * 4);
+        for _ in 0..(16 * 16) {
+            buf.extend_from_slice(&[r, g, b, 255]);
+        }
+        buf
+    };
+
+    let mut textures = TextureManager::new(&device);
+    let tex_id = textures
+        .load_rgba(&device, &queue, &layout, 16, 16, &solid(255, 0, 0), None)
+        .expect("load red texture");
+
+    let root = View::new()
+        .style(Style::new().width(W as f32).height(H as f32))
+        .child(
+            View::new()
+                .key("tex-scroll")
+                .style(
+                    Style::new()
+                        .width(200.0)
+                        .height(120.0)
+                        .overflow(Overflow::Scroll)
+                        .cache_scroll_content(true)
+                        .column(),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(100.0)
+                            .height(100.0)
+                            .flex_shrink(0.0)
+                            .texture(tex_id, 1.0),
+                    ),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(100.0)
+                            .height(200.0)
+                            .flex_shrink(0.0)
+                            .background(Color::rgb(40, 40, 40)),
+                    ),
+                ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+    let state = InteractionContext::new();
+
+    let render_cached = |ctx: &mut HeadlessContext,
+                         tree: &mut ViewTree,
+                         textures: &TextureManager|
+     -> (bool, Vec<u8>) {
+        let valid =
+            ctx.compositor()
+                .valid_content_layer_keys_for_frame(tree, 1.0, tree.rebuild_counter());
+        let hit = valid.contains("tex-scroll");
+        let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &valid);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("texture stamp scroll cache test"),
+        });
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &target_view,
+                &scene.quad_groups,
+                Some(CLEAR),
+                0.0,
+                Some(textures),
+                scene.rebuild_counter,
+                &scene.scroll_containers,
+                &[],
+                true,
+                None,
+            )
+            .expect("render");
+        queue.submit(std::iter::once(encoder.finish()));
+        let pixels = ctx.read_pixels().expect("read pixels");
+        (hit, pixels)
+    };
+
+    // Frame 1: cold cache — renders red texture into the scroll RTT.
+    let (hit1, px1) = render_cached(&mut ctx, &mut tree, &textures);
+    assert!(!hit1, "frame 1 should populate cache");
+    let sample1 = crate::common::pixel_at(&px1, 50, 50, W).expect("sample1");
+    assert!(
+        sample1[0] > 220 && sample1[1] < 20 && sample1[2] < 20,
+        "frame 1 must show red texture, got {sample1:?}"
+    );
+
+    // Frame 2: unchanged texture — must serve from ContentLayerCache.
+    let (hit2, px2) = render_cached(&mut ctx, &mut tree, &textures);
+    assert!(hit2, "steady frame with unchanged texture must hit cache");
+    assert_eq!(px1, px2);
+
+    // Frame 3: in-place `TextureManager::update` to green with NO ViewTree rebuild.
+    textures
+        .update(&queue, tex_id, &solid(0, 255, 0))
+        .expect("in-place update");
+    let (hit3, px3) = render_cached(&mut ctx, &mut tree, &textures);
+    assert!(
+        !hit3,
+        "in-place TextureManager::update must invalidate ContentLayerCache"
+    );
+    let sample3 = crate::common::pixel_at(&px3, 50, 50, W).expect("sample3");
+    assert!(
+        sample3[0] < 20 && sample3[1] > 220 && sample3[2] < 20,
+        "frame 3 must show updated green texture, got {sample3:?}"
+    );
+
+    // Frame 4: steady again after re-render — hits cache again.
+    let (hit4, _) = render_cached(&mut ctx, &mut tree, &textures);
+    assert!(
+        hit4,
+        "steady frame after texture update must hit cache again"
+    );
+
+    // Frame 5: in-place `TextureManager::update_region` to blue.
+    textures
+        .update_region(&queue, tex_id, 0, 0, 16, 16, &solid(0, 0, 255))
+        .expect("in-place update_region");
+    let (hit5, px5) = render_cached(&mut ctx, &mut tree, &textures);
+    assert!(
+        !hit5,
+        "in-place TextureManager::update_region must invalidate ContentLayerCache"
+    );
+    let sample5 = crate::common::pixel_at(&px5, 50, 50, W).expect("sample5");
+    assert!(
+        sample5[0] < 20 && sample5[1] < 20 && sample5[2] > 220,
+        "frame 5 must show updated blue texture, got {sample5:?}"
+    );
+}

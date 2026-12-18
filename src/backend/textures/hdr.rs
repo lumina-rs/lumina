@@ -328,7 +328,7 @@ impl TextureManager {
                 mip_levels,
                 mipmaps: options.mipmaps,
                 format: wgpu::TextureFormat::Rgba16Float,
-                generation: AtomicU64::new(1),
+                generation: Arc::new(AtomicU64::new(1)),
             },
         );
         self.bind_groups.insert(id, bind_group);

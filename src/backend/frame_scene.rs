@@ -191,6 +191,7 @@ impl<'r> FrameScene<'r> {
     ) {
         self.note_platform_state(tree, interaction);
 
+        let mut rendered_as_image = false;
         if tree.needs_rtt() {
             let (width, height) = physical_extent(
                 tree.cached_bounds().unwrap_or_default(),
@@ -201,15 +202,17 @@ impl<'r> FrameScene<'r> {
             if !fits_device || self.image_texels + texels > compositor.transformed_tree_budget() {
                 compositor.note_degraded(Degraded::TransformedTree, 1);
             } else {
-                self.add_tree_image(compositor, interaction, tree, animated, texels);
-                return;
+                self.add_tree_image(interaction, tree, animated, texels);
+                rendered_as_image = true;
             }
         }
 
-        let scene = tree.flat_scene(animated.then_some(interaction));
-        note_scene_drops(compositor, scene.drops);
-        queue_text(compositor, scene.text, None);
-        self.extend(scene.quads);
+        if !rendered_as_image {
+            let scene = tree.flat_scene(animated.then_some(interaction));
+            note_scene_drops(compositor, scene.drops);
+            queue_text(compositor, scene.text, None);
+            self.extend(scene.quads);
+        }
 
         let viewport = compositor.logical_size();
 
@@ -246,17 +249,17 @@ impl<'r> FrameScene<'r> {
             queue_text(
                 compositor,
                 posed_text(scene.text, &pose),
-                Some(&overlay.key),
+                Some((&overlay.key, index)),
             );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
     }
 
-    /// Adds `tree` as one image of `texels` texels, rendered when the frame
-    /// draws. The image is the tree's content alone.
+    /// Adds `tree`'s main content as one image of `texels` texels, rendered
+    /// when the frame draws. Its transitions and overlays are appended right
+    /// after by [`add_tree`](Self::add_tree) at their own z bands.
     fn add_tree_image(
         &mut self,
-        compositor: &mut Compositor,
         interaction: &InteractionContext,
         tree: &ViewTree,
         animated: bool,
@@ -265,14 +268,6 @@ impl<'r> FrameScene<'r> {
         self.image_texels += texels;
         let transformed = TransformedTree::capture(tree, animated.then_some(interaction));
         self.transformed_trees.push((self.flat_len(), transformed));
-        let overlay_draws =
-            crate::layout::overlay_poses(tree, compositor.logical_size(), OVERLAY_Z_STEP)
-                .iter()
-                .any(draws);
-        if tree.screen_transition().is_some() || tree.shared_transition().is_some() || overlay_draws
-        {
-            compositor.note_dropped(Dropped::TransformedTreeOverlays, 1);
-        }
     }
 
     /// Makes a laid-out tree the frame's clipped content: its clipped groups,
@@ -519,7 +514,7 @@ impl<'r> FrameScene<'r> {
             queue_text(
                 compositor,
                 posed_text(scene.text, &pose),
-                Some(&overlay.key),
+                Some((&overlay.key, index)),
             );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
@@ -804,12 +799,18 @@ fn note_scene_drops(compositor: &mut Compositor, drops: SceneDrops) {
 /// Queues a scene's text for rasterization — or, without the `text` feature,
 /// skips it with a one-time debug line: scenes generate text regardless of
 /// features, only the glyph pipeline is missing.
-/// Queues one tree's text; `layer` is the overlay layer the tree is (`None`
-/// for the main tree), which files an edited text for the accessibility tree.
+/// Queues one tree's text; `overlay` is the overlay layer's key and phase
+/// index (`None` for the main tree, screen transitions, and shared elements),
+/// which files edited text for accessibility and tags overlay text with its
+/// clipped phase.
 #[cfg_attr(not(feature = "text"), allow(unused_variables))]
-fn queue_text(compositor: &mut Compositor, text: Vec<PositionedText>, layer: Option<&str>) {
+fn queue_text(
+    compositor: &mut Compositor,
+    text: Vec<PositionedText>,
+    overlay: Option<(&str, usize)>,
+) {
     #[cfg(feature = "text")]
-    compositor.queue_layer_text(text, layer);
+    compositor.queue_overlay_text(text, overlay.map(|(k, _)| k), overlay.map(|(_, i)| i));
     #[cfg(not(feature = "text"))]
     {
         crate::compositor::note_dropped_text(text.len());
@@ -1173,6 +1174,36 @@ mod tests {
         flat_scene.add_tree(&mut comp, &interaction, &tree, false);
         assert_eq!(flat_scene.flat_len(), 1);
         assert!(flat_scene.clipped.is_none());
+
+        // Transformed tree via add_tree keeps its overlays and overlay cursor.
+        let mut overlay_tree = ViewTree::new(
+            View::new()
+                .key("ov-btn")
+                .style(Style::new().size(40.0, 40.0).cursor(CursorStyle::Pointer))
+                .background(Color::BLUE),
+        )
+        .expect("overlay");
+        overlay_tree.compute_layout(300.0, 200.0).expect("layout");
+        let mut layer = OverlayLayer::new("ov", overlay_tree);
+        layer.animation_progress = 1.0;
+        let mut xform_tree = ViewTree::new(
+            View::new()
+                .key("root")
+                .style(Style::new().size(120.0, 60.0))
+                .background(Color::RED),
+        )
+        .expect("tree");
+        xform_tree.set_overlay(layer);
+        xform_tree.compute_layout(300.0, 200.0).expect("layout");
+        xform_tree.set_transform(crate::layout::RenderTransform::new().scale(0.9));
+        let mut ov_interaction = InteractionContext::new();
+        ov_interaction.set_hovered(Some("ov-btn"));
+        let mut xform_scene = FrameScene::default();
+        xform_scene.add_tree(&mut comp, &ov_interaction, &xform_tree, false);
+        assert_eq!(xform_scene.transformed_trees.len(), 1);
+        assert_eq!(xform_scene.transformed_trees[0].0, 0);
+        assert_eq!(xform_scene.flat_len(), 1, "overlay quad must be appended");
+        assert_eq!(xform_scene.cursor(), Some(CursorStyle::Pointer));
 
         // Clipped path (Uncached) sets content_quiescent = false and records groups.
         let mut uncached_scene = FrameScene::default();

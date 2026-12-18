@@ -408,6 +408,27 @@ pub(crate) enum TextureStamp {
     Dynamic,
 }
 
+/// Live watch handle for a texture's content stamp so caches (such as
+/// [`ContentLayerCache`](crate::compositor::content_layer::ContentLayerCache))
+/// can detect in-place `update` / `update_region` / `resize` / `remove`
+/// mutations across frames without holding a borrow on [`TextureManager`].
+#[derive(Clone)]
+pub(crate) enum TextureStampWatch {
+    /// `TextureId::NONE`.
+    None,
+    /// Managed texture with its snapshotted generation and live counter.
+    Versioned {
+        /// Underlying raw texture ID.
+        id: u32,
+        /// Generation observed when the cache rendered.
+        generation: u64,
+        /// Live counter bumped on every in-place mutation, resize, or removal.
+        counter: Arc<AtomicU64>,
+    },
+    /// Foreign texture, canvas, frame render target, or unresolvable ID.
+    Dynamic,
+}
+
 /// A loaded GPU texture with metadata.
 struct ManagedTexture {
     texture: wgpu::Texture,
@@ -424,9 +445,10 @@ struct ManagedTexture {
     mipmaps: Mipmaps,
     /// GPU texture format (Rgba8UnormSrgb for SDR, Rgba16Float for HDR)
     format: wgpu::TextureFormat,
-    /// Monotonic counter incremented on in-place uploads and resizes so
-    /// partial redraw tracking detects pixel changes behind a stable `TextureId`.
-    generation: AtomicU64,
+    /// Monotonic counter incremented on in-place uploads, resizes, and removal
+    /// so damage tracking and content-layer caches detect pixel changes behind
+    /// a stable `TextureId`.
+    generation: Arc<AtomicU64>,
 }
 
 impl TextureManager {
@@ -821,7 +843,7 @@ impl TextureManager {
                 mip_levels,
                 mipmaps: options.mipmaps,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                generation: AtomicU64::new(1),
+                generation: Arc::new(AtomicU64::new(1)),
             },
         );
         self.bind_groups.insert(id, bind_group);
@@ -1094,7 +1116,7 @@ impl TextureManager {
                             mip_levels: 1,
                             mipmaps: Mipmaps::None,
                             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                            generation: AtomicU64::new(1),
+                            generation: Arc::new(AtomicU64::new(1)),
                         },
                     );
                     self.bind_groups.insert(id, bind_group);
@@ -1521,7 +1543,9 @@ impl TextureManager {
     pub fn finish_image_resolve(&mut self) {
         #[cfg(feature = "svg")]
         for entry in evict_unused(&mut self.svg_cache, self.image_pass, self.svg_cache_budget) {
-            self.textures.remove(&entry.texture.0);
+            if let Some(removed) = self.textures.remove(&entry.texture.0) {
+                removed.generation.fetch_add(1, Ordering::Relaxed);
+            }
             self.bind_groups.remove(&entry.texture.0);
         }
         #[cfg(feature = "raster-images")]
@@ -1531,7 +1555,9 @@ impl TextureManager {
                 self.image_pass,
                 self.raster_cache_budget,
             ) {
-                self.textures.remove(&entry.texture.0);
+                if let Some(removed) = self.textures.remove(&entry.texture.0) {
+                    removed.generation.fetch_add(1, Ordering::Relaxed);
+                }
                 self.bind_groups.remove(&entry.texture.0);
             }
             // The memo deliberately outlives the textures it describes, so a
@@ -1665,6 +1691,26 @@ impl TextureManager {
                 generation: tex.generation.load(Ordering::Relaxed),
             },
             None => TextureStamp::Dynamic,
+        }
+    }
+
+    /// Returns a live watch handle for `id`'s content generation so cached
+    /// layers can detect subsequent in-place mutations without re-borrowing
+    /// `TextureManager`.
+    pub(crate) fn texture_stamp_watch(&self, id: TextureId) -> TextureStampWatch {
+        if id == TextureId::NONE {
+            return TextureStampWatch::None;
+        }
+        if self.is_foreign(id) || self.is_frame_target(id) || self.is_canvas(id) {
+            return TextureStampWatch::Dynamic;
+        }
+        match self.textures.get(&id.0) {
+            Some(tex) => TextureStampWatch::Versioned {
+                id: id.0,
+                generation: tex.generation.load(Ordering::Relaxed),
+                counter: Arc::clone(&tex.generation),
+            },
+            None => TextureStampWatch::Dynamic,
         }
     }
 
@@ -1912,7 +1958,7 @@ impl TextureManager {
         let use_mipmaps = mip_levels > 1;
         let mipmaps = old_tex.mipmaps;
         let format = old_tex.format;
-        let next_generation = old_tex.generation.load(Ordering::Relaxed).wrapping_add(1);
+        let generation = Arc::clone(&old_tex.generation);
 
         // Recalculate mip levels for new size if mipmaps were enabled
         let new_mip_levels = if use_mipmaps {
@@ -1959,6 +2005,10 @@ impl TextureManager {
             ],
         });
 
+        // Bump the shared generation handle so any cached layer referencing
+        // this TextureId invalidates on the next frame.
+        generation.fetch_add(1, Ordering::Relaxed);
+
         // Replace old texture
         self.textures.insert(
             id.0,
@@ -1970,7 +2020,7 @@ impl TextureManager {
                 mip_levels: new_mip_levels,
                 mipmaps,
                 format,
-                generation: AtomicU64::new(next_generation),
+                generation,
             },
         );
         self.bind_groups.insert(id.0, bind_group);
@@ -1986,9 +2036,10 @@ impl TextureManager {
     ///
     /// - [`TextureError::InvalidId`] if the texture ID doesn't exist
     pub fn remove(&mut self, id: TextureId) -> Result<(), TextureError> {
-        if self.textures.remove(&id.0).is_none() {
+        let Some(removed) = self.textures.remove(&id.0) else {
             return Err(TextureError::InvalidId(id));
-        }
+        };
+        removed.generation.fetch_add(1, Ordering::Relaxed);
         self.bind_groups.remove(&id.0);
         #[cfg(feature = "svg")]
         {

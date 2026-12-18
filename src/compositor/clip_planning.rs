@@ -17,11 +17,6 @@ use crate::compositor::layer_overlay::{
 };
 use crate::compositor::render::backdrop_subpass::RttCoordinateTransform;
 
-/// First overlay z-band: quads and text with z at or above this render in the
-/// dedicated per-overlay phases instead of the main phase.
-#[cfg(feature = "text")]
-pub(super) const OVERLAY_Z_OFFSET: f32 = 1000.0;
-
 /// Metadata for a clipped quad group during rendering.
 ///
 /// Tracks buffer ranges and clipping state for a single group within
@@ -635,7 +630,7 @@ pub(super) fn is_main_phase_text(
         && !is_isolation_carved_text(t)
         && !is_layer_overlay_text(t)
         && t.scroll_container_key.is_none()
-        && t.z_index < OVERLAY_Z_OFFSET
+        && t.overlay_index.is_none()
         && !is_screen_transition_text(t)
         && !in_shared_element_band(t.z_index, has_shared_phase)
 }
@@ -923,11 +918,9 @@ pub(super) fn compute_phase_cuts(
                     groups.iter().flat_map(lifted_quads).map(|q| q.position[2]),
                 );
             }
-            let lo = OVERLAY_Z_OFFSET * (idx + 1) as f32;
-            let hi = OVERLAY_Z_OFFSET * (idx + 2) as f32;
             super::z_band::compute_cuts(
                 text_z_where(queued_text, move |t| {
-                    !is_layer_overlay_text(t) && t.z_index >= lo && t.z_index < hi
+                    !is_layer_overlay_text(t) && t.overlay_index == Some(idx)
                 }),
                 quad_z_where(groups, move |g| g.overlay_index == Some(idx)),
             )
@@ -945,7 +938,7 @@ pub(super) fn compute_phase_cuts(
         let cuts = super::z_band::compute_cuts(
             text_z_where(queued_text, |t| {
                 t.scroll_container_key.as_deref() == Some(key)
-                    && t.z_index < OVERLAY_Z_OFFSET
+                    && t.overlay_index.is_none()
                     && !is_screen_transition_text(t)
                     && !in_shared_element_band(t.z_index, has_shared_phase)
             }),
@@ -1158,6 +1151,39 @@ mod tests {
             };
             let cuts = super::super::compute_phase_cuts(&[], &[group], &[0.0], 0, false, overlays);
             assert!(cuts.main.is_empty());
+            assert_eq!(cuts.overlay, vec![Vec::<f32>::new()]);
+        }
+
+        /// Main-tree text at z >= 1000 stays in the main phase when untagged,
+        /// while text tagged with `overlay_index: Some(0)` routes to overlay 0
+        /// even with no overlay quad groups.
+        #[test]
+        fn overlay_index_routes_high_z_main_text_and_text_only_overlays() {
+            let mut comp = crate::compositor::Compositor::create_empty(200, 200, 1.0);
+            comp.text("MainHigh").at(0.0, 0.0).z(1500.0).queue();
+            let main_high = comp.state.text.queued_text.pop().expect("main text");
+            assert!(super::super::is_main_phase_text(&main_high, false));
+
+            comp.text("OverlayOnly").at(0.0, 0.0).z(1001.0).queue();
+            let mut overlay_only = comp.state.text.queued_text.pop().expect("overlay text");
+            overlay_only.overlay_index = Some(0);
+            assert!(!super::super::is_main_phase_text(&overlay_only, false));
+
+            let overlays = OverlayPhases {
+                tree: 1,
+                layer: false,
+            };
+            let cuts = super::super::compute_phase_cuts(
+                &[main_high, overlay_only],
+                &[main_group(2000.0)],
+                &[],
+                0,
+                false,
+                overlays,
+            );
+            // Main-phase quad at z 2000 sits above main-phase text at z 1500,
+            // so the main phase cuts at 1500 while overlay 0 has no cuts.
+            assert_eq!(cuts.main, vec![1500.0]);
             assert_eq!(cuts.overlay, vec![Vec::<f32>::new()]);
         }
     }

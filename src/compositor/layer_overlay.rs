@@ -247,6 +247,7 @@ mod tests {
                 filter_layer: None,
                 isolated_layer: None,
                 screen_layer: None,
+                overlay_index: None,
                 view_key: None,
                 edit_text_id: None,
                 edit_info: None,

@@ -679,3 +679,218 @@ fn thirteen_simultaneous_fades_each_fade_as_one_layer() {
         );
     }
 }
+
+/// Fading glass on the premultiply fallback (under a stencil clip or with a
+/// clip inside it) must fade its backdrop frost in lockstep with the quad —
+/// never leaving full frost standing at near-zero opacity or half opacity.
+#[test]
+#[ignore = "requires GPU backend"]
+fn fading_glass_on_premultiply_fallback_fades_its_frost() {
+    let stripes = || {
+        (0..40)
+            .map(|i| {
+                View::new().style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(i as f32 * 10.0)
+                        .top(0.0)
+                        .width(10.0)
+                        .height(HEIGHT as f32)
+                        .background(if i % 2 == 0 {
+                            Color::srgb(0.05, 0.05, 0.15)
+                        } else {
+                            Color::srgb(0.95, 0.85, 0.20)
+                        }),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Case 1: glass fading under an outer stencil clip (non-rect polygon).
+    let under_stencil = |with: bool, glass_opacity: f32| {
+        let glass = View::new().key(KEY).style(
+            Style::new()
+                .position(Position::Absolute)
+                .left(60.0)
+                .top(60.0)
+                .width(240.0)
+                .height(160.0)
+                .corner_radius(Radius::Px(16.0))
+                .opacity(glass_opacity)
+                .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
+        );
+        let stencil_host = View::new()
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(0.0)
+                    .top(0.0)
+                    .width(WIDTH as f32)
+                    .height(HEIGHT as f32)
+                    .clip_shape(lumina::api::Shape::hexagon())
+                    .overflow(Overflow::Hidden),
+            )
+            .children(scene_children(with, stripes(), glass, vec![]));
+        clipping_root().child(stencil_host)
+    };
+
+    // Case 2: glass fading with an inner Overflow::Hidden clip inside it.
+    let with_inner_clip = |with: bool, glass_opacity: f32| {
+        let inner_clip = View::new()
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(10.0)
+                    .top(10.0)
+                    .width(10.0)
+                    .height(10.0)
+                    .overflow(Overflow::Hidden),
+            )
+            .child(
+                View::new().style(
+                    Style::new()
+                        .width(4.0)
+                        .height(4.0)
+                        .opacity(glass_opacity)
+                        .background(Color::WHITE),
+                ),
+            );
+        let glass = View::new()
+            .key(KEY)
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(60.0)
+                    .top(60.0)
+                    .width(240.0)
+                    .height(160.0)
+                    .corner_radius(Radius::Px(16.0))
+                    .opacity(glass_opacity)
+                    .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
+            )
+            .child(inner_clip);
+        clipping_root().children(scene_children(with, stripes(), glass, vec![]))
+    };
+
+    // Case 3: plain Style::backdrop (fs_copy path) fading under a stencil clip.
+    let plain_backdrop_under_stencil = |with: bool, glass_opacity: f32| {
+        let glass = View::new().key(KEY).style(
+            Style::new()
+                .position(Position::Absolute)
+                .left(60.0)
+                .top(60.0)
+                .width(240.0)
+                .height(160.0)
+                .corner_radius(Radius::Px(16.0))
+                .opacity(glass_opacity)
+                .backdrop(12.0),
+        );
+        let stencil_host = View::new()
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(0.0)
+                    .top(0.0)
+                    .width(WIDTH as f32)
+                    .height(HEIGHT as f32)
+                    .clip_shape(lumina::api::Shape::hexagon())
+                    .overflow(Overflow::Hidden),
+            )
+            .children(scene_children(with, stripes(), glass, vec![]));
+        clipping_root().child(stencil_host)
+    };
+
+    for (label, build) in [
+        ("stencil_clip", &under_stencil as &dyn Fn(bool, f32) -> View),
+        ("inner_clip", &with_inner_clip as &dyn Fn(bool, f32) -> View),
+        (
+            "plain_backdrop_stencil",
+            &plain_backdrop_under_stencil as &dyn Fn(bool, f32) -> View,
+        ),
+    ] {
+        for &scale in &[1.0_f32, 2.0_f32] {
+            let mut ctx = context_at(scale, false);
+            let (pw, ph) = ctx.dimensions();
+            let without_tree = laid_out(&mut ctx, scale, build(false, 1.0));
+            let without = ctx
+                .render_clipped_view_tree(&without_tree, BG)
+                .expect("render without");
+
+            // At Style::opacity(0.0), both fill/border and frost must vanish
+            // completely (byte-exact match with scene without the glass view).
+            let zero_tree = laid_out(&mut ctx, scale, build(true, 0.0));
+            let zero = ctx
+                .render_clipped_view_tree(&zero_tree, BG)
+                .expect("render opacity 0");
+            assert_eq!(
+                zero, without,
+                "{label} at {scale}x: glass at Style::opacity(0.0) must leave zero frost"
+            );
+
+            // Drive NodeTransform fades through the premultiply fallback.
+            let mut tree = laid_out(&mut ctx, scale, build(true, 1.0));
+            let mut render_at = |opacity: f32| {
+                assert!(tree.set_node_transform_by_key(
+                    KEY,
+                    NodeTransform {
+                        opacity,
+                        ..Default::default()
+                    },
+                ));
+                ctx.render_clipped_view_tree(&tree, BG).expect("render")
+            };
+            let full = render_at(1.0);
+            let near_zero = render_at(0.002);
+            let half = render_at(0.5);
+
+            // Confirm the fade actually took the premultiply fallback.
+            let layered = tree
+                .generate_clipped_scene(&InteractionContext::new(), 0.0)
+                .quad_groups
+                .iter()
+                .filter_map(|g| g.filter.as_ref())
+                .any(|f| f.is_fade());
+            assert!(
+                !layered,
+                "{label} at {scale}x: expected premultiply fallback, not layer route"
+            );
+
+            // Sample interior pixels of the glass card (well clear of rounded
+            // corners and the 10x10 inner clip).
+            let mut max_near_zero_err = 0u8;
+            let mut half_interior_diffs_from_full = 0usize;
+            let mut half_interior_diffs_from_without = 0usize;
+            let x0 = (110.0 * scale) as u32;
+            let x1 = (260.0 * scale) as u32;
+            let y0 = (110.0 * scale) as u32;
+            let y1 = (190.0 * scale) as u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * pw + x) * 4) as usize;
+                    for c in 0..3 {
+                        max_near_zero_err =
+                            max_near_zero_err.max(near_zero[i + c].abs_diff(without[i + c]));
+                    }
+                    if (0..3).any(|c| half[i + c].abs_diff(full[i + c]) > 15) {
+                        half_interior_diffs_from_full += 1;
+                    }
+                    if (0..3).any(|c| half[i + c].abs_diff(without[i + c]) > 15) {
+                        half_interior_diffs_from_without += 1;
+                    }
+                }
+            }
+            assert!(
+                max_near_zero_err <= 4,
+                "{label} at {scale}x: near-zero premultiply fade left glass frost standing \
+                 (max channel diff {max_near_zero_err} vs plain scene)"
+            );
+            assert!(
+                half_interior_diffs_from_full > 100 && half_interior_diffs_from_without > 100,
+                "{label} at {scale}x: half-opacity premultiply fade must sit between plain \
+                 and full frost (diffs from full={half_interior_diffs_from_full}, \
+                 from without={half_interior_diffs_from_without})"
+            );
+            let _ = ph;
+        }
+    }
+}

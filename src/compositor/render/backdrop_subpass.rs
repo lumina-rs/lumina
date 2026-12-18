@@ -721,6 +721,10 @@ fn encode_one_region(
     fidelity: &mut FidelityReport,
     mut cache: Option<&mut BackdropSubPassCache<'_>>,
 ) -> Result<(), CompositorError> {
+    if region.opacity <= crate::layout::FADE_OPACITY_MIN {
+        return Ok(());
+    }
+
     let config = &region.config;
     let region_pool_index = region_index.index();
 

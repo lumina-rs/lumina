@@ -952,6 +952,11 @@ pub struct QueuedText {
     /// than into the scene. Carried over from
     /// [`crate::layout::PositionedText::screen_layer`].
     pub screen_layer: Option<u8>,
+    /// Which tree overlay phase this glyph belongs to (`None` for the main
+    /// tree, screen transitions, and shared elements). Routing by tag rather
+    /// than z-band lets text-only overlays create their phase and keeps
+    /// high-z main-tree text in the main phase.
+    pub overlay_index: Option<usize>,
     /// The view's own key, if set. Used as the preferred cache key for
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
@@ -1616,6 +1621,22 @@ impl TextState {
             .any(crate::compositor::layer_overlay::is_layer_overlay_text)
     }
 
+    /// Overlay phase indices claimed by queued text that renders in a tree
+    /// overlay phase (not carved into a filter/isolated layer or lifted to the
+    /// layer-overlay phase).
+    pub(crate) fn overlay_phase_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.queued_text.iter().filter_map(|t| {
+            if !crate::compositor::clip_planning::is_filter_carved_text(t)
+                && !crate::compositor::clip_planning::is_isolation_carved_text(t)
+                && !crate::compositor::layer_overlay::is_layer_overlay_text(t)
+            {
+                t.overlay_index
+            } else {
+                None
+            }
+        })
+    }
+
     /// Returns the number of text items currently queued for this frame.
     #[inline]
     pub(crate) fn queued_len(&self) -> usize {
@@ -1675,6 +1696,11 @@ impl TextState {
     #[inline]
     pub(crate) fn has_layer_overlay_text(&self) -> bool {
         false
+    }
+
+    #[inline]
+    pub(crate) fn overlay_phase_indices(&self) -> std::iter::Empty<usize> {
+        std::iter::empty()
     }
 
     #[inline]
@@ -2546,6 +2572,7 @@ mod tests {
             filter_layer: None,
             isolated_layer: None,
             screen_layer: None,
+            overlay_index: None,
             view_key: None,
             edit_text_id: None,
             edit_info: None,
@@ -2604,6 +2631,7 @@ mod tests {
             filter_layer: None,
             isolated_layer: None,
             screen_layer: None,
+            overlay_index: None,
             view_key: None,
             edit_text_id: None,
             edit_info: None,
@@ -2745,6 +2773,7 @@ mod tests {
             filter_layer: None,
             isolated_layer: None,
             screen_layer: None,
+            overlay_index: None,
             view_key: None,
             edit_text_id: None,
             edit_info: None,
@@ -2863,6 +2892,7 @@ mod tests {
             filter_layer: None,
             isolated_layer: None,
             screen_layer: None,
+            overlay_index: None,
             view_key: None,
             edit_text_id: None,
             edit_info: None,
@@ -2922,6 +2952,7 @@ mod tests {
             filter_layer: None,
             isolated_layer: None,
             screen_layer: None,
+            overlay_index: None,
             view_key: None,
             edit_text_id: None,
             edit_info: None,

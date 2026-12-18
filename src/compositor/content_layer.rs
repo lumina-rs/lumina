@@ -106,6 +106,15 @@ pub struct ContentLayerEntry {
     /// Compositor frame number when this entry was last drawn, used for LRU
     /// eviction of unmounted entries held in the grace cache.
     pub(crate) last_drawn_frame: u64,
+    /// Live generation handles for managed textures sampled when `target` was
+    /// rendered, deduplicated by raw texture ID. Checked on reuse so in-place
+    /// `TextureManager::update` / `update_region` / `resize` / `remove`
+    /// mutations invalidate the cached scroll RTT without a view rebuild.
+    pub(crate) texture_stamps: Vec<(u32, u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
+    /// True when `target` sampled a dynamic texture (foreign texture, canvas,
+    /// frame target, missing ID, or custom bind group) that cannot be reused
+    /// across frames.
+    pub(crate) has_dynamic_texture: bool,
 }
 
 /// Default overscan per scrolled axis, as a fraction of the viewport on each
@@ -245,7 +254,19 @@ impl ContentLayerEntry {
             rendered_scale: 0.0,
             rendered_active_size: (0, 0),
             last_drawn_frame: 0,
+            texture_stamps: Vec::new(),
+            has_dynamic_texture: false,
         }
+    }
+
+    /// Returns true if every texture sampled when `target` was rendered still
+    /// matches its recorded generation and none were dynamic.
+    #[inline]
+    pub(crate) fn textures_unchanged(&self) -> bool {
+        !self.has_dynamic_texture
+            && self.texture_stamps.iter().all(|(_, snap, counter)| {
+                counter.load(std::sync::atomic::Ordering::Relaxed) == *snap
+            })
     }
 
     /// Returns true if the cached texture can serve the given scroll offset
@@ -268,6 +289,7 @@ impl ContentLayerEntry {
         self.target.is_some()
             && self.rendered_at_rebuild == current_rebuild
             && self.quiescent
+            && self.textures_unchanged()
             && -self.coverage[0] <= dx
             && dx <= self.coverage[2]
             && -self.coverage[1] <= dy
@@ -657,6 +679,7 @@ impl ContentLayerCache {
                 entry.target.is_some()
                     && entry.rendered_at_rebuild == rebuild_counter
                     && entry.quiescent
+                    && entry.textures_unchanged()
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -1934,6 +1957,32 @@ mod tests {
                 1.0,
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn texture_stamp_watch_invalidates_entry_on_generation_bump_or_dynamic() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let mut entry = ContentLayerEntry::new();
+        assert!(entry.textures_unchanged());
+
+        let generation = Arc::new(AtomicU64::new(1));
+        entry.texture_stamps.push((7, 1, Arc::clone(&generation)));
+        assert!(entry.textures_unchanged());
+
+        generation.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !entry.textures_unchanged(),
+            "in-place generation bump must invalidate the entry"
+        );
+
+        let mut dyn_entry = ContentLayerEntry::new();
+        dyn_entry.has_dynamic_texture = true;
+        assert!(
+            !dyn_entry.textures_unchanged(),
+            "dynamic texture must never validate for reuse"
         );
     }
 }

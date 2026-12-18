@@ -96,7 +96,7 @@ impl Compositor {
 
         let (below_overlay, overlay_text): (Vec<_>, Vec<_>) = special_text
             .into_iter()
-            .partition(|t| t.z_index < OVERLAY_Z_OFFSET);
+            .partition(|t| t.overlay_index.is_none());
 
         // Below-overlay specials are screen-transition text, shared-element
         // text, or scroll-container text. The screen tag and the shared band
@@ -519,11 +519,9 @@ impl Compositor {
             let this_text = if overlays.layer_index() == Some(overlay_idx) {
                 std::mem::take(&mut layer_overlay_text)
             } else {
-                let z_lo = OVERLAY_Z_OFFSET * (overlay_idx + 1) as f32;
-                let z_hi = OVERLAY_Z_OFFSET * (overlay_idx + 2) as f32;
                 let (this_text, rest): (Vec<_>, Vec<_>) = remaining_overlay_text
                     .into_iter()
-                    .partition(|t| t.z_index >= z_lo && t.z_index < z_hi);
+                    .partition(|t| t.overlay_index == Some(overlay_idx));
                 remaining_overlay_text = rest;
                 this_text
             };

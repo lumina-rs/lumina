@@ -685,6 +685,7 @@ impl Compositor {
                     let old_target = entry.target.as_ref()?;
                     if !entry.quiescent
                         || entry.rendered_at_rebuild != container_epoch
+                        || !entry.textures_unchanged()
                         || (entry.rendered_scale - prepared.scale).abs() > 1e-4
                         || (sc.bounds[2] - entry.rendered_bounds_size.0).abs() >= 1e-3
                         || (sc.bounds[3] - entry.rendered_bounds_size.1).abs() >= 1e-3
@@ -797,6 +798,8 @@ impl Compositor {
                     }
                     entry.quiescent = false;
                     entry.rtt_items.clear();
+                    entry.texture_stamps.clear();
+                    entry.has_dynamic_texture = false;
                     #[cfg(feature = "text")]
                     {
                         entry.edit_text.clear();
@@ -1212,9 +1215,56 @@ impl Compositor {
                 }
             }
 
+            let (texture_stamps, has_dynamic_texture) = {
+                use crate::backend::textures::TextureStampWatch;
+                let mut stamps: Vec<(u32, u64, std::sync::Arc<std::sync::atomic::AtomicU64>)> =
+                    Vec::new();
+                let mut has_dynamic = false;
+                if let Some(resources) = self.resources.as_ref() {
+                    for gr in prepared
+                        .group_ranges
+                        .iter()
+                        .filter(|gr| gr.scroll_container_key.as_deref() == Some(key.as_str()))
+                    {
+                        for stratum in &gr.strata {
+                            let start = stratum.start as usize;
+                            let end = (stratum.start + stratum.count) as usize;
+                            for inst in &self.state.scaled_quad_buffer[start..end] {
+                                let Some(mat) = resources.materials.get(inst.material_id) else {
+                                    continue;
+                                };
+                                if mat.texture_id == 0 || mat.texture_blend <= 0.0 {
+                                    continue;
+                                }
+                                match textures.map(|tm| {
+                                    tm.texture_stamp_watch(crate::api::TextureId(mat.texture_id))
+                                }) {
+                                    Some(TextureStampWatch::None) => {}
+                                    Some(TextureStampWatch::Versioned {
+                                        id,
+                                        generation,
+                                        counter,
+                                    }) => {
+                                        if !stamps.iter().any(|(seen, _, _)| *seen == id) {
+                                            stamps.push((id, generation, counter));
+                                        }
+                                    }
+                                    Some(TextureStampWatch::Dynamic) | None => {
+                                        has_dynamic = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (stamps, has_dynamic)
+            };
+
             let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
             let container_quiescent = self.content_layer_cache.is_frame_quiescent(key, quiescent);
             let entry = self.content_layer_cache.get_or_create(key);
+            entry.texture_stamps = texture_stamps;
+            entry.has_dynamic_texture = has_dynamic_texture;
             if !entry
                 .target
                 .as_ref()
@@ -1280,6 +1330,8 @@ impl Compositor {
             }
             entry.quiescent = false;
             entry.rtt_items.clear();
+            entry.texture_stamps.clear();
+            entry.has_dynamic_texture = false;
             #[cfg(feature = "text")]
             {
                 entry.edit_text.clear();

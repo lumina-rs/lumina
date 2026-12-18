@@ -20,7 +20,8 @@ use std::fmt;
 #[non_exhaustive]
 pub enum Dropped {
     /// A transformed tree's screen transition, shared-element morphs and
-    /// overlays: a tree drawn as one image renders its content alone.
+    /// overlays. Retained for `0.1.x` compatibility; transformed trees now
+    /// render their transitions and overlays above the transformed image.
     TransformedTreeOverlays,
     /// Text instances cut off at the end of the text instance buffer.
     TextInstance,
@@ -44,9 +45,9 @@ pub enum Dropped {
     FlatPathFilter,
     /// Vibrant text inside a filter layer, drawn without the filter.
     VibrantTextFilter,
-    /// Text on the clipped path whose z puts it in the band of an overlay
-    /// the frame does not have: base text at z 1000 or more is routed to the
-    /// overlays' phases, and with no overlay there it is not drawn.
+    /// Text on the clipped path routed to an overlay phase the frame does not
+    /// have. Retained for `0.1.x` compatibility; overlay text now carries its
+    /// overlay phase tag and creates its own phase even without quad groups.
     OverlayText,
     /// An image whose decode or rasterization failed; its view renders
     /// without it.
