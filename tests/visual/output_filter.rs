@@ -48,6 +48,7 @@ fn clipped_scene() -> Vec<ClippedQuadGroup> {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }]
 }
 

@@ -1079,7 +1079,7 @@ impl ViewTree {
             state.set_pressed(key.to_owned(), true);
             feedback.pressed.push(key.to_owned().into());
 
-            if let Some(ripple_color) = view.style.ripple_color
+            if let Some(ripple_color) = view.style.ripple_color_val()
                 && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, id)
             {
                 let origin = [
@@ -1391,7 +1391,7 @@ impl ViewTree {
         // pointer, as its hover style does.
         for view in path.iter().filter_map(|&id| self.view_at(id)) {
             if view.is_interactive()
-                && let Some(reveal_color) = view.style.reveal_color
+                && let Some(reveal_color) = view.style.reveal_color_val()
                 && let Some(key) = view.get_key()
                 && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, view.id())
             {

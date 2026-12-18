@@ -1400,8 +1400,9 @@ pub(crate) fn generate_text_decoration_quads(
             // lookups), otherwise fall back to scroll container key or position-based.
             let hit_key = text
                 .view_key
-                .clone()
-                .or_else(|| text.scroll_container_key.clone())
+                .as_deref()
+                .or(text.scroll_container_key.as_deref())
+                .map(str::to_owned)
                 .unwrap_or_else(|| format!("edit-{:.0}-{:.0}", text.position[0], text.position[1]));
             let hit_rows = hit_rows_with_bounds(&buffer, inv_scale);
             let record = EditTextRecord {
@@ -1439,11 +1440,11 @@ pub(crate) fn generate_text_decoration_quads(
                     (id, layout)
                 }),
             };
-            if let Some(container) = &text.scroll_container_key {
+            if let Some(container) = text.scroll_container_key.as_deref() {
                 state
                     .text
                     .edit_text_in_containers
-                    .entry(container.clone())
+                    .entry(container.to_owned())
                     .or_default()
                     .push(record.clone());
             }

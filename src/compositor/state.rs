@@ -934,7 +934,7 @@ pub struct QueuedText {
     /// ellipsizing is applied to the buffer before rasterization.
     pub overflow: crate::api::TextOverflow,
     /// Key of the scroll container this text belongs to, if any.
-    pub scroll_container_key: Option<String>,
+    pub scroll_container_key: Option<std::sync::Arc<str>>,
     /// Identity of the `filter` layer this text belongs to, if any
     /// ([`crate::layout::FilterRegion::identity`]). When set, the compositor
     /// renders this glyph into that filter layer's offscreen RTT (before the
@@ -955,7 +955,7 @@ pub struct QueuedText {
     /// The view's own key, if set. Used as the preferred cache key for
     /// text hit-testing so widgets can look up click-to-position results
     /// by the key they assigned to the text view.
-    pub view_key: Option<String>,
+    pub view_key: Option<std::sync::Arc<str>>,
     /// For edited text a view tree laid out, the published identity of the
     /// view holding it: its tree's layer and its key, which a rebuild and a
     /// cached scene's replay both keep, where a `ViewId` is renumbered. The

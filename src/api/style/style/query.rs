@@ -50,42 +50,36 @@ impl Style {
             result.background = result.background.lerp(bg, t);
         }
         if let Some(bw) = override_style.border_width {
-            for edge in [
-                &mut result.border_top,
-                &mut result.border_right,
-                &mut result.border_bottom,
-                &mut result.border_left,
-            ] {
+            let b = result.borders_mut();
+            for edge in [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left] {
                 let (w, c) = edge.unwrap_or((0.0, Color::TRANSPARENT));
                 *edge = Some((lerp_f32(w, bw, t), c));
             }
         }
         if let Some(bc) = override_style.border_color {
-            for edge in [
-                &mut result.border_top,
-                &mut result.border_right,
-                &mut result.border_bottom,
-                &mut result.border_left,
-            ] {
+            let b = result.borders_mut();
+            for edge in [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left] {
                 let (w, c) = edge.unwrap_or((0.0, Color::TRANSPARENT));
                 *edge = Some((w, c.lerp(bc, t)));
             }
         }
         if let Some(ref target) = override_style.box_shadows {
-            result.box_shadows = lerp_shadows(&result.box_shadows, target, t);
+            let lerped = lerp_shadows(result.box_shadows(), target, t);
+            result.effects_mut().box_shadows = lerped;
         }
         if let Some(ref target) = override_style.filter {
-            result.filter = lerp_filter_chain(&result.filter, target, t);
+            let lerped = lerp_filter_chain(result.filter_chain(), target, t);
+            result.effects_mut().filter = lerped;
         }
         if let Some(ref target) = override_style.inline_gradient {
             // With no base gradient the view fills flat, so the blend starts
             // from that background flattened into the target's own shape —
             // which also means a solid control can animate into a glossy one.
-            let base = match result.inline_gradient.as_deref() {
+            let base = match result.inline_gradient_ref() {
                 Some(base) => base.clone(),
                 None => target.flattened_to(result.background),
             };
-            result.inline_gradient = Some(Box::new(base.lerp(target, t)));
+            result.effects_mut().inline_gradient = Some(Box::new(base.lerp(target, t)));
         }
         if let Some(cr) = override_style.corner_radii_px() {
             result.set_corner_radii_px(lerp_array(result.corner_radii_px(), cr, t));
@@ -93,13 +87,15 @@ impl Style {
 
         // Transform properties
         if let Some(s3d) = override_style.scale_3d {
-            result.scale_3d = lerp_array(result.scale_3d, s3d, t);
+            let lerped = lerp_array(result.scale_3d_val(), s3d, t);
+            result.effects_mut().scale_3d = lerped;
         }
         if let Some(rot) = override_style.rotation {
             result.rotation = lerp_f32(result.rotation, rot, t);
         }
         if let Some(rot3d) = override_style.rotation_3d {
-            result.rotation_3d = result.rotation_3d.slerp(&rot3d, t);
+            let lerped = result.rotation_3d_val().slerp(&rot3d, t);
+            result.effects_mut().rotation_3d = lerped;
         }
         if let Some(skew) = override_style.skew_x {
             result.skew_x = lerp_f32(result.skew_x, skew, t);
@@ -138,13 +134,16 @@ impl Style {
 
         // Outline properties
         if let Some(ow) = override_style.outline_width {
-            result.outline_width = lerp_f32(result.outline_width, ow, t);
+            let lerped = lerp_f32(result.outline_width_val(), ow, t);
+            result.effects_mut().outline_width = lerped;
         }
         if let Some(oc) = override_style.outline_color {
-            result.outline_color = result.outline_color.lerp(oc, t);
+            let lerped = result.outline_color_val().lerp(oc, t);
+            result.effects_mut().outline_color = lerped;
         }
         if let Some(oo) = override_style.outline_offset {
-            result.outline_offset = lerp_f32(result.outline_offset, oo, t);
+            let lerped = lerp_f32(result.outline_offset_val(), oo, t);
+            result.effects_mut().outline_offset = lerped;
         }
 
         result
@@ -170,13 +169,13 @@ impl Style {
         if self.opacity < 1.0 {
             return false;
         }
-        if self.gradient_enabled {
+        if let Some(fx) = self.effects.as_deref()
+            && fx.gradient_enabled
+        {
             // For simple 2-color gradients, both ends must be opaque
             // Advanced gradients (gradient_id != 0) are conservatively treated as non-opaque
             // since we can't easily check all stops
-            self.advanced_gradient_id == 0
-                && self.gradient_start.a >= 1.0
-                && self.gradient_end.a >= 1.0
+            fx.advanced_gradient_id == 0 && fx.gradient_start.a >= 1.0 && fx.gradient_end.a >= 1.0
         } else {
             self.background.a >= 1.0
         }
@@ -238,44 +237,28 @@ impl Style {
         use std::hash::Hash;
         use std::mem::discriminant;
 
-        match &self.deferred_shape {
-            Some(DeferredShape::Callout(config)) => {
-                1u8.hash(hasher);
-                discriminant(&config.edge).hash(hasher);
-                config.pointer_height.to_bits().hash(hasher);
-            }
-            None => {
-                0u8.hash(hasher);
-            }
-        }
-
-        hash_shape(&self.shape, hasher);
-        self.stroke_pattern.dash.to_bits().hash(hasher);
-        self.stroke_pattern.gap.to_bits().hash(hasher);
-        self.stroke_pattern.offset.to_bits().hash(hasher);
         hash_color(&self.background, hasher);
         for r in self.corner_radii_px() {
             r.to_bits().hash(hasher);
         }
-        hash_opt_border(&self.border_top, hasher);
-        hash_opt_border(&self.border_right, hasher);
-        hash_opt_border(&self.border_bottom, hasher);
-        hash_opt_border(&self.border_left, hasher);
-        self.box_shadows.len().hash(hasher);
-        for s in &self.box_shadows {
-            hash_shadow(s, hasher);
+        match self.borders.as_deref() {
+            Some(b) if !b.is_default() => {
+                1u8.hash(hasher);
+                hash_opt_border(&b.top, hasher);
+                hash_opt_border(&b.right, hasher);
+                hash_opt_border(&b.bottom, hasher);
+                hash_opt_border(&b.left, hasher);
+                b.gradient.is_some().hash(hasher);
+                if let Some(ref grad) = b.gradient {
+                    format!("{grad:?}").hash(hasher);
+                }
+            }
+            _ => 0u8.hash(hasher),
         }
-        self.filter.filters().len().hash(hasher);
-        for f in self.filter.filters() {
-            hash_filter(f, hasher);
-        }
-        (self.filter.filter_space as u32).hash(hasher);
+
         self.opacity.to_bits().hash(hasher);
         self.backdrop.hash(hasher);
         self.backdrop_blur.to_bits().hash(hasher);
-        if let Some(ramp) = &self.backdrop_ramp {
-            ramp.hash_params(hasher);
-        }
 
         // Transform fields
         self.z_index.to_bits().hash(hasher);
@@ -293,100 +276,111 @@ impl Style {
                 1u8.hash(hasher);
                 hash_color(c, hasher);
             }
-            None => {
-                0u8.hash(hasher);
-            }
-        }
-        self.font_family.as_deref().hash(hasher);
-
-        // 3D transforms
-        hash_rotation3d(&self.rotation_3d, hasher);
-        for &s in &self.scale_3d {
-            s.to_bits().hash(hasher);
-        }
-        self.transform_origin_z.to_bits().hash(hasher);
-        match self.perspective {
-            Some(d) => {
-                1u8.hash(hasher);
-                d.to_bits().hash(hasher);
-            }
             None => 0u8.hash(hasher),
         }
-        self.perspective_origin[0].to_bits().hash(hasher);
-        self.perspective_origin[1].to_bits().hash(hasher);
+        self.font_family.as_deref().hash(hasher);
 
         // Materials
         self.material_id.hash(hasher);
         self.inline_material.is_some().hash(hasher);
-        // Inline material identity: hash debug repr as a stable fingerprint.
-        // Material doesn't implement Hash, but any field change alters Debug output.
         if let Some(ref mat) = self.inline_material {
             format!("{mat:?}").hash(hasher);
         }
 
-        // Gradients
-        hash_color(&self.gradient_start, hasher);
-        hash_color(&self.gradient_end, hasher);
-        self.gradient_angle.to_bits().hash(hasher);
-        self.gradient_enabled.hash(hasher);
-        self.gradient_conic.hash(hasher);
-        (self.gradient_color_space as u32).hash(hasher);
-        self.advanced_gradient_id.hash(hasher);
-        self.inline_gradient.is_some().hash(hasher);
-        if let Some(ref grad) = self.inline_gradient {
-            format!("{grad:?}").hash(hasher);
+        // Cold effects block: fast path hashes a single 0u8 tag when absent or default.
+        match self.effects.as_deref() {
+            Some(fx) if !fx.is_default() => {
+                1u8.hash(hasher);
+                match &fx.deferred_shape {
+                    Some(DeferredShape::Callout(config)) => {
+                        1u8.hash(hasher);
+                        discriminant(&config.edge).hash(hasher);
+                        config.pointer_height.to_bits().hash(hasher);
+                    }
+                    None => 0u8.hash(hasher),
+                }
+                hash_shape(&fx.shape, hasher);
+                fx.stroke_pattern.dash.to_bits().hash(hasher);
+                fx.stroke_pattern.gap.to_bits().hash(hasher);
+                fx.stroke_pattern.offset.to_bits().hash(hasher);
+                fx.box_shadows.len().hash(hasher);
+                for s in &fx.box_shadows {
+                    hash_shadow(s, hasher);
+                }
+                fx.filter.filters().len().hash(hasher);
+                for f in fx.filter.filters() {
+                    hash_filter(f, hasher);
+                }
+                (fx.filter.filter_space as u32).hash(hasher);
+                if let Some(ramp) = &fx.backdrop_ramp {
+                    1u8.hash(hasher);
+                    ramp.hash_params(hasher);
+                } else {
+                    0u8.hash(hasher);
+                }
+                hash_rotation3d(&fx.rotation_3d, hasher);
+                for &s in &fx.scale_3d {
+                    s.to_bits().hash(hasher);
+                }
+                fx.transform_origin_z.to_bits().hash(hasher);
+                match fx.perspective {
+                    Some(d) => {
+                        1u8.hash(hasher);
+                        d.to_bits().hash(hasher);
+                    }
+                    None => 0u8.hash(hasher),
+                }
+                fx.perspective_origin[0].to_bits().hash(hasher);
+                fx.perspective_origin[1].to_bits().hash(hasher);
+                hash_color(&fx.gradient_start, hasher);
+                hash_color(&fx.gradient_end, hasher);
+                fx.gradient_angle.to_bits().hash(hasher);
+                fx.gradient_enabled.hash(hasher);
+                fx.gradient_conic.hash(hasher);
+                (fx.gradient_color_space as u32).hash(hasher);
+                fx.advanced_gradient_id.hash(hasher);
+                fx.inline_gradient.is_some().hash(hasher);
+                if let Some(ref grad) = fx.inline_gradient {
+                    format!("{grad:?}").hash(hasher);
+                }
+                fx.texture.0.hash(hasher);
+                fx.texture_mix.to_bits().hash(hasher);
+                fx.texture_scale[0].to_bits().hash(hasher);
+                fx.texture_scale[1].to_bits().hash(hasher);
+                for v in fx.texture_uv_rect {
+                    v.to_bits().hash(hasher);
+                }
+                fx.texture_layer.hash(hasher);
+                fx.texture_is_template.hash(hasher);
+                fx.texture_is_render_target.hash(hasher);
+                discriminant(&fx.image_fit).hash(hasher);
+                fx.distortion.to_bits().hash(hasher);
+                fx.ripple_color.is_some().hash(hasher);
+                if let Some(ref c) = fx.ripple_color {
+                    hash_color(c, hasher);
+                }
+                fx.reveal_color.is_some().hash(hasher);
+                if let Some(ref c) = fx.reveal_color {
+                    hash_color(c, hasher);
+                }
+                fx.outline_width.to_bits().hash(hasher);
+                hash_color(&fx.outline_color, hasher);
+                fx.outline_offset.to_bits().hash(hasher);
+                fx.outline_only.hash(hasher);
+                fx.clip_shape.is_some().hash(hasher);
+                if let Some(ref s) = fx.clip_shape {
+                    hash_shape(s, hasher);
+                }
+                fx.alpha_mask.is_some().hash(hasher);
+                if let Some(ref s) = fx.alpha_mask {
+                    hash_shape(s, hasher);
+                }
+                fx.alpha_mask_feather.to_bits().hash(hasher);
+                fx.hdr_content.hash(hasher);
+                fx.exposure.to_bits().hash(hasher);
+            }
+            _ => 0u8.hash(hasher),
         }
-        self.border_gradient.is_some().hash(hasher);
-        if let Some(ref grad) = self.border_gradient {
-            format!("{grad:?}").hash(hasher);
-        }
-
-        // Texture
-        self.texture.0.hash(hasher);
-        self.texture_mix.to_bits().hash(hasher);
-        self.texture_scale[0].to_bits().hash(hasher);
-        self.texture_scale[1].to_bits().hash(hasher);
-        for v in self.texture_uv_rect {
-            v.to_bits().hash(hasher);
-        }
-        self.texture_layer.hash(hasher);
-        self.texture_is_template.hash(hasher);
-        self.texture_is_render_target.hash(hasher);
-        discriminant(&self.image_fit).hash(hasher);
-
-        // Distortion
-        self.distortion.to_bits().hash(hasher);
-
-        // Ripple/reveal (colors affect quad generation via inject_interaction_effects)
-        self.ripple_color.is_some().hash(hasher);
-        if let Some(ref c) = self.ripple_color {
-            hash_color(c, hasher);
-        }
-        self.reveal_color.is_some().hash(hasher);
-        if let Some(ref c) = self.reveal_color {
-            hash_color(c, hasher);
-        }
-
-        // Outline
-        self.outline_width.to_bits().hash(hasher);
-        hash_color(&self.outline_color, hasher);
-        self.outline_offset.to_bits().hash(hasher);
-        self.outline_only.hash(hasher);
-
-        // Clip properties
-        self.clip_shape.is_some().hash(hasher);
-        if let Some(ref s) = self.clip_shape {
-            hash_shape(s, hasher);
-        }
-        self.alpha_mask.is_some().hash(hasher);
-        if let Some(ref s) = self.alpha_mask {
-            hash_shape(s, hasher);
-        }
-        self.alpha_mask_feather.to_bits().hash(hasher);
-
-        // HDR
-        self.hdr_content.hash(hasher);
-        self.exposure.to_bits().hash(hasher);
     }
 
     /// Computes a hash of only the layout-affecting fields.
@@ -439,13 +433,19 @@ impl Style {
 
         // Display + grid
         discriminant(&self.display).hash(hasher);
-        hash_grid_tracks(&self.grid_template_columns, hasher);
-        hash_grid_tracks(&self.grid_template_rows, hasher);
-        hash_grid_tracks(&self.grid_auto_rows, hasher);
-        hash_grid_tracks(&self.grid_auto_columns, hasher);
-        discriminant(&self.grid_auto_flow).hash(hasher);
-        self.grid_column.layout_hash(hasher);
-        self.grid_row.layout_hash(hasher);
+        match self.grid.as_deref() {
+            Some(g) if !g.is_default() => {
+                1u8.hash(hasher);
+                hash_grid_tracks(&g.template_columns, hasher);
+                hash_grid_tracks(&g.template_rows, hasher);
+                hash_grid_tracks(&g.auto_rows, hasher);
+                hash_grid_tracks(&g.auto_columns, hasher);
+                discriminant(&g.auto_flow).hash(hasher);
+                g.column.layout_hash(hasher);
+                g.row.layout_hash(hasher);
+            }
+            _ => 0u8.hash(hasher),
+        }
 
         // Spacing & box model
         discriminant(&self.box_sizing).hash(hasher);
@@ -461,16 +461,15 @@ impl Style {
 
         // Position + insets
         discriminant(&self.position).hash(hasher);
-        self.inset_top.layout_hash(hasher);
-        self.inset_right.layout_hash(hasher);
-        self.inset_bottom.layout_hash(hasher);
-        self.inset_left.layout_hash(hasher);
+        for inset in self.insets() {
+            inset.layout_hash(hasher);
+        }
 
         // Overflow (affects Taffy layout behavior)
         discriminant(&self.overflow).hash(hasher);
 
         // Deferred shape — callout adds implicit padding
-        match &self.deferred_shape {
+        match self.deferred_shape_ref() {
             Some(DeferredShape::Callout(config)) => {
                 1u8.hash(hasher);
                 discriminant(&config.edge).hash(hasher);
@@ -550,14 +549,18 @@ impl Adjustments {
         let adj = self.brightness;
         if adj != 0.0 {
             adjust_brightness(&mut style.background, adj);
-            if style.gradient_enabled {
-                adjust_brightness(&mut style.gradient_start, adj);
-                adjust_brightness(&mut style.gradient_end, adj);
+            if let Some(fx) = style.effects.as_deref_mut() {
+                if fx.gradient_enabled {
+                    adjust_brightness(&mut fx.gradient_start, adj);
+                    adjust_brightness(&mut fx.gradient_end, adj);
+                }
+                if let Some(gradient) = fx.inline_gradient.as_mut() {
+                    adjust_gradient_brightness(gradient, adj);
+                }
             }
-            if let Some(gradient) = style.inline_gradient.as_mut() {
-                adjust_gradient_brightness(gradient, adj);
-            }
-            if let Some(gradient) = style.border_gradient.as_mut() {
+            if let Some(b) = style.borders.as_deref_mut()
+                && let Some(gradient) = b.gradient.as_mut()
+            {
                 adjust_gradient_brightness(gradient, adj);
             }
         }
@@ -872,19 +875,20 @@ impl VisualStyleSnapshot {
     /// Captures the base visual style from `style` and an optional direct
     /// text-content color.
     pub(crate) fn from_style(style: &Style, content_text_color: Option<Color>) -> Self {
+        let [border_top, border_right, border_bottom, border_left] = style.border_edges();
         Self {
             background: style.background,
-            border_top: style.border_top,
-            border_right: style.border_right,
-            border_bottom: style.border_bottom,
-            border_left: style.border_left,
-            box_shadows: style.box_shadows.clone(),
-            filter: style.filter.clone(),
-            inline_gradient: style.inline_gradient.clone(),
+            border_top,
+            border_right,
+            border_bottom,
+            border_left,
+            box_shadows: style.box_shadows().to_vec(),
+            filter: style.filter_chain().clone(),
+            inline_gradient: style.inline_gradient_ref().map(|g| Box::new(g.clone())),
             corner_radii: style.corner_radii_px(),
-            scale_3d: style.scale_3d,
+            scale_3d: style.scale_3d_val(),
             rotation: style.rotation,
-            rotation_3d: style.rotation_3d,
+            rotation_3d: style.rotation_3d_val(),
             skew_x: style.skew_x,
             translation: style.translation,
             subtree_scale: style.subtree_scale,
@@ -896,9 +900,9 @@ impl VisualStyleSnapshot {
             } else {
                 0.0
             },
-            outline_width: style.outline_width,
-            outline_color: style.outline_color,
-            outline_offset: style.outline_offset,
+            outline_width: style.outline_width_val(),
+            outline_color: style.outline_color_val(),
+            outline_offset: style.outline_offset_val(),
         }
     }
 
@@ -948,17 +952,33 @@ impl VisualStyleSnapshot {
     /// Writes every visual field captured in this snapshot onto `style`.
     pub(crate) fn apply_to(&self, style: &mut Style) {
         style.background = self.background;
-        style.border_top = self.border_top;
-        style.border_right = self.border_right;
-        style.border_bottom = self.border_bottom;
-        style.border_left = self.border_left;
-        style.box_shadows = self.box_shadows.clone();
-        style.filter = self.filter.clone();
-        style.inline_gradient = self.inline_gradient.clone();
+        style.set_border_edges([
+            self.border_top,
+            self.border_right,
+            self.border_bottom,
+            self.border_left,
+        ]);
+        let has_fx_values = !self.box_shadows.is_empty()
+            || !self.filter.is_empty()
+            || self.inline_gradient.is_some()
+            || self.scale_3d != [1.0, 1.0, 1.0]
+            || !self.rotation_3d.is_identity()
+            || self.outline_width != 0.0
+            || self.outline_color != Color::TRANSPARENT
+            || self.outline_offset != 0.0;
+        if has_fx_values || style.effects.is_some() {
+            let fx = style.effects_mut();
+            fx.box_shadows = self.box_shadows.clone();
+            fx.filter = self.filter.clone();
+            fx.inline_gradient = self.inline_gradient.clone();
+            fx.scale_3d = self.scale_3d;
+            fx.rotation_3d = self.rotation_3d;
+            fx.outline_width = self.outline_width;
+            fx.outline_color = self.outline_color;
+            fx.outline_offset = self.outline_offset;
+        }
         style.set_corner_radii_px(self.corner_radii);
-        style.scale_3d = self.scale_3d;
         style.rotation = self.rotation;
-        style.rotation_3d = self.rotation_3d;
         style.skew_x = self.skew_x;
         style.translation = self.translation;
         style.subtree_scale = self.subtree_scale;
@@ -969,9 +989,6 @@ impl VisualStyleSnapshot {
         style.opacity = self.opacity;
         style.backdrop_blur = self.backdrop_blur;
         style.backdrop = self.backdrop_blur > 0.0;
-        style.outline_width = self.outline_width;
-        style.outline_color = self.outline_color;
-        style.outline_offset = self.outline_offset;
     }
 
     /// Applies `self` (the outgoing `from` visual snapshot) onto `target` at

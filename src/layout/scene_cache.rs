@@ -47,7 +47,10 @@ pub(super) struct CachedRawQuad {
     pub alpha_mask: Option<AlphaMaskRegion>,
     pub filter: Option<FilterRegion>,
     pub quad: Quad,
-    pub scroll_key: Option<String>,
+    pub scroll_key: Option<std::sync::Arc<str>>,
+    /// Pre-lowered GPU instance when [`Quad::to_instance_pure`] succeeds,
+    /// avoiding repeated `to_instance` work on `SceneCache` replays.
+    pub lowered: Option<crate::backend::buffers::QuadInstance>,
 }
 
 /// Cached scene output for a single keyed subtree.
@@ -422,18 +425,12 @@ impl SceneCache {
     /// last generated frame; structural changes go through rebuilds, which
     /// invalidate by epoch before anyone consults ancestry.
     pub(crate) fn key_has_strict_ancestor(&self, key: &str, ancestor: &str) -> bool {
-        let mut current = self
-            .parent_key_map
-            .get(key)
-            .and_then(|p| p.as_ref().map(|p| p.as_ref().to_owned()));
+        let mut current: Option<&str> = self.parent_key_map.get(key).and_then(|p| p.as_deref());
         while let Some(parent) = current {
             if parent == ancestor {
                 return true;
             }
-            current = self
-                .parent_key_map
-                .get(parent.as_str())
-                .and_then(|p| p.as_ref().map(|p| p.as_ref().to_owned()));
+            current = self.parent_key_map.get(parent).and_then(|p| p.as_deref());
         }
         false
     }
@@ -729,6 +726,7 @@ mod tests {
                 alpha_mask: None,
                 filter: None,
                 quad: Quad::default(),
+                lowered: None,
                 scroll_key: None,
             }],
             text: vec![],

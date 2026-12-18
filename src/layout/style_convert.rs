@@ -64,13 +64,13 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             width: LengthPercentage::length(style.column_gap_px()),
             height: LengthPercentage::length(style.row_gap_px()),
         },
-        grid_template_columns: convert_track_list(&style.grid_template_columns),
-        grid_template_rows: convert_track_list(&style.grid_template_rows),
-        grid_auto_rows: convert_auto_tracks(&style.grid_auto_rows),
-        grid_auto_columns: convert_auto_tracks(&style.grid_auto_columns),
-        grid_auto_flow: convert_grid_auto_flow(style.grid_auto_flow),
-        grid_column: convert_grid_placement(style.grid_column),
-        grid_row: convert_grid_placement(style.grid_row),
+        grid_template_columns: convert_track_list(style.grid_template_columns()),
+        grid_template_rows: convert_track_list(style.grid_template_rows()),
+        grid_auto_rows: convert_auto_tracks(style.grid_auto_rows_tracks()),
+        grid_auto_columns: convert_auto_tracks(style.grid_auto_columns_tracks()),
+        grid_auto_flow: convert_grid_auto_flow(style.grid_auto_flow_value()),
+        grid_column: convert_grid_placement(style.grid_column_placement()),
+        grid_row: convert_grid_placement(style.grid_row_placement()),
         padding: {
             let (pt, pr, pb, pl) = callout_padding_offsets(style);
             let [top, right, bottom, left] = style.padding_px();
@@ -368,7 +368,7 @@ pub fn convert_align_content(ac: AlignContent) -> taffy::AlignContent {
 /// rendered polygon but should not contain content. This adds implicit padding
 /// on the pointer's edge so content centers in the body, not body+pointer.
 pub(super) fn callout_padding_offsets(style: &crate::api::Style) -> (f32, f32, f32, f32) {
-    match style.deferred_shape {
+    match style.deferred_shape_ref() {
         Some(DeferredShape::Callout(config)) => match config.edge {
             Edge::Top => (config.pointer_height, 0.0, 0.0, 0.0),
             Edge::Right => (0.0, config.pointer_height, 0.0, 0.0),

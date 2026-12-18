@@ -281,7 +281,7 @@ fn spans_bounds(quad: &Quad, bounds: Rect) -> bool {
 /// list and an inline material (interaction effects mirror style shadows
 /// into one, and the inline material wins at instance conversion).
 fn strip_shadows(quad: &mut Quad) {
-    quad.style.box_shadows.clear();
+    quad.style.clear_box_shadows();
     if let Some(material) = quad.style.inline_material.take() {
         quad.style.inline_material = Some(Box::new((*material).box_shadow(Vec::new())));
     }
@@ -991,7 +991,7 @@ impl SharedElementSnapshot {
             corner_radii: style.corner_radii_px(),
             background: style.background,
             border: BorderSnapshot::from_style(style),
-            box_shadows: style.box_shadows.clone(),
+            box_shadows: style.box_shadows().to_vec(),
             opacity: (style.opacity * node_opacity).clamp(0.0, 1.0),
             fragment,
         }
@@ -1519,7 +1519,9 @@ fn container_quad(frame: &MorphFrame, z: f32) -> Quad {
         .opacity(frame.opacity);
     style.set_corner_radii_px(frame.corner_radii);
     frame.border.apply_to(&mut style);
-    style.box_shadows = frame.box_shadows.clone();
+    if !frame.box_shadows.is_empty() {
+        style = style.box_shadow(frame.box_shadows.clone());
+    }
     Quad::new()
         .at(frame.rect.x, frame.rect.y)
         .z(z)
@@ -2045,6 +2047,7 @@ mod tests {
                     alpha_mask: None,
                     filter: None,
                     quad,
+                    lowered: None,
                     scroll_key: None,
                 })
                 .collect(),
@@ -2058,10 +2061,10 @@ mod tests {
             inherited: Default::default(),
         };
         let frozen = FrozenFragment::from_cached(&fragment);
-        assert!(frozen.quads[0].style.box_shadows.is_empty());
+        assert!(frozen.quads[0].style.box_shadows().is_empty());
         let inline = frozen.quads[0].style.inline_material.as_ref();
         assert!(inline.is_some_and(|m| m.shadows().is_empty()));
-        assert_eq!(frozen.quads[1].style.box_shadows.len(), 1, "child keeps");
+        assert_eq!(frozen.quads[1].style.box_shadows().len(), 1, "child keeps");
     }
 
     /// The container's opacity is the quad's own, so its shadows, border
@@ -2077,8 +2080,8 @@ mod tests {
         let frame = m.sample(0.5);
         let quad = container_quad(&frame, 0.0);
         assert!((quad.style.opacity - 0.5).abs() < 1e-6);
-        assert_eq!(quad.style.box_shadows.len(), 1);
-        assert!((quad.style.box_shadows[0].color.a - 0.8).abs() < 1e-6);
+        assert_eq!(quad.style.box_shadows().len(), 1);
+        assert!((quad.style.box_shadows()[0].color.a - 0.8).abs() < 1e-6);
     }
 
     // ---- matching -----------------------------------------------------------

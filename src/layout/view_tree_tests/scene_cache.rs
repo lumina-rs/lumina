@@ -2391,3 +2391,88 @@ fn scene_cache_never_stores_partial_fragment_when_replayed_child_skips_scroll() 
         "palette scroll text must not vanish when an ancestor walked while a replayed child skipped a cached scroll container"
     );
 }
+
+#[test]
+fn scene_cache_replay_prelowers_pure_quads_and_matches_fresh_lowering() {
+    let build = |spacer_h: f32| {
+        View::new()
+            .key("root")
+            .style(Style::new().width(300.0).height(300.0).column())
+            .child(
+                View::new().key("spacer").style(
+                    Style::new()
+                        .width(300.0)
+                        .height(spacer_h)
+                        .background(Color::RED),
+                ),
+            )
+            .child(
+                View::new()
+                    .key("card")
+                    .style(
+                        Style::new()
+                            .width(200.0)
+                            .height(80.0)
+                            .background(Color::BLUE)
+                            .corner_radius(Radius::Px(8.0)),
+                    )
+                    .child(
+                        View::new().key("badge").style(
+                            Style::new()
+                                .width(60.0)
+                                .height(24.0)
+                                .background(Color::GREEN)
+                                .shadow(6.0, Color::BLACK, [0.0, 2.0]),
+                        ),
+                    ),
+            )
+    };
+
+    let mut tree = ViewTree::new(build(20.0)).expect("tree");
+    tree.compute_layout(300.0, 300.0).expect("layout 1");
+    let state = InteractionContext::new();
+
+    // Frame 1 warms SceneCache for `card` (pure) and `badge` (shadowed).
+    let _ = tree.generate_clipped_scene(&state, 1.0);
+
+    // Frame 2 repaints `spacer` at the same height (20 px) so `root` re-walks
+    // while `card` stays clean at the same position and replays from SceneCache,
+    // populating `group.prelowered` for the pure `card` quad and leaving `None`
+    // for the shadowed `badge` quad.
+    tree.patch_subtree(
+        "spacer",
+        View::new().key("spacer").style(
+            Style::new()
+                .width(300.0)
+                .height(20.0)
+                .background(Color::WHITE),
+        ),
+    )
+    .expect("patch spacer");
+    tree.compute_layout(300.0, 300.0).expect("layout 2");
+
+    let scene = tree.generate_clipped_scene(&state, 1.0);
+    let mut found_card_prelowered = false;
+    let mut found_badge_unlowered = false;
+    for group in &scene.quad_groups {
+        if !group.prelowered.is_empty() {
+            assert_eq!(group.prelowered.len(), group.quads.len());
+            for (quad, pre) in group.quads.iter().zip(&group.prelowered) {
+                if quad.size == [200.0, 80.0] {
+                    let inst = pre.expect("replayed pure card quad must be pre-lowered");
+                    assert_eq!(inst, quad.to_instance_for_test());
+                    assert!((inst.position[1] - 20.0).abs() < 0.01);
+                    found_card_prelowered = true;
+                } else if quad.size == [60.0, 24.0] {
+                    assert!(
+                        pre.is_none(),
+                        "shadowed badge quad requires material registry lowering"
+                    );
+                    found_badge_unlowered = true;
+                }
+            }
+        }
+    }
+    assert!(found_card_prelowered, "expected pre-lowered card quad");
+    assert!(found_badge_unlowered, "expected un-prelowered badge quad");
+}

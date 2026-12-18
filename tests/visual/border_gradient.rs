@@ -96,7 +96,7 @@ fn border_gradient_sets_a_uniform_border_width() {
         color.a, 0.0,
         "edge colour stays transparent so the gradient shows on its own"
     );
-    assert!(style.border_gradient.is_some());
+    assert!(style.border_gradient_def().is_some());
 }
 
 /// A later `border()` call keeps the gradient, which then composites over the
@@ -107,7 +107,7 @@ fn border_color_and_border_gradient_compose() {
         .border_gradient(2.0, rainbow_conic())
         .border(2.0, Color::srgb(0.0, 0.0, 0.0));
 
-    assert!(style.border_gradient.is_some());
+    assert!(style.border_gradient_def().is_some());
     assert_eq!(style.uniform_border().map(|(w, _)| w), Some(2.0));
 }
 

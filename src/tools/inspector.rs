@@ -295,7 +295,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
     let borders = style.border_edges();
 
     // The inspector surfaces the first box-shadow's blur/colour/offset.
-    let first_shadow = style.box_shadows.first();
+    let first_shadow = style.box_shadows().first();
     let shadow_softness = first_shadow.map(|s| s.blur);
     let shadow_color = first_shadow.filter(|s| s.color.a > 0.0).map(|s| s.color);
     let shadow_offset = first_shadow
@@ -326,7 +326,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         None
     };
 
-    let texture_id_val = style.texture.0;
+    let texture_id_val = style.texture_id().0;
     let texture_id = if texture_id_val > 0 {
         Some(texture_id_val)
     } else {
@@ -334,7 +334,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
     };
 
     let texture_mix = if texture_id_val > 0 {
-        Some(style.texture_mix)
+        Some(style.texture_mix_val())
     } else {
         None
     };
@@ -344,7 +344,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         corner_radii,
         z_index,
         opacity,
-        shape_name: shape_display_name(&style.shape),
+        shape_name: shape_display_name(style.shape_ref()),
         display: style.display,
         flex_direction: style.flex_direction,
         justify_content: style.justify_content,
@@ -356,15 +356,15 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         column_gap: style.column_gap_step().map(|_| style.column_gap_px()),
         overflow: style.overflow,
         position: style.position,
-        grid_template_columns: style.grid_template_columns.clone(),
-        grid_template_rows: style.grid_template_rows.clone(),
-        grid_auto_rows: style.grid_auto_rows.clone(),
-        grid_auto_columns: style.grid_auto_columns.clone(),
-        grid_auto_flow: style.grid_auto_flow,
-        grid_column: style.grid_column,
-        grid_row: style.grid_row,
+        grid_template_columns: style.grid_template_columns().to_vec(),
+        grid_template_rows: style.grid_template_rows().to_vec(),
+        grid_auto_rows: style.grid_auto_rows_tracks().to_vec(),
+        grid_auto_columns: style.grid_auto_columns_tracks().to_vec(),
+        grid_auto_flow: style.grid_auto_flow_value(),
+        grid_column: style.grid_column_placement(),
+        grid_row: style.grid_row_placement(),
         borders,
-        border_gradient: style.border_gradient.is_some(),
+        border_gradient: style.border_gradient_def().is_some(),
         shadow_softness,
         shadow_color,
         shadow_offset,
@@ -372,7 +372,7 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
         skew_x,
         translation,
         material_id,
-        gradient_enabled: style.gradient_enabled,
+        gradient_enabled: style.gradient_enabled_val(),
         texture_id,
         texture_mix,
     }

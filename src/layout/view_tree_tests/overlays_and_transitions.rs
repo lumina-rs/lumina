@@ -2131,6 +2131,6 @@ fn view_alpha_mask_convenience_method() {
         .alpha_mask(Shape::Ellipse)
         .alpha_mask_feather(6.0);
 
-    assert_eq!(view.style.alpha_mask, Some(Shape::Ellipse));
-    assert!((view.style.alpha_mask_feather - 6.0).abs() < f32::EPSILON);
+    assert_eq!(view.style.alpha_mask_ref(), Some(&Shape::Ellipse));
+    assert!((view.style.alpha_mask_feather_val() - 6.0).abs() < f32::EPSILON);
 }

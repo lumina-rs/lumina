@@ -68,7 +68,7 @@ pub(super) struct ClippedGroupRange {
     /// [`weight`]: crate::layout::IsolatedLayer::weight
     pub(super) isolated_layer: Option<crate::layout::IsolatedLayer>,
     /// Key of the scroll container this group belongs to, for RTT routing.
-    pub(super) scroll_container_key: Option<String>,
+    pub(super) scroll_container_key: Option<std::sync::Arc<str>>,
     /// The group's z-band within the main phase (see [`super::z_band`]): the
     /// number of main-text cuts strictly below its content z. Band `k` quads
     /// render before main text band `k`, so a band above 0 paints *over* the
@@ -557,7 +557,7 @@ pub(super) fn layer_filter_span_cache_key(
                 return None;
             }
             if q.style.shows_texture() {
-                match texture_stamp(q.style.texture) {
+                match texture_stamp(q.style.texture_id()) {
                     TextureStamp::Dynamic => return None,
                     TextureStamp::Versioned { id, generation } => {
                         (id, generation).hash(&mut hasher);

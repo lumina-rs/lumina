@@ -258,7 +258,7 @@ impl Compositor {
                 std::collections::HashMap::new();
             for t in scroll_text {
                 if let Some(ref key) = t.scroll_container_key {
-                    by_key.entry(key.clone()).or_default().push(t);
+                    by_key.entry(key.as_ref().to_owned()).or_default().push(t);
                 }
             }
             for (key, mut items) in by_key {
@@ -304,10 +304,9 @@ impl Compositor {
             // BTreeMap so two transition screens or scroll containers with an
             // identically placed filtered element never collide, and glyphs
             // land in the shared atlas in deterministic order.
-            let mut by_layer: std::collections::BTreeMap<
-                (u64, Option<u8>, Option<String>),
-                Vec<_>,
-            > = std::collections::BTreeMap::new();
+            type FilterLayerTextKey = (u64, Option<u8>, Option<std::sync::Arc<str>>);
+            let mut by_layer: std::collections::BTreeMap<FilterLayerTextKey, Vec<_>> =
+                std::collections::BTreeMap::new();
             for t in filtered_text {
                 if let Some(id) = t.filter_layer {
                     let key = (id, t.screen_layer, t.scroll_container_key.clone());

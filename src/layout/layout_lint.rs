@@ -127,8 +127,8 @@ fn fill_request(child: &Style, parent: &Style, axis: Axis) -> Option<FillRequest
     match parent.display {
         Display::Grid => {
             let tracks = match axis {
-                Axis::Width => &parent.grid_template_columns,
-                Axis::Height => &parent.grid_template_rows,
+                Axis::Width => parent.grid_template_columns(),
+                Axis::Height => parent.grid_template_rows(),
             };
             (matches!(axis.size_of(child), Dimension::Auto) && tracks.iter().any(track_has_fr))
                 .then_some(FillRequest::GridFr)

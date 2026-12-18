@@ -522,10 +522,10 @@ mod tests {
         ]);
         let base = Style::new().translation(0.0, 10.0);
         let mid = frames.apply(&base, 0.5);
-        assert!(near(mid.scale_3d[0], 0.75));
+        assert!(near(mid.scale_3d_val()[0], 0.75));
         assert!(near(mid.translation[1], 25.0));
         let end = frames.apply(&base, 1.0);
-        assert!(near(end.scale_3d[0], 1.0));
+        assert!(near(end.scale_3d_val()[0], 1.0));
         assert!(near(end.translation[1], 10.0));
     }
 

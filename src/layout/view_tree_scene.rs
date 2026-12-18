@@ -28,7 +28,7 @@ use super::view_tree_render::{
 };
 
 /// One quad the walk emits: its z, then the clip rect, clip shapes, alpha
-/// mask, filter and scroll container it draws under, then the quad.
+/// mask, filter, quad, scroll container key, and optional pre-lowered GPU instance.
 pub(super) type RawQuad = (
     f32,
     Option<[f32; 4]>,
@@ -36,7 +36,8 @@ pub(super) type RawQuad = (
     Option<AlphaMaskRegion>,
     Option<FilterRegion>,
     Quad,
-    Option<String>,
+    Option<std::sync::Arc<str>>,
+    Option<crate::backend::buffers::QuadInstance>,
 );
 
 /// Generates the complete scene (quads + text) from a single tree traversal.
@@ -74,7 +75,7 @@ pub fn generate_clipped_scene(
     let mut text_items = walked.text;
 
     let mut groups = Vec::new();
-    for (_z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key) in walked.quads {
+    for (_z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key, lowered) in walked.quads {
         add_quad_to_group_with_scroll_key(
             &mut groups,
             clip,
@@ -83,6 +84,7 @@ pub fn generate_clipped_scene(
             filter,
             quad,
             scroll_key,
+            lowered,
         );
     }
 
@@ -265,7 +267,16 @@ fn walk(
             let mut quad = frozen.quad.clone();
             content_xform.apply_quad(&mut quad);
             ghost_quads.push(if flat {
-                (quad.position[2], None, Vec::new(), None, None, quad, None)
+                (
+                    quad.position[2],
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    quad,
+                    None,
+                    None,
+                )
             } else {
                 (
                     quad.position[2],
@@ -274,6 +285,7 @@ fn walk(
                     ghost.place_alpha_mask(&frozen.alpha_mask, &xform),
                     ghost.place_filter(&frozen.filter, &xform),
                     quad,
+                    None,
                     None,
                 )
             });
@@ -385,6 +397,7 @@ fn premultiply_fade_groups(
         for quad in &mut group.quads {
             premultiply.apply_quad(quad);
         }
+        group.prelowered.clear();
         group.filter = None;
     }
 }
@@ -562,7 +575,7 @@ fn capture_fade_subtree(
         && ctx.filter.is_none()
         && captured_quads
             .iter()
-            .all(|(_, clip, shapes, mask, filter, _, scroll_key)| {
+            .all(|(_, clip, shapes, mask, filter, _, scroll_key, _)| {
                 *clip == ctx.clip
                     && shapes.is_empty()
                     && alpha_masks_match(mask, &incoming_mask)
@@ -590,9 +603,9 @@ fn capture_fade_subtree(
     }
 
     let premultiply = LayerTransform::fade(opacity);
-    for (z, clip, shapes, mask, filter, mut quad, scroll_key) in captured_quads {
+    for (z, clip, shapes, mask, filter, mut quad, scroll_key, _) in captured_quads {
         premultiply.apply_quad(&mut quad);
-        quads.push((z, clip, shapes, mask, filter, quad, scroll_key));
+        quads.push((z, clip, shapes, mask, filter, quad, scroll_key, None));
     }
     for mut text in captured_text {
         premultiply.apply_text(&mut text);
@@ -705,7 +718,7 @@ struct EnteredSceneNode<'a> {
     effective_filter_owned: Option<Box<FilterRegion>>,
     child_text_color: Option<Color>,
     paper: Option<[f32; 3]>,
-    child_scroll_key: Option<&'a str>,
+    child_scroll_key: Option<std::sync::Arc<str>>,
     suppressed_overscan: bool,
     child_opacity: f32,
     child_dynamic: bool,
@@ -896,7 +909,7 @@ fn generate_clipped_scene_recursive<'a>(
                     .as_deref()
                     .or(ctx.inherited_font_family),
                 paper: entered.paper,
-                scroll_key: entered.child_scroll_key.or(ctx.scroll_key),
+                scroll_key: entered.child_scroll_key.as_ref().or(ctx.scroll_key),
                 apply_transform: ctx.apply_transform,
                 alpha: ctx.alpha,
                 accumulated_opacity: entered.child_opacity,
@@ -1263,14 +1276,17 @@ fn enter_scene_node<'a>(
     // carry the same `FilterRegion` — this element's if it sets one, otherwise the
     // inherited one — which is what groups them into a single isolation layer.
     // Read here, before `effective_style` is moved into the main quad below.
-    if ctx.flat && !effective_style.filter.is_empty() {
+    if ctx.flat && !effective_style.filter_chain().is_empty() {
         drops.flat_filters += 1;
     }
     let effective_filter_owned: Option<Box<FilterRegion>> =
-        (!ctx.flat && !effective_style.filter.is_empty()).then(|| {
+        (!ctx.flat && !effective_style.filter_chain().is_empty()).then(|| {
             Box::new(
-                FilterRegion::new(effective_style.filter.clone(), [x, y, width, height])
-                    .with_ancestor_clip(ctx.clip, ctx.alpha_mask.cloned()),
+                FilterRegion::new(
+                    effective_style.filter_chain().clone(),
+                    [x, y, width, height],
+                )
+                .with_ancestor_clip(ctx.clip, ctx.alpha_mask.cloned()),
             )
         });
     if effective_filter_owned.is_some() && current_filter.is_some() {
@@ -1304,7 +1320,7 @@ fn enter_scene_node<'a>(
     // (parent_rot == 0) keeps `(x, y)` and `transform_origin` untouched.
     let (quad_x, quad_y) = if parent_rot != 0.0 {
         let (hdx, hdy) = rotate_vec(width * 0.5, height * 0.5, total_rot);
-        if effective_style.rotation_3d.is_identity() {
+        if effective_style.rotation_3d_val().is_identity() {
             effective_style.rotation = total_rot;
             effective_style.transform_origin = [0.5, 0.5];
         }
@@ -1332,7 +1348,8 @@ fn enter_scene_node<'a>(
             current_alpha_mask.cloned(),
             effective_filter.cloned(),
             main_quad,
-            current_scroll_key.map(String::from),
+            current_scroll_key.cloned(),
+            None,
         ));
     }
 
@@ -1344,7 +1361,8 @@ fn enter_scene_node<'a>(
             current_alpha_mask.cloned(),
             effective_filter.cloned(),
             outline_quad,
-            current_scroll_key.map(String::from),
+            current_scroll_key.cloned(),
+            None,
         ));
     }
 
@@ -1518,10 +1536,10 @@ struct NodeTextFrame {
     apply_transform: bool,
 }
 
-enum ScrollEntryOutcome<'a> {
+enum ScrollEntryOutcome {
     SkippedCached,
     Continue {
-        child_scroll_key: Option<&'a str>,
+        child_scroll_key: Option<std::sync::Arc<str>>,
         overscan_margins: Option<[f32; 4]>,
         suppressed_overscan: bool,
     },
@@ -1633,9 +1651,9 @@ fn try_replay_scene_fragment(
         return ReplayOutcome::Miss;
     }
 
-    let replay_scroll_key =
+    let replay_scroll_key: Option<std::sync::Arc<str>> =
         if view.style.overflow == Overflow::Scroll && view.style.cache_scroll_content {
-            view.key.as_deref()
+            view.key.as_deref().map(std::sync::Arc::from)
         } else {
             None
         };
@@ -1650,7 +1668,7 @@ fn try_replay_scene_fragment(
     for cq in &cached.raw_quads {
         if cq
             .scroll_key
-            .as_ref()
+            .as_deref()
             .is_some_and(|sk| cached_scroll_keys.contains(sk))
         {
             skipped_cached_scroll = true;
@@ -1664,12 +1682,13 @@ fn try_replay_scene_fragment(
             cq.filter.clone(),
             cq.quad.clone(),
             cq.scroll_key.clone(),
+            cq.lowered,
         ));
     }
     for text in cached.text.iter() {
         if text
             .scroll_container_key
-            .as_ref()
+            .as_deref()
             .is_some_and(|sk| cached_scroll_keys.contains(sk))
         {
             skipped_cached_scroll = true;
@@ -1677,13 +1696,13 @@ fn try_replay_scene_fragment(
         }
         let mut text = text.clone();
         if text.scroll_container_key.is_none()
-            && let Some(sk) = replay_scroll_key
+            && let Some(ref sk) = replay_scroll_key
         {
-            if cached_scroll_keys.contains(sk) {
+            if cached_scroll_keys.contains(sk.as_ref()) {
                 skipped_cached_scroll = true;
                 continue;
             }
-            text.scroll_container_key = Some(sk.to_string());
+            text.scroll_container_key = Some(std::sync::Arc::clone(sk));
         }
         text_items.push(text);
     }
@@ -1707,7 +1726,7 @@ fn emit_node_text(
     effective_font_family: Option<&str>,
     paper: Option<[f32; 3]>,
     current_clip: Option<[f32; 4]>,
-    current_scroll_key: Option<&str>,
+    current_scroll_key: Option<&std::sync::Arc<str>>,
     effective_filter: Option<&FilterRegion>,
     text_items: &mut Vec<PositionedText>,
 ) {
@@ -1895,11 +1914,11 @@ fn emit_node_text(
         render_layer: Default::default(),
         text_scale: geom.accumulated_scale,
         rotation: geom.total_rot,
-        scroll_container_key: current_scroll_key.map(String::from),
+        scroll_container_key: current_scroll_key.cloned(),
         filter_layer: effective_filter.map(FilterRegion::identity),
         isolated_layer: None,
         screen_layer: None,
-        view_key: view.key.as_ref().map(|k| k.to_string()),
+        view_key: view.key.as_deref().map(std::sync::Arc::from),
         edit_info: tc.edit_info.clone(),
         scalable: tc.scalable,
     });
@@ -1919,12 +1938,13 @@ fn hoistable_scroll_rounded_clip(
     padding_box: [f32; 4],
     padding_corner_radii: [f32; 4],
 ) -> Option<Option<([f32; 4], [f32; 4])>> {
-    if !ctx.clip_shapes.is_empty() || view.style.clip_shape.is_some() {
+    if !ctx.clip_shapes.is_empty() || view.style.clip_shape_ref().is_some() {
         return None;
     }
-    let own_mask: Option<([f32; 4], [f32; 4])> = if let Some(ref mask_shape) = view.style.alpha_mask
+    let own_mask: Option<([f32; 4], [f32; 4])> = if let Some(mask_shape) =
+        view.style.alpha_mask_ref()
     {
-        if matches!(mask_shape, Shape::RoundedRect) && view.style.alpha_mask_feather == 0.0 {
+        if matches!(mask_shape, Shape::RoundedRect) && view.style.alpha_mask_feather_val() == 0.0 {
             Some((padding_box, padding_corner_radii))
         } else {
             return None;
@@ -1956,9 +1976,9 @@ fn hoistable_scroll_rounded_clip(
 /// RTT exists (the caller then walks visible children lightly to collect nested
 /// scroll containers and emit any `exclude_from_scroll_cache` subtrees).
 #[allow(clippy::too_many_arguments)]
-fn enter_cached_scroll_container<'a>(
+fn enter_cached_scroll_container(
     tree: &ViewTree,
-    view: &'a View,
+    view: &View,
     ctx: &TraversalContext<'_>,
     in_filter: bool,
     layout: &taffy::Layout,
@@ -1968,7 +1988,7 @@ fn enter_cached_scroll_container<'a>(
     effective_z: f32,
     cached_scroll_keys: &std::collections::HashSet<String>,
     scroll_containers: &mut Vec<ScrollContainerInfo>,
-) -> ScrollEntryOutcome<'a> {
+) -> ScrollEntryOutcome {
     let caches_scroll_content = !ctx.flat
         && !in_filter
         && ctx.scroll_content == ScrollContent::Layered
@@ -2025,7 +2045,7 @@ fn enter_cached_scroll_container<'a>(
     }
 
     ScrollEntryOutcome::Continue {
-        child_scroll_key: Some(key.as_ref()),
+        child_scroll_key: Some(std::sync::Arc::from(key.as_ref())),
         overscan_margins: Some(overscan),
         suppressed_overscan,
     }
@@ -2071,33 +2091,32 @@ fn build_child_clip_and_mask(
         current_viewport_clip
     };
 
-    let child_clip_shapes_owned =
-        view.style
-            .clip_shape
-            .as_ref()
-            .filter(|_| !flat)
-            .map(|clip_shape| {
-                let depth = (current_clip_shapes.len() as u8) + 1;
-                let mut shapes = current_clip_shapes.to_vec();
-                shapes.push(ClipRegion {
-                    shape: clip_shape.clone(),
-                    bounds,
-                    corner_radii: clip_corner_radii,
-                    depth,
-                });
-                Box::new(shapes)
+    let child_clip_shapes_owned = view
+        .style
+        .clip_shape_ref()
+        .filter(|_| !flat)
+        .map(|clip_shape| {
+            let depth = (current_clip_shapes.len() as u8) + 1;
+            let mut shapes = current_clip_shapes.to_vec();
+            shapes.push(ClipRegion {
+                shape: clip_shape.clone(),
+                bounds,
+                corner_radii: clip_corner_radii,
+                depth,
             });
+            Box::new(shapes)
+        });
 
     let child_alpha_mask_owned = if flat || cached_container_overscan_margins.is_some() {
         None
-    } else if let Some(ref mask_shape) = view.style.alpha_mask {
+    } else if let Some(mask_shape) = view.style.alpha_mask_ref() {
         Some(Box::new(AlphaMaskRegion {
             shape: mask_shape.clone(),
             bounds,
             corner_radii: clip_corner_radii,
-            feather: view.style.alpha_mask_feather,
+            feather: view.style.alpha_mask_feather_val(),
         }))
-    } else if view.style.clip_shape.is_none()
+    } else if view.style.clip_shape_ref().is_none()
         && view.style.overflow.clips()
         && padding_corner_radii.iter().any(|&r| r > 0.0)
     {
@@ -2157,7 +2176,7 @@ fn exit_scene_node(
         let raw_quads: Vec<_> = quads[entered.quads_start..]
             .iter()
             .map(
-                |(z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key)| {
+                |(z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key, lowered)| {
                     super::scene_cache::CachedRawQuad {
                         z: *z,
                         clip: *clip,
@@ -2166,6 +2185,7 @@ fn exit_scene_node(
                         filter: filter.clone(),
                         quad: quad.clone(),
                         scroll_key: scroll_key.clone(),
+                        lowered: lowered.or_else(|| quad.to_instance_pure()),
                     }
                 },
             )
@@ -2567,7 +2587,7 @@ fn geometry_is_static(
         && parent_rot == 0.0
         && !camera_present
         && style.rotation == 0.0
-        && style.rotation_3d.is_identity()
+        && style.rotation_3d_val().is_identity()
         && style.translation == [0.0, 0.0]
 }
 

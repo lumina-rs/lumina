@@ -2346,7 +2346,7 @@ mod tests {
             backdrop_regions: Vec::new(),
             region_indices: Vec::new(),
         }]);
-        scroll_group.scroll_container_key = Some("scroller".to_string());
+        scroll_group.scroll_container_key = Some(std::sync::Arc::from("scroller"));
 
         // Quad 0 lives strictly inside the negative top overscan margin (window y = -120..-100,
         // RTT y = 80..100). Quad 1 lives in the visible viewport (window y = 20..40, RTT y = 220..240).

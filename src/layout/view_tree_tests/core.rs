@@ -1210,16 +1210,16 @@ fn view_tree_generate_quads_with_outline() {
     // Verify main quad is the element
     assert_eq!(main_quad.size[0], 100.0);
     assert_eq!(main_quad.size[1], 100.0);
-    assert!(!main_quad.style.outline_only);
+    assert!(!main_quad.style.is_outline_only());
 
     // The outline is a clone of the element: same box, marked outline-only,
     // carrying the band's width and colour. The band itself is painted by the
     // shader outside the element's SDF, so the quad is not grown.
     assert_eq!(outline_quad.size, main_quad.size);
     assert_eq!(outline_quad.position[..2], main_quad.position[..2]);
-    assert!(outline_quad.style.outline_only);
-    assert_eq!(outline_quad.style.outline_width, 2.0);
-    assert_eq!(outline_quad.style.outline_color, Color::BLUE);
+    assert!(outline_quad.style.is_outline_only());
+    assert_eq!(outline_quad.style.outline_width_val(), 2.0);
+    assert_eq!(outline_quad.style.outline_color_val(), Color::BLUE);
     assert!(!outline_quad.style.has_visible_border());
 }
 
@@ -1278,10 +1278,10 @@ fn view_tree_outline_keeps_the_element_radii() {
 
     // After sorting: main quad (z=0.0), outline quad (z=0.001)
     let outline_quad = &quads[1];
-    assert!(outline_quad.style.outline_only);
+    assert!(outline_quad.style.is_outline_only());
     assert_eq!(outline_quad.style.corner_radii_px(), [8.0; 4]);
-    assert_eq!(outline_quad.style.outline_offset, 4.0);
-    assert_eq!(outline_quad.style.outline_width, 2.0);
+    assert_eq!(outline_quad.style.outline_offset_val(), 4.0);
+    assert_eq!(outline_quad.style.outline_width_val(), 2.0);
 }
 
 #[test]
@@ -1336,7 +1336,7 @@ fn view_tree_outline_only_view() {
     assert_eq!(quads.len(), 1, "outline-only view should generate 1 quad");
 
     // Should be the outline clone of an element that paints nothing itself
-    assert!(quads[0].style.outline_only);
+    assert!(quads[0].style.is_outline_only());
     assert_eq!(quads[0].style.background.a, 0.0);
     assert!(!quads[0].style.has_visible_border());
 }
@@ -1371,7 +1371,7 @@ fn scene_walks_keep_per_edge_borders_on_the_main_quad() {
         assert_eq!(quads.len(), 2, "{walk}: main quad + outline clone only");
         let main = quads
             .iter()
-            .find(|q| !q.style.outline_only)
+            .find(|q| !q.style.is_outline_only())
             .expect("main quad");
         assert_eq!(
             main.style.border_edges()[3],

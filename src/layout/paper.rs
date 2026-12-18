@@ -22,9 +22,9 @@ pub(super) fn paper_over(style: &Style, beneath: Option<[f32; 3]>) -> Option<[f3
     let varies = style.backdrop
         || style.material_id > 0
         || style.inline_material.is_some()
-        || style.gradient_enabled
-        || style.advanced_gradient_id > 0
-        || style.inline_gradient.is_some()
+        || style.gradient_enabled_val()
+        || style.advanced_gradient_id_val() > 0
+        || style.inline_gradient_ref().is_some()
         || style.shows_texture();
     if varies {
         return None;

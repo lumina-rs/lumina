@@ -417,7 +417,7 @@ impl Quad {
     /// Sets 3D rotation from a Rotation3D value.
     #[inline]
     pub fn rotation_3d(mut self, rotation: crate::api::Rotation3D) -> Self {
-        self.style.rotation_3d = rotation;
+        self.style = self.style.rotation_3d(rotation);
         self
     }
 
@@ -500,7 +500,7 @@ impl Quad {
     #[inline]
     pub fn with_texture_layer(mut self, layer: u32, mix: f32) -> Self {
         self.style = self.style.texture_layer(layer);
-        self.style.texture_mix = mix;
+        self.style.set_texture_mix(mix);
         self
     }
 
@@ -511,15 +511,21 @@ impl Quad {
     /// Returns true if this quad has any effects that require a material.
     #[inline]
     pub fn has_effects(&self) -> bool {
-        !self.style.box_shadows.is_empty()
-            || self.style.has_visible_border()
+        if self.style.has_visible_border()
+            || self.style.border_gradient_def().is_some()
             || self.style.skew_x != 0.0
-            || self.style.distortion != 0.0
-            || self.style.gradient_enabled
-            || self.style.inline_gradient.is_some()
-            || self.style.border_gradient.is_some()
-            || (self.style.texture_mix > 0.0 && self.style.texture.0 > 0)
             || self.style.backdrop
+        {
+            return true;
+        }
+        let Some(fx) = self.style.effects() else {
+            return false;
+        };
+        !fx.box_shadows.is_empty()
+            || fx.distortion != 0.0
+            || fx.gradient_enabled
+            || fx.inline_gradient.is_some()
+            || (fx.texture_mix > 0.0 && fx.texture.0 > 0)
     }
 
     /// Returns true if this quad needs backdrop blur processing.
@@ -556,11 +562,6 @@ impl Quad {
         // Start with default material
         let mut mat = Material::new();
 
-        // Add box-shadows if any (interned into the shadow buffer by the cache).
-        if !self.style.box_shadows.is_empty() {
-            mat = mat.box_shadow(self.style.box_shadows.clone());
-        }
-
         // Add borders (uniform or per-edge — all handled in the SDF shader).
         let [top, right, bottom, left] = self.style.border_edges();
         if let Some((width, color)) = top
@@ -589,46 +590,47 @@ impl Quad {
             mat = mat.skew(self.style.skew_x, 0.0);
         }
 
-        // Add distortion if non-zero
-        if self.style.distortion != 0.0 {
-            mat = mat.distortion(self.style.distortion);
-        }
-
-        // Add gradient if enabled
-        if self.style.gradient_enabled {
-            if self.style.advanced_gradient_id > 0 {
-                // Advanced gradient from gradient buffer
-                mat = mat.advanced_gradient(self.style.advanced_gradient_id);
-            } else if self.style.gradient_conic {
-                mat = mat.conic_gradient(
-                    self.style.gradient_start,
-                    self.style.gradient_end,
-                    self.style.gradient_angle.to_degrees(),
-                );
-            } else {
-                // Simple 2-color gradient
-                mat = mat.gradient(
-                    self.style.gradient_start,
-                    self.style.gradient_end,
-                    self.style.gradient_angle.to_degrees(),
-                );
+        if let Some(fx) = self.style.effects() {
+            // Add box-shadows if any (interned into the shadow buffer by the cache).
+            if !fx.box_shadows.is_empty() {
+                mat = mat.box_shadow(fx.box_shadows.clone());
             }
-        }
 
-        if self.style.shows_texture() {
-            mat = mat
-                .texture_scaled(
-                    self.style.texture,
-                    self.style.texture_mix,
-                    self.style.texture_scale,
-                )
-                .texture_uv_rect(self.style.texture_uv_rect)
-                .texture_fit(self.style.image_fit);
-            if self.style.texture_is_template {
-                mat = mat.texture_template(true);
+            // Add distortion if non-zero
+            if fx.distortion != 0.0 {
+                mat = mat.distortion(fx.distortion);
             }
-            if self.style.texture_is_render_target {
-                mat = mat.texture_render_target();
+
+            // Add gradient if enabled
+            if fx.gradient_enabled {
+                if fx.advanced_gradient_id > 0 {
+                    mat = mat.advanced_gradient(fx.advanced_gradient_id);
+                } else if fx.gradient_conic {
+                    mat = mat.conic_gradient(
+                        fx.gradient_start,
+                        fx.gradient_end,
+                        fx.gradient_angle.to_degrees(),
+                    );
+                } else {
+                    mat = mat.gradient(
+                        fx.gradient_start,
+                        fx.gradient_end,
+                        fx.gradient_angle.to_degrees(),
+                    );
+                }
+            }
+
+            if fx.texture_mix > 0.0 && fx.texture.0 > 0 {
+                mat = mat
+                    .texture_scaled(fx.texture, fx.texture_mix, fx.texture_scale)
+                    .texture_uv_rect(fx.texture_uv_rect)
+                    .texture_fit(fx.image_fit);
+                if fx.texture_is_template {
+                    mat = mat.texture_template(true);
+                }
+                if fx.texture_is_render_target {
+                    mat = mat.texture_render_target();
+                }
             }
         }
 
@@ -636,7 +638,7 @@ impl Quad {
         if self.style.backdrop {
             use crate::compositor::BackdropConfig;
             let mut config = BackdropConfig::default().blur_radius(self.style.backdrop_blur);
-            if let Some(ramp) = self.style.backdrop_ramp {
+            if let Some(ramp) = self.style.backdrop_ramp_ref().copied() {
                 config = config.ramp(ramp);
             }
             mat = mat.backdrop_blur(config);
@@ -666,17 +668,96 @@ impl Quad {
     ///
     /// let instance = quad.to_instance(&mut compositor);
     /// ```
+    /// Lowers this quad into a [`QuadInstance`](crate::backend::buffers::QuadInstance)
+    /// without touching any compositor table when the quad carries no
+    /// auto-interned material, gradient, or polygon.
+    ///
+    /// Returns `None` when compositor registration (material, gradient, or
+    /// polygon interning) is required, letting `SceneCache` pre-lower pure UI
+    /// quads once at cache time and replay them directly in `prepare_clipped_frame`.
+    pub(crate) fn to_instance_pure(&self) -> Option<crate::backend::buffers::QuadInstance> {
+        use crate::backend::buffers::QuadInstance;
+
+        if self.style.inline_material.is_some()
+            || self.style.material_id != 0
+            || self.has_effects()
+            || self.style.shape_ref().needs_polygon_buffer()
+        {
+            return None;
+        }
+
+        let fx = self.style.effects();
+        let rotation = match fx {
+            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
+            _ => {
+                let half = self.style.rotation * 0.5;
+                [0.0, 0.0, half.sin(), half.cos()]
+            }
+        };
+
+        let shape = self.style.shape_ref();
+        let mut flags = shape.shape_type_id() as u32;
+        if fx.is_some_and(|e| e.outline_only) {
+            flags |= QuadInstance::FLAG_OUTLINE_ONLY;
+        }
+        let vertex_count = shape.vertex_count();
+        if vertex_count > 0 {
+            flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
+        }
+
+        Some(
+            QuadInstance {
+                position: self.position,
+                size: self.size,
+                rotation,
+                scale: fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d),
+                transform_origin: [
+                    self.style.transform_origin[0],
+                    self.style.transform_origin[1],
+                    fx.map_or(0.0, |e| e.transform_origin_z),
+                ],
+                color: self.style.background,
+                radii: crate::math::normalize_corner_radii(
+                    self.style.corner_radii_px(),
+                    self.size[0],
+                    self.size[1],
+                ),
+                material_id: 0,
+                flags,
+                texture_layer: fx.map_or(0, |e| e.texture_layer),
+                polygon_id: 0,
+                exposure: fx.map_or(0.0, |e| e.exposure),
+                opacity: self.style.opacity,
+                clip_rect: crate::backend::buffers::NO_CLIP,
+                perspective_distance: self.camera.map_or(0.0, |c| c.distance),
+                vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
+                outline_color: fx.map_or(crate::api::Color::TRANSPARENT, |e| e.outline_color),
+                outline_width: fx.map_or(0.0, |e| e.outline_width),
+                outline_offset: fx.map_or(0.0, |e| e.outline_offset),
+                rounded_clip_rect: [0.0; 4],
+                rounded_clip_radii: [0.0; 4],
+            }
+            .layer(self.render_layer),
+        )
+    }
+
+    /// Converts this quad to a [`QuadInstance`](crate::backend::buffers::QuadInstance),
+    /// auto-registering any inline materials, gradients, or polygons with `compositor`.
     pub fn to_instance(
         &self,
         compositor: &mut crate::compositor::Compositor,
     ) -> crate::backend::buffers::QuadInstance {
         use crate::backend::buffers::QuadInstance;
 
+        if let Some(pure) = self.to_instance_pure() {
+            return pure;
+        }
+
         // Resolve inline gradient → gradient_id (auto-register with GradientBuffer).
         // A simple gradient with a non-default interpolation space is promoted to
         // an equivalent 2-stop definition here, since only the multi-stop sampler
         // interpolates in Oklab or gamma sRGB.
-        let resolved_gradient_id = if let Some(ref gradient_def) = self.style.inline_gradient {
+        let resolved_gradient_id = if let Some(gradient_def) = self.style.inline_gradient_ref() {
             compositor
                 .gradients_mut()
                 .map(|g| g.intern(gradient_def))
@@ -695,8 +776,8 @@ impl Quad {
 
         // The border annulus carries its own gradient, registered independently
         // of the fill's so a view can have both.
-        let resolved_border_gradient_id = match self.style.border_gradient {
-            Some(ref gradient_def) => compositor
+        let resolved_border_gradient_id = match self.style.border_gradient_def() {
+            Some(gradient_def) => compositor
                 .gradients_mut()
                 .map(|g| g.intern(gradient_def))
                 .unwrap_or(0),
@@ -743,24 +824,28 @@ impl Quad {
             0 // No effects, use default material
         };
 
+        let fx = self.style.effects();
         // Convert rotation: defer to 2D planar `style.rotation` whenever
         // `rotation_3d` is identity, matching `view_tree_scene` and hit-testing.
-        let rotation = if self.style.rotation_3d.is_identity() {
-            let half = self.style.rotation * 0.5;
-            [0.0, 0.0, half.sin(), half.cos()]
-        } else {
-            self.style.rotation_3d.to_quaternion()
+        let rotation = match fx {
+            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
+            _ => {
+                let half = self.style.rotation * 0.5;
+                [0.0, 0.0, half.sin(), half.cos()]
+            }
         };
 
         // Register polygon data if needed
-        let polygon_id = if self.style.shape.needs_polygon_buffer() {
+        let shape = self.style.shape_ref();
+        let polygon_id = if shape.needs_polygon_buffer() {
             if let Some(polygons) = compositor.polygons_mut() {
                 use crate::backend::polygon_buffer::PolygonData;
+                let stroke = self.style.stroke_pattern_val();
                 // unwrap_or(0) is unreachable: needs_polygon_buffer() and
                 // from_shape()-is-Some cover the same variants (pinned by
                 // needs_polygon_buffer_agrees_with_from_shape). Were that to
                 // drift, a polygon shape would silently mask to slot 0.
-                PolygonData::from_shape_with_stroke(&self.style.shape, &self.style.stroke_pattern)
+                PolygonData::from_shape_with_stroke(shape, &stroke)
                     .map(|data| polygons.intern(data))
                     .unwrap_or(0)
             } else {
@@ -771,7 +856,7 @@ impl Quad {
         };
 
         // Build flags: shape_type (bits 0-7), backdrop (bit 8), vertex_count (bits 16-23)
-        let mut flags = self.style.shape.shape_type_id() as u32;
+        let mut flags = shape.shape_type_id() as u32;
 
         // Backdrop flag: set when blur is requested OR when displacement needs
         // the composite pass (displacement runs in material.wgsl). An outline
@@ -783,13 +868,13 @@ impl Quad {
             .inline_material
             .as_ref()
             .is_some_and(|m| m.has_displacement());
-        if self.style.outline_only {
+        if fx.is_some_and(|e| e.outline_only) {
             flags |= QuadInstance::FLAG_OUTLINE_ONLY;
         } else if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
         // Set vertex count for polygon shapes
-        let vertex_count = self.style.shape.vertex_count();
+        let vertex_count = shape.vertex_count();
         if vertex_count > 0 {
             flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
         }
@@ -798,11 +883,11 @@ impl Quad {
             position: self.position,
             size: self.size,
             rotation,
-            scale: self.style.scale_3d,
+            scale: fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d),
             transform_origin: [
                 self.style.transform_origin[0],
                 self.style.transform_origin[1],
-                self.style.transform_origin_z,
+                fx.map_or(0.0, |e| e.transform_origin_z),
             ],
             color: self.style.background,
             // CSS border-radius overlap rule: this is the lowering chokepoint
@@ -815,16 +900,16 @@ impl Quad {
             ),
             material_id,
             flags,
-            texture_layer: self.style.texture_layer,
+            texture_layer: fx.map_or(0, |e| e.texture_layer),
             polygon_id,
-            exposure: self.style.exposure,
+            exposure: fx.map_or(0.0, |e| e.exposure),
             opacity: self.style.opacity,
             clip_rect: crate::backend::buffers::NO_CLIP,
             perspective_distance: self.camera.map_or(0.0, |c| c.distance),
             vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
-            outline_color: self.style.outline_color,
-            outline_width: self.style.outline_width,
-            outline_offset: self.style.outline_offset,
+            outline_color: fx.map_or(crate::api::Color::TRANSPARENT, |e| e.outline_color),
+            outline_width: fx.map_or(0.0, |e| e.outline_width),
+            outline_offset: fx.map_or(0.0, |e| e.outline_offset),
             rounded_clip_rect: [0.0; 4],
             rounded_clip_radii: [0.0; 4],
         }
@@ -835,18 +920,19 @@ impl Quad {
     ///
     /// An outline is a band `outline_offset` outside the element's own SDF,
     /// so it follows every shape, transform and material the element has.
-    /// The clone is this quad with [`Style::outline_only`] set and its z
+    /// The clone is this quad with [`StyleEffects::outline_only`] set and its z
     /// lifted by a hair, so the band paints above later siblings the way CSS
     /// paints outlines after the content of their stacking context. Emit it
     /// beside the element; whether the element itself paints anything is
     /// irrelevant, an outline on an invisible element is legal.
     pub fn outline_clone(&self) -> Option<Self> {
-        if self.style.outline_width <= 0.0 || self.style.outline_color.a <= 0.0 {
+        let fx = self.style.effects()?;
+        if fx.outline_width <= 0.0 || fx.outline_color.a <= 0.0 {
             return None;
         }
         let mut clone = self.clone();
         clone.position[2] += OUTLINE_Z_LIFT;
-        clone.style.outline_only = true;
+        clone.style.effects_mut().outline_only = true;
         Some(clone)
     }
 }
@@ -867,25 +953,28 @@ impl Quad {
     pub(crate) fn to_instance_for_test(&self) -> crate::backend::buffers::QuadInstance {
         use crate::backend::buffers::QuadInstance;
 
-        let rotation = if self.style.rotation_3d.is_identity() {
-            let half = self.style.rotation * 0.5;
-            [0.0, 0.0, half.sin(), half.cos()]
-        } else {
-            self.style.rotation_3d.to_quaternion()
+        let fx = self.style.effects();
+        let rotation = match fx {
+            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
+            _ => {
+                let half = self.style.rotation * 0.5;
+                [0.0, 0.0, half.sin(), half.cos()]
+            }
         };
 
-        let mut flags = self.style.shape.shape_type_id() as u32;
+        let shape = self.style.shape_ref();
+        let mut flags = shape.shape_type_id() as u32;
         let has_displacement = self
             .style
             .inline_material
             .as_ref()
             .is_some_and(|m| m.has_displacement());
-        if self.style.outline_only {
+        if fx.is_some_and(|e| e.outline_only) {
             flags |= QuadInstance::FLAG_OUTLINE_ONLY;
         } else if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
-        let vertex_count = self.style.shape.vertex_count();
+        let vertex_count = shape.vertex_count();
         if vertex_count > 0 {
             flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
         }
@@ -894,11 +983,11 @@ impl Quad {
             position: self.position,
             size: self.size,
             rotation,
-            scale: self.style.scale_3d,
+            scale: fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d),
             transform_origin: [
                 self.style.transform_origin[0],
                 self.style.transform_origin[1],
-                self.style.transform_origin_z,
+                fx.map_or(0.0, |e| e.transform_origin_z),
             ],
             color: self.style.background,
             // Keep in lockstep with to_instance: CSS border-radius overlap rule.
@@ -909,16 +998,16 @@ impl Quad {
             ),
             material_id: self.style.material_id,
             flags,
-            texture_layer: self.style.texture_layer,
+            texture_layer: fx.map_or(0, |e| e.texture_layer),
             polygon_id: 0,
-            exposure: self.style.exposure,
+            exposure: fx.map_or(0.0, |e| e.exposure),
             opacity: self.style.opacity,
             clip_rect: crate::backend::buffers::NO_CLIP,
             perspective_distance: self.camera.map_or(0.0, |c| c.distance),
             vanishing_point: self.camera.map_or([0.0, 0.0], |c| c.vanishing_point),
-            outline_color: self.style.outline_color,
-            outline_width: self.style.outline_width,
-            outline_offset: self.style.outline_offset,
+            outline_color: fx.map_or(crate::api::Color::TRANSPARENT, |e| e.outline_color),
+            outline_width: fx.map_or(0.0, |e| e.outline_width),
+            outline_offset: fx.map_or(0.0, |e| e.outline_offset),
             rounded_clip_rect: [0.0; 4],
             rounded_clip_radii: [0.0; 4],
         }
@@ -950,7 +1039,7 @@ mod tests {
         assert_eq!(quad.position, [100.0, 200.0, 0.0]);
         assert_eq!(quad.size, [300.0, 150.0]);
         assert_eq!(quad.style.corner_radii_px(), [12.0; 4]);
-        assert!(!quad.style.box_shadows.is_empty());
+        assert!(!quad.style.box_shadows().is_empty());
         assert!(quad.style.has_visible_border());
         assert!(quad.has_effects());
     }
@@ -1071,7 +1160,10 @@ mod tests {
     fn test_quad_rotation_3d() {
         let rotation = Rotation3D::euler(0.5, 0.3, 0.1);
         let quad = Quad::new().rotation_3d(rotation);
-        assert!(matches!(quad.style.rotation_3d, Rotation3D::Euler { .. }));
+        assert!(matches!(
+            quad.style.rotation_3d_val(),
+            Rotation3D::Euler { .. }
+        ));
     }
 
     #[test]
@@ -1126,14 +1218,14 @@ mod tests {
     fn test_quad_with_texture() {
         let tex_id = TextureId(5);
         let quad = Quad::new().with_texture(tex_id, 0.75);
-        assert_eq!(quad.style.texture, tex_id);
-        assert!((quad.style.texture_mix - 0.75).abs() < 0.001);
+        assert_eq!(quad.style.texture_id(), tex_id);
+        assert!((quad.style.texture_mix_val() - 0.75).abs() < 0.001);
     }
 
     #[test]
     fn test_quad_with_texture_scale() {
         let quad = Quad::new().with_texture_scale(2.0, 3.0);
-        assert_eq!(quad.style.texture_scale, [2.0, 3.0]);
+        assert_eq!(quad.style.texture_scale_val(), [2.0, 3.0]);
     }
 
     #[test]
@@ -1158,9 +1250,9 @@ mod tests {
         let quad = Quad::new()
             .with_texture(tex_id, 1.0)
             .with_texture_scale(4.0, 4.0);
-        assert_eq!(quad.style.texture, tex_id);
-        assert!((quad.style.texture_mix - 1.0).abs() < 0.001);
-        assert_eq!(quad.style.texture_scale, [4.0, 4.0]);
+        assert_eq!(quad.style.texture_id(), tex_id);
+        assert!((quad.style.texture_mix_val() - 1.0).abs() < 0.001);
+        assert_eq!(quad.style.texture_scale_val(), [4.0, 4.0]);
     }
 
     // ==========================================================================
@@ -1170,22 +1262,22 @@ mod tests {
     #[test]
     fn test_quad_with_texture_layer() {
         let quad = Quad::new().with_texture_layer(5, 0.8);
-        assert_eq!(quad.style.texture_layer, 5);
-        assert!((quad.style.texture_mix - 0.8).abs() < 0.001);
+        assert_eq!(quad.style.texture_layer_val(), 5);
+        assert!((quad.style.texture_mix_val() - 0.8).abs() < 0.001);
     }
 
     #[test]
     fn test_quad_texture_layer_zero() {
         // Layer 0 is valid (first layer in array)
         let quad = Quad::new().with_texture_layer(0, 1.0);
-        assert_eq!(quad.style.texture_layer, 0);
+        assert_eq!(quad.style.texture_layer_val(), 0);
     }
 
     #[test]
     fn test_quad_texture_layer_high_index() {
         // High layer indices should work (up to u32::MAX)
         let quad = Quad::new().with_texture_layer(255, 1.0);
-        assert_eq!(quad.style.texture_layer, 255);
+        assert_eq!(quad.style.texture_layer_val(), 255);
     }
 
     #[test]
@@ -1199,7 +1291,7 @@ mod tests {
     fn test_quad_texture_layer_default_zero() {
         // Without setting texture_layer, it defaults to 0
         let quad = Quad::new();
-        assert_eq!(quad.style.texture_layer, 0);
+        assert_eq!(quad.style.texture_layer_val(), 0);
         let instance = quad.to_instance_for_test();
         assert_eq!(instance.texture_layer, 0);
     }
@@ -1213,10 +1305,10 @@ mod tests {
             .with_texture_layer(3, 0.75)
             .with_texture_scale(2.0, 2.0);
 
-        assert_eq!(quad.style.texture, tex_id);
-        assert_eq!(quad.style.texture_layer, 3);
-        assert!((quad.style.texture_mix - 0.75).abs() < 0.001); // Last mix wins
-        assert_eq!(quad.style.texture_scale, [2.0, 2.0]);
+        assert_eq!(quad.style.texture_id(), tex_id);
+        assert_eq!(quad.style.texture_layer_val(), 3);
+        assert!((quad.style.texture_mix_val() - 0.75).abs() < 0.001); // Last mix wins
+        assert_eq!(quad.style.texture_scale_val(), [2.0, 2.0]);
     }
 
     #[test]
@@ -1227,7 +1319,7 @@ mod tests {
             .with_texture(tex_id, 0.5)
             .with_texture_layer(7, 1.0);
 
-        assert!((quad.style.texture_mix - 1.0).abs() < 0.001);
+        assert!((quad.style.texture_mix_val() - 1.0).abs() < 0.001);
     }
 
     // ==========================================================================
@@ -1280,7 +1372,7 @@ mod tests {
     fn test_quad_gradient_is_effect() {
         let quad = Quad::new().gradient(Color::RED, Color::BLUE);
         assert!(quad.has_effects());
-        assert!(quad.style.gradient_enabled);
+        assert!(quad.style.gradient_enabled_val());
     }
 
     #[test]
@@ -1289,7 +1381,7 @@ mod tests {
             .gradient(Color::WHITE, Color::BLACK)
             .gradient_angle_degrees(45.0);
         let expected = 45.0_f32.to_radians();
-        assert!((quad.style.gradient_angle - expected).abs() < 0.001);
+        assert!((quad.style.gradient_angle_val() - expected).abs() < 0.001);
     }
 
     // ==========================================================================
@@ -1358,14 +1450,17 @@ mod tests {
         assert_eq!(clone.size, element.size);
         assert_eq!(clone.position[..2], element.position[..2]);
         assert_eq!(clone.position[2], 3.0 + OUTLINE_Z_LIFT);
-        assert!(matches!(clone.style.shape, Shape::Ellipse));
+        assert!(matches!(clone.style.shape_ref(), Shape::Ellipse));
         assert_eq!(clone.style.rotation, 0.5);
         assert_eq!(clone.style.transform_origin, [0.2, 0.8]);
         assert!(clone.style.inline_material.is_some());
-        assert_eq!(clone.style.outline_width, 3.0);
-        assert_eq!(clone.style.outline_offset, 2.0);
-        assert!(clone.style.outline_only);
-        assert!(!element.style.outline_only, "the element is left untouched");
+        assert_eq!(clone.style.outline_width_val(), 3.0);
+        assert_eq!(clone.style.outline_offset_val(), 2.0);
+        assert!(clone.style.is_outline_only());
+        assert!(
+            !element.style.is_outline_only(),
+            "the element is left untouched"
+        );
     }
 
     #[test]
@@ -1539,5 +1634,54 @@ mod tests {
         let quad = Quad::new().distortion(0.05);
         let material = quad.to_material();
         assert!((material.build().unwrap().distortion - 0.05).abs() < 0.001);
+    }
+
+    #[test]
+    fn to_instance_pure_matches_full_lowering_and_gates_registry_paths() {
+        // Pure solid/rounded/rotated/outlined quads must lower identically via
+        // `to_instance_pure` without touching compositor registries.
+        let pure = Quad::new()
+            .at_3d(12.5, 34.0, 2.0)
+            .size(120.0, 48.0)
+            .with_style(
+                Style::new()
+                    .background(Color::hex(0x3B82F6))
+                    .corner_radius(Radius::Px(10.0))
+                    .opacity(0.85)
+                    .rotate(0.25)
+                    .transform_origin(0.25, 0.75)
+                    .outline(2.0, Color::WHITE)
+                    .outline_offset(1.5),
+            );
+        let pure_inst = pure.to_instance_pure().expect("pure quad must lower");
+        let full_inst = pure.to_instance_for_test();
+        assert_eq!(pure_inst, full_inst);
+
+        // Quads needing registry-backed material, gradient, or polygon allocation
+        // must return None so `Compositor` runs the full registration path.
+        assert!(
+            Quad::new()
+                .shadow(8.0, Color::BLACK, [0.0, 4.0])
+                .to_instance_pure()
+                .is_none()
+        );
+        assert!(
+            Quad::new()
+                .border(1.0, Color::WHITE)
+                .to_instance_pure()
+                .is_none()
+        );
+        assert!(
+            Quad::new()
+                .with_style(Style::new().shape(crate::api::Shape::hexagon()))
+                .to_instance_pure()
+                .is_none()
+        );
+        assert!(
+            Quad::new()
+                .with_style(Style::new().with_material(crate::Material::new()))
+                .to_instance_pure()
+                .is_none()
+        );
     }
 }

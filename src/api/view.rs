@@ -737,7 +737,7 @@ impl View {
     /// content caches never freeze a GPU canvas.
     #[inline]
     pub fn gpu_canvas(mut self, canvas: GpuCanvas) -> Self {
-        self.style.image_fit = crate::api::ImageFit::Fill;
+        self.style.effects_mut().image_fit = crate::api::ImageFit::Fill;
         self.clear_media_sources();
         self.gpu_canvas = Some(canvas);
         self.foreign_texture_id = None;
@@ -747,8 +747,9 @@ impl View {
     /// Sets a grunge/overlay texture.
     #[inline]
     pub fn grunge_texture(mut self, texture: TextureId, intensity: f32) -> Self {
-        self.style.texture = texture;
-        self.style.texture_mix = intensity;
+        let fx = self.style.effects_mut();
+        fx.texture = texture;
+        fx.texture_mix = intensity;
         self
     }
 
@@ -770,8 +771,9 @@ impl View {
     /// ```
     #[inline]
     pub fn image(mut self, texture: TextureId) -> Self {
-        self.style.texture = texture;
-        self.style.texture_mix = 1.0;
+        let fx = self.style.effects_mut();
+        fx.texture = texture;
+        fx.texture_mix = 1.0;
         self
     }
 
@@ -795,9 +797,10 @@ impl View {
     /// ```
     #[inline]
     pub fn image_template(mut self, texture: TextureId) -> Self {
-        self.style.texture = texture;
-        self.style.texture_mix = 1.0;
-        self.style.texture_is_template = true;
+        let fx = self.style.effects_mut();
+        fx.texture = texture;
+        fx.texture_mix = 1.0;
+        fx.texture_is_template = true;
         self
     }
 
@@ -894,14 +897,14 @@ impl View {
     /// ```
     #[inline]
     pub fn image_fit(mut self, fit: crate::api::ImageFit) -> Self {
-        self.style.image_fit = fit;
+        self.style.effects_mut().image_fit = fit;
         self
     }
 
     /// Sets SDF distortion for wobbly edges.
     #[inline]
     pub fn distortion(mut self, strength: f32) -> Self {
-        self.style.distortion = strength;
+        self.style.effects_mut().distortion = strength;
         self
     }
 
@@ -918,7 +921,7 @@ impl View {
     /// ```
     #[inline]
     pub fn clip_shape(mut self, shape: Shape) -> Self {
-        self.style.clip_shape = Some(shape);
+        self.style.effects_mut().clip_shape = Some(shape);
         self
     }
 
@@ -940,7 +943,7 @@ impl View {
     /// ```
     #[inline]
     pub fn alpha_mask(mut self, shape: Shape) -> Self {
-        self.style.alpha_mask = Some(shape);
+        self.style.effects_mut().alpha_mask = Some(shape);
         self
     }
 
@@ -949,7 +952,7 @@ impl View {
     /// Default is 1.0 (anti-aliased edge). Higher values create softer fades.
     #[inline]
     pub fn alpha_mask_feather(mut self, pixels: f32) -> Self {
-        self.style.alpha_mask_feather = pixels;
+        self.style.effects_mut().alpha_mask_feather = pixels;
         self
     }
 
@@ -959,7 +962,7 @@ impl View {
     /// at the final output stage rather than clamping.
     #[inline]
     pub fn hdr_content(mut self, enabled: bool) -> Self {
-        self.style.hdr_content = enabled;
+        self.style.effects_mut().hdr_content = enabled;
         self
     }
 
@@ -970,7 +973,7 @@ impl View {
     /// the baseline, and this shifts relative to it.
     #[inline]
     pub fn exposure(mut self, ev: f32) -> Self {
-        self.style.exposure = ev;
+        self.style.effects_mut().exposure = ev;
         self
     }
 
@@ -980,7 +983,7 @@ impl View {
     /// the view's bounds. Color is typically `theme.text.with_alpha(0.12)`.
     #[inline]
     pub fn ripple(mut self, color: Color) -> Self {
-        self.style.ripple_color = Some(color);
+        self.style.effects_mut().ripple_color = Some(color);
         self
     }
 
@@ -991,7 +994,7 @@ impl View {
     /// Color is typically `theme.text.with_alpha(0.08)`.
     #[inline]
     pub fn reveal_highlight(mut self, color: Color) -> Self {
-        self.style.reveal_color = Some(color);
+        self.style.effects_mut().reveal_color = Some(color);
         self
     }
 

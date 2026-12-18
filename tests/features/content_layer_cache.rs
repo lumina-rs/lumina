@@ -1216,7 +1216,7 @@ fn vibrant_text_renders_inside_cached_container() {
         render_layer: Default::default(),
         text_scale: 1.0,
         rotation: 0.0,
-        scroll_container_key: Some("scroller".to_string()),
+        scroll_container_key: Some(std::sync::Arc::from("scroller")),
         filter_layer: None,
         isolated_layer: None,
         screen_layer: None,
@@ -1238,7 +1238,7 @@ fn vibrant_text_renders_inside_cached_container() {
     let groups = vec![ClippedQuadGroup {
         clip_rect: Some([0.0, 0.0, 150.0, 100.0]),
         quads: vec![backdrop_quad],
-        scroll_container_key: Some("scroller".to_string()),
+        scroll_container_key: Some(std::sync::Arc::from("scroller")),
         ..Default::default()
     }];
     let infos = vec![ScrollContainerInfo {
@@ -1453,7 +1453,7 @@ fn text_renders_inside_cached_container() {
         render_layer: Default::default(),
         text_scale: 1.0,
         rotation: 0.0,
-        scroll_container_key: scroll_key,
+        scroll_container_key: scroll_key.map(std::sync::Arc::from),
         filter_layer: None,
         isolated_layer: None,
         screen_layer: None,
@@ -1489,7 +1489,7 @@ fn text_renders_inside_cached_container() {
         let groups = vec![ClippedQuadGroup {
             clip_rect: Some([160.0, 30.0, 150.0, 100.0]),
             quads: vec![quad],
-            scroll_container_key: scroll_key.clone(),
+            scroll_container_key: scroll_key.as_deref().map(std::sync::Arc::from),
             ..Default::default()
         }];
         let infos: Vec<ScrollContainerInfo> = scroll_key

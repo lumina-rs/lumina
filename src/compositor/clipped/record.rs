@@ -622,7 +622,7 @@ impl Compositor {
         let mut keys: HashSet<String> = prepared
             .group_ranges
             .iter()
-            .filter_map(|gr| gr.scroll_container_key.clone())
+            .filter_map(|gr| gr.scroll_container_key.as_deref().map(str::to_owned))
             .collect();
         for sc in &prepared.fitted_scroll_infos {
             keys.insert(sc.key.clone());

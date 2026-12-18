@@ -491,13 +491,13 @@ impl StyleOverride {
             background: Some(style.background),
             border_width: Some(border_width),
             border_color: Some(border_color),
-            box_shadows: Some(style.box_shadows.clone()),
-            filter: Some(style.filter.clone()),
-            inline_gradient: style.inline_gradient.clone(),
+            box_shadows: Some(style.box_shadows().to_vec()),
+            filter: Some(style.filter_chain().clone()),
+            inline_gradient: style.inline_gradient_ref().map(|g| Box::new(g.clone())),
             corner_radii: Some(style.corner_radii),
-            scale_3d: Some(style.scale_3d),
+            scale_3d: Some(style.scale_3d_val()),
             rotation: Some(style.rotation),
-            rotation_3d: Some(style.rotation_3d),
+            rotation_3d: Some(style.rotation_3d_val()),
             skew_x: Some(style.skew_x),
             translation: Some(style.translation),
             subtree_scale: Some(style.subtree_scale),
@@ -511,9 +511,9 @@ impl StyleOverride {
             } else {
                 0.0
             }),
-            outline_width: Some(style.outline_width),
-            outline_color: Some(style.outline_color),
-            outline_offset: Some(style.outline_offset),
+            outline_width: Some(style.outline_width_val()),
+            outline_color: Some(style.outline_color_val()),
+            outline_offset: Some(style.outline_offset_val()),
         }
     }
 
@@ -787,7 +787,7 @@ mod tests {
         let result = base.apply_override(&so, 0.0);
         assert_eq!(result.background, base.background);
         assert_eq!(result.corner_radii, base.corner_radii);
-        assert_eq!(result.scale_3d, base.scale_3d);
+        assert_eq!(result.scale_3d_val(), base.scale_3d_val());
     }
 
     #[test]
@@ -869,10 +869,10 @@ mod tests {
             .outline_color(Color::BLUE)
             .outline_offset(2.0);
         let result = base.apply_override(&so, 1.0);
-        assert!((result.outline_width - 3.0).abs() < 0.001);
-        assert!((result.outline_offset - 2.0).abs() < 0.001);
+        assert!((result.outline_width_val() - 3.0).abs() < 0.001);
+        assert!((result.outline_offset_val() - 2.0).abs() < 0.001);
         // Outline color should be Blue (lerp from default transparent)
-        assert!((result.outline_color.b - Color::BLUE.b).abs() < 0.001);
+        assert!((result.outline_color_val().b - Color::BLUE.b).abs() < 0.001);
     }
 
     #[test]
@@ -903,9 +903,9 @@ mod tests {
         let base = Style::new();
         let so = StyleOverride::new().shadow(12.0, Color::RED, [5.0, 5.0]);
         let result = base.apply_override(&so, 1.0);
-        assert_eq!(result.box_shadows.len(), 1);
-        assert!((result.box_shadows[0].blur - 12.0).abs() < 0.001);
-        assert_eq!(result.box_shadows[0].offset, [5.0, 5.0]);
+        assert_eq!(result.box_shadows().len(), 1);
+        assert!((result.box_shadows()[0].blur - 12.0).abs() < 0.001);
+        assert_eq!(result.box_shadows()[0].offset, [5.0, 5.0]);
     }
 
     #[test]
@@ -914,9 +914,9 @@ mod tests {
         let base = Style::new().shadow(4.0, Color::BLACK, [0.0, 0.0]);
         let so = StyleOverride::new().shadow(12.0, Color::BLACK, [0.0, 8.0]);
         let mid = base.apply_override(&so, 0.5);
-        assert_eq!(mid.box_shadows.len(), 1);
-        assert!((mid.box_shadows[0].blur - 8.0).abs() < 0.001);
-        assert!((mid.box_shadows[0].offset[1] - 4.0).abs() < 0.001);
+        assert_eq!(mid.box_shadows().len(), 1);
+        assert!((mid.box_shadows()[0].blur - 8.0).abs() < 0.001);
+        assert!((mid.box_shadows()[0].offset[1] - 4.0).abs() < 0.001);
     }
 
     #[test]
@@ -929,12 +929,15 @@ mod tests {
 
         let before = base.apply_override(&so, 0.25);
         assert_eq!(
-            before.filter.filters().to_vec(),
+            before.filter_chain().filters().to_vec(),
             vec![Filter::Grayscale(1.0)]
         );
 
         let after = base.apply_override(&so, 0.75);
-        assert_eq!(after.filter.filters().to_vec(), vec![Filter::Blur(5.0)]);
+        assert_eq!(
+            after.filter_chain().filters().to_vec(),
+            vec![Filter::Blur(5.0)]
+        );
     }
 
     #[test]
@@ -967,9 +970,9 @@ mod tests {
         let base = Style::new();
         let so = StyleOverride::new().scale_3d(2.0, 0.5, 1.0);
         let result = base.apply_override(&so, 1.0);
-        assert!((result.scale_3d[0] - 2.0).abs() < 0.001);
-        assert!((result.scale_3d[1] - 0.5).abs() < 0.001);
-        assert!((result.scale_3d[2] - 1.0).abs() < 0.001);
+        assert!((result.scale_3d_val()[0] - 2.0).abs() < 0.001);
+        assert!((result.scale_3d_val()[1] - 0.5).abs() < 0.001);
+        assert!((result.scale_3d_val()[2] - 1.0).abs() < 0.001);
     }
 
     #[test]

@@ -97,6 +97,7 @@ fn plain(quads: Vec<Quad>) -> ClippedQuadGroup {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }
 }
 

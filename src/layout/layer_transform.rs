@@ -148,8 +148,15 @@ impl LayerTransform {
             spread: shadow.spread * mean,
             ..*shadow
         };
-        for shadow in &mut quad.style.box_shadows {
-            *shadow = apply(shadow);
+        if let Some(fx) = quad
+            .style
+            .effects()
+            .is_some()
+            .then(|| quad.style.effects_mut())
+        {
+            for shadow in &mut fx.box_shadows {
+                *shadow = apply(shadow);
+            }
         }
         if let Some(material) = quad.style.inline_material.take() {
             if material.shadows().is_empty() {
@@ -232,6 +239,7 @@ impl LayerTransform {
         for quad in &mut group.quads {
             quad_transform.apply_quad(quad);
         }
+        group.prelowered.clear();
         self.apply_clip(group);
     }
 
@@ -390,7 +398,7 @@ mod tests {
         let mut q = shadowed_quad();
         t.apply_quad(&mut q);
 
-        let s = &q.style.box_shadows[0];
+        let s = &q.style.box_shadows()[0];
         assert_eq!(s.offset, [8.0, 3.0], "offset scales per axis");
         assert!((s.blur - 12.5).abs() < 1e-6, "blur scales by the mean");
         assert!(
@@ -416,9 +424,9 @@ mod tests {
             z_offset: 0.0,
         };
         let mut q = shadowed_quad();
-        let before = q.style.box_shadows.clone();
+        let before = q.style.box_shadows().to_vec();
         t.apply_quad(&mut q);
-        assert_eq!(q.style.box_shadows, before);
+        assert_eq!(q.style.box_shadows(), before.as_slice());
         let m = q.style.inline_material.as_ref().expect("material kept");
         assert_eq!(m.shadows()[0].color.a, 0.8);
     }
@@ -582,6 +590,7 @@ mod tests {
             }),
             filter: None,
             quads: Vec::new(),
+            prelowered: Vec::new(),
             overlay_index: None,
             screen_layer: None,
             shared_element: false,

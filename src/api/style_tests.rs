@@ -217,7 +217,7 @@ fn style_new_defaults() {
     assert_eq!(style.flex_shrink, 1.0);
     assert_eq!(style.position, Position::Relative);
     assert_eq!(style.insets(), [Dimension::Auto; 4]);
-    assert!(!style.gradient_enabled);
+    assert!(!style.gradient_enabled_val());
     assert!(!style.backdrop);
 }
 
@@ -584,10 +584,10 @@ fn style_border_no_border() {
 fn style_shadow() {
     let color = Color::linear(0.0, 0.0, 0.0, 0.5);
     let style = Style::new().shadow(10.0, color, [4.0, 4.0]);
-    assert_eq!(style.box_shadows.len(), 1);
-    assert_eq!(style.box_shadows[0].blur, 10.0);
-    assert_eq!(style.box_shadows[0].color, color);
-    assert_eq!(style.box_shadows[0].offset, [4.0, 4.0]);
+    assert_eq!(style.box_shadows().len(), 1);
+    assert_eq!(style.box_shadows()[0].blur, 10.0);
+    assert_eq!(style.box_shadows()[0].color, color);
+    assert_eq!(style.box_shadows()[0].offset, [4.0, 4.0]);
 }
 
 #[test]
@@ -676,21 +676,21 @@ fn style_gradient() {
     let end = Color::linear_rgb(0.0, 0.0, 1.0);
     let style = Style::new().gradient(start, end);
 
-    assert!(style.gradient_enabled);
-    assert_eq!(style.gradient_start, start);
-    assert_eq!(style.gradient_end, end);
+    assert!(style.gradient_enabled_val());
+    assert_eq!(style.gradient_start_val(), start);
+    assert_eq!(style.gradient_end_val(), end);
 }
 
 #[test]
 fn style_gradient_angle() {
     let style = Style::new().gradient_angle(std::f32::consts::FRAC_PI_2);
-    assert!((style.gradient_angle - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+    assert!((style.gradient_angle_val() - std::f32::consts::FRAC_PI_2).abs() < 0.001);
 }
 
 #[test]
 fn style_gradient_angle_degrees() {
     let style = Style::new().gradient_angle_degrees(90.0);
-    assert!((style.gradient_angle - std::f32::consts::FRAC_PI_2).abs() < 0.001);
+    assert!((style.gradient_angle_val() - std::f32::consts::FRAC_PI_2).abs() < 0.001);
 }
 
 #[test]
@@ -698,7 +698,7 @@ fn style_no_gradient() {
     let style = Style::new()
         .gradient(Color::WHITE, Color::BLACK)
         .no_gradient();
-    assert!(!style.gradient_enabled);
+    assert!(!style.gradient_enabled_val());
 }
 
 // === Material Builder Tests ===
@@ -706,27 +706,27 @@ fn style_no_gradient() {
 #[test]
 fn style_texture() {
     let style = Style::new().texture(TextureId(5), 0.7);
-    assert_eq!(style.texture, TextureId(5));
-    assert!((style.texture_mix - 0.7).abs() < 0.001);
+    assert_eq!(style.texture_id(), TextureId(5));
+    assert!((style.texture_mix_val() - 0.7).abs() < 0.001);
 }
 
 #[test]
 fn style_grunge_texture() {
     let style = Style::new().grunge_texture(TextureId(3), 0.4);
-    assert_eq!(style.texture, TextureId(3));
-    assert!((style.texture_mix - 0.4).abs() < 0.001);
+    assert_eq!(style.texture_id(), TextureId(3));
+    assert!((style.texture_mix_val() - 0.4).abs() < 0.001);
 }
 
 #[test]
 fn style_texture_scale() {
     let style = Style::new().texture_scale(2.0, 3.0);
-    assert_eq!(style.texture_scale, [2.0, 3.0]);
+    assert_eq!(style.texture_scale_val(), [2.0, 3.0]);
 }
 
 #[test]
 fn style_texture_tile() {
     let style = Style::new().texture_tile(4.0);
-    assert_eq!(style.texture_scale, [4.0, 4.0]);
+    assert_eq!(style.texture_scale_val(), [4.0, 4.0]);
 }
 
 // === Texture Layer Builder Tests (TextureArray support) ===
@@ -734,28 +734,28 @@ fn style_texture_tile() {
 #[test]
 fn style_texture_layer() {
     let style = Style::new().texture_layer(3);
-    assert_eq!(style.texture_layer, 3);
+    assert_eq!(style.texture_layer_val(), 3);
 }
 
 #[test]
 fn style_texture_layer_zero() {
     // Layer 0 is the first layer in an array
     let style = Style::new().texture_layer(0);
-    assert_eq!(style.texture_layer, 0);
+    assert_eq!(style.texture_layer_val(), 0);
 }
 
 #[test]
 fn style_texture_layer_high_index() {
     // High indices for large texture arrays
     let style = Style::new().texture_layer(255);
-    assert_eq!(style.texture_layer, 255);
+    assert_eq!(style.texture_layer_val(), 255);
 }
 
 #[test]
 fn style_texture_layer_default_zero() {
     // Default should be 0 (first layer or no layer)
     let style = Style::new();
-    assert_eq!(style.texture_layer, 0);
+    assert_eq!(style.texture_layer_val(), 0);
 }
 
 #[test]
@@ -763,9 +763,9 @@ fn style_texture_layer_with_texture() {
     // texture_layer can be used alongside texture()
     let style = Style::new().texture(TextureId(10), 0.8).texture_layer(5);
 
-    assert_eq!(style.texture, TextureId(10));
-    assert_eq!(style.texture_layer, 5);
-    assert!((style.texture_mix - 0.8).abs() < 0.001);
+    assert_eq!(style.texture_id(), TextureId(10));
+    assert_eq!(style.texture_layer_val(), 5);
+    assert!((style.texture_mix_val() - 0.8).abs() < 0.001);
 }
 
 #[test]
@@ -773,8 +773,8 @@ fn style_texture_layer_with_scale() {
     // texture_layer works with texture_scale
     let style = Style::new().texture_layer(7).texture_scale(2.0, 2.0);
 
-    assert_eq!(style.texture_layer, 7);
-    assert_eq!(style.texture_scale, [2.0, 2.0]);
+    assert_eq!(style.texture_layer_val(), 7);
+    assert_eq!(style.texture_scale_val(), [2.0, 2.0]);
 }
 
 // === Texture Template Builder Tests ===
@@ -782,22 +782,22 @@ fn style_texture_layer_with_scale() {
 #[test]
 fn style_texture_template_sets_field() {
     let style = Style::new().texture_template(true);
-    assert!(style.texture_is_template);
+    assert!(style.texture_is_template_val());
 }
 
 #[test]
 fn style_texture_template_defaults_false() {
     let style = Style::new();
-    assert!(!style.texture_is_template);
+    assert!(!style.texture_is_template_val());
 }
 
 #[test]
 fn style_texture_template_does_not_affect_normal_texture() {
     // Normal texture rendering is unchanged when texture_is_template is false
     let style = Style::new().texture(TextureId(5), 0.8);
-    assert!(!style.texture_is_template);
-    assert_eq!(style.texture, TextureId(5));
-    assert!((style.texture_mix - 0.8).abs() < 0.001);
+    assert!(!style.texture_is_template_val());
+    assert_eq!(style.texture_id(), TextureId(5));
+    assert!((style.texture_mix_val() - 0.8).abs() < 0.001);
 }
 
 // === Distortion Builder Tests ===
@@ -805,13 +805,13 @@ fn style_texture_template_does_not_affect_normal_texture() {
 #[test]
 fn style_distortion() {
     let style = Style::new().distortion(1.5);
-    assert!((style.distortion - 1.5).abs() < 0.001);
+    assert!((style.distortion_val() - 1.5).abs() < 0.001);
 }
 
 #[test]
 fn style_wobbly_edges() {
     let style = Style::new().wobbly_edges(2.0);
-    assert!((style.distortion - 2.0).abs() < 0.001);
+    assert!((style.distortion_val() - 2.0).abs() < 0.001);
 }
 
 // === Builder Chain Tests ===
@@ -940,13 +940,15 @@ fn style_apply_override_gradient_blends_stopwise() {
     let hover = StyleOverride::new().inline_gradient(blue);
 
     let mid = base.apply_override(&hover, 0.5);
-    let stops = mid.inline_gradient.expect("gradient survives the override");
+    let stops = mid
+        .inline_gradient_ref()
+        .expect("gradient survives the override");
     assert!((stops.stops[0].color.b - 0.5).abs() < 1e-6);
     assert!((stops.stops[1].color.b - 0.5).abs() < 1e-6);
 
     let done = base.apply_override(&hover, 1.0);
     let stops = done
-        .inline_gradient
+        .inline_gradient_ref()
         .expect("gradient survives the override");
     assert!((stops.stops[0].color.b - 1.0).abs() < 1e-6);
 }
@@ -965,7 +967,9 @@ fn style_apply_override_gradient_blends_from_flat_background() {
     let so = StyleOverride::new().inline_gradient(target);
 
     let mid = base.apply_override(&so, 0.5);
-    let stops = mid.inline_gradient.expect("override installs a gradient");
+    let stops = mid
+        .inline_gradient_ref()
+        .expect("override installs a gradient");
     assert!((stops.stops[0].color.r - 0.5).abs() < 1e-6);
     assert_eq!(stops.stops.len(), 2);
 }
@@ -985,7 +989,7 @@ fn style_apply_override_gradient_leaves_base_untouched_at_zero() {
 
     let base = Style::new().inline_gradient(base_gradient.clone());
     let result = base.apply_override(&StyleOverride::new().inline_gradient(other), 0.0);
-    let stops = result.inline_gradient.expect("gradient survives");
+    let stops = result.inline_gradient_ref().expect("gradient survives");
     assert_eq!(*stops, base_gradient);
 }
 
@@ -1052,8 +1056,8 @@ fn style_apply_override_brightness_darkens_simple_gradient() {
     let so = StyleOverride::new().brightness(-0.5);
 
     let result = base.apply_override(&so, 1.0);
-    assert!(result.gradient_start.r < 0.5);
-    assert!(result.gradient_end.r < 0.8);
+    assert!(result.gradient_start_val().r < 0.5);
+    assert!(result.gradient_end_val().r < 0.8);
 }
 
 #[test]
@@ -1067,7 +1071,9 @@ fn style_apply_override_brightness_darkens_inline_gradient_stops() {
     let so = StyleOverride::new().brightness(-0.5);
 
     let result = base.apply_override(&so, 1.0);
-    let gradient = result.inline_gradient.expect("inline gradient preserved");
+    let gradient = result
+        .inline_gradient_ref()
+        .expect("inline gradient preserved");
     assert!(gradient.stops[0].color.r < 0.5);
     assert!(gradient.stops[1].color.r < 0.8);
     // Alpha untouched.
@@ -1095,7 +1101,7 @@ fn style_apply_override_brightness_lightens_translucent_stops_like_a_flat_fill()
         .inline_gradient(gradient.clone())
         .border_gradient(1.0, gradient)
         .apply_override(&so, 1.0);
-    for stops in [result.inline_gradient, result.border_gradient] {
+    for stops in [result.inline_gradient_ref(), result.border_gradient_def()] {
         let stops = stops.expect("gradient preserved");
         for stop in &stops.stops {
             assert_eq!(stop.color, flat);
@@ -1150,14 +1156,14 @@ fn style_apply_override_interactive_button() {
 fn ripple_builder_sets_color() {
     let color = Color::WHITE.with_alpha(0.12);
     let style = Style::new().ripple(color);
-    assert_eq!(style.ripple_color, Some(color));
+    assert_eq!(style.ripple_color_val(), Some(color));
 }
 
 #[test]
 fn reveal_highlight_builder_sets_color() {
     let color = Color::WHITE.with_alpha(0.08);
     let style = Style::new().reveal_highlight(color);
-    assert_eq!(style.reveal_color, Some(color));
+    assert_eq!(style.reveal_color_val(), Some(color));
 }
 
 #[test]
@@ -1169,16 +1175,16 @@ fn ripple_and_reveal_composable_with_other_styles() {
         .reveal_highlight(Color::WHITE.with_alpha(0.08))
         .padding(Space::Px(16.0));
 
-    assert!(style.ripple_color.is_some());
-    assert!(style.reveal_color.is_some());
+    assert!(style.ripple_color_val().is_some());
+    assert!(style.reveal_color_val().is_some());
     assert_eq!(style.corner_radii_px(), [8.0; 4]);
 }
 
 #[test]
 fn ripple_default_is_none() {
     let style = Style::new();
-    assert!(style.ripple_color.is_none());
-    assert!(style.reveal_color.is_none());
+    assert!(style.ripple_color_val().is_none());
+    assert!(style.reveal_color_val().is_none());
 }
 
 // === Alpha Mask Builder Tests ===
@@ -1186,26 +1192,26 @@ fn ripple_default_is_none() {
 #[test]
 fn alpha_mask_default_is_none() {
     let style = Style::new();
-    assert!(style.alpha_mask.is_none());
+    assert!(style.alpha_mask_ref().is_none());
 }
 
 #[test]
 fn alpha_mask_feather_default_is_one() {
     let style = Style::new();
-    assert!((style.alpha_mask_feather - 1.0).abs() < f32::EPSILON);
+    assert!((style.alpha_mask_feather_val() - 1.0).abs() < f32::EPSILON);
 }
 
 #[test]
 fn alpha_mask_sets_shape() {
     let style = Style::new().alpha_mask(Shape::Ellipse);
-    assert_eq!(style.alpha_mask, Some(Shape::Ellipse));
+    assert_eq!(style.alpha_mask_ref(), Some(&Shape::Ellipse));
 }
 
 #[test]
 fn alpha_mask_hexagon() {
     let style = Style::new().alpha_mask(Shape::hexagon());
-    assert!(style.alpha_mask.is_some());
-    if let Some(Shape::Polygon(poly)) = &style.alpha_mask {
+    assert!(style.alpha_mask_ref().is_some());
+    if let Some(Shape::Polygon(poly)) = style.alpha_mask_ref() {
         assert_eq!(poly.count, 6);
     } else {
         panic!("Expected polygon shape");
@@ -1215,7 +1221,7 @@ fn alpha_mask_hexagon() {
 #[test]
 fn alpha_mask_feather_sets_value() {
     let style = Style::new().alpha_mask_feather(8.0);
-    assert!((style.alpha_mask_feather - 8.0).abs() < f32::EPSILON);
+    assert!((style.alpha_mask_feather_val() - 8.0).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -1228,8 +1234,8 @@ fn alpha_mask_composable_with_other_styles() {
         .alpha_mask(Shape::Ellipse)
         .alpha_mask_feather(4.0);
 
-    assert_eq!(style.alpha_mask, Some(Shape::Ellipse));
-    assert!((style.alpha_mask_feather - 4.0).abs() < f32::EPSILON);
+    assert_eq!(style.alpha_mask_ref(), Some(&Shape::Ellipse));
+    assert!((style.alpha_mask_feather_val() - 4.0).abs() < f32::EPSILON);
     assert_eq!(style.width, Dimension::Px(200.0));
     assert_eq!(style.background, Color::WHITE);
     assert_eq!(style.corner_radii_px(), [16.0; 4]);
@@ -1241,9 +1247,9 @@ fn alpha_mask_independent_of_clip_shape() {
         .clip_shape(Shape::Ellipse)
         .alpha_mask(Shape::hexagon());
 
-    assert_eq!(style.clip_shape, Some(Shape::Ellipse));
-    assert!(style.alpha_mask.is_some());
-    assert_ne!(style.clip_shape, style.alpha_mask);
+    assert_eq!(style.clip_shape_ref(), Some(&Shape::Ellipse));
+    assert!(style.alpha_mask_ref().is_some());
+    assert_ne!(style.clip_shape_ref(), style.alpha_mask_ref());
 }
 
 // ==========================================================================
@@ -1253,38 +1259,38 @@ fn alpha_mask_independent_of_clip_shape() {
 #[test]
 fn style_hdr_content_default_false() {
     let style = Style::new();
-    assert!(!style.hdr_content);
+    assert!(!style.is_hdr_content());
 }
 
 #[test]
 fn style_hdr_content_builder() {
     let style = Style::new().hdr_content(true);
-    assert!(style.hdr_content);
+    assert!(style.is_hdr_content());
 }
 
 #[test]
 fn style_exposure_default_zero() {
     let style = Style::new();
-    assert_eq!(style.exposure, 0.0);
+    assert_eq!(style.exposure_val(), 0.0);
 }
 
 #[test]
 fn style_exposure_builder() {
     let style = Style::new().exposure(1.5);
-    assert_eq!(style.exposure, 1.5);
+    assert_eq!(style.exposure_val(), 1.5);
 }
 
 #[test]
 fn style_exposure_negative() {
     let style = Style::new().exposure(-2.0);
-    assert_eq!(style.exposure, -2.0);
+    assert_eq!(style.exposure_val(), -2.0);
 }
 
 #[test]
 fn style_hdr_content_with_exposure() {
     let style = Style::new().hdr_content(true).exposure(1.0);
-    assert!(style.hdr_content);
-    assert_eq!(style.exposure, 1.0);
+    assert!(style.is_hdr_content());
+    assert_eq!(style.exposure_val(), 1.0);
 }
 
 // =============================================================================
@@ -1611,8 +1617,8 @@ fn layout_hash_gradient_does_not_change_hash() {
 fn layout_hash_texture_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
-    modified.texture = crate::api::TextureId(5);
-    modified.texture_mix = 1.0;
+    modified.effects_mut().texture = crate::api::TextureId(5);
+    modified.effects_mut().texture_mix = 1.0;
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1652,7 +1658,7 @@ fn layout_hash_subtree_scale_does_not_change_hash() {
 fn layout_hash_distortion_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
-    modified.distortion = 0.5;
+    modified.effects_mut().distortion = 0.5;
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1667,7 +1673,7 @@ fn layout_hash_hdr_exposure_does_not_change_hash() {
 fn layout_hash_clip_shape_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
-    modified.clip_shape = Some(crate::api::Shape::Ellipse);
+    modified.effects_mut().clip_shape = Some(crate::api::Shape::Ellipse);
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1675,9 +1681,9 @@ fn layout_hash_clip_shape_does_not_change_hash() {
 fn layout_hash_outline_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
-    modified.outline_width = 3.0;
-    modified.outline_color = crate::api::Color::BLUE;
-    modified.outline_offset = 2.0;
+    modified.effects_mut().outline_width = 3.0;
+    modified.effects_mut().outline_color = crate::api::Color::BLUE;
+    modified.effects_mut().outline_offset = 2.0;
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1685,8 +1691,8 @@ fn layout_hash_outline_does_not_change_hash() {
 fn layout_hash_ripple_reveal_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
-    modified.ripple_color = Some(crate::api::Color::WHITE);
-    modified.reveal_color = Some(crate::api::Color::WHITE);
+    modified.effects_mut().ripple_color = Some(crate::api::Color::WHITE);
+    modified.effects_mut().reveal_color = Some(crate::api::Color::WHITE);
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1694,7 +1700,7 @@ fn layout_hash_ripple_reveal_does_not_change_hash() {
 fn layout_hash_shape_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
-    modified.shape = crate::api::Shape::Ellipse;
+    modified.effects_mut().shape = crate::api::Shape::Ellipse;
     assert_eq!(base.layout_hash(), modified.layout_hash());
 }
 
@@ -1713,17 +1719,20 @@ fn layout_hash_inert_does_not_change_hash() {
 #[test]
 fn perspective_defaults_off_with_centered_origin() {
     let style = Style::new();
-    assert_eq!(style.perspective, None);
-    assert_eq!(style.perspective_origin, [0.5, 0.5]);
+    assert_eq!(style.perspective_val(), None);
+    assert_eq!(style.perspective_origin_val(), [0.5, 0.5]);
 }
 
 #[test]
 fn perspective_builder_clamps_degenerate_distance() {
     // A camera on (or behind) the picture plane has no meaningful
     // projection; the builder clamps to the 1px floor.
-    assert_eq!(Style::new().perspective(800.0).perspective, Some(800.0));
-    assert_eq!(Style::new().perspective(0.0).perspective, Some(1.0));
-    assert_eq!(Style::new().perspective(-5.0).perspective, Some(1.0));
+    assert_eq!(
+        Style::new().perspective(800.0).perspective_val(),
+        Some(800.0)
+    );
+    assert_eq!(Style::new().perspective(0.0).perspective_val(), Some(1.0));
+    assert_eq!(Style::new().perspective(-5.0).perspective_val(), Some(1.0));
 }
 
 #[test]
@@ -1746,7 +1755,7 @@ fn perspective_origin_changes_visual_hash_not_layout_hash() {
 fn transform_origin_z_defaults_to_the_view_plane() {
     // Origin z is a length in px (CSS transform-origin z); the pivot sits
     // on the view's plane unless lifted explicitly.
-    assert_eq!(Style::new().transform_origin_z, 0.0);
+    assert_eq!(Style::new().transform_origin_z_val(), 0.0);
 }
 
 #[test]
@@ -1758,7 +1767,7 @@ fn style_apply_override_rotation_3d_slerps() {
 
     // t = 1: the override wins outright.
     let full = base.clone().apply_override(&so, 1.0);
-    let full_q = full.rotation_3d.to_quaternion();
+    let full_q = full.rotation_3d_val().to_quaternion();
     let target_q = Rotation3D::rotate_x(90.0).to_quaternion();
     for (a, b) in full_q.iter().zip(target_q) {
         assert!((a - b).abs() < 1e-5, "t=1 should reach the target");
@@ -1766,7 +1775,7 @@ fn style_apply_override_rotation_3d_slerps() {
 
     // t = 0.5: slerp from identity to rotate_x(90°) is rotate_x(45°).
     let half = base.apply_override(&so, 0.5);
-    let half_q = half.rotation_3d.to_quaternion();
+    let half_q = half.rotation_3d_val().to_quaternion();
     let expect_q = Rotation3D::rotate_x(45.0).to_quaternion();
     for (a, b) in half_q.iter().zip(expect_q) {
         assert!(
@@ -1783,7 +1792,7 @@ fn gradient_color_space_defaults_to_linear_and_never_promotes() {
     use crate::backend::gradients::ColorSpace;
 
     let style = Style::new().gradient(Color::BLACK, Color::WHITE);
-    assert_eq!(style.gradient_color_space, ColorSpace::LinearSrgb);
+    assert_eq!(style.gradient_color_space_val(), ColorSpace::LinearSrgb);
     assert!(
         style
             .promoted_simple_gradient(crate::backend::BlendSpace::Linear)
@@ -1962,15 +1971,18 @@ mod grid {
         let new = Style::new();
         let default = Style::default();
         assert_eq!(new.display, default.display);
-        assert_eq!(new.row_gap, default.row_gap);
-        assert_eq!(new.column_gap, default.column_gap);
-        assert_eq!(new.grid_template_columns, default.grid_template_columns);
-        assert_eq!(new.grid_template_rows, default.grid_template_rows);
-        assert_eq!(new.grid_auto_rows, default.grid_auto_rows);
-        assert_eq!(new.grid_auto_columns, default.grid_auto_columns);
-        assert_eq!(new.grid_auto_flow, default.grid_auto_flow);
-        assert_eq!(new.grid_column, default.grid_column);
-        assert_eq!(new.grid_row, default.grid_row);
+        assert_eq!(new.row_gap_step(), default.row_gap_step());
+        assert_eq!(new.column_gap_step(), default.column_gap_step());
+        assert_eq!(new.grid_template_columns(), default.grid_template_columns());
+        assert_eq!(new.grid_template_rows(), default.grid_template_rows());
+        assert_eq!(new.grid_auto_rows_tracks(), default.grid_auto_rows_tracks());
+        assert_eq!(
+            new.grid_auto_columns_tracks(),
+            default.grid_auto_columns_tracks()
+        );
+        assert_eq!(new.grid_auto_flow_value(), default.grid_auto_flow_value());
+        assert_eq!(new.grid_column_placement(), default.grid_column_placement());
+        assert_eq!(new.grid_row_placement(), default.grid_row_placement());
     }
 
     #[test]
@@ -2013,8 +2025,8 @@ mod grid {
     #[test]
     fn span_builders_set_placement() {
         let style = Style::new().grid_column_span(2).grid_row_span(3);
-        assert_eq!(style.grid_column, GridPlacement::Span(2));
-        assert_eq!(style.grid_row, GridPlacement::Span(3));
+        assert_eq!(style.grid_column_placement(), GridPlacement::Span(2));
+        assert_eq!(style.grid_row_placement(), GridPlacement::Span(3));
     }
 
     #[test]
@@ -2022,7 +2034,7 @@ mod grid {
         let style = Style::new().gap(Space::Px(16.0)).row_gap(Space::Px(24.0));
         assert_eq!(style.gap_px(), 16.0);
         assert_eq!(style.row_gap_px(), 24.0);
-        assert_eq!(style.column_gap, None);
+        assert_eq!(style.column_gap_step(), None);
     }
 
     #[test]
@@ -2215,4 +2227,24 @@ fn background_border_and_gradient_paint() {
     assert!(!Style::new().background(Color::TRANSPARENT).paints());
     assert!(Style::new().border(1.0, Color::RED).paints());
     assert!(Style::new().gradient(Color::RED, Color::BLUE).paints());
+}
+
+#[test]
+fn default_style_boxed_substructs_stay_none_and_hash_canonically() {
+    // A fresh Style must not allocate any cold boxed sub-structs.
+    let fresh = Style::new();
+    assert!(fresh.grid_style().is_none());
+    assert!(fresh.borders().is_none());
+    assert!(fresh.effects().is_none());
+
+    // Allocating cold sub-structs and leaving them at their defaults must
+    // produce identical layout_hash, visual_hash, and paint_hash so canonical
+    // caching never spuriously invalidates on default-valued boxes.
+    let mut touched = Style::new();
+    let _ = touched.grid_style_mut();
+    let _ = touched.borders_mut();
+    let _ = touched.effects_mut();
+    assert_eq!(fresh.layout_hash(), touched.layout_hash());
+    assert_eq!(fresh.visual_hash(), touched.visual_hash());
+    assert_eq!(fresh.paint_hash(), touched.paint_hash());
 }

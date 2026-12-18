@@ -155,7 +155,7 @@ fn positioned_text(z: f32, scroll_key: Option<&str>) -> lumina::layout::Position
         render_layer: Default::default(),
         text_scale: 1.0,
         rotation: 0.0,
-        scroll_container_key: scroll_key.map(str::to_string),
+        scroll_container_key: scroll_key.map(std::sync::Arc::from),
         filter_layer: None,
         isolated_layer: None,
         screen_layer: None,
@@ -205,7 +205,7 @@ fn render_cover_over_container(
         ClippedQuadGroup {
             clip_rect: Some([0.0, 0.0, 160.0, H as f32]),
             quads: vec![quad(0.0, 160.0, 0.0, Color::rgb(220, 30, 30))],
-            scroll_container_key: Some(key.to_string()),
+            scroll_container_key: Some(std::sync::Arc::from(key)),
             ..Default::default()
         },
         ClippedQuadGroup {
@@ -311,7 +311,7 @@ fn clipped_z_order_contract() {
         let groups = vec![ClippedQuadGroup {
             clip_rect: Some([0.0, 0.0, 160.0, 90.0]),
             quads: vec![floor, cover],
-            scroll_container_key: Some("scroller_text".to_string()),
+            scroll_container_key: Some(std::sync::Arc::from("scroller_text")),
             ..Default::default()
         }];
         let infos = vec![ScrollContainerInfo {

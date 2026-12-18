@@ -730,7 +730,8 @@ fn presence_ghost_strips_scroll_and_view_keys() {
                 .at(10.0, 10.0)
                 .size(50.0, 20.0)
                 .with_style(crate::api::Style::new().background(Color::BLUE)),
-            scroll_key: Some("scroller".to_owned()),
+            lowered: None,
+            scroll_key: Some(std::sync::Arc::from("scroller")),
         }],
         text: vec![],
         scroll_containers: vec![],
@@ -1064,6 +1065,7 @@ fn a_fade_whose_content_is_wholly_outside_its_clip_has_no_region() {
         None,
         None,
         Quad::new().at(300.0, 20.0).size(100.0, 40.0),
+        None,
         None,
     );
     let clip = Some([0.0, 0.0, 200.0, 100.0]);

@@ -420,21 +420,21 @@ mod tests {
     #[test]
     fn clip_shape_none_by_default() {
         let view = View::new();
-        assert!(view.style.clip_shape.is_none());
+        assert!(view.style.clip_shape_ref().is_none());
     }
 
     #[test]
     fn clip_shape_builder_on_style() {
         use crate::api::Shape;
         let style = crate::api::Style::new().clip_shape(Shape::Ellipse);
-        assert_eq!(style.clip_shape, Some(Shape::Ellipse));
+        assert_eq!(style.clip_shape_ref(), Some(&Shape::Ellipse));
     }
 
     #[test]
     fn clip_shape_builder_on_view() {
         use crate::api::Shape;
         let view = View::new().clip_shape(Shape::Ellipse);
-        assert_eq!(view.style.clip_shape, Some(Shape::Ellipse));
+        assert_eq!(view.style.clip_shape_ref(), Some(&Shape::Ellipse));
     }
 
     #[test]
@@ -826,7 +826,7 @@ mod tests {
             s.height = 100.0.into();
             s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.0, 0.0];
-            s.transform_origin_z = 0.0;
+            s.effects_mut().transform_origin_z = 0.0;
             s
         });
         let mut tree = ViewTree::new(view).expect("failed to create view tree");
@@ -844,7 +844,7 @@ mod tests {
             s.height = 100.0.into();
             s.background = Color::linear(1.0, 0.0, 0.0, 1.0);
             s.transform_origin = [0.25, 0.75];
-            s.transform_origin_z = 0.5;
+            s.effects_mut().transform_origin_z = 0.5;
             s
         });
 
@@ -916,10 +916,10 @@ mod tests {
         let quads = tree.generate_quads();
         let shown = quads
             .iter()
-            .find(|q| q.style.texture == foreign.texture())
+            .find(|q| q.style.texture_id() == foreign.texture())
             .expect("the foreign view draws a quad of its own");
         assert_eq!(shown.size, [400.0, 300.0]);
-        assert_eq!(shown.style.texture_mix, 1.0);
-        assert_eq!(shown.style.image_fit, ImageFit::Fill);
+        assert_eq!(shown.style.texture_mix_val(), 1.0);
+        assert_eq!(shown.style.image_fit_val(), ImageFit::Fill);
     }
 }

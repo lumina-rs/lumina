@@ -892,7 +892,7 @@ fn shared_element_hero_transitions() {
                 .size(sample.rect.width, sample.rect.height)
                 .color(sample.background)
                 .corner_radii(sample.corner_radii);
-            container.style.box_shadows = sample.box_shadows.clone();
+            container.style.effects_mut().box_shadows = sample.box_shadows.clone();
             let quads = [page, container];
             let cast = ctx
                 .frame(HERO_CLEAR)

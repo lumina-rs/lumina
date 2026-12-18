@@ -30,8 +30,11 @@ use super::view_tree_hit_test::{PaintFrame, ScrollPose, place, rotated_aabb};
 /// and set as the style's shape. The deferred_shape field is then cleared.
 #[inline]
 pub(super) fn resolve_deferred_shape(style: &mut Style, width: f32, height: f32) {
-    if let Some(deferred) = style.deferred_shape.take() {
-        style.shape = deferred.resolve(width, height);
+    if style.deferred_shape_ref().is_some() {
+        let fx = style.effects_mut();
+        if let Some(deferred) = fx.deferred_shape.take() {
+            fx.shape = deferred.resolve(width, height);
+        }
     }
 }
 
@@ -74,8 +77,9 @@ pub(super) fn apply_continuous_animation(
         } => {
             let t = (TAU * turns(frequency)).sin() * 0.5 + 0.5;
             let scale = min + (max - min) * t;
-            style.scale_3d[0] *= scale;
-            style.scale_3d[1] *= scale;
+            let fx = style.effects_mut();
+            fx.scale_3d[0] *= scale;
+            fx.scale_3d[1] *= scale;
         }
         ContinuousAnimation::Shake {
             frequency,
@@ -304,7 +308,7 @@ impl ViewTree {
                                 source: source.clone(),
                                 width,
                                 height,
-                                fit: view.style.image_fit,
+                                fit: view.style.image_fit_val(),
                             });
                         }
                     },
@@ -437,7 +441,7 @@ impl ViewTree {
                             source: source.clone(),
                             width,
                             height,
-                            fit: view.style.image_fit,
+                            fit: view.style.image_fit_val(),
                         });
                     }
                     #[cfg(feature = "svg")]
@@ -621,17 +625,18 @@ where
     if let Some((texture, uv_rect)) = lookup(view.id()) {
         let template = view.is_svg_template();
         let force_fill = view.gpu_canvas.is_some();
-        changed = view.style.texture != texture
-            || view.style.texture_uv_rect != uv_rect
-            || view.style.texture_mix != 1.0
-            || view.style.texture_is_template != template
-            || (force_fill && view.style.image_fit != ImageFit::Fill);
-        view.style.texture = texture;
-        view.style.texture_uv_rect = uv_rect;
-        view.style.texture_mix = 1.0;
-        view.style.texture_is_template = template;
+        let fx = view.style.effects_mut();
+        changed = fx.texture != texture
+            || fx.texture_uv_rect != uv_rect
+            || fx.texture_mix != 1.0
+            || fx.texture_is_template != template
+            || (force_fill && fx.image_fit != ImageFit::Fill);
+        fx.texture = texture;
+        fx.texture_uv_rect = uv_rect;
+        fx.texture_mix = 1.0;
+        fx.texture_is_template = template;
         if force_fill {
-            view.style.image_fit = ImageFit::Fill;
+            fx.image_fit = ImageFit::Fill;
         }
     }
     let own_key = view.key.clone();
@@ -719,7 +724,7 @@ fn subtree_reaches(
     // A filter spreads everything beneath it by its padding, so whatever
     // lands within that padding of the clip reaches it.
     let grow = placement.scale.max(1.0) * space.scale();
-    let [left, top, right, bottom] = style.filter.spatial_padding().map(|p| p * grow);
+    let [left, top, right, bottom] = style.filter_chain().spatial_padding().map(|p| p * grow);
     let clip = Rect::new(
         clip.x - right,
         clip.y - bottom,
@@ -743,7 +748,7 @@ fn subtree_reaches(
     }
     // A perspective camera projects the descendants: their paint is not
     // bounded by their placements.
-    if style.perspective.is_some() {
+    if style.perspective_val().is_some() {
         return true;
     }
     let clip = if style.overflow.clips() {
@@ -818,7 +823,7 @@ fn paint_extent(
         .inline_material
         .as_ref()
         .map_or(&[][..], |material| material.shadows());
-    for shadow in style.box_shadows.iter().chain(material_shadows) {
+    for shadow in style.box_shadows().iter().chain(material_shadows) {
         if shadow.inset {
             continue;
         }
@@ -832,9 +837,10 @@ fn paint_extent(
         paint = union(paint, inflate(cast, reach, reach));
     }
 
-    if style.outline_width > 0.0 {
+    let outline_width = style.outline_width_val();
+    if outline_width > 0.0 {
         // The band reaches offset + width, and its coverage a pixel past that.
-        let reach = (style.outline_offset + style.outline_width) * scale + 1.0;
+        let reach = (style.outline_offset_val() + outline_width) * scale + 1.0;
         paint = union(paint, inflate(bounds, reach.max(0.0), reach.max(0.0)));
     }
 
@@ -907,7 +913,7 @@ fn transformed_quad(style: &Style, bounds: Rect, paint: Rect, rotation: f32) -> 
             bounds.y + bounds.height * style.transform_origin[1],
         )
     };
-    let [scale_x, scale_y, scale_z] = style.scale_3d;
+    let [scale_x, scale_y, scale_z] = style.scale_3d_val();
     let (x0, x1) = (
         pivot.0 + (paint.x - pivot.0) * scale_x,
         pivot.0 + (paint.right() - pivot.0) * scale_x,
@@ -918,14 +924,14 @@ fn transformed_quad(style: &Style, bounds: Rect, paint: Rect, rotation: f32) -> 
     );
     let scaled = Rect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
 
-    if !style.rotation_3d.is_identity() {
+    if !style.rotation_3d_val().is_identity() {
         let reach_x = (scaled.x - pivot.0)
             .abs()
             .max((scaled.right() - pivot.0).abs());
         let reach_y = (scaled.y - pivot.1)
             .abs()
             .max((scaled.bottom() - pivot.1).abs());
-        let reach_z = (style.transform_origin_z * scale_z).abs();
+        let reach_z = (style.transform_origin_z_val() * scale_z).abs();
         let radius = (reach_x * reach_x + reach_y * reach_y + reach_z * reach_z).sqrt();
         return Rect::new(
             pivot.0 - radius,
@@ -1005,13 +1011,23 @@ pub(crate) fn add_quad_to_group(
     alpha_mask: Option<AlphaMaskRegion>,
     quad: Quad,
 ) {
-    add_quad_to_group_with_scroll_key(groups, clip_rect, clip_shapes, alpha_mask, None, quad, None);
+    add_quad_to_group_with_scroll_key(
+        groups,
+        clip_rect,
+        clip_shapes,
+        alpha_mask,
+        None,
+        quad,
+        None,
+        None,
+    );
 }
 
 /// Adds a quad to the appropriate group, including scroll container key matching.
 ///
 /// Quads inside scroll containers are grouped separately so the compositor
 /// can route entire containers through content layer caching.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_quad_to_group_with_scroll_key(
     groups: &mut Vec<ClippedQuadGroup>,
     clip_rect: Option<[f32; 4]>,
@@ -1019,7 +1035,8 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
     alpha_mask: Option<AlphaMaskRegion>,
     filter: Option<FilterRegion>,
     quad: Quad,
-    scroll_container_key: Option<String>,
+    scroll_container_key: Option<std::sync::Arc<str>>,
+    lowered: Option<crate::backend::buffers::QuadInstance>,
 ) {
     // Only check the last group — coalescing across clip-state boundaries
     // would break z-sorted paint order between groups. A filter never coalesces
@@ -1033,10 +1050,21 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         && alpha_masks_match(&last.alpha_mask, &alpha_mask)
         && last.filter == filter
     {
+        if lowered.is_some() && last.prelowered.is_empty() {
+            last.prelowered.resize(last.quads.len(), None);
+        }
+        if !last.prelowered.is_empty() {
+            last.prelowered.push(lowered);
+        }
         last.quads.push(quad);
         return;
     }
 
+    let prelowered = if lowered.is_some() {
+        vec![lowered]
+    } else {
+        Vec::new()
+    };
     groups.push(ClippedQuadGroup {
         clip_rect,
         clip_shapes,
@@ -1048,6 +1076,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         shared_element: false,
         isolated_layer: None,
         scroll_container_key,
+        prelowered,
     });
 }
 
@@ -1116,6 +1145,17 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
         };
         if can_merge {
             if let Some(last) = merged.last_mut() {
+                if !last.prelowered.is_empty() || !group.prelowered.is_empty() {
+                    if last.prelowered.is_empty() {
+                        last.prelowered.resize(last.quads.len(), None);
+                    }
+                    if group.prelowered.len() == group.quads.len() {
+                        last.prelowered.extend(group.prelowered);
+                    } else {
+                        last.prelowered
+                            .resize(last.quads.len() + group.quads.len(), None);
+                    }
+                }
                 last.quads.extend(group.quads);
             }
         } else {
@@ -1134,8 +1174,11 @@ pub(crate) fn merge_clip_groups(groups: Vec<ClippedQuadGroup>) -> Vec<ClippedQua
 /// clone is built from the node's own quad afterwards, so this is the one
 /// place the outline learns about it.
 pub(super) fn scale_outline(style: &mut Style, scale: f32) {
-    style.outline_width *= scale;
-    style.outline_offset *= scale;
+    if style.outline_width_val() > 0.0 || style.outline_offset_val() != 0.0 {
+        let fx = style.effects_mut();
+        fx.outline_width *= scale;
+        fx.outline_offset *= scale;
+    }
 }
 
 // ==========================================================================
@@ -1157,9 +1200,10 @@ pub(super) fn inject_interaction_effects(
         None => return false,
     };
 
-    let has_ripples = style.ripple_color.is_some() && state.has_ripples(key);
-    let has_reveal =
-        style.reveal_color.is_some() && state.get_reveal(key).is_some_and(|r| r.opacity > 0.001);
+    let ripple_color = style.ripple_color_val();
+    let has_ripples = ripple_color.is_some() && state.has_ripples(key);
+    let has_reveal = style.reveal_color_val().is_some()
+        && state.get_reveal(key).is_some_and(|r| r.opacity > 0.001);
 
     if !has_ripples && !has_reveal {
         return false;
@@ -1173,9 +1217,6 @@ pub(super) fn inject_interaction_effects(
     } else {
         let mut m = crate::Material::new();
         // Mirror style effects so they aren't lost (same logic as Quad::to_material)
-        if !style.box_shadows.is_empty() {
-            m = m.box_shadow(style.box_shadows.clone());
-        }
         let [top, right, bottom, left] = style.border_edges();
         if let Some((width, color)) = top
             && width > 0.0
@@ -1200,39 +1241,44 @@ pub(super) fn inject_interaction_effects(
         if style.skew_x != 0.0 {
             m = m.skew(style.skew_x, 0.0);
         }
-        if style.distortion != 0.0 {
-            m = m.distortion(style.distortion);
-        }
-        if style.gradient_enabled {
-            if style.advanced_gradient_id > 0 {
-                m = m.advanced_gradient(style.advanced_gradient_id);
-            } else if style.gradient_conic {
-                m = m.conic_gradient(
-                    style.gradient_start,
-                    style.gradient_end,
-                    style.gradient_angle.to_degrees(),
-                );
-            } else {
-                m = m.gradient(
-                    style.gradient_start,
-                    style.gradient_end,
-                    style.gradient_angle.to_degrees(),
-                );
+        if let Some(fx) = style.effects() {
+            if !fx.box_shadows.is_empty() {
+                m = m.box_shadow(fx.box_shadows.clone());
             }
-        }
-        if style.shows_texture() {
-            m = m
-                .texture_scaled(style.texture, style.texture_mix, style.texture_scale)
-                .texture_uv_rect(style.texture_uv_rect)
-                .texture_fit(style.image_fit);
-            if style.texture_is_template {
-                m = m.texture_template(true);
+            if fx.distortion != 0.0 {
+                m = m.distortion(fx.distortion);
+            }
+            if fx.gradient_enabled {
+                if fx.advanced_gradient_id > 0 {
+                    m = m.advanced_gradient(fx.advanced_gradient_id);
+                } else if fx.gradient_conic {
+                    m = m.conic_gradient(
+                        fx.gradient_start,
+                        fx.gradient_end,
+                        fx.gradient_angle.to_degrees(),
+                    );
+                } else {
+                    m = m.gradient(
+                        fx.gradient_start,
+                        fx.gradient_end,
+                        fx.gradient_angle.to_degrees(),
+                    );
+                }
+            }
+            if fx.texture_mix > 0.0 && fx.texture.0 > 0 {
+                m = m
+                    .texture_scaled(fx.texture, fx.texture_mix, fx.texture_scale)
+                    .texture_uv_rect(fx.texture_uv_rect)
+                    .texture_fit(fx.image_fit);
+                if fx.texture_is_template {
+                    m = m.texture_template(true);
+                }
             }
         }
         if style.backdrop {
             let mut config =
                 crate::compositor::BackdropConfig::default().blur_radius(style.backdrop_blur);
-            if let Some(ramp) = style.backdrop_ramp {
+            if let Some(ramp) = style.backdrop_ramp_ref().copied() {
                 config = config.ramp(ramp);
             }
             m = m.backdrop_blur(config);
@@ -1242,7 +1288,7 @@ pub(super) fn inject_interaction_effects(
 
     // Inject ripple data
     if has_ripples && let Some(vr) = state.get_ripples(key) {
-        let color = style.ripple_color.unwrap_or(crate::api::Color::TRANSPARENT);
+        let color = ripple_color.unwrap_or(crate::api::Color::TRANSPARENT);
         mat = mat.interaction_ripples(&vr.ripples, color);
     }
 
@@ -1833,6 +1879,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
             ClippedQuadGroup {
                 clip_rect: Some([0.0, 0.0, 100.0, 100.0]),
@@ -1851,6 +1898,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
         ];
         let merged = merge_clip_groups(groups);
@@ -1877,6 +1925,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
             ClippedQuadGroup {
                 clip_rect: None,
@@ -1895,6 +1944,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
         ];
         let merged = merge_clip_groups(groups);
@@ -1924,6 +1974,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
             ClippedQuadGroup {
                 clip_rect: Some([0.0, 0.0, 50.0, 50.0]),
@@ -1942,6 +1993,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
             ClippedQuadGroup {
                 clip_rect: None,
@@ -1960,6 +2012,7 @@ mod tests {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             },
         ];
         let merged = merge_clip_groups(groups);
@@ -2017,9 +2070,9 @@ mod tests {
     fn scale_outline_scales_lengths_only() {
         let mut style = Style::new().outline(2.0, Color::BLUE).outline_offset(3.0);
         scale_outline(&mut style, 1.5);
-        assert!((style.outline_width - 3.0).abs() < 1e-6);
-        assert!((style.outline_offset - 4.5).abs() < 1e-6);
-        assert_eq!(style.outline_color, Color::BLUE);
+        assert!((style.outline_width_val() - 3.0).abs() < 1e-6);
+        assert!((style.outline_offset_val() - 4.5).abs() < 1e-6);
+        assert_eq!(style.outline_color_val(), Color::BLUE);
     }
 
     // ======================================================================
@@ -2171,17 +2224,17 @@ mod tests {
         assert_eq!(quads.len(), 2);
         let (element, outline) = (&quads[0], &quads[1]);
 
-        assert!(!element.style.outline_only);
-        assert!(outline.style.outline_only);
+        assert!(!element.style.is_outline_only());
+        assert!(outline.style.is_outline_only());
         assert_eq!(outline.size, element.size);
         assert_eq!(outline.position[..2], element.position[..2]);
         assert!((outline.position[2] - (element.position[2] + OUTLINE_Z_LIFT)).abs() < 1e-6);
-        assert!(matches!(outline.style.shape, Shape::Ellipse));
+        assert!(matches!(outline.style.shape_ref(), Shape::Ellipse));
         assert_eq!(outline.style.rotation, 0.4);
         assert_eq!(outline.style.transform_origin, [0.1, 0.9]);
-        assert_eq!(outline.style.outline_width, 3.0);
-        assert_eq!(outline.style.outline_offset, 5.0);
-        assert_eq!(outline.style.outline_color, Color::BLUE);
+        assert_eq!(outline.style.outline_width_val(), 3.0);
+        assert_eq!(outline.style.outline_offset_val(), 5.0);
+        assert_eq!(outline.style.outline_color_val(), Color::BLUE);
     }
 
     /// A render transform scales the band's lengths and dims its colour, the
@@ -2206,13 +2259,13 @@ mod tests {
         let quads = tree.generate_quads();
         let outline = quads
             .iter()
-            .find(|q| q.style.outline_only)
+            .find(|q| q.style.is_outline_only())
             .expect("outline clone");
         assert_eq!(outline.size, [200.0, 100.0]);
-        assert!((outline.style.outline_width - 6.0).abs() < 1e-6);
-        assert!((outline.style.outline_offset - 10.0).abs() < 1e-6);
+        assert!((outline.style.outline_width_val() - 6.0).abs() < 1e-6);
+        assert!((outline.style.outline_offset_val() - 10.0).abs() < 1e-6);
         assert!((outline.style.opacity - 0.5).abs() < 1e-6);
-        assert_eq!(outline.style.outline_color.a, 1.0);
+        assert_eq!(outline.style.outline_color_val().a, 1.0);
     }
 
     // ==========================================================================
@@ -2227,20 +2280,20 @@ mod tests {
         let mut style = Style::new().callout(config).background(Color::WHITE);
 
         // Before resolution, shape is still the default (RoundedRect)
-        assert_eq!(style.shape, Shape::RoundedRect);
-        assert!(style.deferred_shape.is_some());
+        assert_eq!(*style.shape_ref(), Shape::RoundedRect);
+        assert!(style.deferred_shape_ref().is_some());
 
         // Resolve with known dimensions
         resolve_deferred_shape(&mut style, 200.0, 100.0);
 
         // After resolution, shape is a polygon and deferred_shape is cleared
-        assert!(style.deferred_shape.is_none());
-        assert_eq!(style.shape.shape_type_id(), 2); // Polygon
-        assert_eq!(style.shape.vertex_count(), 7);
+        assert!(style.deferred_shape_ref().is_none());
+        assert_eq!(style.shape_ref().shape_type_id(), 2); // Polygon
+        assert_eq!(style.shape_ref().vertex_count(), 7);
 
         // Should match direct build
         let expected = config.build(200.0, 100.0);
-        assert_eq!(style.shape, expected);
+        assert_eq!(*style.shape_ref(), expected);
     }
 
     #[test]
@@ -2250,12 +2303,12 @@ mod tests {
         let mut style = Style::new().background(Color::RED);
 
         // No deferred shape set
-        assert!(style.deferred_shape.is_none());
-        assert_eq!(style.shape, Shape::RoundedRect);
+        assert!(style.deferred_shape_ref().is_none());
+        assert_eq!(*style.shape_ref(), Shape::RoundedRect);
 
         // Resolution should be a no-op
         resolve_deferred_shape(&mut style, 100.0, 50.0);
-        assert_eq!(style.shape, Shape::RoundedRect);
+        assert_eq!(*style.shape_ref(), Shape::RoundedRect);
     }
 
     #[test]
@@ -2296,10 +2349,10 @@ mod tests {
 
         // The quad should have a resolved polygon shape, not the default RoundedRect
         let quad = &quads[0];
-        assert_eq!(quad.style.shape.shape_type_id(), 2); // Polygon
-        assert_eq!(quad.style.shape.vertex_count(), 7);
+        assert_eq!(quad.style.shape_ref().shape_type_id(), 2); // Polygon
+        assert_eq!(quad.style.shape_ref().vertex_count(), 7);
         // Deferred shape should be cleared after resolution
-        assert!(quad.style.deferred_shape.is_none());
+        assert!(quad.style.deferred_shape_ref().is_none());
     }
 
     #[test]
@@ -2321,9 +2374,9 @@ mod tests {
         assert_eq!(quads.len(), 1);
 
         let quad = &quads[0];
-        assert_eq!(quad.style.shape.shape_type_id(), 2); // Polygon
-        assert_eq!(quad.style.shape.vertex_count(), 7);
-        assert!(quad.style.deferred_shape.is_none());
+        assert_eq!(quad.style.shape_ref().shape_type_id(), 2); // Polygon
+        assert_eq!(quad.style.shape_ref().vertex_count(), 7);
+        assert!(quad.style.deferred_shape_ref().is_none());
     }
 
     // ======================================================================
@@ -2738,8 +2791,8 @@ mod image_source_tests {
 
         let overlay = tree.overlay("popup").expect("overlay present");
         let icon_view = &overlay.tree.root().children[0];
-        assert_eq!(icon_view.style.texture, TextureId(9));
-        assert!(icon_view.style.texture_is_template);
+        assert_eq!(icon_view.style.texture_id(), TextureId(9));
+        assert!(icon_view.style.texture_is_template_val());
     }
 
     #[test]
@@ -2781,9 +2834,9 @@ mod image_source_tests {
         let screens = tree.screen_transition().expect("transition installed");
         for screen in [&screens.outgoing, &screens.incoming] {
             let icon_view = &screen.root().children[0];
-            assert_ne!(icon_view.style.texture, TextureId(0));
-            assert_eq!(icon_view.style.texture_mix, 1.0);
-            assert!(icon_view.style.texture_is_template);
+            assert_ne!(icon_view.style.texture_id(), TextureId(0));
+            assert_eq!(icon_view.style.texture_mix_val(), 1.0);
+            assert!(icon_view.style.texture_is_template_val());
         }
     }
 
@@ -2803,13 +2856,13 @@ mod image_source_tests {
         tree.apply_image_textures(&resolved);
 
         let svg_view = &tree.root().children[0];
-        assert_eq!(svg_view.style.texture, TextureId(7));
-        assert_eq!(svg_view.style.texture_mix, 1.0);
-        assert!(svg_view.style.texture_is_template);
+        assert_eq!(svg_view.style.texture_id(), TextureId(7));
+        assert_eq!(svg_view.style.texture_mix_val(), 1.0);
+        assert!(svg_view.style.texture_is_template_val());
 
         let plain_view = &tree.root().children[1];
-        assert_eq!(plain_view.style.texture, TextureId(0));
-        assert_eq!(plain_view.style.texture_mix, 0.0);
+        assert_eq!(plain_view.style.texture_id(), TextureId(0));
+        assert_eq!(plain_view.style.texture_mix_val(), 0.0);
     }
 
     const PNG_BYTES: &[u8] = b"pretend these are PNG bytes";
@@ -2872,12 +2925,12 @@ mod image_source_tests {
         assert!(tree.apply_image_textures(&resolved));
 
         let photo_view = &tree.root().children[0];
-        assert_eq!(photo_view.style.texture, TextureId(3));
-        assert_eq!(photo_view.style.texture_mix, 1.0);
-        assert!(!photo_view.style.texture_is_template);
+        assert_eq!(photo_view.style.texture_id(), TextureId(3));
+        assert_eq!(photo_view.style.texture_mix_val(), 1.0);
+        assert!(!photo_view.style.texture_is_template_val());
         let icon_view = &tree.root().children[1];
-        assert_eq!(icon_view.style.texture, TextureId(4));
-        assert!(icon_view.style.texture_is_template);
+        assert_eq!(icon_view.style.texture_id(), TextureId(4));
+        assert!(icon_view.style.texture_is_template_val());
 
         assert!(
             !tree.apply_image_textures(&resolved),

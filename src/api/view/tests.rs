@@ -97,16 +97,16 @@ fn view_rotate_shortcut() {
 #[test]
 fn view_grunge_texture_shortcut() {
     let view = View::new().grunge_texture(TextureId(42), 0.7);
-    assert_eq!(view.style.texture, TextureId(42));
-    assert!((view.style.texture_mix - 0.7).abs() < 0.001);
+    assert_eq!(view.style.texture_id(), TextureId(42));
+    assert!((view.style.texture_mix_val() - 0.7).abs() < 0.001);
 }
 
 #[test]
 fn view_image_template_sets_texture_mix_and_template() {
     let view = View::new().image_template(TextureId(10));
-    assert_eq!(view.style.texture, TextureId(10));
-    assert!((view.style.texture_mix - 1.0).abs() < f32::EPSILON);
-    assert!(view.style.texture_is_template);
+    assert_eq!(view.style.texture_id(), TextureId(10));
+    assert!((view.style.texture_mix_val() - 1.0).abs() < f32::EPSILON);
+    assert!(view.style.texture_is_template_val());
 }
 
 #[cfg(all(feature = "raster-images", feature = "svg"))]
@@ -147,7 +147,7 @@ fn image_sources_are_exclusive_and_hash_by_content() {
 #[test]
 fn view_distortion_shortcut() {
     let view = View::new().distortion(2.5);
-    assert!((view.style.distortion - 2.5).abs() < 0.001);
+    assert!((view.style.distortion_val() - 2.5).abs() < 0.001);
 }
 
 // === Child Methods Tests ===
@@ -538,7 +538,7 @@ fn view_full_builder_chain() {
     // Verify all properties were set
     assert!((view.style.skew_x - 0.2).abs() < 0.001);
     assert!((view.style.rotation - 0.1).abs() < 0.001);
-    assert!((view.style.distortion - 1.0).abs() < 0.001);
+    assert!((view.style.distortion_val() - 1.0).abs() < 0.001);
     assert_eq!(view.children.len(), 2);
     assert!(view.text_content().is_some());
     assert!(view.handlers().is_some());
@@ -1344,14 +1344,14 @@ fn view_letter_spacing_creates_text_content_if_none() {
 fn view_ripple_sets_style_color() {
     let color = Color::WHITE.with_alpha(0.12);
     let view = View::new().ripple(color);
-    assert_eq!(view.style.ripple_color, Some(color));
+    assert_eq!(view.style.ripple_color_val(), Some(color));
 }
 
 #[test]
 fn view_reveal_highlight_sets_style_color() {
     let color = Color::WHITE.with_alpha(0.08);
     let view = View::new().reveal_highlight(color);
-    assert_eq!(view.style.reveal_color, Some(color));
+    assert_eq!(view.style.reveal_color_val(), Some(color));
 }
 
 #[test]
@@ -1361,8 +1361,8 @@ fn view_ripple_and_reveal_chainable() {
         .ripple(Color::WHITE.with_alpha(0.12))
         .reveal_highlight(Color::WHITE.with_alpha(0.08));
 
-    assert!(view.style.ripple_color.is_some());
-    assert!(view.style.reveal_color.is_some());
+    assert!(view.style.ripple_color_val().is_some());
+    assert!(view.style.reveal_color_val().is_some());
 }
 
 // =========================================================================
@@ -1413,20 +1413,20 @@ fn view_text_bold_and_italic_chainable() {
 #[test]
 fn view_hdr_content() {
     let view = View::new().hdr_content(true);
-    assert!(view.style.hdr_content);
+    assert!(view.style.is_hdr_content());
 }
 
 #[test]
 fn view_exposure() {
     let view = View::new().exposure(1.5);
-    assert_eq!(view.style.exposure, 1.5);
+    assert_eq!(view.style.exposure_val(), 1.5);
 }
 
 #[test]
 fn view_hdr_content_with_exposure() {
     let view = View::new().hdr_content(true).exposure(2.0);
-    assert!(view.style.hdr_content);
-    assert_eq!(view.style.exposure, 2.0);
+    assert!(view.style.is_hdr_content());
+    assert_eq!(view.style.exposure_val(), 2.0);
 }
 
 /// `View` and `Style` are passed by value through fluent builder chains, so
@@ -1449,16 +1449,18 @@ fn view_and_style_stay_compact() {
         "Shape grew to {shape} B (budget 32 B); box any large variant payload"
     );
     assert!(
-        style <= 1024,
-        "Style grew to {style} B (budget 1024 B); box rare large fields instead of inlining them"
+        style <= 352,
+        "Style grew to {style} B (budget 352 B); box rare large fields instead of inlining them"
+    );
+    // `View` is 624 B with default features and 656 B under `--all-features`
+    // (where `svg` adds `Option<SvgImageSource>`).
+    assert!(
+        view <= 672,
+        "View grew to {view} B (budget 672 B); box rare large fields instead of inlining them"
     );
     assert!(
-        view <= 1344,
-        "View grew to {view} B (budget 1344 B); box rare large fields instead of inlining them"
-    );
-    assert!(
-        quad <= 1088,
-        "Quad grew to {quad} B (budget 1088 B); keep Style and Quad compact"
+        quad <= 416,
+        "Quad grew to {quad} B (budget 416 B); keep Style and Quad compact"
     );
 }
 

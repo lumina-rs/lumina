@@ -714,7 +714,7 @@ fn suppressed_shadowed_view_casts_no_shadow() {
 
     let casts_shadow = |quad: &Quad| {
         quad.style.opacity > 0.0
-            && (quad.style.box_shadows.iter().any(|s| s.color.a > 0.0)
+            && (quad.style.box_shadows().iter().any(|s| s.color.a > 0.0)
                 || quad
                     .style
                     .inline_material

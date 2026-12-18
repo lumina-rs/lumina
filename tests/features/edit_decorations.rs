@@ -322,6 +322,7 @@ fn caret_renders_in_clipped_path() {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }];
 
     let pixels = ctx
@@ -364,6 +365,7 @@ fn selection_renders_in_clipped_path() {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }];
 
     let pixels = ctx

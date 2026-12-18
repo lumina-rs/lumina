@@ -62,6 +62,7 @@ fn stencil_group(
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }
 }
 
@@ -152,6 +153,7 @@ fn rectangular_stencil_clip_equals_scissor_clip() {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     };
 
     for scale in [1.0f32, 2.0] {

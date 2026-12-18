@@ -134,16 +134,8 @@ fn glass_colour_stage_is_independent_of_the_target_format() {
             .render_auto_backdrop(&quads(), wgpu::Color::BLACK, 0.0)
             .expect("auto path");
         let groups = vec![ClippedQuadGroup {
-            filter: None,
-            clip_rect: None,
-            clip_shapes: vec![],
-            alpha_mask: None,
             quads: quads(),
-            overlay_index: None,
-            screen_layer: None,
-            shared_element: false,
-            isolated_layer: None,
-            scroll_container_key: None,
+            ..Default::default()
         }];
         let clipped = harness
             .render_clipped_groups(&groups, wgpu::Color::BLACK)

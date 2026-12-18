@@ -22,6 +22,6 @@ pub use enums::{
 pub use grid::{GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound};
 #[cfg(feature = "devtools")]
 pub(crate) use resolved::Resolved;
-pub use style::Style;
 pub(crate) use style::{Adjustments, VisualStyleSnapshot};
+pub use style::{EdgeBorders, GridStyle, Style, StyleEffects};
 pub use style_override::StyleOverride;

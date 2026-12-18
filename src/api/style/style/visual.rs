@@ -34,7 +34,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn shape(mut self, shape: Shape) -> Self {
-        self.shape = shape;
+        self.effects_mut().shape = shape;
         self
     }
 
@@ -44,7 +44,7 @@ impl Style {
     /// A square element produces a perfect circle.
     #[inline]
     pub fn ellipse(mut self) -> Self {
-        self.shape = Shape::Ellipse;
+        self.effects_mut().shape = Shape::Ellipse;
         self
     }
 
@@ -67,7 +67,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn callout(mut self, config: crate::api::shape::CalloutConfig) -> Self {
-        self.deferred_shape = Some(DeferredShape::Callout(config));
+        self.effects_mut().deferred_shape = Some(DeferredShape::Callout(config));
         self
     }
 
@@ -96,8 +96,8 @@ impl Style {
     ///     .stroke_pattern(StrokePattern::dashed(4.0, 4.0).with_offset(time * 30.0));
     /// ```
     #[inline]
-    pub const fn stroke_pattern(mut self, pattern: StrokePattern) -> Self {
-        self.stroke_pattern = pattern;
+    pub fn stroke_pattern(mut self, pattern: StrokePattern) -> Self {
+        self.effects_mut().stroke_pattern = pattern;
         self
     }
 
@@ -125,12 +125,13 @@ impl Style {
 
     /// Sets a uniform border on all four edges.
     #[inline]
-    pub const fn border(mut self, width: f32, color: Color) -> Self {
+    pub fn border(mut self, width: f32, color: Color) -> Self {
         let edge = Some((width, color));
-        self.border_top = edge;
-        self.border_right = edge;
-        self.border_bottom = edge;
-        self.border_left = edge;
+        let b = self.borders_mut();
+        b.top = edge;
+        b.right = edge;
+        b.bottom = edge;
+        b.left = edge;
         self
     }
 
@@ -165,57 +166,59 @@ impl Style {
         gradient: crate::backend::gradients::GradientDefinition,
     ) -> Self {
         self = self.border(width, Color::TRANSPARENT);
-        self.border_gradient = Some(Box::new(gradient));
+        self.borders_mut().gradient = Some(Box::new(gradient));
         self
     }
 
     /// Sets a border on only the top edge.
     #[inline]
-    pub const fn border_top(mut self, width: f32, color: Color) -> Self {
-        self.border_top = Some((width, color));
+    pub fn border_top(mut self, width: f32, color: Color) -> Self {
+        self.borders_mut().top = Some((width, color));
         self
     }
 
     /// Sets a border on only the right edge.
     #[inline]
-    pub const fn border_right(mut self, width: f32, color: Color) -> Self {
-        self.border_right = Some((width, color));
+    pub fn border_right(mut self, width: f32, color: Color) -> Self {
+        self.borders_mut().right = Some((width, color));
         self
     }
 
     /// Sets a border on only the bottom edge.
     #[inline]
-    pub const fn border_bottom(mut self, width: f32, color: Color) -> Self {
-        self.border_bottom = Some((width, color));
+    pub fn border_bottom(mut self, width: f32, color: Color) -> Self {
+        self.borders_mut().bottom = Some((width, color));
         self
     }
 
     /// Sets a border on only the left edge.
     #[inline]
-    pub const fn border_left(mut self, width: f32, color: Color) -> Self {
-        self.border_left = Some((width, color));
+    pub fn border_left(mut self, width: f32, color: Color) -> Self {
+        self.borders_mut().left = Some((width, color));
         self
     }
 
     /// Per-edge borders `[top, right, bottom, left]`, each `Some((width, color))`
     /// when declared.
     #[inline]
-    pub const fn border_edges(&self) -> [Option<(f32, Color)>; 4] {
-        [
-            self.border_top,
-            self.border_right,
-            self.border_bottom,
-            self.border_left,
-        ]
+    pub fn border_edges(&self) -> [Option<(f32, Color)>; 4] {
+        match self.borders.as_deref() {
+            Some(b) => [b.top, b.right, b.bottom, b.left],
+            None => [None; 4],
+        }
     }
 
     /// Overwrites all four border edges `[top, right, bottom, left]`.
     #[inline]
-    pub(crate) const fn set_border_edges(&mut self, edges: [Option<(f32, Color)>; 4]) {
-        self.border_top = edges[0];
-        self.border_right = edges[1];
-        self.border_bottom = edges[2];
-        self.border_left = edges[3];
+    pub(crate) fn set_border_edges(&mut self, edges: [Option<(f32, Color)>; 4]) {
+        if edges.iter().all(Option::is_none) && self.borders.is_none() {
+            return;
+        }
+        let b = self.borders_mut();
+        b.top = edges[0];
+        b.right = edges[1];
+        b.bottom = edges[2];
+        b.left = edges[3];
     }
 
     /// Raw resolved padding slots `[top, right, bottom, left]`.
@@ -300,11 +303,14 @@ impl Style {
         if let Some(ref mat) = self.inline_material {
             return mat.border_widths();
         }
+        let Some(b) = self.borders.as_deref() else {
+            return [0.0; 4];
+        };
         [
-            self.border_top.map_or(0.0, |(w, _)| w.max(0.0)),
-            self.border_right.map_or(0.0, |(w, _)| w.max(0.0)),
-            self.border_bottom.map_or(0.0, |(w, _)| w.max(0.0)),
-            self.border_left.map_or(0.0, |(w, _)| w.max(0.0)),
+            b.top.map_or(0.0, |(w, _)| w.max(0.0)),
+            b.right.map_or(0.0, |(w, _)| w.max(0.0)),
+            b.bottom.map_or(0.0, |(w, _)| w.max(0.0)),
+            b.left.map_or(0.0, |(w, _)| w.max(0.0)),
         ]
     }
 
@@ -315,16 +321,13 @@ impl Style {
         if (factor - 1.0).abs() < 1e-6 {
             return;
         }
-        for (w, _) in [
-            &mut self.border_top,
-            &mut self.border_right,
-            &mut self.border_bottom,
-            &mut self.border_left,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            *w *= factor;
+        if let Some(b) = self.borders.as_deref_mut() {
+            for (w, _) in [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left]
+                .into_iter()
+                .flatten()
+            {
+                *w *= factor;
+            }
         }
         if let Some(ref mut mat) = self.inline_material {
             mat.scale_borders(factor);
@@ -334,16 +337,21 @@ impl Style {
     /// Returns true if any edge has a visible border.
     #[inline]
     pub fn has_visible_border(&self) -> bool {
-        Self::edge_visible(self.border_top)
-            || Self::edge_visible(self.border_right)
-            || Self::edge_visible(self.border_bottom)
-            || Self::edge_visible(self.border_left)
+        let Some(b) = self.borders.as_deref() else {
+            return false;
+        };
+        Self::edge_visible(b.top)
+            || Self::edge_visible(b.right)
+            || Self::edge_visible(b.bottom)
+            || Self::edge_visible(b.left)
     }
 
     /// Whether an image texture is mixed into the fill.
     #[inline]
     pub fn shows_texture(&self) -> bool {
-        self.texture_mix > 0.0 && self.texture.0 > 0
+        self.effects
+            .as_deref()
+            .is_some_and(|e| e.texture_mix > 0.0 && e.texture.0 > 0)
     }
 
     /// Whether this style draws anything of its own: a fill (background,
@@ -358,10 +366,10 @@ impl Style {
             || self.has_visible_border()
             || self.material_id > 0
             || self.inline_material.is_some()
-            || self.gradient_enabled
+            || self.gradient_enabled_val()
             // A gradient border leaves the edge colours transparent, so
             // `has_visible_border` cannot see it.
-            || self.border_gradient.is_some()
+            || self.border_gradient_def().is_some()
             || self.shows_texture()
     }
 
@@ -369,11 +377,9 @@ impl Style {
     /// identical.
     #[inline]
     pub fn uniform_border(&self) -> Option<(f32, Color)> {
-        let t = self.border_top?;
-        if self.border_right == Some(t)
-            && self.border_bottom == Some(t)
-            && self.border_left == Some(t)
-        {
+        let b = self.borders.as_deref()?;
+        let t = b.top?;
+        if b.right == Some(t) && b.bottom == Some(t) && b.left == Some(t) {
             Some(t)
         } else {
             None
@@ -391,7 +397,7 @@ impl Style {
     /// spread. `softness` is the CSS blur radius.
     #[inline]
     pub fn shadow(mut self, softness: f32, color: Color, offset: [f32; 2]) -> Self {
-        self.box_shadows = vec![Shadow {
+        self.effects_mut().box_shadows = vec![Shadow {
             offset,
             blur: softness,
             spread: 0.0,
@@ -405,7 +411,10 @@ impl Style {
     /// shadows, composited in order. Replaces any existing shadows.
     #[inline]
     pub fn box_shadow(mut self, shadows: impl Into<Vec<Shadow>>) -> Self {
-        self.box_shadows = shadows.into();
+        let shadows = shadows.into();
+        if !shadows.is_empty() || self.effects.is_some() {
+            self.effects_mut().box_shadows = shadows;
+        }
         self
     }
 
@@ -414,7 +423,10 @@ impl Style {
     /// `Vec<Filter>`.
     #[inline]
     pub fn filter(mut self, chain: impl Into<FilterChain>) -> Self {
-        self.filter = chain.into();
+        let chain = chain.into();
+        if !chain.is_empty() || self.effects.is_some() {
+            self.effects_mut().filter = chain;
+        }
         self
     }
 
@@ -488,8 +500,8 @@ impl Style {
 
     /// The gap between rows (flex lines, grid rows) in logical pixels.
     #[inline]
-    pub const fn row_gap_px(&self) -> f32 {
-        match self.row_gap {
+    pub fn row_gap_px(&self) -> f32 {
+        match self.insets.as_deref().and_then(|i| i.row_gap) {
             Some(gap) => gap.px(),
             None => self.gap.px(),
         }
@@ -497,8 +509,8 @@ impl Style {
 
     /// The gap between columns (flex items, grid columns) in logical pixels.
     #[inline]
-    pub const fn column_gap_px(&self) -> f32 {
-        match self.column_gap {
+    pub fn column_gap_px(&self) -> f32 {
+        match self.insets.as_deref().and_then(|i| i.column_gap) {
             Some(gap) => gap.px(),
             None => self.gap.px(),
         }
@@ -518,13 +530,11 @@ impl Style {
 
     /// Position insets `[top, right, bottom, left]`.
     #[inline]
-    pub const fn insets(&self) -> [Dimension; 4] {
-        [
-            self.inset_top,
-            self.inset_right,
-            self.inset_bottom,
-            self.inset_left,
-        ]
+    pub fn insets(&self) -> [Dimension; 4] {
+        match self.insets.as_deref() {
+            Some(i) => [i.top, i.right, i.bottom, i.left],
+            None => [Dimension::Auto; 4],
+        }
     }
 
     /// Corner radii in logical pixels, [top-left, top-right, bottom-right,
@@ -542,20 +552,20 @@ impl Style {
 
     /// The declared row gap step, if the row axis overrides the gap.
     #[inline]
-    pub const fn row_gap_step(&self) -> Option<Space> {
-        match self.row_gap {
-            Some(gap) => Some(gap.step()),
-            None => None,
-        }
+    pub fn row_gap_step(&self) -> Option<Space> {
+        self.insets
+            .as_deref()
+            .and_then(|i| i.row_gap)
+            .map(|gap| gap.step())
     }
 
     /// The declared column gap step, if the column axis overrides the gap.
     #[inline]
-    pub const fn column_gap_step(&self) -> Option<Space> {
-        match self.column_gap {
-            Some(gap) => Some(gap.step()),
-            None => None,
-        }
+    pub fn column_gap_step(&self) -> Option<Space> {
+        self.insets
+            .as_deref()
+            .and_then(|i| i.column_gap)
+            .map(|gap| gap.step())
     }
 
     /// The declared padding steps, [top, right, bottom, left].
@@ -599,11 +609,13 @@ impl Style {
     /// tokens change; builders resolve against the neutral tokens.
     pub(crate) fn resolve_design_tokens(&mut self, tokens: &DesignTokens) {
         self.gap.resolve(tokens);
-        for gap in [&mut self.row_gap, &mut self.column_gap]
-            .into_iter()
-            .flatten()
-        {
-            gap.resolve(tokens);
+        if let Some(insets) = self.insets.as_deref_mut() {
+            for gap in [&mut insets.row_gap, &mut insets.column_gap]
+                .into_iter()
+                .flatten()
+            {
+                gap.resolve(tokens);
+            }
         }
         for side in &mut self.padding {
             side.resolve(tokens);
@@ -678,7 +690,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn clip_shape(mut self, shape: Shape) -> Self {
-        self.clip_shape = Some(shape);
+        self.effects_mut().clip_shape = Some(shape);
         self
     }
 
@@ -700,7 +712,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn alpha_mask(mut self, shape: Shape) -> Self {
-        self.alpha_mask = Some(shape);
+        self.effects_mut().alpha_mask = Some(shape);
         self
     }
 
@@ -711,7 +723,7 @@ impl Style {
     /// edge, or higher values (8-20) for a soft vignette-like fade.
     #[inline]
     pub fn alpha_mask_feather(mut self, pixels: f32) -> Self {
-        self.alpha_mask_feather = pixels;
+        self.effects_mut().alpha_mask_feather = pixels;
         self
     }
 
@@ -730,8 +742,8 @@ impl Style {
     /// radius across the element — `BlurRamp::vertical()` creates a progressive
     /// scrim under a toolbar, sharp at its bottom edge and soft at its top.
     /// Has no effect without `backdrop`.
-    pub const fn backdrop_ramp(mut self, ramp: BlurRamp) -> Self {
-        self.backdrop_ramp = Some(ramp);
+    pub fn backdrop_ramp(mut self, ramp: BlurRamp) -> Self {
+        self.effects_mut().backdrop_ramp = Some(ramp);
         self
     }
 
@@ -942,8 +954,8 @@ impl Style {
     ///     .rotation_3d(Rotation3D::euler(15.0, 30.0, 0.0));
     /// ```
     #[inline]
-    pub const fn rotation_3d(mut self, rotation: Rotation3D) -> Self {
-        self.rotation_3d = rotation;
+    pub fn rotation_3d(mut self, rotation: Rotation3D) -> Self {
+        self.effects_mut().rotation_3d = rotation;
         self
     }
 
@@ -952,7 +964,7 @@ impl Style {
     /// Convenience method for the common card flip pattern.
     #[inline]
     pub fn rotate_y(mut self, degrees: f32) -> Self {
-        self.rotation_3d = Rotation3D::rotate_y(degrees);
+        self.effects_mut().rotation_3d = Rotation3D::rotate_y(degrees);
         self
     }
 
@@ -961,7 +973,7 @@ impl Style {
     /// Tilts the element forward or backward.
     #[inline]
     pub fn rotate_x(mut self, degrees: f32) -> Self {
-        self.rotation_3d = Rotation3D::rotate_x(degrees);
+        self.effects_mut().rotation_3d = Rotation3D::rotate_x(degrees);
         self
     }
 
@@ -973,15 +985,15 @@ impl Style {
     /// * `y` - Vertical scale (1.0 = normal)
     /// * `z` - Depth scale (1.0 = normal, affects 3D rotations)
     #[inline]
-    pub const fn scale_3d(mut self, x: f32, y: f32, z: f32) -> Self {
-        self.scale_3d = [x, y, z];
+    pub fn scale_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+        self.effects_mut().scale_3d = [x, y, z];
         self
     }
 
     /// Sets uniform 3D scale.
     #[inline]
-    pub const fn scale_uniform(mut self, scale: f32) -> Self {
-        self.scale_3d = [scale, scale, scale];
+    pub fn scale_uniform(mut self, scale: f32) -> Self {
+        self.effects_mut().scale_3d = [scale, scale, scale];
         self
     }
 
@@ -991,9 +1003,9 @@ impl Style {
     /// A non-zero z lifts the rotation pivot off the view's plane (CSS
     /// `transform-origin`'s z component, a length — never a percentage).
     #[inline]
-    pub const fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
+    pub fn transform_origin_3d(mut self, x: f32, y: f32, z: f32) -> Self {
         self.transform_origin = [x, y];
-        self.transform_origin_z = z;
+        self.effects_mut().transform_origin_z = z;
         self
     }
 
@@ -1019,7 +1031,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn perspective(mut self, distance: f32) -> Self {
-        self.perspective = Some(distance.max(1.0));
+        self.effects_mut().perspective = Some(distance.max(1.0));
         self
     }
 
@@ -1027,8 +1039,8 @@ impl Style {
     /// normalized over this view's rect: (0,0) top-left, (0.5,0.5) center
     /// (default), (1,1) bottom-right (CSS `perspective-origin`).
     #[inline]
-    pub const fn perspective_origin(mut self, x: f32, y: f32) -> Self {
-        self.perspective_origin = [x, y];
+    pub fn perspective_origin(mut self, x: f32, y: f32) -> Self {
+        self.effects_mut().perspective_origin = [x, y];
         self
     }
 

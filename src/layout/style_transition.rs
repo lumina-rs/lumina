@@ -232,7 +232,7 @@ mod tests {
             "rotation should be mid-flight, got {mid_rot}"
         );
         assert_eq!(
-            eff_mid.rotation_3d,
+            eff_mid.rotation_3d_val(),
             crate::api::Rotation3D::None,
             "2D rotation transition must not promote rotation_3d to an identity quaternion"
         );
@@ -321,7 +321,12 @@ mod tests {
 
         let eff = tree.compute_effective_style(tree.root(), &ctx);
         assert!(eff.background.r > 0.0 && eff.background.b > 0.0);
-        assert_near(eff.scale_3d[0], 1.1, 1e-3, "hover scale still applies");
+        assert_near(
+            eff.scale_3d_val()[0],
+            1.1,
+            1e-3,
+            "hover scale still applies",
+        );
     }
 
     #[test]
@@ -411,7 +416,7 @@ mod tests {
         ctx.update_animations(DT);
         let mid = tree.compute_effective_style(tree.root(), &ctx);
         assert!(
-            mid.inline_gradient.is_some(),
+            mid.inline_gradient_ref().is_some(),
             "blending into a gradient produces an interpolated gradient"
         );
 
@@ -422,12 +427,12 @@ mod tests {
         ctx.update_animations(DT);
         let mid_back = tree.compute_effective_style(tree.root(), &ctx);
         assert!(
-            mid_back.inline_gradient.is_some(),
+            mid_back.inline_gradient_ref().is_some(),
             "blending back to flat keeps interpolated gradient mid-flight"
         );
         ctx.settle_animations();
         let settled_back = tree.compute_effective_style(tree.root(), &ctx);
-        assert!(settled_back.inline_gradient.is_none());
+        assert!(settled_back.inline_gradient_ref().is_none());
     }
 
     #[test]

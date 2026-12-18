@@ -24,7 +24,7 @@ pub(crate) fn check_scroll_panel(harness: &mut CompositorTestHarness) {
             &[
                 group(checkerboard()),
                 ClippedQuadGroup {
-                    scroll_container_key: Some(key.clone()),
+                    scroll_container_key: Some(std::sync::Arc::from(key.as_str())),
                     ..group(vec![glass(PANEL)])
                 },
             ],
@@ -90,7 +90,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                         // cached container); the compositor must tighten it to
                         // `ScrollContainerInfo::clip`.
                         clip_rect: Some([0.0, 0.0, W as f32, H as f32]),
-                        scroll_container_key: Some(key.clone()),
+                        scroll_container_key: Some(std::sync::Arc::from(key.as_str())),
                         quads: vec![overscan_quad.clone(), panel.clone()],
                         ..Default::default()
                     },
@@ -158,13 +158,13 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                     group(checkerboard()),
                     ClippedQuadGroup {
                         clip_rect: Some(outer_bounds),
-                        scroll_container_key: Some(outer_key.clone()),
+                        scroll_container_key: Some(std::sync::Arc::from(outer_key.as_str())),
                         quads: vec![outer_bar.clone()],
                         ..Default::default()
                     },
                     ClippedQuadGroup {
                         clip_rect: Some(inner_bounds),
-                        scroll_container_key: Some(inner_key.clone()),
+                        scroll_container_key: Some(std::sync::Arc::from(inner_key.as_str())),
                         quads: vec![inner_glass.clone()],
                         ..Default::default()
                     },
@@ -250,7 +250,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
                     ClippedQuadGroup {
                         clip_rect: Some([0.0, 0.0, W as f32, H as f32]),
                         alpha_mask: Some(mask.clone()),
-                        scroll_container_key: Some(key.clone()),
+                        scroll_container_key: Some(std::sync::Arc::from(key.as_str())),
                         quads: vec![card_glass.clone()],
                         ..Default::default()
                     },
@@ -337,7 +337,7 @@ pub(crate) fn check_scroll_text(harness: &mut CompositorTestHarness) {
                     .corner_radius(12.0)
                     .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
             ],
-            scroll_container_key: Some(scroll_key.clone()),
+            scroll_container_key: Some(std::sync::Arc::from(scroll_key.as_str())),
             ..Default::default()
         },
     ];
@@ -377,7 +377,7 @@ pub(crate) fn check_scroll_text(harness: &mut CompositorTestHarness) {
         render_layer: Default::default(),
         text_scale: 1.0,
         rotation: 0.0,
-        scroll_container_key: Some(scroll_key),
+        scroll_container_key: Some(std::sync::Arc::from(scroll_key)),
         filter_layer: None,
         isolated_layer: None,
         screen_layer: None,

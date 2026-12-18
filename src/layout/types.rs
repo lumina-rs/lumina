@@ -338,7 +338,7 @@ fn outer_shadow_reach(style: &crate::api::Style) -> f32 {
             .map(|s| s.offset[0].hypot(s.offset[1]) + 1.5 * s.blur + s.spread.max(0.0))
             .fold(0.0, f32::max)
     }
-    let mut reach = reach_of(&style.box_shadows);
+    let mut reach = reach_of(style.box_shadows());
     if let Some(material) = &style.inline_material {
         reach = reach.max(reach_of(material.shadows()));
     }
@@ -432,7 +432,12 @@ pub struct ClippedQuadGroup {
     /// Key of the scroll container this group belongs to, if any.
     /// When set, the compositor can route this group through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
-    pub scroll_container_key: Option<String>,
+    pub scroll_container_key: Option<std::sync::Arc<str>>,
+    /// Optional pre-lowered GPU instances aligned 1:1 with [`quads`](Self::quads)
+    /// for pure quads replayed from `SceneCache` (empty when not populated or
+    /// invalidated by post-walk quad mutation).
+    #[doc(hidden)]
+    pub prelowered: Vec<Option<crate::backend::buffers::QuadInstance>>,
 }
 
 impl ClippedQuadGroup {
@@ -927,7 +932,7 @@ pub struct PositionedText {
     /// Key of the scroll container this text belongs to, if any.
     /// When set, the compositor can route this text through content layer
     /// caching (render to offscreen texture, blit with scroll offset).
-    pub scroll_container_key: Option<String>,
+    pub scroll_container_key: Option<std::sync::Arc<str>>,
     /// Identity of the `filter` layer this text belongs to, if any
     /// ([`FilterRegion::identity`]). When set, this glyph is part of a filtered
     /// subtree: the compositor renders it into that layer's offscreen RTT (in
@@ -953,7 +958,7 @@ pub struct PositionedText {
     pub screen_layer: Option<u8>,
     /// The view's own key, if set. Used as the cache key for text hit-testing
     /// so widgets can look up click-to-position results by their view key.
-    pub view_key: Option<String>,
+    pub view_key: Option<std::sync::Arc<str>>,
     /// Text editing decorations (caret, selection).
     /// Propagated from [`TextContent::edit_info`] unchanged — geometry is
     /// computed by the compositor using the shaped text buffer.
@@ -1518,10 +1523,10 @@ impl TraversalPosition {
         height: f32,
         scale: f32,
     ) -> Option<crate::api::PerspectiveCamera> {
-        match style.perspective {
+        match style.perspective_val() {
             Some(d) => Some(crate::api::PerspectiveCamera::for_rect(
                 d * scale,
-                style.perspective_origin,
+                style.perspective_origin_val(),
                 x,
                 y,
                 width,
@@ -1568,7 +1573,7 @@ pub struct TraversalContext<'a> {
     /// RGB, where they leave one (see [`PositionedText::paper`]).
     pub paper: Option<[f32; 3]>,
     /// Key of the nearest `Overflow::Scroll` ancestor.
-    pub scroll_key: Option<&'a str>,
+    pub scroll_key: Option<&'a std::sync::Arc<str>>,
     /// Whether to apply render transforms (scale, opacity, translation).
     pub apply_transform: bool,
     /// Scroll offset interpolation factor (0.0–1.0 for frame-to-frame smoothing).

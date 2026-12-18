@@ -162,7 +162,7 @@ mod tests {
     fn groups_rendered_through_a_target_keep_their_overlay_layer_quads() {
         let through_target = [
             ClippedQuadGroup {
-                scroll_container_key: Some("list".to_string()),
+                scroll_container_key: Some(std::sync::Arc::from("list")),
                 ..mixed_group()
             },
             ClippedQuadGroup {
@@ -266,7 +266,7 @@ mod tests {
         #[test]
         fn overlay_layer_text_inside_a_target_stays_there() {
             let scrolled = QueuedText {
-                scroll_container_key: Some("list".to_string()),
+                scroll_container_key: Some(std::sync::Arc::from("list")),
                 ..overlay_layer_text()
             };
             let on_a_screen = QueuedText {

@@ -116,7 +116,7 @@ impl App {
         self.tree
             .generate_animated_quads(&self.state)
             .into_iter()
-            .filter(|quad| quad.style.outline_only)
+            .filter(|quad| quad.style.is_outline_only())
             .collect()
     }
 
@@ -157,7 +157,7 @@ fn tab_onto_a_group_rings_the_part_that_follows_it() {
         [20.0, 20.0],
         "the ring is the part's outline"
     );
-    assert_eq!(rings[0].style.outline_width, RING_WIDTH);
+    assert_eq!(rings[0].style.outline_width_val(), RING_WIDTH);
 }
 
 #[test]

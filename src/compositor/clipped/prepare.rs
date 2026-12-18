@@ -40,7 +40,7 @@ struct ConvertedGroup {
     screen_layer: Option<u8>,
     shared_element: bool,
     instances: Vec<QuadInstance>,
-    scroll_container_key: Option<String>,
+    scroll_container_key: Option<std::sync::Arc<str>>,
     filter: Option<FilterLayer>,
     isolated_layer: Option<IsolatedLayer>,
 }
@@ -496,7 +496,21 @@ impl Compositor {
 
         let raw_instances: Vec<Vec<QuadInstance>> = groups
             .iter()
-            .map(|group| self.convert_quads(&group.quads))
+            .map(|group| {
+                if group.prelowered.len() == group.quads.len() {
+                    group
+                        .quads
+                        .iter()
+                        .zip(&group.prelowered)
+                        .map(|(quad, pre)| match pre {
+                            Some(inst) => *inst,
+                            None => quad.to_instance(self),
+                        })
+                        .collect()
+                } else {
+                    self.convert_quads(&group.quads)
+                }
+            })
             .collect();
 
         // Promote crisp RoundedRect alpha masks into single-pass clipping when
@@ -924,7 +938,7 @@ impl Compositor {
         let mut direct_scroll_keys: HashSet<String> = group_ranges
             .iter()
             .filter(|gr| gr.has_backdrop())
-            .filter_map(|gr| gr.scroll_container_key.clone())
+            .filter_map(|gr| gr.scroll_container_key.as_deref().map(str::to_owned))
             .collect();
         for sc in scroll_containers {
             if !self
@@ -1008,7 +1022,7 @@ impl Compositor {
             overlay_index: Option<usize>,
             screen_layer: Option<u8>,
             shared_element: bool,
-            scroll_key: Option<String>,
+            scroll_key: Option<std::sync::Arc<str>>,
         }
         let mut band_of_filter: HashMap<FilterBandKey, u32> = HashMap::new();
         for gr in &group_ranges {
@@ -1794,7 +1808,7 @@ fn promote_post_split_rounded_masks<'a>(
         Option<usize>,
         Option<u8>,
         bool,
-        Option<String>,
+        Option<std::sync::Arc<str>>,
         u32,
     );
 

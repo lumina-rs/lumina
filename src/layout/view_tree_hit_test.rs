@@ -444,7 +444,7 @@ pub(super) fn rotate_vec(dx: f32, dy: f32, angle: f32) -> (f32, f32) {
 /// Quad packing lets `rotation_3d` override `rotation`, and 3D rotation is
 /// paint-only, so a view with one keeps its flat layout rect here.
 pub(super) fn planar_rotation(style: &Style) -> Option<f32> {
-    (style.rotation != 0.0 && style.rotation_3d.is_identity()).then_some(style.rotation)
+    (style.rotation != 0.0 && style.rotation_3d_val().is_identity()).then_some(style.rotation)
 }
 
 /// Rotates a point about a pivot by `angle` radians using the vertex

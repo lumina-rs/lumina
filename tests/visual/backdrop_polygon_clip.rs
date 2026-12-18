@@ -87,6 +87,7 @@ fn polygon_backdrop_composites_on_the_clipped_path() {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }];
     let clipped = harness
         .render_clipped_groups(&groups, wgpu::Color::BLACK)

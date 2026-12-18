@@ -18,11 +18,14 @@ use crate::api::filter::{BlurRamp, Filter, FilterChain};
 
 mod effects;
 mod query;
+mod storage;
 mod visual;
 
 #[cfg(test)]
 pub(crate) use query::lerp_shadows;
 pub(crate) use query::{Adjustments, VisualStyleSnapshot};
+use storage::{DEFAULT_SHAPE, EMPTY_FILTER_CHAIN, EMPTY_GRID_TRACKS, EMPTY_SHADOWS, StyleInsets};
+pub use storage::{EdgeBorders, GridStyle, StyleEffects};
 
 /// Style properties for a view.
 ///
@@ -82,537 +85,81 @@ pub struct Style {
     pub flex_basis: Dimension,
     /// Gap between children; [`Space::None`] unless set.
     gap: Resolved<Space>,
-    /// Row gap override; `None` falls back to [`gap`](Self::gap).
-    row_gap: Option<Resolved<Space>>,
-    /// Column gap override; `None` falls back to [`gap`](Self::gap).
-    column_gap: Option<Resolved<Space>>,
 
-    // === Grid Properties ===
-    /// Explicit column tracks for a grid container (CSS
-    /// `grid-template-columns`). Empty (default) means no explicit columns —
-    /// auto-placement creates implicit tracks sized by
-    /// [`grid_auto_columns`](Self::grid_auto_columns).
-    pub grid_template_columns: Vec<GridTrack>,
-
-    /// Explicit row tracks for a grid container (CSS `grid-template-rows`).
-    /// Empty (default) means no explicit rows.
-    pub grid_template_rows: Vec<GridTrack>,
-
-    /// Sizing for implicit rows created by auto-placement (CSS
-    /// `grid-auto-rows`). Empty (default) means `auto`.
-    pub grid_auto_rows: Vec<GridTrack>,
-
-    /// Sizing for implicit columns created by auto-placement (CSS
-    /// `grid-auto-columns`). Empty (default) means `auto`.
-    pub grid_auto_columns: Vec<GridTrack>,
-
-    /// How auto-placed children flow into tracks (CSS `grid-auto-flow`).
-    pub grid_auto_flow: GridAutoFlow,
-
-    /// This view's column placement when its **parent** is a grid container
-    /// (CSS `grid-column`). Inert under a flex parent, as in CSS.
-    pub grid_column: GridPlacement,
-
-    /// This view's row placement when its **parent** is a grid container
-    /// (CSS `grid-row`). Inert under a flex parent, as in CSS.
-    pub grid_row: GridPlacement,
-
-    /// Margin around the element.
-    ///
-    /// # Layout Behavior
-    ///
-    /// Margin values are passed to Taffy for flexbox/grid layout. In flexbox,
-    /// margin creates space between this element and its siblings or parent edges.
-    ///
-    /// # Inspector Visualization
-    ///
-    /// The visual inspector displays margin as a colored box around the element.
-    /// This visualization assumes margin represents actual spacing, not positioning.
-    ///
-    /// # Recommended Patterns
-    ///
-    /// - **Centering**: Use `justify_content` and `align_items` on parent
-    /// - **Sibling spacing**: Use `gap` on parent
-    /// - **Internal spacing**: Use `padding`
-    /// - **Specific coordinates**: Use `position: Position::Absolute` with `top`/`left`/etc.
-    ///
-    /// # Format
-    ///
-    /// `[top, right, bottom, left]` in pixels.
+    /// Margin around the element `[top, right, bottom, left]` in pixels.
     margin: [f32; 4],
 
     // === Position Properties ===
-    /// Position mode for this element.
-    ///
-    /// - `Relative` (default): Element participates in normal layout flow.
-    /// - `Absolute`: Element is removed from flow and positioned via inset properties.
-    ///
-    /// See [`Position`] for details.
+    /// Position mode for this element (`Relative` or `Absolute`).
     pub position: Position,
 
-    /// Distance from the top edge of the positioned ancestor.
-    ///
-    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    inset_top: Dimension,
-
-    /// Distance from the right edge of the positioned ancestor.
-    ///
-    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    inset_right: Dimension,
-
-    /// Distance from the bottom edge of the positioned ancestor.
-    ///
-    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    inset_bottom: Dimension,
-
-    /// Distance from the left edge of the positioned ancestor.
-    ///
-    /// Only applies when `position` is `Absolute`. Ignored for `Relative`.
-    /// Supports pixels (`Dimension::Px`) and percentages (`Dimension::Percent`).
-    inset_left: Dimension,
-
-    // === Visual Properties ===
-    /// Shape primitive for this element.
-    ///
-    /// By default, elements are rounded rectangles (`Shape::RoundedRect`).
-    /// Use `Shape::Ellipse` for circles/ovals, `Shape::Line` for separators,
-    /// or `Shape::Polygon` (via constructors like `Shape::triangle()`) for
-    /// custom shapes.
-    pub shape: Shape,
-
-    /// Deferred shape that resolves after layout when the view's dimensions are known.
-    ///
-    /// When set, this takes precedence over [`shape`](Self::shape) during rendering.
-    /// The deferred shape is resolved to a concrete [`Shape`] using the view's
-    /// final layout dimensions.
-    ///
-    /// This is useful for shapes like callouts that need pixel-to-normalized
-    /// coordinate conversion, which requires knowing the element size.
-    pub deferred_shape: Option<DeferredShape>,
-
-    /// Stroke pattern for dashed/dotted lines and borders.
-    ///
-    /// Applies to `Shape::Line` fill and to borders on any shape.
-    pub stroke_pattern: StrokePattern,
-
-    /// Background color
+    // === Core Visual Properties ===
+    /// Background color.
     pub background: Color,
-    /// Corner radii [top-left, top-right, bottom-right, bottom-left].
+    /// Corner radii `[top-left, top-right, bottom-right, bottom-left]`.
     pub(super) corner_radii: [Resolved<Radius>; 4],
-    /// Per-edge border: top edge `(width, color)`.
-    border_top: Option<(f32, Color)>,
-    /// Per-edge border: right edge `(width, color)`.
-    border_right: Option<(f32, Color)>,
-    /// Per-edge border: bottom edge `(width, color)`.
-    border_bottom: Option<(f32, Color)>,
-    /// Per-edge border: left edge `(width, color)`.
-    border_left: Option<(f32, Color)>,
-    /// Gradient painted into the border annulus (CSS `border-image`).
-    ///
-    /// Spans the border box in the shape's local space and is clipped to the
-    /// border band, compositing over the edge border colours — an opaque
-    /// gradient replaces them, a translucent one tints them. Registered with
-    /// the `GradientBuffer` at quad conversion, like
-    /// [`inline_gradient`](Self::inline_gradient).
-    pub border_gradient: Option<Box<crate::backend::gradients::GradientDefinition>>,
-    /// CSS `box-shadow` list: stacked outer and inset shadows, in paint order.
-    /// Empty = no shadow.
-    pub box_shadows: Vec<Shadow>,
-
-    /// CSS `filter`: an ordered, per-element post-process chain — colour grading
-    /// now, plus `blur`/`drop-shadow` via the layer-filter pipeline. Empty = none.
-    pub filter: FilterChain,
-
-    /// Opacity of everything this view's own box paints (0.0 = invisible,
-    /// 1.0 = as painted).
-    ///
-    /// Applied to the finished pixel, after the fill, image, gradient, border
-    /// and shadows composite, so they fade as one surface. Text and
-    /// descendants are untouched; [`subtree_opacity`](Self::subtree_opacity)
-    /// reaches those. Defaults to `1.0`. Override-layer opacity (from
-    /// [`StyleOverride::opacity`]) stacks multiplicatively with this value.
+    /// Opacity of everything this view's own box paints (`0.0..=1.0`).
     pub opacity: f32,
-
-    /// Padding inside the element, [top, right, bottom, left].
+    /// Padding inside the element `[top, right, bottom, left]`.
     padding: [Resolved<Space>; 4],
-
-    /// Controls how content that overflows this View's bounds is handled.
-    ///
-    /// - `Visible` (default): Children extending beyond bounds are fully rendered
-    /// - `Hidden`: Children are clipped to this View's bounds (enables scroll containers)
+    /// Overflow clipping / scrolling behavior.
     pub overflow: Overflow,
-
-    /// When true and `overflow` is `Scroll`, render this container's children to
-    /// an offscreen texture and cache that texture across frames.
-    ///
-    /// This is an opt-in optimization for scroll containers with heavy static
-    /// content (long documents, large forms). Leave `false` when the container
-    /// simply clips and scrolls interactive UI — every interaction (hover,
-    /// press, focus) invalidates the cache, so the offscreen pass becomes pure
-    /// overhead.
-    ///
-    /// Default: `false` (direct rendering every frame).
+    /// Opt-in offscreen texture caching for `Overflow::Scroll` containers.
     pub cache_scroll_content: bool,
-
-    /// When true, this view and its subtree render directly in the main scene
-    /// pass (clipped to ancestor scroll viewports) rather than being baked into
-    /// an ancestor [`cache_scroll_content`](Self::cache_scroll_content) texture.
-    ///
-    /// Changes inside an excluded subtree — scroll offsets, `NodeTransform`
-    /// fades/offsets, interaction state, or out-of-flow `patch_subtree` updates
-    /// — never invalidate ancestor cached scroll containers, and the subtree's
-    /// `z_index` orders it directly in the main pass (e.g. above nested cached
-    /// scroll blits).
-    ///
-    /// Default: `false`.
+    /// Exclude this view and its subtree from an ancestor cached scroll RTT.
     pub exclude_from_scroll_cache: bool,
-
-    /// Whether to apply backdrop blur effect
+    /// Whether to apply backdrop blur effect.
     pub backdrop: bool,
-    /// Where the backdrop blur ramps from sharp to `backdrop_blur` across the
-    /// element; `None` blurs uniformly.
-    pub backdrop_ramp: Option<BlurRamp>,
-    /// Backdrop blur amount
+    /// Backdrop blur radius in logical pixels.
     pub backdrop_blur: f32,
 
     // === Transform Properties ===
-    /// Z-index for depth ordering. Higher values render on top.
-    /// Used by painter's algorithm to sort quads before rendering.
-    /// Default is 0.0. Siblings with equal z_index maintain tree order.
+    /// Z-index for depth ordering.
     pub z_index: f32,
-
-    /// Horizontal skew/shear factor for slanted geometry.
-    /// Positive values slant right, negative slant left.
+    /// Horizontal skew/shear factor.
     pub skew_x: f32,
-    /// Rotation angle in radians around the transform origin (2D rotation).
+    /// 2D rotation angle in radians around `transform_origin`.
     pub rotation: f32,
-    /// Transform origin as normalized coordinates [x, y] where (0,0) is top-left
-    /// and (1,1) is bottom-right. Default is [0.5, 0.5] (center).
-    /// Transforms (rotation, skew) are applied around this point.
+    /// Transform origin as normalized coordinates `[x, y]`.
     pub transform_origin: [f32; 2],
-    /// Translation offset [x, y] in pixels.
-    /// Applied after layout, useful for hover "lift" or press "push" effects.
+    /// Paint-time translation offset `[x, y]` in pixels.
     pub translation: [f32; 2],
-
-    /// Cascading subtree scale factor.
-    ///
-    /// When set to a value other than 1.0, all descendant views' positions, sizes,
-    /// corner radii, border widths, font sizes, and other dimensional properties
-    /// are multiplied by this factor during rendering. Layout (Taffy) is NOT affected —
-    /// this is a paint-phase transform only.
-    ///
-    /// Subtree scales compose multiplicatively through the tree:
-    /// parent `subtree_scale(2.0)` + child `subtree_scale(0.5)` = effective 1.0 for grandchildren.
-    ///
-    /// This is the primitive for zoomable canvases: set `subtree_scale` on the
-    /// canvas container and all content scales around the layout origin.
+    /// Cascading paint-time subtree scale factor.
     pub subtree_scale: f32,
-
-    /// Opacity of this view and everything beneath it, composing
-    /// multiplicatively through the tree like CSS `opacity`.
-    ///
-    /// Unlike [`opacity`](Self::opacity), which dims only this view's own
-    /// box, this reaches its text and every descendant.
-    /// Each primitive is dimmed on its own, so overlapping translucent
-    /// descendants blend individually rather than as one flattened surface.
-    /// Defaults to `1.0`.
+    /// Cascading paint-time subtree opacity factor.
     pub subtree_opacity: f32,
 
     // === Text Properties ===
-    /// Default text color for this view's text content and descendants.
-    /// When set, overrides inherited text color during rendering.
-    /// Useful for themed roots and hover/pressed states that change text color.
+    /// Inheritable text color override.
     pub text_color: Option<Color>,
-    /// Inheritable font family for this view's text content and descendants.
-    ///
-    /// Flows down the view tree like [`text_color`](Self::text_color): a child's
-    /// `Style::font_family` overrides its parent's, and an explicit
-    /// [`View::font_family`](crate::View::font_family) / `TextContent::font_family`
-    /// overrides the inherited value.
+    /// Inheritable font family override.
     pub font_family: Option<std::sync::Arc<str>>,
 
-    // === 3D Transform Properties ===
-    /// 3D rotation using axis-angle, euler, or quaternion representation.
-    /// When set, overrides the 2D `rotation` field.
-    pub rotation_3d: Rotation3D,
-    /// 3D scale factors [x, y, z]. Default is [1.0, 1.0, 1.0].
-    pub scale_3d: [f32; 3],
-    /// Z component of the transform origin, in logical pixels (a length,
-    /// like CSS `transform-origin`'s z — never a percentage). Combined
-    /// with `transform_origin` [x, y] to form a 3D pivot; a non-zero value
-    /// lifts the rotation pivot off the view's plane. Default is 0.0.
-    pub transform_origin_z: f32,
-
-    /// Camera distance for perspective-projecting descendants' 3D
-    /// rotations, in logical pixels (CSS `perspective: <px>` on a
-    /// container).
-    ///
-    /// `None` (the default) means no camera: descendants' 3D rotations
-    /// project orthographically, exactly as before. `Some(d)` establishes
-    /// a camera `d` px in front of this view; descendants with
-    /// [`rotation_3d`](Self::rotation_3d) foreshorten toward one shared
-    /// vanishing point (see [`perspective_origin`](Self::perspective_origin)),
-    /// so a column of folding children reads as one coherent 3D space.
-    /// Smaller distances exaggerate the effect; 500–1200 px feel like CSS.
-    ///
-    /// Applies to the whole subtree until a nearer ancestor re-declares
-    /// it; the declaring view's own quad is not projected (CSS behavior).
-    /// Paint-only: layout, clipping, and hit-testing use the flat rect.
-    pub perspective: Option<f32>,
-
-    /// Vanishing point of [`perspective`](Self::perspective), normalized
-    /// over this view's rect: (0,0) top-left, (0.5,0.5) center (default),
-    /// (1,1) bottom-right (CSS `perspective-origin`). Ignored when
-    /// `perspective` is `None`.
-    pub perspective_origin: [f32; 2],
-
     // === Material Reference ===
-    /// Material ID for shared effects (border, shadow, gradient, texture, backdrop).
-    /// 0 = no material (effects come from Style properties instead).
-    /// Non-zero values reference materials in a MaterialCache.
+    /// Pre-registered material ID (`0` = none).
     pub material_id: u32,
-
-    /// Inline material for advanced effects (displacement, specular, inset, etc.).
-    ///
-    /// When set, this material is auto-registered during quad conversion. This enables
-    /// the high-level View/Style API to use optical materials without manual pre-registration.
-    ///
-    /// Takes precedence over `material_id` and Style effect properties.
+    /// Inline optical material auto-registered during quad conversion.
     pub inline_material: Option<Box<Material>>,
 
-    // === Gradient Properties ===
-    /// Gradient start color. When gradient is enabled, this replaces the solid background.
-    pub gradient_start: Color,
-    /// Gradient end color.
-    pub gradient_end: Color,
-    /// Gradient angle in radians. 0 = left-to-right, PI/2 = top-to-bottom.
-    pub gradient_angle: f32,
-    /// Whether gradient is enabled. When false, uses solid background color.
-    pub gradient_enabled: bool,
-    /// Whether the simple gradient is conic (angular sweep) rather than linear.
-    pub gradient_conic: bool,
-    /// Interpolation color space for the simple 2-color gradient.
-    ///
-    /// The default (`LinearSrgb`) mixes on the GPU's simple gradient path.
-    /// Any other space promotes the gradient to a full
-    /// [`GradientDefinition`](crate::backend::gradients::GradientDefinition)
-    /// at quad conversion, since only the multi-stop sampler interpolates in
-    /// Oklab or gamma sRGB. Ignored when `advanced_gradient_id` or
-    /// `inline_gradient` is set — those carry their own color space.
-    ///
-    /// Under gamma compositing
-    /// ([`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb)) the default
-    /// follows the blend space: browsers interpolate default CSS gradients
-    /// on encoded values. An explicit `LinearSrgb` is indistinguishable from
-    /// the default — for authored linear-light interpolation under gamma
-    /// compositing, use [`inline_gradient`](Self::inline_gradient) with
-    /// [`in_srgb_linear`](crate::Gradient::in_srgb_linear), which keeps its
-    /// space in every mode.
-    pub gradient_color_space: crate::backend::gradients::ColorSpace,
-    /// Advanced gradient ID into GradientBuffer.
-    ///
-    /// When non-zero, overrides the simple 2-color gradient with a multi-stop
-    /// gradient from the GradientBuffer. Supports:
-    /// - Any number of color stops
-    /// - Linear, radial, and conic types
-    /// - Perceptual Oklab color interpolation
-    /// - Tile modes (clamp, repeat, mirror)
-    pub advanced_gradient_id: u32,
-    /// Inline gradient definition for auto-registration.
-    ///
-    /// When set, the gradient is automatically registered with the GradientBuffer
-    /// during rendering (in `Quad::to_instance()`). This allows widgets to use
-    /// multi-stop gradients without needing direct compositor access.
-    ///
-    /// Takes precedence over both simple 2-color gradients and `advanced_gradient_id`.
-    pub inline_gradient: Option<Box<crate::backend::gradients::GradientDefinition>>,
-
-    // === Material Properties ===
-    /// Texture to blend with the background color.
-    pub texture: TextureId,
-    /// Blend factor between vector color and texture (0.0 = pure color, 1.0 = pure texture).
-    pub texture_mix: f32,
-    /// Texture tiling scale [x, y]. Default is [1.0, 1.0].
-    pub texture_scale: [f32; 2],
-    /// Normalized sub-rectangle `[u0, v0, u_span, v_span]` for atlas-packed
-    /// textures (such as the SVG icon atlas). Default is `[0.0, 0.0, 1.0, 1.0]`.
-    pub(crate) texture_uv_rect: [f32; 4],
-    /// Texture array layer index for use with [`TextureArray`].
-    ///
-    /// When using a texture array (multiple same-sized textures packed into layers),
-    /// this specifies which layer to sample. Default is 0.
-    ///
-    /// This field is ignored when using regular textures (non-array).
-    pub texture_layer: u32,
-    /// When true, the texture's alpha channel is used as a stencil for the fill color.
-    ///
-    /// In template mode, `output.rgb = fill_color.rgb` and `output.a = fill_color.a * texture.a`.
-    /// This enables icon tinting: rasterize an SVG once in white, then tint to any color at render time.
-    pub texture_is_template: bool,
-    /// The texture is one of Lumina's own render targets — the image of a
-    /// transformed tree — rather than an image. Its texels are premultiplied
-    /// in the frame's encoding, which the shader undoes. Only the compositor
-    /// binds such a texture, so only it sets this.
-    pub(crate) texture_is_render_target: bool,
-    /// Controls how an image texture maps to the view's layout box.
-    ///
-    /// Only relevant when `texture_mix > 0.0` and `image_fit` is not the default.
-    /// See [`ImageFit`] for details.
-    pub image_fit: ImageFit,
-
-    // === Distortion Properties ===
-    /// SDF distortion strength for wobbly/hand-painted edges.
-    /// 0.0 = crisp edges, higher values = more organic wobble.
-    pub distortion: f32,
-
     // === Interaction Properties ===
-    /// Cursor style when hovering over this view.
-    /// The application event loop should call `window.set_cursor()` based on
-    /// the hovered view's cursor style.
+    /// Cursor style on hover.
     pub cursor: CursorStyle,
-
-    /// Whether this view participates in hit testing for pointer events.
-    ///
-    /// When `false`, pointer events pass through this view to views behind it.
-    /// This is useful for visual-only elements that shouldn't block interaction
-    /// with underlying content.
-    ///
-    /// Default is `true` (normal hit testing).
+    /// Whether this view participates in pointer hit testing.
     pub pointer_events: bool,
-
-    /// Whether this view and its entire subtree are inert (non-interactive).
-    ///
-    /// When `true`, the view and all descendants are skipped during hit testing,
-    /// focus traversal, and event dispatch. The subtree is rendered normally but
-    /// is entirely non-interactive — no hover, click, scroll, or keyboard focus.
-    ///
-    /// This differs from [`pointer_events`](Self::pointer_events) which only
-    /// affects the view itself while still allowing children to receive events.
-    ///
-    /// Default is `false`.
+    /// Whether this view and its subtree are non-interactive.
     pub inert: bool,
-
-    /// Whether scrolls stay inside this view.
-    ///
-    /// A scroll that the scrollers under the pointer decline climbs to the
-    /// next scroller up the tree — an inner list pinned at its end hands the
-    /// gesture to the page. When `true`, that climb ends at this view: nothing
-    /// above it receives a scroll that began inside it. The equivalent of CSS
-    /// `overscroll-behavior: contain`, for a modal body, a map or a code editor.
-    ///
-    /// Default is `false` (scrolls chain).
+    /// Whether scroll gestures stop chaining at this view.
     pub contain_scroll: bool,
 
-    // === Interaction Ripple & Reveal ===
-    /// Ripple overlay color. When `Some`, enables Material Design-style ripple
-    /// effects on pointer interaction. Typically `text_color.with_alpha(0.12)`.
-    pub ripple_color: Option<Color>,
-    /// Reveal highlight color. When `Some`, enables Windows Fluent-style
-    /// cursor-tracking radial light on hover. Typically `text_color.with_alpha(0.08)`.
-    pub reveal_color: Option<Color>,
-
-    // === Outline Properties (Focus Rings) ===
-    /// Outline width in pixels (for focus rings).
-    /// Outlines render outside the element bounds, similar to CSS `outline`.
-    pub outline_width: f32,
-    /// Outline color.
-    pub outline_color: Color,
-    /// Gap between element border and outline.
-    pub outline_offset: f32,
-    /// Paint only the outline band, nothing of the element itself.
-    ///
-    /// Set on the clone of an element's quad that carries its outline (see
-    /// [`Quad::outline_clone`](crate::Quad::outline_clone)). The clone keeps
-    /// the element's shape, transforms and material so the band follows the
-    /// element's own SDF; this marker tells the shader to draw the band and
-    /// skip fill, border, shadows and effects.
-    pub outline_only: bool,
-
-    // === Clip Properties ===
-    /// Clip shape for children of this view.
-    ///
-    /// When set, children are clipped to this shape using stencil-based rendering.
-    /// This enables non-rectangular clipping such as circular avatars, polygon masks,
-    /// and other shape-based content clipping.
-    ///
-    /// Unlike `overflow: Overflow::Hidden` which clips to axis-aligned rectangles,
-    /// `clip_shape` clips to arbitrary SDF shapes (ellipses, polygons, rounded rects
-    /// with per-corner radii, etc.).
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Circular clip for an avatar container
-    /// Style::new()
-    ///     .size(96.0, 96.0)
-    ///     .clip_shape(Shape::Ellipse)
-    ///
-    /// // Rounded rectangle clip
-    /// Style::new()
-    ///     .size(200.0, 150.0)
-    ///     .clip_shape(Shape::RoundedRect)
-    ///     .corner_radius(Radius::Xl)
-    ///
-    /// // Hexagonal clip
-    /// Style::new()
-    ///     .size(100.0, 100.0)
-    ///     .clip_shape(Shape::hexagon())
-    /// ```
-    pub clip_shape: Option<Shape>,
-
-    /// Alpha mask shape for children of this view.
-    ///
-    /// When set, children are rendered to an offscreen texture, the mask shape
-    /// is rendered to an R8 alpha texture with smooth SDF falloff, and the two
-    /// are composited together. This enables gradient/feathered clipping where
-    /// content fades at the mask boundary instead of being sharply cut.
-    ///
-    /// For hard-edge clipping, prefer [`clip_shape`](Self::clip_shape) which
-    /// uses the stencil buffer (cheaper — no offscreen texture needed).
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Soft circular mask with 8px feathered edge
-    /// Style::new()
-    ///     .size(200.0, 200.0)
-    ///     .alpha_mask(Shape::Ellipse)
-    ///     .alpha_mask_feather(8.0)
-    ///
-    /// // Hexagonal mask with default anti-aliased edge
-    /// Style::new()
-    ///     .size(150.0, 150.0)
-    ///     .alpha_mask(Shape::hexagon())
-    /// ```
-    pub alpha_mask: Option<Shape>,
-
-    /// Feather width for alpha mask edge softness in logical pixels.
-    ///
-    /// Controls how many pixels the mask transitions from fully opaque (inside)
-    /// to fully transparent (outside). Defaults to 1.0 (anti-aliased edge).
-    /// Higher values create a softer, more gradual fade.
-    pub alpha_mask_feather: f32,
-
-    // === HDR Properties ===
-    /// Whether this view contains HDR content.
-    ///
-    /// Semantic marker for views displaying HDR images, emissive effects, or
-    /// super-white UI accents. When the `hdr` feature is enabled, values > 1.0
-    /// flow through the Rgba16Float compositor intermediate and are tone-mapped
-    /// at the final output stage rather than being clamped.
-    pub hdr_content: bool,
-
-    /// Per-view exposure adjustment in EV stops.
-    ///
-    /// Applied as `color.rgb *= pow(2.0, exposure)` in the fragment shader
-    /// before compositing into the intermediate buffer. 0.0 = no change.
-    ///
-    /// This is a creative offset — the global `HdrConfig::exposure_ev` on the
-    /// Renderer sets the baseline, and this shifts relative to it.
-    pub exposure: f32,
+    // === Boxed Cold Sub-Structs (allocated lazily when configured) ===
+    /// Cold layout properties: absolute position insets and per-axis gaps.
+    insets: Option<Box<StyleInsets>>,
+    /// CSS Grid tracks and item placement properties.
+    grid: Option<Box<GridStyle>>,
+    /// Per-edge borders and border-annulus gradient.
+    borders: Option<Box<EdgeBorders>>,
+    /// Cold visual, 3D transform, gradient, texture, clip/mask, outline, and HDR fields.
+    effects: Option<Box<StyleEffects>>,
 }
 
 impl Default for Style {
@@ -626,7 +173,6 @@ impl Style {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            // Layout defaults
             width: Dimension::Auto,
             height: Dimension::Auto,
             min_width: Dimension::Auto,
@@ -644,105 +190,420 @@ impl Style {
             flex_shrink: 1.0,
             flex_basis: Dimension::Auto,
             gap: Resolved::<Space>::neutral(Space::None),
-            row_gap: None,
-            column_gap: None,
-            grid_template_columns: Vec::new(),
-            grid_template_rows: Vec::new(),
-            grid_auto_rows: Vec::new(),
-            grid_auto_columns: Vec::new(),
-            grid_auto_flow: GridAutoFlow::Row,
-            grid_column: GridPlacement::Auto,
-            grid_row: GridPlacement::Auto,
             margin: [0.0; 4],
-            // Position defaults
             position: Position::Relative,
-            inset_top: Dimension::Auto,
-            inset_right: Dimension::Auto,
-            inset_bottom: Dimension::Auto,
-            inset_left: Dimension::Auto,
-            // Visual defaults
-            shape: Shape::RoundedRect,
-            deferred_shape: None,
-            stroke_pattern: StrokePattern::SOLID,
             background: Color::TRANSPARENT,
             corner_radii: neutral_radii([Radius::None; 4]),
-            border_top: None,
-            border_right: None,
-            border_bottom: None,
-            border_left: None,
-            border_gradient: None,
-            box_shadows: Vec::new(),
-            filter: FilterChain::empty(),
             opacity: 1.0,
             padding: neutral_spaces([Space::None; 4]),
             overflow: Overflow::Visible,
             cache_scroll_content: false,
             exclude_from_scroll_cache: false,
             backdrop: false,
-            backdrop_ramp: None,
             backdrop_blur: 0.0,
-            // Transform defaults
             z_index: 0.0,
             skew_x: 0.0,
             rotation: 0.0,
-            transform_origin: [0.5, 0.5], // Center by default
+            transform_origin: [0.5, 0.5],
             translation: [0.0, 0.0],
             subtree_scale: 1.0,
             subtree_opacity: 1.0,
-            // Text defaults
             text_color: None,
             font_family: None,
-            // 3D transform defaults
-            rotation_3d: Rotation3D::None,
-            scale_3d: [1.0, 1.0, 1.0],
-            transform_origin_z: 0.0,
-            perspective: None,
-            perspective_origin: [0.5, 0.5],
-            // Material defaults
             material_id: 0,
             inline_material: None,
-            // Gradient defaults
-            gradient_start: Color::TRANSPARENT,
-            gradient_end: Color::TRANSPARENT,
-            gradient_angle: 0.0,
-            gradient_enabled: false,
-            gradient_conic: false,
-            gradient_color_space: crate::backend::gradients::ColorSpace::LinearSrgb,
-            advanced_gradient_id: 0,
-            inline_gradient: None,
-            // Texture defaults
-            texture: TextureId::NONE,
-            texture_mix: 0.0,
-            texture_scale: [1.0, 1.0],
-            texture_uv_rect: [0.0, 0.0, 1.0, 1.0],
-            texture_layer: 0,
-            texture_is_template: false,
-            texture_is_render_target: false,
-            image_fit: ImageFit::Cover,
-            // Distortion default
-            distortion: 0.0,
-            // Interaction defaults
             cursor: CursorStyle::Default,
             pointer_events: true,
             inert: false,
             contain_scroll: false,
-            // Ripple/reveal defaults
-            ripple_color: None,
-            reveal_color: None,
-            // Outline defaults
-            outline_width: 0.0,
-            outline_color: Color::TRANSPARENT,
-            outline_offset: 0.0,
-            outline_only: false,
-            // Clip defaults
-            clip_shape: None,
-            // Alpha mask defaults
-            alpha_mask: None,
-            alpha_mask_feather: 1.0,
-            // HDR defaults
-            hdr_content: false,
-            exposure: 0.0,
+            insets: None,
+            grid: None,
+            borders: None,
+            effects: None,
         }
+    }
+
+    #[inline]
+    pub(super) fn insets_mut(&mut self) -> &mut StyleInsets {
+        self.insets
+            .get_or_insert_with(|| Box::new(StyleInsets::default()))
+    }
+
+    /// Returns the boxed CSS Grid properties if any were configured.
+    #[inline]
+    pub fn grid_style(&self) -> Option<&GridStyle> {
+        self.grid.as_deref()
+    }
+
+    /// Returns mutable access to the boxed CSS Grid properties, allocating on first use.
+    #[inline]
+    pub fn grid_style_mut(&mut self) -> &mut GridStyle {
+        self.grid
+            .get_or_insert_with(|| Box::new(GridStyle::default()))
+    }
+
+    /// Returns the boxed per-edge border configuration if any was configured.
+    #[inline]
+    pub fn borders(&self) -> Option<&EdgeBorders> {
+        self.borders.as_deref()
+    }
+
+    /// Returns mutable access to the boxed per-edge border configuration, allocating on first use.
+    #[inline]
+    pub fn borders_mut(&mut self) -> &mut EdgeBorders {
+        self.borders
+            .get_or_insert_with(|| Box::new(EdgeBorders::default()))
+    }
+
+    /// Returns the boxed cold visual/effect properties if any were configured.
+    #[inline]
+    pub fn effects(&self) -> Option<&StyleEffects> {
+        self.effects.as_deref()
+    }
+
+    /// Returns mutable access to the boxed cold visual/effect properties, allocating on first use.
+    #[inline]
+    pub fn effects_mut(&mut self) -> &mut StyleEffects {
+        self.effects
+            .get_or_insert_with(|| Box::new(StyleEffects::default()))
+    }
+
+    /// Explicit column tracks for a grid container.
+    #[inline]
+    pub fn grid_template_columns(&self) -> &[GridTrack] {
+        self.grid
+            .as_deref()
+            .map_or(&EMPTY_GRID_TRACKS, |g| g.template_columns.as_slice())
+    }
+
+    /// Explicit row tracks for a grid container.
+    #[inline]
+    pub fn grid_template_rows(&self) -> &[GridTrack] {
+        self.grid
+            .as_deref()
+            .map_or(&EMPTY_GRID_TRACKS, |g| g.template_rows.as_slice())
+    }
+
+    /// Implicit auto row tracks for a grid container.
+    #[inline]
+    pub fn grid_auto_rows_tracks(&self) -> &[GridTrack] {
+        self.grid
+            .as_deref()
+            .map_or(&EMPTY_GRID_TRACKS, |g| g.auto_rows.as_slice())
+    }
+
+    /// Implicit auto column tracks for a grid container.
+    #[inline]
+    pub fn grid_auto_columns_tracks(&self) -> &[GridTrack] {
+        self.grid
+            .as_deref()
+            .map_or(&EMPTY_GRID_TRACKS, |g| g.auto_columns.as_slice())
+    }
+
+    /// Grid auto-placement flow direction.
+    #[inline]
+    pub fn grid_auto_flow_value(&self) -> GridAutoFlow {
+        self.grid
+            .as_deref()
+            .map_or(GridAutoFlow::Row, |g| g.auto_flow)
+    }
+
+    /// Column placement inside a grid parent.
+    #[inline]
+    pub fn grid_column_placement(&self) -> GridPlacement {
+        self.grid
+            .as_deref()
+            .map_or(GridPlacement::Auto, |g| g.column)
+    }
+
+    /// Row placement inside a grid parent.
+    #[inline]
+    pub fn grid_row_placement(&self) -> GridPlacement {
+        self.grid.as_deref().map_or(GridPlacement::Auto, |g| g.row)
+    }
+
+    /// Border-annulus gradient definition, if any.
+    #[inline]
+    pub fn border_gradient_def(&self) -> Option<&crate::backend::gradients::GradientDefinition> {
+        self.borders.as_deref().and_then(|b| b.gradient.as_deref())
+    }
+
+    /// Shape primitive (defaults to `Shape::RoundedRect`).
+    #[inline]
+    pub fn shape_ref(&self) -> &Shape {
+        self.effects.as_deref().map_or(&DEFAULT_SHAPE, |e| &e.shape)
+    }
+
+    /// Deferred layout-resolved shape, if any.
+    #[inline]
+    pub fn deferred_shape_ref(&self) -> Option<&DeferredShape> {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.deferred_shape.as_ref())
+    }
+
+    /// Stroke pattern for lines and borders.
+    #[inline]
+    pub fn stroke_pattern_val(&self) -> StrokePattern {
+        self.effects
+            .as_deref()
+            .map_or(StrokePattern::SOLID, |e| e.stroke_pattern)
+    }
+
+    /// Stacked CSS `box-shadow` list.
+    #[inline]
+    pub fn box_shadows(&self) -> &[Shadow] {
+        self.effects
+            .as_deref()
+            .map_or(&EMPTY_SHADOWS, |e| e.box_shadows.as_slice())
+    }
+
+    /// Clears any CSS `box-shadow` entries without allocating if empty.
+    #[inline]
+    pub fn clear_box_shadows(&mut self) {
+        if let Some(fx) = self.effects.as_deref_mut() {
+            fx.box_shadows.clear();
+        }
+    }
+
+    /// Per-element CSS `filter` chain (empty when unset).
+    #[inline]
+    pub fn filter_chain(&self) -> &FilterChain {
+        self.effects
+            .as_deref()
+            .map_or(&EMPTY_FILTER_CHAIN, |e| &e.filter)
+    }
+
+    /// Optional progressive backdrop blur ramp.
+    #[inline]
+    pub fn backdrop_ramp_ref(&self) -> Option<&BlurRamp> {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.backdrop_ramp.as_ref())
+    }
+
+    /// 3D rotation (defaults to `Rotation3D::None`).
+    #[inline]
+    pub fn rotation_3d_val(&self) -> Rotation3D {
+        self.effects
+            .as_deref()
+            .map_or(Rotation3D::None, |e| e.rotation_3d)
+    }
+
+    /// 3D scale factors `[x, y, z]` (defaults to `[1.0, 1.0, 1.0]`).
+    #[inline]
+    pub fn scale_3d_val(&self) -> [f32; 3] {
+        self.effects
+            .as_deref()
+            .map_or([1.0, 1.0, 1.0], |e| e.scale_3d)
+    }
+
+    /// Z component of the 3D transform origin in logical pixels.
+    #[inline]
+    pub fn transform_origin_z_val(&self) -> f32 {
+        self.effects
+            .as_deref()
+            .map_or(0.0, |e| e.transform_origin_z)
+    }
+
+    /// Perspective camera distance in logical pixels, if declared.
+    #[inline]
+    pub fn perspective_val(&self) -> Option<f32> {
+        self.effects.as_deref().and_then(|e| e.perspective)
+    }
+
+    /// Perspective vanishing point `[x, y]` normalized (defaults to `[0.5, 0.5]`).
+    #[inline]
+    pub fn perspective_origin_val(&self) -> [f32; 2] {
+        self.effects
+            .as_deref()
+            .map_or([0.5, 0.5], |e| e.perspective_origin)
+    }
+
+    /// Whether any gradient fill is enabled.
+    #[inline]
+    pub fn gradient_enabled_val(&self) -> bool {
+        self.effects.as_deref().is_some_and(|e| e.gradient_enabled)
+    }
+
+    /// Simple gradient start color.
+    #[inline]
+    pub fn gradient_start_val(&self) -> Color {
+        self.effects
+            .as_deref()
+            .map_or(Color::TRANSPARENT, |e| e.gradient_start)
+    }
+
+    /// Simple gradient end color.
+    #[inline]
+    pub fn gradient_end_val(&self) -> Color {
+        self.effects
+            .as_deref()
+            .map_or(Color::TRANSPARENT, |e| e.gradient_end)
+    }
+
+    /// Simple gradient angle in radians.
+    #[inline]
+    pub fn gradient_angle_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.gradient_angle)
+    }
+
+    /// Whether the simple gradient is conic.
+    #[inline]
+    pub fn gradient_conic_val(&self) -> bool {
+        self.effects.as_deref().is_some_and(|e| e.gradient_conic)
+    }
+
+    /// Interpolation color space for the simple gradient.
+    #[inline]
+    pub fn gradient_color_space_val(&self) -> crate::backend::gradients::ColorSpace {
+        self.effects
+            .as_deref()
+            .map_or(crate::backend::gradients::ColorSpace::LinearSrgb, |e| {
+                e.gradient_color_space
+            })
+    }
+
+    /// Pre-registered multi-stop gradient buffer ID.
+    #[inline]
+    pub fn advanced_gradient_id_val(&self) -> u32 {
+        self.effects
+            .as_deref()
+            .map_or(0, |e| e.advanced_gradient_id)
+    }
+
+    /// Inline multi-stop gradient definition, if any.
+    #[inline]
+    pub fn inline_gradient_ref(&self) -> Option<&crate::backend::gradients::GradientDefinition> {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.inline_gradient.as_deref())
+    }
+
+    /// Texture ID to blend with background.
+    #[inline]
+    pub fn texture_id(&self) -> TextureId {
+        self.effects
+            .as_deref()
+            .map_or(TextureId::NONE, |e| e.texture)
+    }
+
+    /// Texture blend factor (`0.0..=1.0`).
+    #[inline]
+    pub fn texture_mix_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.texture_mix)
+    }
+
+    /// Updates the texture blend factor in place.
+    #[inline]
+    pub fn set_texture_mix(&mut self, mix: f32) {
+        self.effects_mut().texture_mix = mix;
+    }
+
+    /// Texture tiling scale `[x, y]`.
+    #[inline]
+    pub fn texture_scale_val(&self) -> [f32; 2] {
+        self.effects
+            .as_deref()
+            .map_or([1.0, 1.0], |e| e.texture_scale)
+    }
+
+    /// Texture array layer index.
+    #[inline]
+    pub fn texture_layer_val(&self) -> u32 {
+        self.effects.as_deref().map_or(0, |e| e.texture_layer)
+    }
+
+    /// Whether texture template alpha-mask mode is active.
+    #[inline]
+    pub fn texture_is_template_val(&self) -> bool {
+        self.effects
+            .as_deref()
+            .is_some_and(|e| e.texture_is_template)
+    }
+
+    /// Image fit mode (`Cover`, `Contain`, `Fill`, `ScaleDown`).
+    #[inline]
+    pub fn image_fit_val(&self) -> ImageFit {
+        self.effects
+            .as_deref()
+            .map_or(ImageFit::Cover, |e| e.image_fit)
+    }
+
+    /// SDF edge distortion strength.
+    #[inline]
+    pub fn distortion_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.distortion)
+    }
+
+    /// Material ripple overlay color, if enabled.
+    #[inline]
+    pub fn ripple_color_val(&self) -> Option<Color> {
+        self.effects.as_deref().and_then(|e| e.ripple_color)
+    }
+
+    /// Fluent hover reveal highlight color, if enabled.
+    #[inline]
+    pub fn reveal_color_val(&self) -> Option<Color> {
+        self.effects.as_deref().and_then(|e| e.reveal_color)
+    }
+
+    /// Focus-ring outline width in logical pixels.
+    #[inline]
+    pub fn outline_width_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.outline_width)
+    }
+
+    /// Focus-ring outline color.
+    #[inline]
+    pub fn outline_color_val(&self) -> Color {
+        self.effects
+            .as_deref()
+            .map_or(Color::TRANSPARENT, |e| e.outline_color)
+    }
+
+    /// Gap between element border and outline in logical pixels.
+    #[inline]
+    pub fn outline_offset_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.outline_offset)
+    }
+
+    /// True on outline-only clones emitted by [`Quad::outline_clone`](crate::Quad::outline_clone).
+    #[inline]
+    pub fn is_outline_only(&self) -> bool {
+        self.effects.as_deref().is_some_and(|e| e.outline_only)
+    }
+
+    /// Stencil clip shape for children, if any.
+    #[inline]
+    pub fn clip_shape_ref(&self) -> Option<&Shape> {
+        self.effects.as_deref().and_then(|e| e.clip_shape.as_ref())
+    }
+
+    /// Soft SDF alpha-mask shape for children, if any.
+    #[inline]
+    pub fn alpha_mask_ref(&self) -> Option<&Shape> {
+        self.effects.as_deref().and_then(|e| e.alpha_mask.as_ref())
+    }
+
+    /// Alpha-mask edge feather width in logical pixels (defaults to `1.0`).
+    #[inline]
+    pub fn alpha_mask_feather_val(&self) -> f32 {
+        self.effects
+            .as_deref()
+            .map_or(1.0, |e| e.alpha_mask_feather)
+    }
+
+    /// Whether this view carries HDR content (> 1.0).
+    #[inline]
+    pub fn is_hdr_content(&self) -> bool {
+        self.effects.as_deref().is_some_and(|e| e.hdr_content)
+    }
+
+    /// Per-view exposure adjustment in EV stops.
+    #[inline]
+    pub fn exposure_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.exposure)
     }
 
     // === Layout Builders ===
@@ -1112,8 +973,8 @@ impl Style {
     ///
     /// Applies between flex lines and grid rows.
     #[inline]
-    pub const fn row_gap(mut self, gap: Space) -> Self {
-        self.row_gap = Some(Resolved::<Space>::neutral(gap));
+    pub fn row_gap(mut self, gap: Space) -> Self {
+        self.insets_mut().row_gap = Some(Resolved::<Space>::neutral(gap));
         self
     }
 
@@ -1121,8 +982,8 @@ impl Style {
     ///
     /// Applies between flex items and grid columns.
     #[inline]
-    pub const fn column_gap(mut self, gap: Space) -> Self {
-        self.column_gap = Some(Resolved::<Space>::neutral(gap));
+    pub fn column_gap(mut self, gap: Space) -> Self {
+        self.insets_mut().column_gap = Some(Resolved::<Space>::neutral(gap));
         self
     }
 
@@ -1157,7 +1018,7 @@ impl Style {
     /// ```
     #[inline]
     pub fn grid_columns(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
-        self.grid_template_columns = tracks.into();
+        self.grid_style_mut().template_columns = tracks.into();
         self.display = Display::Grid;
         self
     }
@@ -1165,7 +1026,7 @@ impl Style {
     /// Sets explicit row tracks and makes this view a grid container.
     #[inline]
     pub fn grid_rows(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
-        self.grid_template_rows = tracks.into();
+        self.grid_style_mut().template_rows = tracks.into();
         self.display = Display::Grid;
         self
     }
@@ -1174,7 +1035,7 @@ impl Style {
     /// this view a grid container.
     #[inline]
     pub fn grid_auto_rows(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
-        self.grid_auto_rows = tracks.into();
+        self.grid_style_mut().auto_rows = tracks.into();
         self.display = Display::Grid;
         self
     }
@@ -1183,7 +1044,7 @@ impl Style {
     /// makes this view a grid container.
     #[inline]
     pub fn grid_auto_columns(mut self, tracks: impl Into<Vec<GridTrack>>) -> Self {
-        self.grid_auto_columns = tracks.into();
+        self.grid_style_mut().auto_columns = tracks.into();
         self.display = Display::Grid;
         self
     }
@@ -1191,8 +1052,8 @@ impl Style {
     /// Sets how auto-placed children flow into tracks and makes this view a
     /// grid container.
     #[inline]
-    pub const fn grid_auto_flow(mut self, flow: GridAutoFlow) -> Self {
-        self.grid_auto_flow = flow;
+    pub fn grid_auto_flow(mut self, flow: GridAutoFlow) -> Self {
+        self.grid_style_mut().auto_flow = flow;
         self.display = Display::Grid;
         self
     }
@@ -1202,29 +1063,29 @@ impl Style {
     /// Does not make this view a grid container — the parent decides the
     /// layout algorithm, as in CSS.
     #[inline]
-    pub const fn grid_column(mut self, placement: GridPlacement) -> Self {
-        self.grid_column = placement;
+    pub fn grid_column(mut self, placement: GridPlacement) -> Self {
+        self.grid_style_mut().column = placement;
         self
     }
 
     /// Sets this view's row placement within its grid **parent**.
     #[inline]
-    pub const fn grid_row(mut self, placement: GridPlacement) -> Self {
-        self.grid_row = placement;
+    pub fn grid_row(mut self, placement: GridPlacement) -> Self {
+        self.grid_style_mut().row = placement;
         self
     }
 
     /// Makes this view span the given number of columns in its grid parent.
     #[inline]
-    pub const fn grid_column_span(mut self, span: u16) -> Self {
-        self.grid_column = GridPlacement::Span(span);
+    pub fn grid_column_span(mut self, span: u16) -> Self {
+        self.grid_style_mut().column = GridPlacement::Span(span);
         self
     }
 
     /// Makes this view span the given number of rows in its grid parent.
     #[inline]
-    pub const fn grid_row_span(mut self, span: u16) -> Self {
-        self.grid_row = GridPlacement::Span(span);
+    pub fn grid_row_span(mut self, span: u16) -> Self {
+        self.grid_style_mut().row = GridPlacement::Span(span);
         self
     }
 
@@ -1318,57 +1179,57 @@ impl Style {
 
     /// Sets the distance from the top edge in pixels (for absolute positioning).
     #[inline]
-    pub const fn top(mut self, px: f32) -> Self {
-        self.inset_top = Dimension::Px(px);
+    pub fn top(mut self, px: f32) -> Self {
+        self.insets_mut().top = Dimension::Px(px);
         self
     }
 
     /// Sets the distance from the top edge as a percentage of the parent's height.
     #[inline]
-    pub const fn top_percent(mut self, percent: f32) -> Self {
-        self.inset_top = Dimension::Percent(percent);
+    pub fn top_percent(mut self, percent: f32) -> Self {
+        self.insets_mut().top = Dimension::Percent(percent);
         self
     }
 
     /// Sets the distance from the right edge in pixels (for absolute positioning).
     #[inline]
-    pub const fn right(mut self, px: f32) -> Self {
-        self.inset_right = Dimension::Px(px);
+    pub fn right(mut self, px: f32) -> Self {
+        self.insets_mut().right = Dimension::Px(px);
         self
     }
 
     /// Sets the distance from the right edge as a percentage of the parent's width.
     #[inline]
-    pub const fn right_percent(mut self, percent: f32) -> Self {
-        self.inset_right = Dimension::Percent(percent);
+    pub fn right_percent(mut self, percent: f32) -> Self {
+        self.insets_mut().right = Dimension::Percent(percent);
         self
     }
 
     /// Sets the distance from the bottom edge in pixels (for absolute positioning).
     #[inline]
-    pub const fn bottom(mut self, px: f32) -> Self {
-        self.inset_bottom = Dimension::Px(px);
+    pub fn bottom(mut self, px: f32) -> Self {
+        self.insets_mut().bottom = Dimension::Px(px);
         self
     }
 
     /// Sets the distance from the bottom edge as a percentage of the parent's height.
     #[inline]
-    pub const fn bottom_percent(mut self, percent: f32) -> Self {
-        self.inset_bottom = Dimension::Percent(percent);
+    pub fn bottom_percent(mut self, percent: f32) -> Self {
+        self.insets_mut().bottom = Dimension::Percent(percent);
         self
     }
 
     /// Sets the distance from the left edge in pixels (for absolute positioning).
     #[inline]
-    pub const fn left(mut self, px: f32) -> Self {
-        self.inset_left = Dimension::Px(px);
+    pub fn left(mut self, px: f32) -> Self {
+        self.insets_mut().left = Dimension::Px(px);
         self
     }
 
     /// Sets the distance from the left edge as a percentage of the parent's width.
     #[inline]
-    pub const fn left_percent(mut self, percent: f32) -> Self {
-        self.inset_left = Dimension::Percent(percent);
+    pub fn left_percent(mut self, percent: f32) -> Self {
+        self.insets_mut().left = Dimension::Percent(percent);
         self
     }
 
@@ -1381,11 +1242,12 @@ impl Style {
     /// * `bottom` - Distance from bottom edge
     /// * `left` - Distance from left edge
     #[inline]
-    pub const fn inset(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
-        self.inset_top = Dimension::Px(top);
-        self.inset_right = Dimension::Px(right);
-        self.inset_bottom = Dimension::Px(bottom);
-        self.inset_left = Dimension::Px(left);
+    pub fn inset(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        let insets = self.insets_mut();
+        insets.top = Dimension::Px(top);
+        insets.right = Dimension::Px(right);
+        insets.bottom = Dimension::Px(bottom);
+        insets.left = Dimension::Px(left);
         self
     }
 }

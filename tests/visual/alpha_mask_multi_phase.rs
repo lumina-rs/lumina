@@ -75,6 +75,7 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
             shared_element: false,
             isolated_layer: None,
             scroll_container_key: None,
+            ..Default::default()
         },
         // Overlay (phase 1): small alpha-mask group with a blue fill in a
         // different position. Whatever the overlay writes to the shared
@@ -96,6 +97,7 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
             shared_element: false,
             isolated_layer: None,
             scroll_container_key: None,
+            ..Default::default()
         },
     ];
 

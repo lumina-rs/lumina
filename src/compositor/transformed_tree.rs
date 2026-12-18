@@ -142,7 +142,7 @@ fn composite_quad(
             tree.bounds.height * scale / target.1 as f32,
         )
         .opacity(tree.transform.opacity);
-    style.texture_is_render_target = true;
+    style.effects_mut().texture_is_render_target = true;
     Quad::new()
         .at(dest.x, dest.y)
         .z(z)
@@ -194,10 +194,16 @@ mod tests {
         let transform = RenderTransform::new().opacity(0.5);
 
         let at_1x = composite_quad(TextureId(7), (256, 128), &tree(bounds, transform, &[]), 1.0);
-        assert_eq!(at_1x.style.texture_scale, [200.5 / 256.0, 100.0 / 128.0]);
+        assert_eq!(
+            at_1x.style.texture_scale_val(),
+            [200.5 / 256.0, 100.0 / 128.0]
+        );
 
         let at_2x = composite_quad(TextureId(7), (512, 256), &tree(bounds, transform, &[]), 2.0);
-        assert_eq!(at_2x.style.texture_scale, [401.0 / 512.0, 200.0 / 256.0]);
+        assert_eq!(
+            at_2x.style.texture_scale_val(),
+            [401.0 / 512.0, 200.0 / 256.0]
+        );
     }
 
     #[test]
@@ -206,10 +212,14 @@ mod tests {
         let faded = RenderTransform::new().opacity(0.25);
         let quad = composite_quad(TextureId(7), (64, 64), &tree(bounds, faded, &[]), 1.0);
 
-        assert_eq!(quad.style.texture, TextureId(7));
-        assert_eq!(quad.style.texture_mix, 1.0);
-        assert!(quad.style.texture_is_render_target);
-        assert_eq!(quad.style.image_fit, ImageFit::Fill);
+        assert_eq!(quad.style.texture_id(), TextureId(7));
+        assert_eq!(quad.style.texture_mix_val(), 1.0);
+        assert!(
+            quad.style
+                .effects()
+                .is_some_and(|e| e.texture_is_render_target)
+        );
+        assert_eq!(quad.style.image_fit_val(), ImageFit::Fill);
         assert_eq!(quad.style.opacity, 0.25);
     }
 

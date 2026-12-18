@@ -349,6 +349,7 @@ fn clipped_path_over_budget_trims_regions_not_the_frame() {
             shared_element: false,
             isolated_layer: None,
             scroll_container_key: None,
+            ..Default::default()
         }
     }
 

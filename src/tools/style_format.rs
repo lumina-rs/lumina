@@ -491,30 +491,30 @@ impl StyleDef {
             style.display = parse_display(d);
         }
         if let Some(t) = &self.grid_columns {
-            style.grid_template_columns = parse_track_list(t);
+            style.grid_style_mut().template_columns = parse_track_list(t);
             style.display = Display::Grid;
         }
         if let Some(t) = &self.grid_rows {
-            style.grid_template_rows = parse_track_list(t);
+            style.grid_style_mut().template_rows = parse_track_list(t);
             style.display = Display::Grid;
         }
         if let Some(t) = &self.grid_auto_rows {
-            style.grid_auto_rows = parse_track_list(t);
+            style.grid_style_mut().auto_rows = parse_track_list(t);
             style.display = Display::Grid;
         }
         if let Some(t) = &self.grid_auto_columns {
-            style.grid_auto_columns = parse_track_list(t);
+            style.grid_style_mut().auto_columns = parse_track_list(t);
             style.display = Display::Grid;
         }
         if let Some(flow) = &self.grid_auto_flow {
-            style.grid_auto_flow = parse_grid_auto_flow(flow);
+            style.grid_style_mut().auto_flow = parse_grid_auto_flow(flow);
             style.display = Display::Grid;
         }
         if let Some(p) = &self.grid_column {
-            style.grid_column = parse_grid_placement(p);
+            style.grid_style_mut().column = parse_grid_placement(p);
         }
         if let Some(p) = &self.grid_row {
-            style.grid_row = parse_grid_placement(p);
+            style.grid_style_mut().row = parse_grid_placement(p);
         }
 
         // Visual properties
@@ -551,12 +551,12 @@ impl StyleDef {
         // Shadows: the `box_shadow` list (full, stacked) wins; otherwise fall
         // back to the single-shadow `shadow_*` shorthand.
         if let Some(spec) = &self.box_shadow {
-            style.box_shadows = parse_box_shadow_list(spec, palette);
+            style.effects_mut().box_shadows = parse_box_shadow_list(spec, palette);
         } else if self.shadow_softness.is_some()
             || self.shadow_color.is_some()
             || self.shadow_offset.is_some()
         {
-            let existing = style.box_shadows.first().copied();
+            let existing = style.box_shadows().first().copied();
             let blur = self
                 .shadow_softness
                 .or(existing.map(|s| s.blur))
@@ -571,7 +571,7 @@ impl StyleDef {
                 .shadow_offset
                 .or(existing.map(|s| s.offset))
                 .unwrap_or([0.0, 0.0]);
-            style.box_shadows = vec![Shadow {
+            style.effects_mut().box_shadows = vec![Shadow {
                 offset,
                 blur,
                 spread: 0.0,
@@ -609,18 +609,18 @@ impl StyleDef {
 
         // Material properties
         if let Some(tid) = self.texture_id {
-            style.texture = TextureId(tid);
+            style.effects_mut().texture = TextureId(tid);
         }
         if let Some(tm) = self.texture_mix {
-            style.texture_mix = tm;
+            style.effects_mut().texture_mix = tm;
         }
         if let Some(ts) = self.texture_scale {
-            style.texture_scale = ts;
+            style.effects_mut().texture_scale = ts;
         }
 
         // Distortion properties
         if let Some(d) = self.distortion {
-            style.distortion = d;
+            style.effects_mut().distortion = d;
         }
 
         style
@@ -1532,8 +1532,8 @@ mod tests {
 
         assert_eq!(style.display, Display::Grid);
         assert_eq!(
-            style.grid_template_columns,
-            vec![GridTrack::repeat(
+            style.grid_template_columns(),
+            &[GridTrack::repeat(
                 RepeatCount::AutoFill,
                 vec![GridTrack::minmax(
                     TrackBound::Px(280.0),
@@ -1555,8 +1555,8 @@ mod tests {
         let style = def.to_style(&ColorPalette::default());
 
         assert_eq!(style.display, Display::Grid);
-        assert_eq!(style.grid_auto_rows, vec![GridTrack::Px(120.0)]);
-        assert_eq!(style.grid_auto_flow, GridAutoFlow::Column);
+        assert_eq!(style.grid_auto_rows_tracks(), &[GridTrack::Px(120.0)]);
+        assert_eq!(style.grid_auto_flow_value(), GridAutoFlow::Column);
     }
 
     #[test]
@@ -1571,8 +1571,8 @@ mod tests {
         let style = def.to_style(&ColorPalette::default());
 
         assert_eq!(style.display, Display::Flex);
-        assert_eq!(style.grid_column, GridPlacement::Span(2));
-        assert_eq!(style.grid_row, GridPlacement::LineRange(1, 3));
+        assert_eq!(style.grid_column_placement(), GridPlacement::Span(2));
+        assert_eq!(style.grid_row_placement(), GridPlacement::LineRange(1, 3));
     }
 
     #[test]
@@ -1676,12 +1676,12 @@ mod tests {
 
         let gallery = theme.get_style("gallery").unwrap();
         assert_eq!(gallery.display, Display::Grid);
-        assert_eq!(gallery.grid_template_columns.len(), 1);
-        assert_eq!(gallery.grid_auto_rows, vec![GridTrack::Px(120.0)]);
+        assert_eq!(gallery.grid_template_columns().len(), 1);
+        assert_eq!(gallery.grid_auto_rows_tracks(), &[GridTrack::Px(120.0)]);
 
         let hero = theme.get_style("hero").unwrap();
         assert_eq!(hero.display, Display::Flex);
-        assert_eq!(hero.grid_column, GridPlacement::Span(2));
+        assert_eq!(hero.grid_column_placement(), GridPlacement::Span(2));
     }
 
     #[test]
@@ -1812,8 +1812,8 @@ mod tests {
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert_eq!(style.box_shadows.len(), 1);
-        let shadow = style.box_shadows[0];
+        assert_eq!(style.box_shadows().len(), 1);
+        let shadow = style.box_shadows()[0];
         assert!((shadow.blur - 16.0).abs() < 0.01);
         assert!((shadow.color.a - 0.5).abs() < 0.02);
         assert_eq!(shadow.offset, [4.0, 8.0]);
@@ -1827,16 +1827,16 @@ mod tests {
         };
         let style = def.to_style(&ColorPalette::default());
 
-        assert_eq!(style.box_shadows.len(), 2);
+        assert_eq!(style.box_shadows().len(), 2);
 
-        let outer = style.box_shadows[0];
+        let outer = style.box_shadows()[0];
         assert!(!outer.inset);
         assert_eq!(outer.offset, [0.0, 6.0]);
         assert!((outer.blur - 8.0).abs() < 0.01);
         assert_eq!(outer.spread, 0.0);
         assert!((outer.color.a - 0.3).abs() < 0.02); // 0x4d ≈ 0.30
 
-        let inset = style.box_shadows[1];
+        let inset = style.box_shadows()[1];
         assert!(inset.inset);
         assert_eq!(inset.offset, [0.0, 4.0]);
         assert!((inset.blur - 8.0).abs() < 0.01);
@@ -1855,8 +1855,8 @@ mod tests {
             ..Default::default()
         };
         let style = def.to_style(&palette);
-        assert_eq!(style.box_shadows.len(), 1);
-        let s = style.box_shadows[0];
+        assert_eq!(style.box_shadows().len(), 1);
+        let s = style.box_shadows()[0];
         assert_eq!(s.offset, [0.0, 8.0]);
         assert!((s.blur - 12.0).abs() < 0.01);
         assert!((s.color.r - 1.0).abs() < 0.01 && s.color.g < 0.01); // $error → red
@@ -1872,9 +1872,9 @@ mod tests {
         };
         let style = def.to_style(&ColorPalette::default());
         // The list wins; the single-shadow shorthand is ignored.
-        assert_eq!(style.box_shadows.len(), 1);
-        assert_eq!(style.box_shadows[0].offset, [0.0, 2.0]);
-        assert!((style.box_shadows[0].blur - 4.0).abs() < 0.01);
+        assert_eq!(style.box_shadows().len(), 1);
+        assert_eq!(style.box_shadows()[0].offset, [0.0, 2.0]);
+        assert!((style.box_shadows()[0].blur - 4.0).abs() < 0.01);
     }
 
     #[test]
@@ -1885,8 +1885,8 @@ mod tests {
             ..Default::default()
         };
         let style = def.to_style(&ColorPalette::default());
-        assert_eq!(style.box_shadows.len(), 1);
-        assert_eq!(style.box_shadows[0].offset, [0.0, 4.0]);
+        assert_eq!(style.box_shadows().len(), 1);
+        assert_eq!(style.box_shadows()[0].offset, [0.0, 4.0]);
     }
 
     #[test]
@@ -1904,7 +1904,7 @@ mod tests {
         );
 
         // Load it back: identical shadows.
-        assert_eq!(def.to_style(&palette).box_shadows, parsed);
+        assert_eq!(def.to_style(&palette).box_shadows(), parsed.as_slice());
     }
 
     #[test]
@@ -1963,7 +1963,7 @@ mod tests {
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert!((style.distortion - 1.5).abs() < 0.01);
+        assert!((style.distortion_val() - 1.5).abs() < 0.01);
     }
 
     #[test]
@@ -1978,9 +1978,9 @@ mod tests {
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert_eq!(style.texture.0, 42);
-        assert!((style.texture_mix - 0.7).abs() < 0.01);
-        assert_eq!(style.texture_scale, [2.0, 2.0]);
+        assert_eq!(style.texture_id().0, 42);
+        assert!((style.texture_mix_val() - 0.7).abs() < 0.01);
+        assert_eq!(style.texture_scale_val(), [2.0, 2.0]);
     }
 
     #[test]

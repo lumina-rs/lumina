@@ -219,6 +219,7 @@ fn fragment_at(x: f32, y: f32, w: f32, h: f32) -> CachedSceneFragment {
             alpha_mask: None,
             filter: None,
             quad: Quad::default(),
+            lowered: None,
             scroll_key: None,
         }],
         text: vec![],

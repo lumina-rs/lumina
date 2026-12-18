@@ -28,11 +28,12 @@ impl Style {
     ///     .gradient_angle_degrees(45.0);
     /// ```
     #[inline]
-    pub const fn gradient(mut self, start: Color, end: Color) -> Self {
-        self.gradient_start = start;
-        self.gradient_end = end;
-        self.gradient_enabled = true;
-        self.gradient_conic = false;
+    pub fn gradient(mut self, start: Color, end: Color) -> Self {
+        let fx = self.effects_mut();
+        fx.gradient_start = start;
+        fx.gradient_end = end;
+        fx.gradient_enabled = true;
+        fx.gradient_conic = false;
         self
     }
 
@@ -43,8 +44,8 @@ impl Style {
     /// - PI: Right to left
     /// - 3*PI/2: Bottom to top
     #[inline]
-    pub const fn gradient_angle(mut self, radians: f32) -> Self {
-        self.gradient_angle = radians;
+    pub fn gradient_angle(mut self, radians: f32) -> Self {
+        self.effects_mut().gradient_angle = radians;
         self
     }
 
@@ -56,7 +57,7 @@ impl Style {
     /// - 270: Bottom to top
     #[inline]
     pub fn gradient_angle_degrees(mut self, degrees: f32) -> Self {
-        self.gradient_angle = degrees * std::f32::consts::PI / 180.0;
+        self.effects_mut().gradient_angle = degrees * std::f32::consts::PI / 180.0;
         self
     }
 
@@ -76,11 +77,12 @@ impl Style {
     ///     .size(24.0, 24.0);
     /// ```
     #[inline]
-    pub const fn conic_gradient(mut self, start: Color, end: Color) -> Self {
-        self.gradient_start = start;
-        self.gradient_end = end;
-        self.gradient_enabled = true;
-        self.gradient_conic = true;
+    pub fn conic_gradient(mut self, start: Color, end: Color) -> Self {
+        let fx = self.effects_mut();
+        fx.gradient_start = start;
+        fx.gradient_end = end;
+        fx.gradient_enabled = true;
+        fx.gradient_conic = true;
         self
     }
 
@@ -103,18 +105,17 @@ impl Style {
     ///     .gradient_color_space(ColorSpace::Srgb);
     /// ```
     #[inline]
-    pub const fn gradient_color_space(
-        mut self,
-        space: crate::backend::gradients::ColorSpace,
-    ) -> Self {
-        self.gradient_color_space = space;
+    pub fn gradient_color_space(mut self, space: crate::backend::gradients::ColorSpace) -> Self {
+        self.effects_mut().gradient_color_space = space;
         self
     }
 
     /// Disables the gradient, reverting to solid background color.
     #[inline]
-    pub const fn no_gradient(mut self) -> Self {
-        self.gradient_enabled = false;
+    pub fn no_gradient(mut self) -> Self {
+        if let Some(fx) = self.effects.as_deref_mut() {
+            fx.gradient_enabled = false;
+        }
         self
     }
 
@@ -154,9 +155,10 @@ impl Style {
     ///     .corner_radius(Radius::Xl)
     /// ```
     #[inline]
-    pub const fn advanced_gradient(mut self, gradient_id: u32) -> Self {
-        self.advanced_gradient_id = gradient_id;
-        self.gradient_enabled = true;
+    pub fn advanced_gradient(mut self, gradient_id: u32) -> Self {
+        let fx = self.effects_mut();
+        fx.advanced_gradient_id = gradient_id;
+        fx.gradient_enabled = true;
         self
     }
 
@@ -194,8 +196,9 @@ impl Style {
         mut self,
         gradient: crate::backend::gradients::GradientDefinition,
     ) -> Self {
-        self.inline_gradient = Some(Box::new(gradient));
-        self.gradient_enabled = true;
+        let fx = self.effects_mut();
+        fx.inline_gradient = Some(Box::new(gradient));
+        fx.gradient_enabled = true;
         self
     }
 
@@ -218,29 +221,30 @@ impl Style {
     ) -> Option<crate::backend::gradients::GradientDefinition> {
         use crate::backend::gradients::{ColorSpace, Gradient};
 
-        let space =
-            if self.gradient_color_space == ColorSpace::LinearSrgb && !blend_space.is_linear() {
-                ColorSpace::Srgb
-            } else {
-                self.gradient_color_space
-            };
+        let fx = self.effects.as_deref()?;
+        let space = if fx.gradient_color_space == ColorSpace::LinearSrgb && !blend_space.is_linear()
+        {
+            ColorSpace::Srgb
+        } else {
+            fx.gradient_color_space
+        };
 
-        if !self.gradient_enabled
+        if !fx.gradient_enabled
             || space == ColorSpace::LinearSrgb
-            || self.advanced_gradient_id > 0
-            || self.inline_gradient.is_some()
+            || fx.advanced_gradient_id > 0
+            || fx.inline_gradient.is_some()
         {
             return None;
         }
 
-        let base = if self.gradient_conic {
+        let base = if fx.gradient_conic {
             // The simple conic path sweeps clockwise from 12 o'clock (-y),
             // while the multi-stop sampler measures clockwise from +x:
             // shift by -PI/2 so angle 0 lands at 12 o'clock on both paths.
             Gradient::conic()
-                .start_angle((self.gradient_angle - std::f32::consts::FRAC_PI_2).to_degrees())
+                .start_angle((fx.gradient_angle - std::f32::consts::FRAC_PI_2).to_degrees())
         } else {
-            Gradient::linear(self.gradient_angle.to_degrees())
+            Gradient::linear(fx.gradient_angle.to_degrees())
         };
 
         let graded = match space {
@@ -252,8 +256,8 @@ impl Style {
 
         Some(
             graded
-                .stop(self.gradient_start, 0.0)
-                .stop(self.gradient_end, 1.0)
+                .stop(fx.gradient_start, 0.0)
+                .stop(fx.gradient_end, 1.0)
                 .build(),
         )
     }
@@ -265,9 +269,10 @@ impl Style {
     /// - `texture`: The texture to apply
     /// - `mix`: Blend factor (0.0 = pure color, 1.0 = pure texture)
     #[inline]
-    pub const fn texture(mut self, texture: TextureId, mix: f32) -> Self {
-        self.texture = texture;
-        self.texture_mix = mix;
+    pub fn texture(mut self, texture: TextureId, mix: f32) -> Self {
+        let fx = self.effects_mut();
+        fx.texture = texture;
+        fx.texture_mix = mix;
         self
     }
 
@@ -276,9 +281,10 @@ impl Style {
     /// This is optimized for textures with alpha channels that act as masks.
     /// The texture's alpha modulates the final opacity for worn/damaged effects.
     #[inline]
-    pub const fn grunge_texture(mut self, texture: TextureId, intensity: f32) -> Self {
-        self.texture = texture;
-        self.texture_mix = intensity;
+    pub fn grunge_texture(mut self, texture: TextureId, intensity: f32) -> Self {
+        let fx = self.effects_mut();
+        fx.texture = texture;
+        fx.texture_mix = intensity;
         self
     }
 
@@ -286,15 +292,15 @@ impl Style {
     ///
     /// Values > 1.0 tile the texture, values < 1.0 stretch it.
     #[inline]
-    pub const fn texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
-        self.texture_scale = [scale_x, scale_y];
+    pub fn texture_scale(mut self, scale_x: f32, scale_y: f32) -> Self {
+        self.effects_mut().texture_scale = [scale_x, scale_y];
         self
     }
 
     /// Sets uniform texture tiling scale.
     #[inline]
-    pub const fn texture_tile(mut self, scale: f32) -> Self {
-        self.texture_scale = [scale, scale];
+    pub fn texture_tile(mut self, scale: f32) -> Self {
+        self.effects_mut().texture_scale = [scale, scale];
         self
     }
 
@@ -305,8 +311,8 @@ impl Style {
     /// This enables icon tinting — rasterize an SVG once in white, then tint to
     /// any color at render time via `background()`.
     #[inline]
-    pub const fn texture_template(mut self, template: bool) -> Self {
-        self.texture_is_template = template;
+    pub fn texture_template(mut self, template: bool) -> Self {
+        self.effects_mut().texture_is_template = template;
         self
     }
 
@@ -314,8 +320,8 @@ impl Style {
     ///
     /// See [`ImageFit`] for available modes (Cover, Contain, Fill, ScaleDown).
     #[inline]
-    pub const fn image_fit(mut self, fit: ImageFit) -> Self {
-        self.image_fit = fit;
+    pub fn image_fit(mut self, fit: ImageFit) -> Self {
+        self.effects_mut().image_fit = fit;
         self
     }
 
@@ -337,8 +343,8 @@ impl Style {
     ///     .with_texture_layer(sword_layer, 1.0);
     /// ```
     #[inline]
-    pub const fn texture_layer(mut self, layer: u32) -> Self {
-        self.texture_layer = layer;
+    pub fn texture_layer(mut self, layer: u32) -> Self {
+        self.effects_mut().texture_layer = layer;
         self
     }
 
@@ -350,15 +356,15 @@ impl Style {
     /// - 0.5-2.0: Subtle organic wobble
     /// - 3.0+: Pronounced hand-drawn effect
     #[inline]
-    pub const fn distortion(mut self, strength: f32) -> Self {
-        self.distortion = strength;
+    pub fn distortion(mut self, strength: f32) -> Self {
+        self.effects_mut().distortion = strength;
         self
     }
 
     /// Alias for distortion - creates hand-painted edge effect.
     #[inline]
-    pub const fn wobbly_edges(mut self, strength: f32) -> Self {
-        self.distortion = strength;
+    pub fn wobbly_edges(mut self, strength: f32) -> Self {
+        self.effects_mut().distortion = strength;
         self
     }
 
@@ -494,7 +500,7 @@ impl Style {
     /// * `color` - Ripple overlay color (typically `theme.text.with_alpha(0.12)`)
     #[inline]
     pub fn ripple(mut self, color: Color) -> Self {
-        self.ripple_color = Some(color);
+        self.effects_mut().ripple_color = Some(color);
         self
     }
 
@@ -507,7 +513,7 @@ impl Style {
     /// * `color` - Reveal overlay color (typically `theme.text.with_alpha(0.08)`)
     #[inline]
     pub fn reveal_highlight(mut self, color: Color) -> Self {
-        self.reveal_color = Some(color);
+        self.effects_mut().reveal_color = Some(color);
         self
     }
 
@@ -532,23 +538,24 @@ impl Style {
     ///     .outline_offset(4.0);
     /// ```
     #[inline]
-    pub const fn outline(mut self, width: f32, color: Color) -> Self {
-        self.outline_width = width;
-        self.outline_color = color;
+    pub fn outline(mut self, width: f32, color: Color) -> Self {
+        let fx = self.effects_mut();
+        fx.outline_width = width;
+        fx.outline_color = color;
         self
     }
 
     /// Sets the outline width.
     #[inline]
-    pub const fn outline_width(mut self, width: f32) -> Self {
-        self.outline_width = width;
+    pub fn outline_width(mut self, width: f32) -> Self {
+        self.effects_mut().outline_width = width;
         self
     }
 
     /// Sets the outline color.
     #[inline]
-    pub const fn outline_color(mut self, color: Color) -> Self {
-        self.outline_color = color;
+    pub fn outline_color(mut self, color: Color) -> Self {
+        self.effects_mut().outline_color = color;
         self
     }
 
@@ -557,8 +564,8 @@ impl Style {
     /// A positive value creates space between the element and its outline.
     /// Defaults to 0.0: the outline hugs the element's edge.
     #[inline]
-    pub const fn outline_offset(mut self, offset: f32) -> Self {
-        self.outline_offset = offset;
+    pub fn outline_offset(mut self, offset: f32) -> Self {
+        self.effects_mut().outline_offset = offset;
         self
     }
 
@@ -580,8 +587,8 @@ impl Style {
     ///     .exposure(1.5)
     /// ```
     #[inline]
-    pub const fn hdr_content(mut self, enabled: bool) -> Self {
-        self.hdr_content = enabled;
+    pub fn hdr_content(mut self, enabled: bool) -> Self {
+        self.effects_mut().hdr_content = enabled;
         self
     }
 
@@ -604,8 +611,8 @@ impl Style {
     ///     .background(Color::linear(2.0, 0.5, 0.1, 1.0))
     /// ```
     #[inline]
-    pub const fn exposure(mut self, ev: f32) -> Self {
-        self.exposure = ev;
+    pub fn exposure(mut self, ev: f32) -> Self {
+        self.effects_mut().exposure = ev;
         self
     }
 }

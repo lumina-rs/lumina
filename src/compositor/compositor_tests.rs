@@ -1092,7 +1092,7 @@ fn lifted_quad_covers_a_cached_container_in_a_scene_without_text() {
         ClippedQuadGroup {
             clip_rect: Some([0.0, 0.0, 160.0, H as f32]),
             quads: vec![quad(0.0, 160.0, 0.0, Color::rgb(220, 30, 30))],
-            scroll_container_key: Some("scroller".to_string()),
+            scroll_container_key: Some(std::sync::Arc::from("scroller")),
             ..Default::default()
         },
         ClippedQuadGroup {

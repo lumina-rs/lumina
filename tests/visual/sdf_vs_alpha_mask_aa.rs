@@ -37,6 +37,7 @@ fn direct_sdf_group() -> ClippedQuadGroup {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }
 }
 
@@ -61,6 +62,7 @@ fn alpha_mask_group() -> ClippedQuadGroup {
         shared_element: false,
         isolated_layer: None,
         scroll_container_key: None,
+        ..Default::default()
     }
 }
 
@@ -150,6 +152,7 @@ fn alpha_mask_matches_direct_sdf_aa() {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             };
             let sdf = harness.render_clipped_groups(&[sdf_group], bg).unwrap();
 
@@ -174,6 +177,7 @@ fn alpha_mask_matches_direct_sdf_aa() {
                 shared_element: false,
                 isolated_layer: None,
                 scroll_container_key: None,
+                ..Default::default()
             };
             let mask = harness.render_clipped_groups(&[mask_group], bg).unwrap();
 

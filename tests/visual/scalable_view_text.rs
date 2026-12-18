@@ -51,7 +51,7 @@ fn label(colour: Color, scroll_key: Option<String>, scalable: bool) -> Positione
         render_layer: Default::default(),
         text_scale: 1.0,
         rotation: 0.0,
-        scroll_container_key: scroll_key,
+        scroll_container_key: scroll_key.map(std::sync::Arc::from),
         filter_layer: None,
         isolated_layer: None,
         screen_layer: None,
@@ -231,7 +231,7 @@ fn scalable_view_text_rendering() {
                             .size(368.0, 118.0)
                             .color(Color::rgb(CARD[0], CARD[1], CARD[2])),
                     ],
-                    scroll_container_key,
+                    scroll_container_key: scroll_container_key.map(std::sync::Arc::from),
                     ..Default::default()
                 },
             ]

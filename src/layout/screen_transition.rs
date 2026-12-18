@@ -774,6 +774,7 @@ impl ScreenLayerRenderData {
             for quad in &mut group.quads {
                 quad.position[2] = quad.position[2].min(z_ceiling);
             }
+            group.prelowered.clear();
         }
         for t in &mut self.text {
             self.transform.apply_text(t);
