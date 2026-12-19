@@ -1759,10 +1759,44 @@ fn emit_node_text(
     ) * geom.accumulated_scale;
     let text_height = text_height_base * geom.accumulated_scale;
 
-    let local_text_x = match tc.resolved_align(&view.style) {
-        TextAlign::Start => insets_scaled[3],
-        TextAlign::Center => insets_scaled[3] + (content_width - text_width) / 2.0,
-        TextAlign::End => insets_scaled[3] + content_width - text_width,
+    let resolved_dir = tree.resolved_direction(view.id());
+    let resolved_align = tc.resolved_align(&view.style);
+    let breaks_box =
+        super::view_tree_text::breaking_width(tc, intrinsic_width_base, content_width_base)
+            .is_some();
+    let is_multi_line_wrap = matches!(tc.overflow, TextOverflow::Wrap { .. })
+        && (breaks_box || tc.text.contains(['\n', '\r']));
+    let is_ellipsized = matches!(
+        tc.overflow,
+        TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
+    ) && breaks_box;
+    let align_in_buffer = is_multi_line_wrap || is_ellipsized;
+    // Overflowing ellipsized runs align to the inline-start edge (CSS rule).
+    let effective_align = if is_ellipsized {
+        TextAlign::Start
+    } else {
+        resolved_align
+    };
+
+    let local_text_x = if align_in_buffer {
+        insets_scaled[3]
+    } else {
+        match (resolved_align, resolved_dir) {
+            (TextAlign::Start, crate::api::ResolvedDirection::Ltr)
+            | (TextAlign::End, crate::api::ResolvedDirection::Rtl) => insets_scaled[3],
+            (TextAlign::Center, _) => insets_scaled[3] + (content_width - text_width) / 2.0,
+            (TextAlign::End, crate::api::ResolvedDirection::Ltr)
+            | (TextAlign::Start, crate::api::ResolvedDirection::Rtl) => {
+                insets_scaled[3] + content_width - text_width
+            }
+        }
+    };
+    let paragraph_direction = if view.style.direction == Some(crate::api::Direction::Auto)
+        && tc.text.contains(['\n', '\r'])
+    {
+        None
+    } else {
+        Some(resolved_dir)
     };
     let local_text_y = match tc.resolved_valign(&view.style) {
         TextValign::Top => insets_scaled[0],
@@ -1921,6 +1955,10 @@ fn emit_node_text(
         view_key: view.key.as_deref().map(std::sync::Arc::from),
         edit_info: tc.edit_info.clone(),
         scalable: tc.scalable,
+        direction: resolved_dir,
+        align: effective_align,
+        paragraph_direction,
+        align_in_buffer,
     });
 }
 

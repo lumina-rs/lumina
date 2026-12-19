@@ -27,7 +27,10 @@ pub(super) fn shaping_width(tc: &TextContent, intrinsic_width: f32, content_widt
             let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing);
             match breaking_width(tc, intrinsic_width, content_width) {
                 Some(width) => width,
-                None => intrinsic_width.max(content_width) - spacing + 1.0,
+                None if intrinsic_width + 1.0 > content_width => {
+                    intrinsic_width.max(content_width) - spacing + 1.0
+                }
+                None => (content_width - spacing).max(0.0),
             }
         }
     }
@@ -1602,5 +1605,70 @@ mod tests {
             assert!((t.x - 240.0).abs() < 1e-3, "x = {}", t.x);
             assert!((t.y - 70.0).abs() < 1e-3, "y = {}", t.y);
         }
+    }
+
+    #[test]
+    fn rtl_text_align_start_and_end_resolve_against_direction() {
+        use crate::api::{Direction, ResolvedDirection};
+
+        // Single-line RTL Start sits flush right (`200 - 19.2 = 180.8`); End sits flush left (`0.0`).
+        let start_view = View::new()
+            .style(
+                Style::new()
+                    .direction(Direction::Rtl)
+                    .width(200.0)
+                    .height(50.0),
+            )
+            .text("Hi")
+            .font_size(16.0)
+            .text_align(TextAlign::Start);
+        let start_tree = make_tree_with_text(start_view, 200.0, 50.0);
+        let start_items = flat_text(&start_tree, None, true);
+        assert_eq!(start_items.len(), 1);
+        assert_eq!(start_items[0].direction, ResolvedDirection::Rtl);
+        assert_eq!(start_items[0].align, TextAlign::Start);
+        assert!(!start_items[0].align_in_buffer);
+        let expected_right = 200.0 - 2.0 * 16.0 * 0.6;
+        assert!(
+            (start_items[0].x - expected_right).abs() < 0.1,
+            "RTL Start expected x={expected_right}, got {}",
+            start_items[0].x
+        );
+
+        let end_view = View::new()
+            .style(
+                Style::new()
+                    .direction(Direction::Rtl)
+                    .width(200.0)
+                    .height(50.0),
+            )
+            .text("Hi")
+            .font_size(16.0)
+            .text_align(TextAlign::End);
+        let end_tree = make_tree_with_text(end_view, 200.0, 50.0);
+        let end_items = flat_text(&end_tree, None, true);
+        assert!((end_items[0].x - 0.0).abs() < 0.001);
+
+        // Multi-line wrapped RTL anchors x to the content box's left edge and
+        // delegates per-line right alignment to the shaped buffer.
+        let wrapped_view = View::new()
+            .style(
+                Style::new()
+                    .direction(Direction::Rtl)
+                    .width(200.0)
+                    .height(80.0)
+                    .padding(Space::Px(8.0)),
+            )
+            .text("Line one\nLine two")
+            .font_size(16.0)
+            .text_align(TextAlign::Start)
+            .text_overflow(TextOverflow::Wrap { max_lines: None });
+        let wrapped_tree = make_tree_with_text(wrapped_view, 200.0, 80.0);
+        let wrapped_items = flat_text(&wrapped_tree, None, true);
+        assert_eq!(wrapped_items.len(), 1);
+        assert!((wrapped_items[0].x - 8.0).abs() < 0.001);
+        assert!(wrapped_items[0].align_in_buffer);
+        assert_eq!(wrapped_items[0].direction, ResolvedDirection::Rtl);
+        assert_eq!(wrapped_items[0].align, TextAlign::Start);
     }
 }

@@ -513,6 +513,7 @@ mod tests {
             view_key: None,
             edit_info: None,
             scalable: false,
+            ..PositionedText::default()
         }
     }
 

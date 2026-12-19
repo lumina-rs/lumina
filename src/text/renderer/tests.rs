@@ -1427,6 +1427,7 @@ fn buffer_cache_key_differs_with_font_family() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     let key_b = BufferCacheKey::with_family(
         "Hello",
@@ -1439,6 +1440,7 @@ fn buffer_cache_key_differs_with_font_family() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     assert_ne!(key_a, key_b);
 }
@@ -1457,6 +1459,7 @@ fn buffer_cache_key_none_family_matches_default() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     assert_eq!(key_new, key_with_none);
 }
@@ -1474,6 +1477,7 @@ fn buffer_cache_key_differs_with_font_weight() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     let key_bold = BufferCacheKey::with_family(
         "Hello",
@@ -1486,6 +1490,7 @@ fn buffer_cache_key_differs_with_font_weight() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     assert_ne!(key_normal, key_bold);
 }
@@ -1504,6 +1509,7 @@ fn buffer_cache_key_differs_with_font_style() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     let key_italic = BufferCacheKey::with_family(
         "Hello",
@@ -1516,6 +1522,7 @@ fn buffer_cache_key_differs_with_font_style() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     assert_ne!(key_normal, key_italic);
 }
@@ -1534,6 +1541,7 @@ fn buffer_cache_key_italic_differs_from_oblique() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     let key_oblique = BufferCacheKey::with_family(
         "Hello",
@@ -1546,6 +1554,7 @@ fn buffer_cache_key_italic_differs_from_oblique() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     assert_ne!(key_italic, key_oblique);
 }
@@ -1564,6 +1573,7 @@ fn buffer_cache_key_none_style_matches_normal() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     let key_normal = BufferCacheKey::with_family(
         "Hello",
@@ -1576,6 +1586,7 @@ fn buffer_cache_key_none_style_matches_normal() {
         Ellipsize::NONE,
         None,
         &[],
+        None,
     );
     assert_eq!(key_none, key_normal);
 }
@@ -2434,4 +2445,418 @@ fn prepare_buffer_with_options_composes_letter_spacing_and_transform() {
         assert_eq!(both.transform, [skew, 0.0, 1.0, 1.0]);
         assert_eq!(both.origin, base.origin);
     }
+}
+
+// =========================================================================
+// Phase 2: Explicit Paragraph Direction, Bidi Caret, Selection & Navigation
+// =========================================================================
+
+#[test]
+fn rtl_direction_override_shapes_neutral_numeric_and_latin_as_rtl() {
+    use crate::api::ResolvedDirection;
+
+    let mut renderer = TextRenderer::new();
+
+    for sample in ["42 items", "(123)", "Hello!", ""] {
+        let buffer = renderer.shape_buffer(
+            &TextRun::new(sample, 16.0, 20.0)
+                .max_width(240.0)
+                .direction(ResolvedDirection::Rtl),
+        );
+        assert!(
+            buffer.lines[0].shape_opt().is_some_and(|s| s.rtl),
+            "expected RTL paragraph level for {sample:?}"
+        );
+    }
+
+    // In `"Hello!"`, explicit RTL moves the trailing neutral `'!'` to the
+    // visual LEFT of `'H'`, whereas explicit LTR keeps `'!'` on the visual RIGHT.
+    let rtl_buf = renderer
+        .shape_buffer(&TextRun::new("Hello!", 16.0, 20.0).direction(ResolvedDirection::Rtl));
+    let ltr_buf = renderer
+        .shape_buffer(&TextRun::new("Hello!", 16.0, 20.0).direction(ResolvedDirection::Ltr));
+    let glyph_x_for = |buf: &cosmic_text::Buffer, raw_byte: usize| -> f32 {
+        let line = &buf.lines[0];
+        let run = buf.layout_runs().next().expect("layout run");
+        run.glyphs
+            .iter()
+            .find(|g| {
+                !crate::text::bidi::is_prefix_glyph(line, g)
+                    && crate::text::bidi::glyph_raw_range(line, g).start == raw_byte
+            })
+            .expect("glyph")
+            .x
+    };
+    let rtl_h = glyph_x_for(&rtl_buf, 0);
+    let rtl_bang = glyph_x_for(&rtl_buf, 5);
+    assert!(
+        rtl_bang < rtl_h,
+        "RTL paragraph must place trailing '!' left of 'H' (bang={rtl_bang}, H={rtl_h})"
+    );
+    let ltr_h = glyph_x_for(&ltr_buf, 0);
+    let ltr_bang = glyph_x_for(&ltr_buf, 5);
+    assert!(
+        ltr_bang > ltr_h,
+        "LTR paragraph must place trailing '!' right of 'H' (bang={ltr_bang}, H={ltr_h})"
+    );
+
+    // Explicit LTR on Arabic `"مرحبا!"` forces paragraph level LTR so `'!'` sits
+    // on the visual RIGHT of the Arabic word.
+    let arabic_ltr = renderer
+        .shape_buffer(&TextRun::new("مرحبا!", 16.0, 20.0).direction(ResolvedDirection::Ltr));
+    assert!(
+        arabic_ltr.lines[0].shape_opt().is_some_and(|s| !s.rtl),
+        "explicit LTR must override Arabic paragraph level"
+    );
+    let bang_byte = "مرحبا".len();
+    let arabic_x = glyph_x_for(&arabic_ltr, 0);
+    let bang_x = glyph_x_for(&arabic_ltr, bang_byte);
+    assert!(
+        bang_x > arabic_x,
+        "explicit LTR must place trailing '!' right of Arabic word (bang={bang_x}, start={arabic_x})"
+    );
+
+    // EditTextLayout must strip the injected directional mark transparently.
+    #[cfg(feature = "a11y")]
+    {
+        let layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+            &rtl_buf,
+            [0.0, 0.0],
+            1.0 / renderer.scale_factor(),
+            None,
+        );
+        assert_eq!(layout.text, "Hello!");
+    }
+}
+
+#[test]
+fn rtl_caret_position_places_start_at_right_and_end_at_left() {
+    use crate::api::ResolvedDirection;
+
+    let mut renderer = TextRenderer::new();
+    let text = "שלום";
+    let buffer = renderer.shape_buffer(
+        &TextRun::new(text, 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+
+    let boundaries: Vec<usize> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let xs: Vec<f32> = boundaries
+        .iter()
+        .map(|&b| renderer.get_cursor_pos(&buffer, b).expect("cursor pos").0)
+        .collect();
+
+    // Logical byte 0 sits at the rightmost edge; advancing logically moves left.
+    for pair in xs.windows(2) {
+        assert!(
+            pair[0] > pair[1],
+            "RTL caret x must decrease as logical byte increases: {xs:?}"
+        );
+    }
+    assert!(
+        (xs[0] - 200.0).abs() < 2.0,
+        "RTL start caret should sit near right edge (200), got {}",
+        xs[0]
+    );
+}
+
+#[test]
+fn rtl_empty_line_caret_sits_at_inline_start_edge() {
+    use crate::api::{ResolvedDirection, TextAlign};
+
+    let mut renderer = TextRenderer::new();
+    let rtl_empty = renderer.shape_buffer(
+        &TextRun::new("", 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    let (rtl_x, _, _) = renderer.get_cursor_pos(&rtl_empty, 0).expect("rtl empty");
+    assert!(
+        (rtl_x - 200.0).abs() < 0.5,
+        "empty RTL line caret must sit at container right edge (200), got {rtl_x}"
+    );
+
+    let ltr_empty = renderer.shape_buffer(
+        &TextRun::new("", 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Ltr),
+    );
+    let (ltr_x, _, _) = renderer.get_cursor_pos(&ltr_empty, 0).expect("ltr empty");
+    assert!(
+        ltr_x.abs() < 0.5,
+        "empty LTR line caret must sit at left edge (0), got {ltr_x}"
+    );
+
+    let centered_empty = renderer.shape_buffer(
+        &TextRun::new("", 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Rtl)
+            .align(TextAlign::Center),
+    );
+    let (center_x, _, _) = renderer
+        .get_cursor_pos(&centered_empty, 0)
+        .expect("center empty");
+    assert!(
+        (center_x - 100.0).abs() < 0.5,
+        "centered empty line caret must sit at midpoint (100), got {center_x}"
+    );
+
+    // Trailing newline in RTL keeps the empty second line anchored to the right edge.
+    let trailing_nl = "שלום\n";
+    let rtl_nl = renderer.shape_buffer(
+        &TextRun::new(trailing_nl, 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    let (nl_x, nl_y, _) = renderer
+        .get_cursor_pos(&rtl_nl, trailing_nl.len())
+        .expect("trailing newline caret");
+    assert!(
+        (nl_x - 200.0).abs() < 0.5 && nl_y > 0.0,
+        "trailing empty RTL line caret should be at right edge on row 1, got ({nl_x}, {nl_y})"
+    );
+}
+
+#[test]
+fn mixed_bidi_selection_emits_disjoint_positive_width_rects() {
+    use crate::api::ResolvedDirection;
+
+    let mut renderer = TextRenderer::new();
+    // "Hello שלום World":
+    //   "Hello " = bytes 0..6 (LTR)
+    //   "שלום"  = bytes 6..14 (RTL: ש=6..8, ל=8..10, ו=10..12, ם=12..14)
+    //   " World" = bytes 14..20 (LTR)
+    // Visual order: [Hello ][ם][ו][ל][ש][ World]
+    // Selecting bytes 3..10 ("lo של") highlights "lo " on the left and "של" on
+    // the RIGHT side of the Hebrew word, leaving unselected "ום" in the middle!
+    let text = "Hello שלום World";
+    let buffer =
+        renderer.shape_buffer(&TextRun::new(text, 16.0, 20.0).direction(ResolvedDirection::Ltr));
+
+    let sel_start = 3; // 'l' in "Hello"
+    let sel_end = "Hello של".len(); // after 'ל'
+    let rects = renderer.get_selection_rects(&buffer, sel_start, sel_end);
+
+    assert_eq!(
+        rects.len(),
+        2,
+        "cross-run bidi selection must emit 2 visually disjoint rects, got {rects:?}"
+    );
+    for (x, _, w, h) in &rects {
+        assert!(
+            *w > 0.0 && *h > 0.0,
+            "selection rect must have positive size: ({x}, {w}, {h})"
+        );
+    }
+    let gap = rects[1].0 - (rects[0].0 + rects[0].2);
+    assert!(
+        gap > 1.0,
+        "unselected Hebrew suffix 'ום' must remain an unhighlighted gap between rects: {rects:?}"
+    );
+
+    // Pure RTL selection must also emit a positive-width rect.
+    let rtl_text = "שלום עולם";
+    let rtl_buf = renderer.shape_buffer(
+        &TextRun::new(rtl_text, 16.0, 20.0)
+            .max_width(240.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    let rtl_rects = renderer.get_selection_rects(&rtl_buf, 0, "שלום".len());
+    assert_eq!(
+        rtl_rects.len(),
+        1,
+        "pure RTL selection should be 1 span: {rtl_rects:?}"
+    );
+    assert!(
+        rtl_rects[0].2 > 0.0,
+        "pure RTL selection must have positive width, got {:?}",
+        rtl_rects[0]
+    );
+}
+
+#[test]
+fn mixed_bidi_hit_test_and_cursor_affinity() {
+    use crate::api::ResolvedDirection;
+
+    let mut renderer = TextRenderer::new();
+
+    // Hit-testing an RTL-forced Latin/numeric string must return raw byte offsets
+    // (never shifted by the injected 3-byte RLM prefix).
+    let forced = "42 items";
+    let rtl_buf = renderer.shape_buffer(
+        &TextRun::new(forced, 16.0, 20.0)
+            .max_width(240.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    for probe_x in [10.0, 120.0, 200.0, 238.0] {
+        if let Some(hit) = renderer.hit_test(&rtl_buf, probe_x, 10.0) {
+            assert!(
+                hit.index <= forced.len() && forced.is_char_boundary(hit.index),
+                "hit_test returned invalid raw offset {} for {forced:?}",
+                hit.index
+            );
+        }
+    }
+
+    // At the bidi seam byte 3 in "ab שלום cd", Before attaches to the trailing
+    // edge of the LTR space (left side of Hebrew) while After attaches to the
+    // leading edge of 'ש' (right side of Hebrew).
+    let mixed = "ab שלום cd";
+    let mixed_buf =
+        renderer.shape_buffer(&TextRun::new(mixed, 16.0, 20.0).direction(ResolvedDirection::Ltr));
+    let (x_before, _, _) = renderer
+        .get_cursor_pos_with_affinity(&mixed_buf, 3, CursorAffinity::Before)
+        .expect("before");
+    let (x_after, _, _) = renderer
+        .get_cursor_pos_with_affinity(&mixed_buf, 3, CursorAffinity::After)
+        .expect("after");
+    assert!(
+        x_after > x_before + 5.0,
+        "affinity After should sit at right of Hebrew while Before sits at left: before={x_before}, after={x_after}"
+    );
+}
+
+#[test]
+fn rtl_wrapped_vertical_cursor_navigation() {
+    use crate::api::ResolvedDirection;
+
+    let mut renderer = TextRenderer::new();
+    let text = "שלום עולם אחד שתיים שלוש ארבע חמש שש";
+    let buffer = renderer.shape_buffer(
+        &TextRun::new(text, 16.0, 20.0)
+            .max_width(90.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    let row_count = buffer.layout_runs().count();
+    assert!(row_count >= 2, "expected wrapped RTL rows, got {row_count}");
+
+    let (x0, y0, _) = renderer.get_cursor_pos(&buffer, 0).expect("row 0 start");
+    let down = renderer.cursor_down(&buffer, 0, x0).expect("cursor_down");
+    let (_, y1, _) = renderer.get_cursor_pos(&buffer, down).expect("row 1 pos");
+    assert!(
+        y1 > y0,
+        "cursor_down on wrapped RTL must descend to row 1 (y0={y0}, y1={y1}, down={down})"
+    );
+
+    let up = renderer.cursor_up(&buffer, down, x0).expect("cursor_up");
+    let (_, y_back, _) = renderer.get_cursor_pos(&buffer, up).expect("row 0 back");
+    assert!(
+        (y_back - y0).abs() < 0.5,
+        "cursor_up on wrapped RTL must return to row 0 (y0={y0}, y_back={y_back})"
+    );
+}
+
+#[test]
+fn visual_left_right_stepping_across_pure_rtl_and_mixed_bidi() {
+    use crate::api::ResolvedDirection;
+
+    let mut renderer = TextRenderer::new();
+
+    // 1. Pure RTL "שלום": visual Left walks 0 -> 2 -> 4 -> 6 -> 8; visual Right reverses.
+    let rtl = "שלום";
+    let rtl_buf = renderer.shape_buffer(
+        &TextRun::new(rtl, 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    let mut left_walk = vec![0usize];
+    let mut cur = 0;
+    while let Some(next) = renderer.move_cursor_visual_left(&rtl_buf, cur) {
+        assert_ne!(next, cur, "visual left must not stall");
+        left_walk.push(next);
+        cur = next;
+    }
+    assert_eq!(left_walk, vec![0, 2, 4, 6, 8]);
+
+    let mut right_walk = vec![8usize];
+    let mut cur = 8;
+    while let Some(next) = renderer.move_cursor_visual_right(&rtl_buf, cur) {
+        assert_ne!(next, cur, "visual right must not stall");
+        right_walk.push(next);
+        cur = next;
+    }
+    assert_eq!(right_walk, vec![8, 6, 4, 2, 0]);
+
+    // 2. Mixed LTR+RTL strings: full visual Right traversal must move x
+    // strictly left-to-right with zero loops, and Left must reverse it.
+    for (sample, dir) in [
+        ("ab של cd", ResolvedDirection::Ltr),
+        ("ab של", ResolvedDirection::Ltr),
+        ("שלום ab", ResolvedDirection::Rtl),
+        ("שלום hi עולם", ResolvedDirection::Rtl),
+    ] {
+        let buf = renderer.shape_buffer(&TextRun::new(sample, 16.0, 20.0).direction(dir));
+        let run = buf.layout_runs().next().expect("run");
+        let stops =
+            crate::text::bidi::visual_stops_for_run(&buf, &run, 0, 1.0 / renderer.scale_factor());
+        let leftmost = stops.first().expect("leftmost").byte;
+        let rightmost = stops.last().expect("rightmost").byte;
+
+        let mut forward = vec![leftmost];
+        let mut c = leftmost;
+        while let Some(next) = renderer.move_cursor_visual_right(&buf, c) {
+            assert!(
+                !forward.contains(&next),
+                "visual right looped on {sample:?}: {forward:?} -> {next}"
+            );
+            let prev_x = renderer.get_cursor_pos(&buf, c).expect("prev").0;
+            let next_x = renderer.get_cursor_pos(&buf, next).expect("next").0;
+            assert!(
+                next_x >= prev_x - 0.5,
+                "visual right moved backwards on {sample:?}: {prev_x} -> {next_x}"
+            );
+            forward.push(next);
+            c = next;
+        }
+        assert_eq!(
+            c, rightmost,
+            "visual right must reach rightmost stop on {sample:?}"
+        );
+        assert_eq!(
+            forward.len(),
+            stops.len(),
+            "must visit every stop on {sample:?}"
+        );
+
+        let mut backward = vec![rightmost];
+        let mut c = rightmost;
+        while let Some(next) = renderer.move_cursor_visual_left(&buf, c) {
+            assert!(
+                !backward.contains(&next),
+                "visual left looped on {sample:?}: {backward:?} -> {next}"
+            );
+            backward.push(next);
+            c = next;
+        }
+        backward.reverse();
+        assert_eq!(
+            backward, forward,
+            "visual left must mirror visual right on {sample:?}"
+        );
+    }
+
+    // 3. Multi-line RTL: Left past leftmost of row 0 advances to rightmost of row 1.
+    let ml = "שלום\nעולם";
+    let ml_buf = renderer.shape_buffer(
+        &TextRun::new(ml, 16.0, 20.0)
+            .max_width(200.0)
+            .direction(ResolvedDirection::Rtl),
+    );
+    let end_of_row0 = "שלום".len();
+    let start_of_row1 = "שלום\n".len();
+    assert_eq!(
+        renderer.move_cursor_visual_left(&ml_buf, end_of_row0),
+        Some(start_of_row1),
+        "Left from end of RTL row 0 must wrap to start of row 1"
+    );
+    assert_eq!(
+        renderer.move_cursor_visual_right(&ml_buf, start_of_row1),
+        Some(end_of_row0),
+        "Right from start of RTL row 1 must wrap back to end of row 0"
+    );
 }

@@ -99,6 +99,8 @@ pub(crate) fn accumulate_text_instances(
         hinting,
         dilation,
         style: text.style.as_ref(),
+        direction: text.paragraph_direction,
+        buffer_align: text.buffer_align(),
     });
 
     let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
@@ -388,6 +390,8 @@ pub(crate) fn accumulate_vibrant_text_instances(
         hinting: text_renderer.glyph_hinting(),
         dilation: text_renderer.glyph_dilation(),
         style: text.style.as_ref(),
+        direction: text.paragraph_direction,
+        buffer_align: text.buffer_align(),
     });
 
     let no_styles = [0u32];
@@ -890,6 +894,8 @@ pub(crate) fn create_buffer_for_overflow(
     font_weight: Option<u16>,
     font_style: Option<crate::api::FontStyle>,
     font_features: Option<&crate::api::FontFeatures>,
+    direction: Option<crate::api::ResolvedDirection>,
+    align: Option<cosmic_text::Align>,
 ) -> cosmic_text::Buffer {
     // A capped wrap ellipsizes too, but only once a width bounds it — with
     // no width there is nothing to wrap against and the run is one line.
@@ -925,6 +931,8 @@ pub(crate) fn create_buffer_for_overflow(
         font_style,
         ellipsize,
         font_features,
+        direction,
+        align,
     )
 }
 
@@ -971,6 +979,8 @@ pub(crate) fn create_sdf_text_buffer(
         text.font_weight,
         text.font_style,
         text.font_features.as_ref(),
+        text.paragraph_direction,
+        text.buffer_align(),
     )
 }
 
@@ -1154,6 +1164,8 @@ pub(crate) fn create_text_buffer(
         text.font_weight,
         text.font_style,
         text.font_features.as_ref(),
+        text.paragraph_direction,
+        text.buffer_align(),
     )
 }
 
@@ -1246,9 +1258,14 @@ pub(crate) fn generate_text_decoration_quads(
             let base_color: [f32; 4] = text.color.into();
 
             for run in buffer.layout_runs() {
+                let line = buffer.lines.get(run.line_i);
                 // Span backgrounds (contiguous runs of equal background color)
                 let mut i = 0;
                 while i < run.glyphs.len() {
+                    if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, &run.glyphs[i])) {
+                        i += 1;
+                        continue;
+                    }
                     let meta = run.glyphs[i].metadata;
                     let Some(bg) = resolved.background_for(meta) else {
                         i += 1;
@@ -1257,9 +1274,16 @@ pub(crate) fn generate_text_decoration_quads(
                     let mut x_min = run.glyphs[i].x;
                     let mut x_max = run.glyphs[i].x + run.glyphs[i].w;
                     let mut j = i + 1;
-                    while j < run.glyphs.len()
-                        && resolved.background_for(run.glyphs[j].metadata) == Some(bg)
-                    {
+                    while j < run.glyphs.len() {
+                        if line
+                            .is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, &run.glyphs[j]))
+                        {
+                            j += 1;
+                            continue;
+                        }
+                        if resolved.background_for(run.glyphs[j].metadata) != Some(bg) {
+                            break;
+                        }
                         x_min = x_min.min(run.glyphs[j].x);
                         x_max = x_max.max(run.glyphs[j].x + run.glyphs[j].w);
                         j += 1;
@@ -1314,8 +1338,14 @@ pub(crate) fn generate_text_decoration_quads(
                         let mut x_min = f32::INFINITY;
                         let mut x_max = f32::NEG_INFINITY;
                         for g in chunk {
+                            if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, g)) {
+                                continue;
+                            }
                             x_min = x_min.min(g.x);
                             x_max = x_max.max(g.x + g.w);
+                        }
+                        if !x_min.is_finite() {
+                            continue;
                         }
                         let w = (x_max - x_min) * inv_scale;
                         if w <= 0.0 {
@@ -1412,6 +1442,7 @@ pub(crate) fn generate_text_decoration_quads(
                     rows: hit_rows.rows,
                     row_bounds: hit_rows.row_bounds,
                     line_height: text.line_height,
+                    rtl: hit_rows.rtl,
                 },
                 // The IME anchor is recorded even when the blink animation has
                 // the caret at alpha 0: it must not vanish on blink-off frames.
@@ -1605,41 +1636,26 @@ fn truncate_for_log(s: &str) -> &str {
 struct HitRowsWithBounds {
     rows: Vec<Vec<(f32, usize)>>,
     row_bounds: Vec<(f32, f32)>,
+    rtl: bool,
 }
 
 #[cfg(feature = "text")]
 fn hit_rows_with_bounds(buffer: &cosmic_text::Buffer, inv_scale: f32) -> HitRowsWithBounds {
-    let mut next_line_start = 0usize;
-    let line_starts: Vec<usize> = buffer
-        .lines
-        .iter()
-        .map(|line| {
-            let start = next_line_start;
-            next_line_start += line.text().len() + 1;
-            start
-        })
-        .collect();
+    let (line_starts, _) = crate::text::bidi::raw_line_byte_offsets(buffer);
     let mut rows = Vec::new();
     let mut bounds = Vec::new();
     for run in buffer.layout_runs() {
         let line_start = line_starts.get(run.line_i).copied().unwrap_or(0);
-        let mut row: Vec<(f32, usize)> = run
-            .glyphs
-            .iter()
-            .map(|glyph| (glyph.x * inv_scale, line_start + glyph.start))
-            .collect();
-        row.push(match run.glyphs.last() {
-            Some(last) => ((last.x + last.w) * inv_scale, line_start + last.end),
-            None => (0.0, line_start),
-        });
-        row.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-        row.dedup_by(|(a, _), (b, _)| (*a - *b).abs() < f32::EPSILON);
+        let stops = crate::text::bidi::visual_stops_for_run(buffer, &run, line_start, inv_scale);
+        let mut row: Vec<(f32, usize)> = stops.into_iter().map(|s| (s.x, s.byte)).collect();
+        row.dedup_by(|(ax, ab), (bx, bb)| (*ax - *bx).abs() < f32::EPSILON && ab == bb);
         rows.push(row);
         bounds.push((run.line_top * inv_scale, run.line_height * inv_scale));
     }
     HitRowsWithBounds {
         rows,
         row_bounds: bounds,
+        rtl: crate::text::bidi::line_is_rtl(buffer, 0),
     }
 }
 
@@ -1660,6 +1676,7 @@ mod hit_rows_tests {
             rows: hit_rows.rows,
             row_bounds: hit_rows.row_bounds,
             line_height: LINE_HEIGHT,
+            rtl: hit_rows.rtl,
         }
     }
 
@@ -1713,6 +1730,7 @@ mod hit_rows_tests {
             rows: hit_rows.rows,
             row_bounds: hit_rows.row_bounds,
             line_height: LINE_HEIGHT,
+            rtl: hit_rows.rtl,
         };
         for byte in (0..=text.len()).filter(|&b| text.is_char_boundary(b)) {
             let Some((_, drawn_y, _)) = renderer.get_cursor_pos(&buffer, byte) else {

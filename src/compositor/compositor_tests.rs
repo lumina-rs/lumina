@@ -535,6 +535,7 @@ fn compositor_queue_positioned_text() {
             view_key: None,
             edit_info: None,
             scalable: false,
+            ..PositionedText::default()
         },
         PositionedText {
             view_id: view2.id(),
@@ -569,6 +570,7 @@ fn compositor_queue_positioned_text() {
             view_key: None,
             edit_info: None,
             scalable: true,
+            ..PositionedText::default()
         },
     ];
 
@@ -663,6 +665,7 @@ fn compositor_queue_positioned_text_appends_to_existing() {
         view_key: None,
         edit_info: None,
         scalable: false,
+        ..PositionedText::default()
     }];
 
     compositor.queue_positioned_text(positioned_text);
@@ -734,6 +737,7 @@ fn compositor_queue_positioned_text_with_edit_info() {
         view_key: None,
         edit_info: Some(edit_info.clone()),
         scalable: false,
+        ..PositionedText::default()
     }];
 
     compositor.queue_positioned_text(positioned_text);
@@ -797,6 +801,7 @@ fn compositor_queue_positioned_text_without_edit_info_is_none() {
         view_key: None,
         edit_info: None,
         scalable: false,
+        ..PositionedText::default()
     }];
 
     compositor.queue_positioned_text(positioned_text);
@@ -861,6 +866,7 @@ fn compositor_edit_info_caret_zero_alpha_is_preserved() {
         view_key: None,
         edit_info: Some(edit_info),
         scalable: false,
+        ..PositionedText::default()
     }];
 
     compositor.queue_positioned_text(positioned_text);

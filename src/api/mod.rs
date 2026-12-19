@@ -45,6 +45,8 @@ mod state;
 mod style;
 #[cfg(feature = "devtools")]
 pub(crate) use style::Resolved;
+#[cfg(feature = "text")]
+pub(crate) use style::detect_first_strong_direction;
 pub mod text_content;
 pub mod text_decoration;
 pub mod text_edit;

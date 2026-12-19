@@ -332,6 +332,10 @@ pub(crate) struct ContentHashParams<'a> {
     /// are different pixels.
     pub dilation: crate::text::GlyphDilation,
     pub style: Option<&'a crate::text::TextStyle>,
+    /// Explicit paragraph base direction (None = auto).
+    pub direction: Option<crate::api::ResolvedDirection>,
+    /// Physical `cosmic_text::Align` applied inside the buffer.
+    pub buffer_align: Option<cosmic_text::Align>,
 }
 
 /// Computes a content hash from all fields that affect generated text instances.
@@ -354,6 +358,8 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
         hinting,
         dilation,
         style,
+        direction,
+        buffer_align,
     } = params;
     let mut hasher = crate::hash::FastHasher::default();
 
@@ -388,6 +394,8 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     letter_spacing.to_bits().hash(&mut hasher);
     std::mem::discriminant(overflow).hash(&mut hasher);
     overflow.max_lines().hash(&mut hasher);
+    direction.hash(&mut hasher);
+    buffer_align.map(|a| a as u8).hash(&mut hasher);
 
     // Styled text parameters
     if let Some(s) = style {
@@ -462,6 +470,8 @@ mod tests {
             hinting: crate::text::GlyphHinting::Hinted,
             dilation: crate::text::GlyphDilation::Undilated,
             style: None,
+            direction: None,
+            buffer_align: None,
         }
     }
 
@@ -975,6 +985,8 @@ mod tests {
                 hinting: crate::text::GlyphHinting::default(),
                 dilation: crate::text::GlyphDilation::Undilated,
                 style: None,
+                direction: None,
+                buffer_align: None,
             })
         };
 

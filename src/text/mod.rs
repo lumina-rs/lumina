@@ -64,6 +64,7 @@
 //! See [`SdfAtlas`] for details.
 
 mod atlas;
+pub(crate) mod bidi;
 mod clipboard;
 mod color_atlas;
 #[cfg(feature = "color-fonts")]

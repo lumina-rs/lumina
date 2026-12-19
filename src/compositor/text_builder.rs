@@ -68,6 +68,8 @@ pub struct TextBuilder<'c> {
     font_style: Option<crate::api::FontStyle>,
     font_features: Option<crate::api::FontFeatures>,
     render_layer: RenderLayer,
+    direction: crate::api::ResolvedDirection,
+    align: crate::api::TextAlign,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -96,6 +98,8 @@ impl<'c> TextBuilder<'c> {
             font_style: None,
             font_features: None,
             render_layer: RenderLayer::Background,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
         }
     }
 
@@ -604,6 +608,18 @@ impl<'c> TextBuilder<'c> {
         TextStyle::new().fill(self.color.into())
     }
 
+    /// Sets the paragraph inline direction for shaping and logical alignment.
+    pub fn direction(mut self, direction: crate::api::ResolvedDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets logical horizontal text alignment within `max_width`.
+    pub fn align(mut self, align: crate::api::TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
     /// Queues this text for rendering.
     ///
     /// The text will be rendered when [`Compositor::render()`] is called.
@@ -651,6 +667,10 @@ impl<'c> TextBuilder<'c> {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
+            direction: self.direction,
+            align: self.align,
+            paragraph_direction: Some(self.direction),
+            align_in_buffer: true,
         });
     }
 }

@@ -980,6 +980,18 @@ pub struct PositionedText {
     /// (raster fallback when the `text-sdf` feature or its resources are
     /// unavailable, and when the text is vibrant — vibrancy wins).
     pub scalable: bool,
+    /// Resolved inline direction of the view that owns this text.
+    pub direction: crate::api::ResolvedDirection,
+    /// Resolved logical horizontal text alignment (`Start`, `Center`, `End`).
+    pub align: crate::api::TextAlign,
+    /// Optional explicit paragraph base direction passed to `cosmic-text`
+    /// (`None` allows per-paragraph auto-detection under multi-line `Direction::Auto`).
+    pub(crate) paragraph_direction: Option<crate::api::ResolvedDirection>,
+    /// When `true`, horizontal alignment is applied per line inside the shaped
+    /// buffer (`Wrap`, or overflowing `Ellipsis`/`MiddleEllipsis`) and `x` is
+    /// the content box's left edge. When `false`, `x` already positions the
+    /// single-line run and the buffer anchors glyphs at `x = 0`.
+    pub(crate) align_in_buffer: bool,
 }
 
 impl Default for PositionedText {
@@ -1017,6 +1029,10 @@ impl Default for PositionedText {
             view_key: None,
             edit_info: None,
             scalable: false,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         }
     }
 }
@@ -1507,6 +1523,10 @@ mod tests {
             view_key: None,
             edit_info: None,
             scalable: false,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         };
 
         let offset = text.with_offset(50.0, 100.0);

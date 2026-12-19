@@ -1592,6 +1592,7 @@ fn positioned_text(
         screen_layer: None,
         view_key: None,
         edit_info: None,
+        ..PositionedText::default()
     }
 }
 

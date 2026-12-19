@@ -15,6 +15,8 @@ mod resolved;
 mod style;
 mod style_override;
 
+#[cfg(feature = "text")]
+pub(crate) use enums::detect_first_strong_direction;
 pub use enums::{
     AlignContent, AlignItems, BlendMode, BoxSizing, Dimension, Direction, Display, FlexDirection,
     ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,

@@ -151,21 +151,27 @@ impl EditTextLayout {
         let mut text = String::new();
         let mut lines = Vec::with_capacity(buffer.lines.len());
         for line in &buffer.lines {
+            let prefix = crate::text::bidi::line_prefix_bytes(line);
             let start = text.len();
-            text.push_str(line.text());
+            text.push_str(&line.text()[prefix..]);
             let content = start..text.len();
             text.push_str(line.ending().as_str());
-            lines.push((content, text.len()));
+            lines.push((content, text.len(), prefix));
         }
 
         let layout: Vec<cosmic_text::LayoutRun<'_>> = buffer.layout_runs().collect();
         let mut runs = Vec::new();
         let mut row = 0;
         for line_rows in layout.chunk_by(|a, b| a.line_i == b.line_i) {
-            let Some((content, line_end)) = line_rows.first().and_then(|r| lines.get(r.line_i))
-            else {
+            let Some(first_run) = line_rows.first() else {
                 continue;
             };
+            let Some((content, line_end, prefix)) = lines.get(first_run.line_i) else {
+                continue;
+            };
+            let prefix = *prefix;
+            let empty_x =
+                crate::text::bidi::empty_line_cursor_x(buffer, first_run.line_i, inv_scale);
             let line = LineText {
                 text: &text[content.clone()],
                 start: content.start,
@@ -181,7 +187,8 @@ impl EditTextLayout {
                     _ => r
                         .glyphs
                         .iter()
-                        .map(|g| g.start)
+                        .filter(|g| prefix == 0 || g.end > prefix)
+                        .map(|g| g.start.saturating_sub(prefix))
                         .min()
                         .unwrap_or(line.text.len()),
                 })
@@ -202,6 +209,8 @@ impl EditTextLayout {
                     run: layout_run,
                     origin,
                     inv_scale,
+                    prefix,
+                    empty_x,
                 };
                 row_layout.push_runs(&mut runs, &line, start..end, line_break);
                 row += 1;
@@ -230,6 +239,8 @@ struct RowLayout<'a, 'b> {
     run: &'a cosmic_text::LayoutRun<'b>,
     origin: [f32; 2],
     inv_scale: f32,
+    prefix: usize,
+    empty_x: f32,
 }
 
 /// A character placed on its row: its bytes in the whole text, its extent in
@@ -342,24 +353,29 @@ impl RowLayout<'_, '_> {
 
         let mut extent: Option<(f32, f32, bool)> = None;
         for glyph in self.run.glyphs {
-            if glyph.start >= bytes.end || glyph.end <= bytes.start || glyph.start >= glyph.end {
+            if self.prefix > 0 && glyph.end <= self.prefix {
                 continue;
             }
-            let Some(cluster) = line_text.get(glyph.start..glyph.end) else {
+            let g_start = glyph.start.saturating_sub(self.prefix);
+            let g_end = glyph.end.saturating_sub(self.prefix);
+            if g_start >= bytes.end || g_end <= bytes.start || g_start >= g_end {
+                continue;
+            }
+            let Some(cluster) = line_text.get(g_start..g_end) else {
                 continue;
             };
             let starts: Vec<usize> = cluster
                 .grapheme_indices(true)
-                .map(|(i, _)| glyph.start + i)
+                .map(|(i, _)| g_start + i)
                 .collect();
             let shares = starts.len().max(1) as f32;
             let first = starts
                 .iter()
-                .filter(|&&s| s < bytes.start.max(glyph.start))
+                .filter(|&&s| s < bytes.start.max(g_start))
                 .count();
             let last = starts
                 .iter()
-                .filter(|&&s| s < bytes.end.min(glyph.end))
+                .filter(|&&s| s < bytes.end.min(g_end))
                 .count()
                 .max(first + 1);
             let x = self.origin[0] + glyph.x * self.inv_scale;
@@ -386,14 +402,19 @@ impl RowLayout<'_, '_> {
             Some(p) if p.rtl => p.left,
             Some(p) => p.right,
             None => {
-                let glyph_edges = self.run.glyphs.iter().map(|g| {
-                    let x = self.origin[0] + g.x * self.inv_scale;
-                    if self.run.rtl {
-                        x + g.w * self.inv_scale
-                    } else {
-                        x
-                    }
-                });
+                let glyph_edges = self
+                    .run
+                    .glyphs
+                    .iter()
+                    .filter(|g| self.prefix == 0 || g.end > self.prefix)
+                    .map(|g| {
+                        let x = self.origin[0] + g.x * self.inv_scale;
+                        if self.run.rtl {
+                            x + g.w * self.inv_scale
+                        } else {
+                            x
+                        }
+                    });
                 let edge = if self.run.rtl {
                     glyph_edges.fold(f32::NEG_INFINITY, f32::max)
                 } else {
@@ -402,7 +423,7 @@ impl RowLayout<'_, '_> {
                 if edge.is_finite() {
                     edge
                 } else {
-                    self.origin[0]
+                    self.origin[0] + self.empty_x
                 }
             }
         }

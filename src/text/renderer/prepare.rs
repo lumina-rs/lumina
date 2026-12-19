@@ -313,8 +313,14 @@ impl TextRenderer {
         let has_spans = !resolved.is_empty();
 
         for run in buffer.layout_runs() {
-            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                let spacing_offset = glyph_index as f32 * options.letter_spacing;
+            let line = buffer.lines.get(run.line_i);
+            let mut visible_index = 0usize;
+            for glyph in run.glyphs.iter() {
+                if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
+                }
+                let spacing_offset = visible_index as f32 * options.letter_spacing;
+                visible_index += 1;
                 let placement = place_on_grid(
                     glyph,
                     &run,
@@ -441,8 +447,14 @@ impl TextRenderer {
         let has_spans = !resolved.is_empty();
 
         for run in buffer.layout_runs() {
-            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
-                let spacing_offset = glyph_index as f32 * letter_spacing;
+            let line = buffer.lines.get(run.line_i);
+            let mut visible_index = 0usize;
+            for glyph in run.glyphs.iter() {
+                if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
+                }
+                let spacing_offset = visible_index as f32 * letter_spacing;
+                visible_index += 1;
                 let placement = place_on_grid(
                     glyph,
                     &run,

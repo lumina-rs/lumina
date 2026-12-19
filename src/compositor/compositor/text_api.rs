@@ -208,6 +208,10 @@ impl Compositor {
                     .map(|key| crate::a11y::PublishedNodeId::for_key(layer, key)),
                 view_key: item.view_key,
                 edit_info: item.edit_info,
+                direction: item.direction,
+                align: item.align,
+                paragraph_direction: item.paragraph_direction,
+                align_in_buffer: item.align_in_buffer,
             });
         }
     }

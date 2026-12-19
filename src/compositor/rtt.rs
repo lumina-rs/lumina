@@ -166,6 +166,10 @@ impl Compositor {
                     view_key: None,
                     edit_text_id: None,
                     edit_info: None,
+                    direction: p.direction,
+                    align: p.align,
+                    paragraph_direction: p.paragraph_direction,
+                    align_in_buffer: p.align_in_buffer,
                 }
             })
             .collect();

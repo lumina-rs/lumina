@@ -975,6 +975,16 @@ pub struct QueuedText {
     /// Propagated from the view tree; the compositor uses this to emit
     /// caret and selection quads from the shaped text buffer.
     pub edit_info: Option<crate::api::text_content::TextEditInfo>,
+    /// Resolved inline direction of the owning view (defaults to LTR).
+    pub direction: crate::api::ResolvedDirection,
+    /// Resolved logical horizontal text alignment (`Start`, `Center`, `End`).
+    pub align: crate::api::TextAlign,
+    /// Explicit paragraph base direction passed to `cosmic-text` (`None` = auto).
+    pub(crate) paragraph_direction: Option<crate::api::ResolvedDirection>,
+    /// When `true`, horizontal alignment is applied per line inside the shaped
+    /// buffer; when `false`, `position[0]` already aligns the single-line run
+    /// and the buffer anchors glyphs at `x = 0`.
+    pub(crate) align_in_buffer: bool,
 }
 
 /// The pipeline a non-vibrant text draws through.
@@ -992,6 +1002,24 @@ pub enum TextLane {
 
 #[cfg(feature = "text")]
 impl QueuedText {
+    /// Physical `cosmic_text::Align` passed to buffer layout for this queued text.
+    ///
+    /// Wrapped and overflowing-ellipsized items align each line inside the
+    /// buffer width using `(align, direction)`. Single-line box-aligned items
+    /// (`Clip` and fitting `Ellipsis`) already placed `position[0]`, so their
+    /// buffer anchors glyphs at `x = 0` (`Align::Left`) to avoid double-offsetting
+    /// RTL runs.
+    pub(crate) fn buffer_align(&self) -> Option<cosmic_text::Align> {
+        if self.align_in_buffer {
+            Some(crate::text::bidi::physical_cosmic_align(
+                self.align,
+                self.direction,
+            ))
+        } else {
+            Some(cosmic_text::Align::Left)
+        }
+    }
+
     /// The paper its glyph instances carry, [r, g, b, strength] in linear
     /// light, for text whose coverage blends in `space`. In
     /// [`BlendSpace::Srgb`](crate::backend::BlendSpace::Srgb): the stated
@@ -1066,6 +1094,8 @@ pub struct TextHitCache {
     pub row_bounds: Vec<(f32, f32)>,
     /// Fallback row height in logical pixels when [`row_bounds`](Self::row_bounds) is empty.
     pub line_height: f32,
+    /// Whether the text's base paragraph direction is right-to-left.
+    pub rtl: bool,
 }
 
 #[cfg(feature = "text")]
@@ -1136,6 +1166,74 @@ impl TextHitCache {
             }
         }
         before.map(|(row, x, _)| (row, x))
+    }
+
+    /// Steps one grapheme boundary visually to the left from `byte_offset`,
+    /// crossing bidirectional run boundaries in visual order.
+    ///
+    /// At the leftmost boundary of a visual row, wraps to the adjacent row in
+    /// reading order (previous row when LTR, next row when RTL). Returns
+    /// `None` if the cache is empty or already at the visual boundary of the
+    /// text.
+    pub fn visual_step_left(&self, byte_offset: usize) -> Option<usize> {
+        self.visual_step(byte_offset, -1)
+    }
+
+    /// Steps one grapheme boundary visually to the right from `byte_offset`,
+    /// crossing bidirectional run boundaries in visual order.
+    ///
+    /// At the rightmost boundary of a visual row, wraps to the adjacent row in
+    /// reading order (next row when LTR, previous row when RTL). Returns
+    /// `None` if the cache is empty or already at the visual boundary of the
+    /// text.
+    pub fn visual_step_right(&self, byte_offset: usize) -> Option<usize> {
+        self.visual_step(byte_offset, 1)
+    }
+
+    fn visual_step(&self, byte_offset: usize, delta: isize) -> Option<usize> {
+        if self.rows.is_empty() || delta == 0 {
+            return None;
+        }
+        let mut found: Option<(usize, usize)> = None;
+        for (row_idx, boundaries) in self.rows.iter().enumerate() {
+            if let Some(col_idx) = boundaries.iter().position(|&(_, b)| b == byte_offset) {
+                found = Some((row_idx, col_idx));
+                break;
+            }
+        }
+        let (row_idx, col_idx) = found.or_else(|| {
+            let mut best: Option<(usize, usize, usize)> = None;
+            for (r, boundaries) in self.rows.iter().enumerate() {
+                for (c, &(_, b)) in boundaries.iter().enumerate() {
+                    if b <= byte_offset && best.is_none_or(|(_, _, best_b)| b >= best_b) {
+                        best = Some((r, c, b));
+                    }
+                }
+            }
+            best.map(|(r, c, _)| (r, c))
+        })?;
+        let row = self.rows.get(row_idx)?;
+        if delta < 0 {
+            if let Some(prev) = col_idx.checked_sub(1) {
+                return row.get(prev).map(|&(_, b)| b);
+            }
+            let target_row = if self.rtl {
+                row_idx + 1
+            } else {
+                row_idx.checked_sub(1)?
+            };
+            self.rows.get(target_row)?.last().map(|&(_, b)| b)
+        } else {
+            if let Some(&(_, b)) = row.get(col_idx + 1) {
+                return Some(b);
+            }
+            let target_row = if self.rtl {
+                row_idx.checked_sub(1)?
+            } else {
+                row_idx + 1
+            };
+            self.rows.get(target_row)?.first().map(|&(_, b)| b)
+        }
     }
 }
 
@@ -1234,6 +1332,7 @@ mod text_hit_cache_tests {
             ]],
             row_bounds: Vec::new(),
             line_height: 20.0,
+            rtl: false,
         }
     }
 
@@ -1254,6 +1353,7 @@ mod text_hit_cache_tests {
             ],
             row_bounds: Vec::new(),
             line_height: 18.0,
+            rtl: false,
         }
     }
 
@@ -1268,6 +1368,7 @@ mod text_hit_cache_tests {
             ],
             row_bounds: Vec::new(),
             line_height: 20.0,
+            rtl: false,
         }
     }
 
@@ -1339,6 +1440,7 @@ mod text_hit_cache_tests {
             rows: vec![],
             row_bounds: Vec::new(),
             line_height: 20.0,
+            rtl: false,
         };
         assert_eq!(cache.hit_test(10.0, 10.0), None);
         assert_eq!(cache.caret_position(0), None);
@@ -1356,6 +1458,7 @@ mod text_hit_cache_tests {
             ],
             row_bounds: Vec::new(),
             line_height: 20.0,
+            rtl: false,
         };
         assert_eq!(cache.hit_test(5.0, 25.0), Some(6));
         assert_eq!(cache.hit_test(80.0, 25.0), Some(6));
@@ -1398,6 +1501,7 @@ mod text_hit_cache_tests {
             rows: vec![vec![(0.0, 0), (10.0, 2), (20.0, 3)]],
             row_bounds: Vec::new(),
             line_height: 20.0,
+            rtl: false,
         };
         assert_eq!(cache.caret_position(1), Some((0, 0.0)));
         assert_eq!(cache.caret_position(99), Some((0, 20.0)));
@@ -1414,6 +1518,7 @@ mod text_hit_cache_tests {
             ],
             row_bounds: vec![(0.0, 36.0), (36.0, 16.0)],
             line_height: 16.0,
+            rtl: false,
         };
         // y = 48 => local_y = 28, which falls in row 0 (0..36), NOT row 1!
         assert_eq!(cache.hit_test(30.0, 48.0), Some(1));
@@ -1421,6 +1526,34 @@ mod text_hit_cache_tests {
         assert_eq!(cache.hit_test(20.0, 60.0), Some(4));
         // Below all rows clamps to last row.
         assert_eq!(cache.hit_test(30.0, 120.0), Some(5));
+    }
+
+    #[test]
+    fn visual_step_left_and_right_follow_rtl_and_mixed_rows() {
+        // Multi-line RTL: row 0 = "שלום" (bytes 0..8, visual L->R: 8,6,4,2,0),
+        // row 1 = "עולם" (bytes 9..17, visual L->R: 17,15,13,11,9).
+        let rtl_cache = TextHitCache {
+            text_origin: [0.0, 0.0],
+            rows: vec![
+                vec![(160.0, 8), (170.0, 6), (180.0, 4), (190.0, 2), (200.0, 0)],
+                vec![
+                    (160.0, 17),
+                    (170.0, 15),
+                    (180.0, 13),
+                    (190.0, 11),
+                    (200.0, 9),
+                ],
+            ],
+            row_bounds: Vec::new(),
+            line_height: 20.0,
+            rtl: true,
+        };
+        assert_eq!(rtl_cache.visual_step_left(0), Some(2));
+        assert_eq!(rtl_cache.visual_step_left(2), Some(4));
+        assert_eq!(rtl_cache.visual_step_left(8), Some(9));
+        assert_eq!(rtl_cache.visual_step_right(9), Some(8));
+        assert_eq!(rtl_cache.visual_step_right(0), None);
+        assert_eq!(rtl_cache.visual_step_left(17), None);
     }
 }
 
@@ -2576,6 +2709,10 @@ mod tests {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new();
@@ -2635,6 +2772,10 @@ mod tests {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         };
         let sorted =
             SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)], false);
@@ -2777,6 +2918,10 @@ mod tests {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         }
     }
 
@@ -2896,6 +3041,10 @@ mod tests {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
 
@@ -2956,6 +3105,10 @@ mod tests {
             view_key: None,
             edit_text_id: None,
             edit_info: None,
+            direction: crate::api::ResolvedDirection::Ltr,
+            align: crate::api::TextAlign::Start,
+            paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+            align_in_buffer: false,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new(); // No ranges provided

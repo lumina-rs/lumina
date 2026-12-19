@@ -2,6 +2,8 @@
 
 use cosmic_text::{Buffer, FontSystem};
 
+use crate::text::bidi;
+
 use super::*;
 
 /// Cursor affinity indicates which side of a grapheme boundary the cursor prefers.
@@ -114,17 +116,10 @@ impl TextSelection {
     }
 }
 
-/// Computes the absolute UTF-8 byte offset of the start of each logical line
-/// in `buffer` plus the total byte length of the source text, accounting for
-/// each line's actual ending (`\n`, `\r\n`, `\r`, or none).
+/// Computes the raw (prefix-stripped) absolute UTF-8 byte offset of the start
+/// of each logical line in `buffer` plus the total raw byte length.
 fn line_byte_offsets(buffer: &Buffer) -> (Vec<usize>, usize) {
-    let mut offsets = Vec::with_capacity(buffer.lines.len());
-    let mut cumulative = 0usize;
-    for line in &buffer.lines {
-        offsets.push(cumulative);
-        cumulative += line.text().len() + line.ending().as_str().len();
-    }
-    (offsets, cumulative)
+    bidi::raw_line_byte_offsets(buffer)
 }
 
 impl TextRenderer {
@@ -162,12 +157,17 @@ impl TextRenderer {
         let phys_y = y * scale;
 
         // cosmic_text::Buffer::hit returns a Cursor with line/index/affinity
-        // NOTE: hit.index is line-relative, we need to convert to absolute
+        // NOTE: hit.index is line-relative in the shaped line; strip any
+        // injected directional prefix before converting to a raw offset.
         let hit = buffer.hit(phys_x, phys_y)?;
 
         let (offsets, _) = line_byte_offsets(buffer);
         let absolute_offset = offsets.get(hit.line).copied().unwrap_or(0);
-        let absolute_index = absolute_offset + hit.index;
+        let prefix = buffer
+            .lines
+            .get(hit.line)
+            .map_or(0, bidi::line_prefix_bytes);
+        let absolute_index = absolute_offset + hit.index.saturating_sub(prefix);
 
         let affinity = match hit.affinity {
             cosmic_text::Affinity::Before => CursorAffinity::Before,
@@ -186,13 +186,18 @@ impl TextRenderer {
     /// Given a byte index in the text, returns the position and height
     /// for drawing a blinking caret in **logical pixels**.
     ///
+    /// Handles LTR, RTL, and mixed bidirectional runs: for RTL glyphs, logical
+    /// start sits at the right edge (`glyph.x + glyph.w`) and logical end at
+    /// the left edge (`glyph.x`); empty lines place the caret at the line's
+    /// alignment/direction origin.
+    ///
     /// # Arguments
     /// * `buffer` - The shaped text buffer
     /// * `index` - Byte index in the source text
     ///
     /// # Returns
     /// `(x, y, height)` in logical pixels for drawing the caret,
-    /// or `None` if the index is invalid.
+    /// or `None` if the buffer has no layout runs.
     ///
     /// # Example
     /// ```ignore
@@ -206,68 +211,221 @@ impl TextRenderer {
 
         for run in buffer.layout_runs() {
             let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+            let stops = bidi::visual_stops_for_run(buffer, &run, line_offset, inv_scale);
+            let y = run.line_top * inv_scale;
+            let height = run.line_height * inv_scale;
 
-            // Check if cursor is at the start of this line
-            if run.glyphs.is_empty() {
-                // Empty line - cursor at line start
-                if index == line_offset {
-                    let x = 0.0;
-                    let y = run.line_top * inv_scale;
-                    let height = run.line_height * inv_scale;
-                    return Some((x, y, height));
-                }
-                continue;
+            if let Some(stop) = stops.iter().find(|s| s.byte == index) {
+                return Some((stop.x, y, height));
             }
 
+            // Index inside a multi-byte cluster / ligature on this run: place
+            // the caret at that glyph's logical trailing edge.
+            let line = buffer.lines.get(run.line_i);
             for glyph in run.glyphs.iter() {
-                let abs_start = line_offset + glyph.start;
-                let abs_end = line_offset + glyph.end;
-
-                // Cursor before this glyph
-                if index == abs_start {
-                    let x = glyph.x * inv_scale;
-                    let y = run.line_top * inv_scale;
-                    let height = run.line_height * inv_scale;
-                    return Some((x, y, height));
+                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
                 }
-
-                // Cursor after this glyph (at end of glyph)
-                if index == abs_end {
-                    let x = (glyph.x + glyph.w) * inv_scale;
-                    let y = run.line_top * inv_scale;
-                    let height = run.line_height * inv_scale;
-                    return Some((x, y, height));
-                }
-            }
-
-            // Check if cursor is within this run's range
-            if let Some(last_glyph) = run.glyphs.last() {
-                let abs_start = line_offset + last_glyph.start;
-                let abs_end = line_offset + last_glyph.end;
+                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
+                let abs_start = line_offset + raw.start;
+                let abs_end = line_offset + raw.end;
                 if index > abs_start && index <= abs_end {
-                    let x = (last_glyph.x + last_glyph.w) * inv_scale;
-                    let y = run.line_top * inv_scale;
-                    let height = run.line_height * inv_scale;
+                    let x = bidi::glyph_trailing_x(glyph) * inv_scale;
                     return Some((x, y, height));
                 }
             }
         }
 
-        // Fallback: cursor at end of text
+        // Fallback: cursor past the end of text — use the logically last glyph
+        // on the last visual run, or the empty-line origin if the last run has
+        // no visible glyphs.
         if let Some(run) = buffer.layout_runs().last() {
-            if let Some(last_glyph) = run.glyphs.last() {
-                let x = (last_glyph.x + last_glyph.w) * inv_scale;
-                let y = run.line_top * inv_scale;
-                let height = run.line_height * inv_scale;
-                return Some((x, y, height));
-            }
-            // Empty last run
+            let line = buffer.lines.get(run.line_i);
             let y = run.line_top * inv_scale;
             let height = run.line_height * inv_scale;
-            return Some((0.0, y, height));
+            let last_logical = run
+                .glyphs
+                .iter()
+                .filter(|g| !line.is_some_and(|l| bidi::is_prefix_glyph(l, g)))
+                .max_by_key(|g| line.map_or(g.end, |l| bidi::glyph_raw_range(l, g).end));
+            let x = match last_logical {
+                Some(glyph) => bidi::glyph_trailing_x(glyph) * inv_scale,
+                None => bidi::empty_line_cursor_x(buffer, run.line_i, inv_scale),
+            };
+            return Some((x, y, height));
         }
 
         None
+    }
+
+    /// Gets the visual caret position for `index` disambiguating bidi run seams
+    /// and line-wrap boundaries using [`CursorAffinity`].
+    ///
+    /// - [`CursorAffinity::Before`] attaches the caret to the character ending
+    ///   at `index` (its logical trailing edge).
+    /// - [`CursorAffinity::After`] attaches the caret to the character starting
+    ///   at `index` (its logical leading edge).
+    pub fn get_cursor_pos_with_affinity(
+        &self,
+        buffer: &Buffer,
+        index: usize,
+        affinity: CursorAffinity,
+    ) -> Option<(f32, f32, f32)> {
+        let inv_scale = 1.0 / self.scale_factor;
+        let (line_byte_offsets, _) = line_byte_offsets(buffer);
+        let mut fallback: Option<(f32, f32, f32)> = None;
+
+        for run in buffer.layout_runs() {
+            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+            let line = buffer.lines.get(run.line_i);
+            let y = run.line_top * inv_scale;
+            let height = run.line_height * inv_scale;
+
+            let mut matched_start: Option<f32> = None;
+            let mut matched_end: Option<f32> = None;
+
+            for glyph in run.glyphs.iter() {
+                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
+                }
+                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
+                let abs_start = line_offset + raw.start;
+                let abs_end = line_offset + raw.end;
+                if abs_start == index && matched_start.is_none() {
+                    matched_start = Some(bidi::glyph_leading_x(glyph) * inv_scale);
+                }
+                if abs_end == index && matched_end.is_none() {
+                    matched_end = Some(bidi::glyph_trailing_x(glyph) * inv_scale);
+                }
+            }
+
+            let (preferred, secondary) = match affinity {
+                CursorAffinity::Before => (matched_end, matched_start),
+                CursorAffinity::After => (matched_start, matched_end),
+            };
+            if let Some(x) = preferred {
+                return Some((x, y, height));
+            }
+            if fallback.is_none()
+                && let Some(x) = secondary
+            {
+                fallback = Some((x, y, height));
+            }
+        }
+
+        fallback.or_else(|| self.get_cursor_pos(buffer, index))
+    }
+
+    /// Moves the cursor one grapheme/cluster visually to the left, crossing
+    /// bidirectional run boundaries in visual order.
+    ///
+    /// At the leftmost edge of a visual row, wraps to the adjacent row in
+    /// reading order (previous row in LTR paragraphs, next row in RTL
+    /// paragraphs). Returns `None` when the buffer has no visual rows.
+    pub fn move_cursor_visual_left(&self, buffer: &Buffer, index: usize) -> Option<usize> {
+        self.move_cursor_visual(buffer, TextCursor::new(index), -1)
+            .map(|c| c.index)
+    }
+
+    /// Moves the cursor one grapheme/cluster visually to the right, crossing
+    /// bidirectional run boundaries in visual order.
+    ///
+    /// At the rightmost edge of a visual row, wraps to the adjacent row in
+    /// reading order (next row in LTR paragraphs, previous row in RTL
+    /// paragraphs). Returns `None` when the buffer has no visual rows.
+    pub fn move_cursor_visual_right(&self, buffer: &Buffer, index: usize) -> Option<usize> {
+        self.move_cursor_visual(buffer, TextCursor::new(index), 1)
+            .map(|c| c.index)
+    }
+
+    /// Moves `cursor` visually left (`delta < 0`) or right (`delta > 0`) by
+    /// one visual stop, preserving line and affinity metadata.
+    pub fn move_cursor_visual(
+        &self,
+        buffer: &Buffer,
+        cursor: TextCursor,
+        delta: isize,
+    ) -> Option<TextCursor> {
+        if delta == 0 {
+            return Some(cursor);
+        }
+        let inv_scale = 1.0 / self.scale_factor;
+        let (line_byte_offsets, _) = line_byte_offsets(buffer);
+
+        let rows: Vec<(usize, bool, Vec<bidi::VisualStop>)> = buffer
+            .layout_runs()
+            .map(|run| {
+                let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+                let rtl = bidi::line_is_rtl(buffer, run.line_i);
+                let stops = bidi::visual_stops_for_run(buffer, &run, line_offset, inv_scale);
+                (run.line_i, rtl, stops)
+            })
+            .collect();
+
+        if rows.is_empty() {
+            return None;
+        }
+
+        // Locate the current visual stop matching `cursor.index`.
+        let mut found: Option<(usize, usize)> = None;
+        for (row_idx, (_, _, stops)) in rows.iter().enumerate() {
+            if let Some(stop_idx) = stops.iter().position(|s| s.byte == cursor.index) {
+                found = Some((row_idx, stop_idx));
+                break;
+            }
+        }
+        let (row_idx, stop_idx) = found.unwrap_or_else(|| {
+            // Clamp unknown/mid-cluster byte offsets to the nearest stop <= index.
+            let mut best = (0usize, 0usize, 0usize);
+            for (r, (_, _, stops)) in rows.iter().enumerate() {
+                for (s, stop) in stops.iter().enumerate() {
+                    if stop.byte <= cursor.index && stop.byte >= best.2 {
+                        best = (r, s, stop.byte);
+                    }
+                }
+            }
+            (best.0, best.1)
+        });
+
+        let (line_i, row_rtl, stops) = &rows[row_idx];
+        if delta < 0 {
+            if let Some(prev_stop) = stop_idx.checked_sub(1) {
+                let stop = stops[prev_stop];
+                return Some(TextCursor::with_line(stop.byte, *line_i, stop.affinity));
+            }
+            // Past leftmost stop of this row: advance to next row in RTL, or
+            // previous row in LTR.
+            let target_row = if *row_rtl {
+                row_idx + 1
+            } else {
+                row_idx.checked_sub(1)?
+            };
+            let (target_line, _, target_stops) = rows.get(target_row)?;
+            let stop = *target_stops.last()?;
+            Some(TextCursor::with_line(
+                stop.byte,
+                *target_line,
+                stop.affinity,
+            ))
+        } else {
+            if let Some(stop) = stops.get(stop_idx + 1) {
+                return Some(TextCursor::with_line(stop.byte, *line_i, stop.affinity));
+            }
+            // Past rightmost stop of this row: advance to previous row in RTL,
+            // or next row in LTR.
+            let target_row = if *row_rtl {
+                row_idx.checked_sub(1)?
+            } else {
+                row_idx + 1
+            };
+            let (target_line, _, target_stops) = rows.get(target_row)?;
+            let stop = *target_stops.first()?;
+            Some(TextCursor::with_line(
+                stop.byte,
+                *target_line,
+                stop.affinity,
+            ))
+        }
     }
 
     /// Moves the cursor up one visual line, preserving horizontal position.
@@ -312,16 +470,29 @@ impl TextRenderer {
         let inv_scale = 1.0 / self.scale_factor;
         let (line_byte_offsets, total_text_len) = line_byte_offsets(buffer);
 
-        // Each layout run is one visual line (handles soft wrapping).
+        // Each layout run is one visual line (handles soft wrapping). Compute
+        // logical `(min_start, max_end)` across all non-prefix glyphs rather
+        // than `.first()`/`.last()`, which are visually reversed in RTL runs.
         let mut visual_lines: Vec<(f32, f32, usize, usize)> = Vec::new();
         for run in buffer.layout_runs() {
             let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-            let (first_byte, last_byte) = if run.glyphs.is_empty() {
-                (line_offset, line_offset)
+            let line = buffer.lines.get(run.line_i);
+            let mut min_start = usize::MAX;
+            let mut max_end = 0usize;
+            let mut has_visible = false;
+            for glyph in run.glyphs {
+                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
+                }
+                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
+                min_start = min_start.min(line_offset + raw.start);
+                max_end = max_end.max(line_offset + raw.end);
+                has_visible = true;
+            }
+            let (first_byte, last_byte) = if has_visible {
+                (min_start, max_end)
             } else {
-                let first = line_offset + run.glyphs.first().map(|g| g.start).unwrap_or(0);
-                let last = line_offset + run.glyphs.last().map(|g| g.end).unwrap_or(0);
-                (first, last)
+                (line_offset, line_offset)
             };
             visual_lines.push((run.line_top, run.line_height, first_byte, last_byte));
         }
@@ -504,35 +675,48 @@ impl TextRenderer {
         let (line_byte_offsets, _) = line_byte_offsets(buffer);
 
         for run in buffer.layout_runs() {
-            // Get the byte offset for this run's source line
             let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
+            let line = buffer.lines.get(run.line_i);
 
-            // Track the selection region on this line
-            let mut line_start_x: Option<f32> = None;
-            let mut line_end_x: f32 = 0.0;
+            // Group selected glyphs into visually contiguous spans so a
+            // logical range spanning mixed LTR+RTL runs emits disjoint rects
+            // without highlighting unselected gaps between them. `run.glyphs`
+            // is strictly in visual order (L→R for LTR lines, R→L for RTL
+            // lines), so tracking `(min_x, max_x)` handles both directions with
+            // positive rect widths.
+            let mut line_spans: Vec<(f32, f32)> = Vec::new();
+            let mut current_span: Option<(f32, f32)> = None;
 
             for glyph in run.glyphs.iter() {
-                // Convert line-relative glyph indices to absolute
-                let abs_glyph_start = line_offset + glyph.start;
-                let abs_glyph_end = line_offset + glyph.end;
-
-                // Check if this glyph overlaps the selection
+                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
+                }
+                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
+                let abs_glyph_start = line_offset + raw.start;
+                let abs_glyph_end = line_offset + raw.end;
                 let glyph_in_selection = abs_glyph_start < sel_end && abs_glyph_end > sel_start;
 
                 if glyph_in_selection {
-                    if line_start_x.is_none() {
-                        line_start_x = Some(glyph.x);
-                    }
-                    line_end_x = glyph.x + glyph.w;
+                    let g_left = glyph.x;
+                    let g_right = glyph.x + glyph.w;
+                    current_span = Some(match current_span {
+                        Some((min_x, max_x)) => (min_x.min(g_left), max_x.max(g_right)),
+                        None => (g_left, g_right),
+                    });
+                } else if let Some(span) = current_span.take() {
+                    line_spans.push(span);
                 }
             }
+            if let Some(span) = current_span.take() {
+                line_spans.push(span);
+            }
 
-            // If we found selected text on this line, add a rect
-            if let Some(start_x) = line_start_x {
+            line_spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (min_x, max_x) in line_spans {
                 rects.push((
-                    start_x * inv_scale,
+                    min_x * inv_scale,
                     run.line_top * inv_scale,
-                    (line_end_x - start_x) * inv_scale,
+                    (max_x - min_x) * inv_scale,
                     run.line_height * inv_scale,
                 ));
             }

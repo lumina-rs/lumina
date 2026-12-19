@@ -217,10 +217,16 @@ impl TextRenderer {
         let letter_spacing = mode.letter_spacing();
 
         for run in buffer.layout_runs() {
-            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
+            let line = buffer.lines.get(run.line_i);
+            let mut visible_index = 0usize;
+            for glyph in run.glyphs.iter() {
+                if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, glyph)) {
+                    continue;
+                }
                 let glyph_size = glyph.font_size * inv_scale * size_scale;
                 let [pen_x, baseline_y] = sdf_pen(glyph, &run, inv_scale * size_scale);
-                let pen_x = pen_x + glyph_index as f32 * letter_spacing;
+                let pen_x = pen_x + visible_index as f32 * letter_spacing;
+                visible_index += 1;
 
                 if let Some(ca) = color_atlas.as_deref_mut()
                     && let Some(quad) =

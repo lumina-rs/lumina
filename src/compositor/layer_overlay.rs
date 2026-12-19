@@ -251,6 +251,10 @@ mod tests {
                 view_key: None,
                 edit_text_id: None,
                 edit_info: None,
+                direction: crate::api::ResolvedDirection::Ltr,
+                align: crate::api::TextAlign::Start,
+                paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
+                align_in_buffer: false,
             }
         }
 

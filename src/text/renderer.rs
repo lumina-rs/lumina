@@ -76,6 +76,8 @@ struct BufferCacheKey {
     font_features_hash: u64,
     /// Hash of styled spans (0 = uniform plain text).
     spans_hash: u64,
+    /// Explicit paragraph base direction (None = UAX #9 auto-detect).
+    direction: Option<crate::api::ResolvedDirection>,
 }
 
 /// How a run truncates, as the buffer cache keys it: which end takes the
@@ -144,6 +146,7 @@ impl BufferCacheKey {
             Ellipsize::NONE,
             None,
             &[],
+            None,
         )
     }
 
@@ -158,6 +161,7 @@ impl BufferCacheKey {
         ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
         spans: &[crate::api::StyledSpan],
+        direction: Option<crate::api::ResolvedDirection>,
     ) -> Self {
         // Use a fast hash for the content
         let mut hasher = crate::hash::FastHasher::default();
@@ -205,6 +209,7 @@ impl BufferCacheKey {
             ellipsize,
             font_features_hash,
             spans_hash,
+            direction,
         }
     }
 }
@@ -249,11 +254,13 @@ impl MeasureMemo {
 }
 
 /// One shaped run in the buffer cache: shaped once, laid out at whatever
-/// width was last asked for.
+/// width and alignment were last asked for.
 struct BufferCacheEntry {
     buffer: Buffer,
     /// Width the buffer's line layout currently reflects.
     laid_out_width: LaidOutWidth,
+    /// Alignment the buffer's line layout currently reflects.
+    laid_out_align: Option<cosmic_text::Align>,
     /// Sizes measured at earlier widths, so size-only queries skip layout.
     measured: MeasureMemo,
     /// Frame number when this entry was last accessed.
@@ -273,17 +280,30 @@ impl Stamped for BufferCacheEntry {
 }
 
 impl BufferCacheEntry {
-    /// Lays the buffer out at `width` unless it already is. Line breaking
-    /// over the cached shaping — cosmic-text keeps the shaped glyph runs
-    /// across a size change and only redoes layout. Returns whether a
-    /// relayout ran.
-    fn lay_out_at(&mut self, width: LaidOutWidth, font_system: &mut FontSystem) -> bool {
-        if self.laid_out_width == width {
+    /// Lays the buffer out at `(width, align)` unless it already is. Line
+    /// breaking and alignment run over the cached shaping — cosmic-text keeps
+    /// the shaped glyph runs across size/align changes and only redoes layout.
+    /// Returns whether a relayout ran.
+    fn lay_out_at(
+        &mut self,
+        width: LaidOutWidth,
+        align: Option<cosmic_text::Align>,
+        font_system: &mut FontSystem,
+    ) -> bool {
+        if self.laid_out_width == width && self.laid_out_align == align {
             return false;
         }
-        self.buffer.set_size(width.map(f32::from_bits), None);
+        if self.laid_out_align != align {
+            for line in &mut self.buffer.lines {
+                line.set_align(align);
+            }
+            self.laid_out_align = align;
+        }
+        if self.laid_out_width != width {
+            self.buffer.set_size(width.map(f32::from_bits), None);
+            self.laid_out_width = width;
+        }
         self.buffer.shape_until_scroll(font_system, false);
-        self.laid_out_width = width;
         self.bytes = buffer_bytes(&self.buffer);
         true
     }
@@ -383,6 +403,8 @@ pub struct TextRun<'a> {
     overflow: Option<crate::api::TextOverflow>,
     font_features: Option<&'a crate::api::FontFeatures>,
     spans: &'a [crate::api::StyledSpan],
+    direction: Option<crate::api::ResolvedDirection>,
+    align: Option<crate::api::TextAlign>,
 }
 
 impl<'a> TextRun<'a> {
@@ -401,6 +423,8 @@ impl<'a> TextRun<'a> {
             overflow: None,
             font_features: None,
             spans: &[],
+            direction: None,
+            align: None,
         }
     }
 
@@ -492,9 +516,41 @@ impl<'a> TextRun<'a> {
         self.spans = spans;
         self
     }
+
+    /// Forces the UAX #9 paragraph base direction for every line in this run.
+    ///
+    /// When omitted (`None`), `cosmic-text` infers each paragraph's base
+    /// direction from its first strong directional character.
+    #[inline]
+    pub const fn direction(mut self, direction: crate::api::ResolvedDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+
+    /// Sets an optional explicit paragraph base direction.
+    #[inline]
+    pub const fn direction_opt(mut self, direction: Option<crate::api::ResolvedDirection>) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets the logical horizontal alignment for wrapped/bounded lines in this
+    /// run, resolved against [`direction`](Self::direction) (defaulting to LTR).
+    #[inline]
+    pub const fn align(mut self, align: crate::api::TextAlign) -> Self {
+        self.align = Some(align);
+        self
+    }
+
+    /// Sets an optional logical horizontal alignment.
+    #[inline]
+    pub const fn align_opt(mut self, align: Option<crate::api::TextAlign>) -> Self {
+        self.align = align;
+        self
+    }
 }
 
-/// A run to shape: the inputs that pick a cache entry, minus width.
+/// A run to shape: the inputs that pick a cache entry, minus width and alignment.
 struct RunSpec<'a> {
     text: &'a str,
     spans: &'a [crate::api::StyledSpan],
@@ -505,6 +561,7 @@ struct RunSpec<'a> {
     font_style: Option<crate::api::FontStyle>,
     ellipsize: Ellipsize,
     font_features: Option<&'a crate::api::FontFeatures>,
+    direction: Option<crate::api::ResolvedDirection>,
 }
 
 impl RunSpec<'_> {
@@ -520,6 +577,7 @@ impl RunSpec<'_> {
             self.ellipsize,
             self.font_features,
             self.spans,
+            super::bidi::effective_shaping_direction(self.text, self.direction),
         )
     }
 }
@@ -1108,7 +1166,9 @@ impl TextRenderer {
     }
 
     /// Cached shaped buffer for a run (plain or styled spans), laid out at
-    /// `max_width` (logical pixels; `None` = unbounded).
+    /// `max_width` (logical pixels; `None` = unbounded) with optional explicit
+    /// paragraph `direction` and physical `align`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_buffer_for_run(
         &mut self,
         text: &str,
@@ -1121,6 +1181,8 @@ impl TextRenderer {
         font_style: Option<crate::api::FontStyle>,
         ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
+        direction: Option<crate::api::ResolvedDirection>,
+        align: Option<cosmic_text::Align>,
     ) -> Buffer {
         let run = RunSpec {
             text,
@@ -1132,47 +1194,60 @@ impl TextRenderer {
             font_style,
             ellipsize,
             font_features,
+            direction,
         };
         let key = run.key(self.scale_factor);
         let width = physical_width_bits(max_width, self.scale_factor);
-        self.shape_if_absent(&key, width, &run);
+        self.shape_if_absent(&key, width, align, &run);
         let frame = self.current_frame;
         let Some(entry) = self.buffer_cache.get_mut(&key) else {
             // `shape_if_absent` just inserted it; an absent entry can only
             // mean the map was emptied underneath us. Shape uncached.
-            return self.shape_uncached(&run, width);
+            return self.shape_uncached(&run, width, align);
         };
         entry.last_access_frame = frame;
-        if entry.lay_out_at(width, &mut self.font_system) {
+        if entry.lay_out_at(width, align, &mut self.font_system) {
             self.cache_stats.relayouts += 1;
         }
         entry.buffer.clone()
     }
 
     /// Shapes `run` into the cache if no entry exists for `key`, laid out
-    /// at `width`. Counts the lookup as a hit or a miss.
-    fn shape_if_absent(&mut self, key: &BufferCacheKey, width: LaidOutWidth, run: &RunSpec<'_>) {
+    /// at `(width, align)`. Counts the lookup as a hit or a miss.
+    fn shape_if_absent(
+        &mut self,
+        key: &BufferCacheKey,
+        width: LaidOutWidth,
+        align: Option<cosmic_text::Align>,
+        run: &RunSpec<'_>,
+    ) {
         if self.buffer_cache.contains_key(key) {
             self.cache_stats.hits += 1;
             return;
         }
         self.cache_stats.misses += 1;
-        let buffer = self.shape_uncached(run, width);
+        let buffer = self.shape_uncached(run, width, align);
         self.buffer_cache.insert(
             key.clone(),
             BufferCacheEntry {
                 bytes: buffer_bytes(&buffer),
                 buffer,
                 laid_out_width: width,
+                laid_out_align: align,
                 measured: MeasureMemo::default(),
                 last_access_frame: self.current_frame,
             },
         );
     }
 
-    /// Shapes a run from scratch and lays it out at `width` (physical bits).
+    /// Shapes a run from scratch and lays it out at `(width, align)`.
     /// The one place shaping happens for cached runs.
-    fn shape_uncached(&mut self, run: &RunSpec<'_>, width: LaidOutWidth) -> Buffer {
+    fn shape_uncached(
+        &mut self,
+        run: &RunSpec<'_>,
+        width: LaidOutWidth,
+        align: Option<cosmic_text::Align>,
+    ) -> Buffer {
         let metrics = shaping_metrics(run.font_size, run.line_height, self.scale_factor);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         // Words never break inside (CSS `overflow-wrap: normal`): a run's
@@ -1211,15 +1286,18 @@ impl TextRenderer {
             attrs = attrs.font_features(features);
         }
 
-        let resolved = super::spans::resolve_spans(run.text, run.spans);
+        let prepared = super::bidi::prepare_directional_text(run.text, run.direction);
+        let shaped_text = prepared.text.as_ref();
+        let remapped_spans = prepared.remap_spans(run.spans);
+        let resolved = super::spans::resolve_spans(shaped_text, remapped_spans.as_ref());
         if resolved.is_empty() {
-            buffer.set_text(run.text, &attrs, Shaping::Advanced, None);
+            buffer.set_text(shaped_text, &attrs, Shaping::Advanced, align);
         } else {
             let segments: Vec<(&str, Attrs<'_>)> = resolved
                 .segments
                 .iter()
                 .map(|seg| {
-                    let slice = &run.text[seg.range.clone()];
+                    let slice = &shaped_text[seg.range.clone()];
                     let Some(span_style) = resolved.style_for(seg.style_index) else {
                         return (slice, attrs.clone());
                     };
@@ -1277,8 +1355,9 @@ impl TextRenderer {
                     (slice, span_attrs)
                 })
                 .collect();
-            buffer.set_rich_text(segments, &attrs, Shaping::Advanced, None);
+            buffer.set_rich_text(segments, &attrs, Shaping::Advanced, align);
         }
+        prepared.apply_line_metadata(&mut buffer);
 
         if !run.ellipsize.is_none() {
             use cosmic_text::EllipsizeHeightLimit::Lines;
@@ -1390,6 +1469,12 @@ impl TextRenderer {
         let ellipsize = run
             .overflow
             .map_or(Ellipsize::NONE, Ellipsize::for_overflow);
+        let align = run.align.map(|a| {
+            super::bidi::physical_cosmic_align(
+                a,
+                run.direction.unwrap_or(crate::api::ResolvedDirection::Ltr),
+            )
+        });
         self.create_buffer_for_run(
             run.text,
             run.spans,
@@ -1401,6 +1486,8 @@ impl TextRenderer {
             run.font_style,
             ellipsize,
             run.font_features,
+            run.direction,
+            align,
         )
     }
 
@@ -1513,6 +1600,8 @@ impl TextRenderer {
             None,
             None,
             Ellipsize::NONE,
+            None,
+            None,
             None,
         )
     }
@@ -1646,21 +1735,22 @@ impl TextMeasurer for TextRenderer {
             font_style,
             ellipsize: Ellipsize::NONE,
             font_features,
+            direction: None,
         };
         let scale = self.scale_factor;
         let key = run.key(scale);
         let width = physical_width_bits(max_width, scale);
-        self.shape_if_absent(&key, width, &run);
+        self.shape_if_absent(&key, width, None, &run);
         let frame = self.current_frame;
         let Some(entry) = self.buffer_cache.get_mut(&key) else {
-            let buffer = self.shape_uncached(&run, width);
+            let buffer = self.shape_uncached(&run, width, None);
             return measure_buffer(&buffer, scale);
         };
         entry.last_access_frame = frame;
         if let Some(size) = entry.measured.get(width) {
             return size;
         }
-        if entry.lay_out_at(width, &mut self.font_system) {
+        if entry.lay_out_at(width, entry.laid_out_align, &mut self.font_system) {
             self.cache_stats.relayouts += 1;
         }
         let size = measure_buffer(&entry.buffer, scale);
