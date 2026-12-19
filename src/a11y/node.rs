@@ -360,6 +360,11 @@ pub struct AccessibilityAttrs {
     /// [`value`](Self::value) as one bullet per character — see
     /// [`published_value`](Self::published_value).
     pub password: bool,
+
+    /// Optional explicit inline/reading direction override for assistive
+    /// technology. When `None`, bridges derive the node's direction from
+    /// [`ViewTree::resolved_direction`](crate::layout::ViewTree::resolved_direction).
+    pub direction: Option<crate::api::ResolvedDirection>,
 }
 
 impl Default for AccessibilityAttrs {
@@ -397,6 +402,7 @@ impl AccessibilityAttrs {
             placeholder: None,
             has_popup: None,
             password: false,
+            direction: None,
         }
     }
 
@@ -579,6 +585,12 @@ impl AccessibilityAttrs {
     /// Marks the field's text as obscured — see [`password`](Self::password).
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
+        self
+    }
+
+    /// Sets an explicit inline direction for assistive technology.
+    pub fn direction(mut self, direction: crate::api::ResolvedDirection) -> Self {
+        self.direction = Some(direction);
         self
     }
 }

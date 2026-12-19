@@ -1736,11 +1736,37 @@ impl ViewTree {
     pub fn content_size(&self, id: ViewId) -> Option<(f32, f32)> {
         let node = self.view_to_node.get(&id)?;
         let layout = self.layout.get_layout(*node).ok()?;
+        let rect = layout.scrollable_overflow_rect;
+        let width = if rect.is_reversed().x {
+            layout.size.width + (-rect.left()).max(0.0)
+        } else {
+            rect.right()
+        };
+        let height = if rect.is_reversed().y {
+            layout.size.height + (-rect.top()).max(0.0)
+        } else {
+            rect.bottom()
+        };
 
+        Some((width, height))
+    }
+
+    /// Returns the reachable `(horizontal, vertical)` scroll range of a view
+    /// after layout, accounting for RTL reversed horizontal origins, borders,
+    /// and scrollbar gutters via Taffy's `scroll_width`/`scroll_height`.
+    pub fn scroll_range(&self, id: ViewId) -> Option<(f32, f32)> {
+        let node = self.view_to_node.get(&id)?;
+        let layout = self.layout.get_layout(*node).ok()?;
         Some((
-            layout.scrollable_overflow_rect.right(),
-            layout.scrollable_overflow_rect.bottom(),
+            layout.scroll_width().max(0.0),
+            layout.scroll_height().max(0.0),
         ))
+    }
+
+    /// Key-based equivalent of [`scroll_range`](Self::scroll_range).
+    pub fn scroll_range_by_key(&self, key: &str) -> Option<(f32, f32)> {
+        let id = self.key_to_id.get(key)?;
+        self.scroll_range(*id)
     }
 
     /// Returns the content size of a view identified by its stable key.

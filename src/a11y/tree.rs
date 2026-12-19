@@ -256,6 +256,13 @@ pub fn build_node(
         node.set_keyboard_shortcut(shortcut.clone());
     }
 
+    if let Some(direction) = attrs.direction {
+        node.set_text_direction(match direction {
+            crate::api::ResolvedDirection::Ltr => accesskit::TextDirection::LeftToRight,
+            crate::api::ResolvedDirection::Rtl => accesskit::TextDirection::RightToLeft,
+        });
+    }
+
     // =========================================================================
     // Text Field Properties
     // =========================================================================

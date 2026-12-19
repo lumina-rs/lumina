@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use crate::api::Transition;
 use crate::api::events::{ScrollEvent, ScrollPhase};
+use crate::api::{ResolvedDirection, Transition};
 use crate::layout::Rect;
 use crate::math::spring_step;
 
@@ -671,6 +671,9 @@ pub struct Scroller {
     viewport_width: f32,
     /// Overscroll behavior (bounce, clamp, glow).
     overscroll_mode: OverscrollMode,
+    /// Inline direction of the scroll container (LTR: right overflow, rest at
+    /// left edge; RTL: left overflow, rest at right edge).
+    direction: ResolvedDirection,
 }
 
 impl Default for Scroller {
@@ -686,6 +689,7 @@ impl PartialEq for Scroller {
         // that affects scroll behavior must be compared here. The clock is a time
         // source, not observable state, and is deliberately excluded.
         self.overscroll_mode == other.overscroll_mode
+            && self.direction == other.direction
             && (self.vertical.offset - other.vertical.offset).abs() < 0.001
             && (self.vertical.velocity - other.vertical.velocity).abs() < 0.1
             && (self.horizontal.offset - other.horizontal.offset).abs() < 0.001
@@ -716,6 +720,7 @@ impl Scroller {
             content_width: 0.0,
             viewport_width: 0.0,
             overscroll_mode: OverscrollMode::default(),
+            direction: ResolvedDirection::Ltr,
         }
     }
 
@@ -756,6 +761,61 @@ impl Scroller {
     /// Returns the current overscroll mode.
     pub fn overscroll_mode(&self) -> OverscrollMode {
         self.overscroll_mode
+    }
+
+    /// Sets the inline direction for horizontal scrolling (builder).
+    ///
+    /// In [`ResolvedDirection::Rtl`], rest offset `0.0` shows the rightmost
+    /// (inline-start) content, positive `offset_x` scrolls toward the left
+    /// (inline-end) overflow, physical horizontal pan deltas flip sign so
+    /// dragging right reveals content on the left, and
+    /// [`child_translation_x`](Self::child_translation_x) is positive.
+    pub fn with_direction(mut self, direction: ResolvedDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets the inline direction for horizontal scrolling (mutating).
+    pub fn set_direction(&mut self, direction: ResolvedDirection) {
+        self.direction = direction;
+    }
+
+    /// Returns the inline direction for horizontal scrolling.
+    pub fn direction(&self) -> ResolvedDirection {
+        self.direction
+    }
+
+    /// Maximum reachable horizontal scroll distance in logical pixels.
+    #[inline]
+    pub fn max_scroll_x(&self) -> f32 {
+        (self.content_width - self.viewport_width).max(0.0)
+    }
+
+    /// Maximum reachable vertical scroll distance in logical pixels.
+    #[inline]
+    pub fn max_scroll_y(&self) -> f32 {
+        (self.content_height - self.viewport_height).max(0.0)
+    }
+
+    /// Physical horizontal translation to pass to [`ViewTree::set_scroll_offset`](crate::layout::ViewTree::set_scroll_offset).
+    ///
+    /// Returns `-offset_x()` in LTR (shifting children left to reveal right
+    /// overflow) and `+offset_x()` in RTL (shifting children right to reveal
+    /// left overflow).
+    #[inline]
+    pub fn child_translation_x(&self) -> f32 {
+        if self.direction.is_rtl() {
+            self.horizontal.offset
+        } else {
+            -self.horizontal.offset
+        }
+    }
+
+    /// Physical `(x, y)` child translation to pass to
+    /// [`ViewTree::set_scroll_offset`](crate::layout::ViewTree::set_scroll_offset).
+    #[inline]
+    pub fn child_translation(&self) -> (f32, f32) {
+        (self.child_translation_x(), -self.vertical.offset)
     }
 
     /// Sets the content and viewport dimensions for rubber-band physics.
@@ -905,10 +965,15 @@ impl Scroller {
     /// `delta_y` into horizontal motion.
     pub fn apply_event(&mut self, event: &ScrollEvent) {
         let now = self.clock.now();
-        let max_h = (self.content_width - self.viewport_width).max(0.0);
+        let max_h = self.max_scroll_x();
+        let h_delta = if self.direction.is_rtl() {
+            event.delta_x
+        } else {
+            -event.delta_x
+        };
         self.horizontal.apply_delta(
             now,
-            -event.delta_x,
+            h_delta,
             event.precise,
             event.phase,
             event.momentum,
@@ -916,7 +981,7 @@ impl Scroller {
             self.viewport_width,
             self.overscroll_mode,
         );
-        let max_v = (self.content_height - self.viewport_height).max(0.0);
+        let max_v = self.max_scroll_y();
         self.vertical.apply_delta(
             now,
             -event.scroll_up_amount(),
@@ -952,15 +1017,11 @@ impl Scroller {
     /// used as the horizontal delta.
     pub fn apply_event_horizontal(&mut self, event: &ScrollEvent) {
         let now = self.clock.now();
-        let delta = if event.delta_x.abs() > event.delta_y.abs() {
-            event.delta_x
-        } else {
-            event.delta_y
-        };
-        let max_scroll = (self.content_width - self.viewport_width).max(0.0);
+        let delta = self.horizontal_event_delta(event);
+        let max_scroll = self.max_scroll_x();
         self.horizontal.apply_delta(
             now,
-            -delta,
+            delta,
             event.precise,
             event.phase,
             event.momentum,
@@ -968,6 +1029,26 @@ impl Scroller {
             self.viewport_width,
             self.overscroll_mode,
         );
+    }
+
+    /// Resolves a [`ScrollEvent`] into a logical horizontal scroll delta
+    /// (positive = advance toward inline-end).
+    ///
+    /// Physical horizontal trackpad/wheel deltas (`delta_x`) flip sign in RTL
+    /// so dragging content right reveals overflowing items on the left; a
+    /// vertical mouse wheel folded onto a horizontal container (`delta_y`)
+    /// always maps scrolling down to advancing toward inline-end.
+    #[inline]
+    fn horizontal_event_delta(&self, event: &ScrollEvent) -> f32 {
+        if event.delta_x.abs() > event.delta_y.abs() {
+            if self.direction.is_rtl() {
+                event.delta_x
+            } else {
+                -event.delta_x
+            }
+        } else {
+            -event.delta_y
+        }
     }
 
     /// Whether a vertical `event` can still move this scroller, i.e. it is not
@@ -994,13 +1075,9 @@ impl Scroller {
     /// mouse-wheel `delta_y` fold that
     /// [`apply_event_horizontal`](Self::apply_event_horizontal) applies.
     pub fn can_consume_horizontal(&self, event: &ScrollEvent) -> bool {
-        let delta = if event.delta_x.abs() > event.delta_y.abs() {
-            event.delta_x
-        } else {
-            event.delta_y
-        };
-        let max_scroll = (self.content_width - self.viewport_width).max(0.0);
-        self.horizontal.has_room(-delta, max_scroll)
+        let delta = self.horizontal_event_delta(event);
+        let max_scroll = self.max_scroll_x();
+        self.horizontal.has_room(delta, max_scroll)
     }
 
     /// Whether `event` can move this scroller on **either** axis — the
@@ -1146,6 +1223,19 @@ impl Scroller {
         self.scroll_to(y, animated);
     }
 
+    /// Applies a physical `(dx, dy)` delta returned by [`reveal_delta`] or
+    /// [`reveal_delta_for`], converting physical `dx` into this scroller's
+    /// logical inline offset (`+dx` in LTR, `-dx` in RTL).
+    pub fn apply_reveal_delta(&mut self, dx: f32, dy: f32, animated: bool) {
+        let logical_dx = if self.direction.is_rtl() { -dx } else { dx };
+        if logical_dx != 0.0 {
+            self.scroll_to_x(self.horizontal.offset + logical_dx, animated);
+        }
+        if dy != 0.0 {
+            self.scroll_to(self.vertical.offset + dy, animated);
+        }
+    }
+
     /// Scrolls to ensure an item is visible (instant).
     pub fn scroll_to_item(&mut self, index: usize, item_height: f32, viewport_height: f32) {
         self.scroll_to_item_ex(index, item_height, viewport_height, false);
@@ -1228,26 +1318,49 @@ impl Scroller {
 /// (`scrollIntoView`, `scrollRectToVisible`); the ancestor walk lives with
 /// the caller.
 pub fn reveal_delta(target: Rect, region: Rect, margin: f32) -> (f32, f32) {
+    reveal_delta_for(target, region, margin, ResolvedDirection::Ltr)
+}
+
+/// Direction-aware counterpart of [`reveal_delta`].
+///
+/// Behaves identically to [`reveal_delta`] except when `target` is wider than
+/// `region`: in [`ResolvedDirection::Rtl`], aligns the target's inline-start
+/// (right) edge with `region`'s right edge instead of aligning the left edge.
+pub fn reveal_delta_for(
+    target: Rect,
+    region: Rect,
+    margin: f32,
+    direction: ResolvedDirection,
+) -> (f32, f32) {
     (
-        reveal_axis_delta(
+        reveal_axis_delta_directed(
             target.x,
             target.x + target.width,
             region.x,
             region.x + region.width,
             margin,
+            direction.is_rtl(),
         ),
-        reveal_axis_delta(
+        reveal_axis_delta_directed(
             target.y,
             target.y + target.height,
             region.y,
             region.y + region.height,
             margin,
+            false,
         ),
     )
 }
 
-/// One axis of [`reveal_delta`]: positive scrolls forward, negative backward.
-fn reveal_axis_delta(start: f32, end: f32, region_start: f32, region_end: f32, margin: f32) -> f32 {
+/// One axis of [`reveal_delta_for`]: positive scrolls content left/up, negative right/down.
+fn reveal_axis_delta_directed(
+    start: f32,
+    end: f32,
+    region_start: f32,
+    region_end: f32,
+    margin: f32,
+    align_end_when_oversized: bool,
+) -> f32 {
     // Cap the margin so a small region doesn't invert its own bounds.
     let margin = margin.min((region_end - region_start).max(0.0) / 2.0);
     let visible_start = region_start + margin;
@@ -1256,8 +1369,12 @@ fn reveal_axis_delta(start: f32, end: f32, region_start: f32, region_end: f32, m
     if start >= visible_start && end <= visible_end {
         0.0
     } else if end - start > visible_end - visible_start {
-        // Too large to fit: align the leading edge.
-        start - visible_start
+        // Too large to fit: align the inline-start edge (left in LTR, right in RTL).
+        if align_end_when_oversized {
+            end - visible_end
+        } else {
+            start - visible_start
+        }
     } else if end > visible_end {
         end - visible_end
     } else {
@@ -2261,6 +2378,70 @@ mod tests {
         scroll.shift_vertical_offset(f32::INFINITY);
         scroll.shift_vertical_offset(0.0);
         assert_eq!(scroll.offset(), 120.0);
+    }
+
+    #[test]
+    fn rtl_horizontal_scroller_origin_clamping_and_input_signs() {
+        let mut scroller = Scroller::new()
+            .with_direction(ResolvedDirection::Rtl)
+            .with_manual_clock();
+        scroller.set_bounds(500.0, 200.0, 200.0, 200.0);
+
+        assert_eq!(scroller.direction(), ResolvedDirection::Rtl);
+        assert_eq!(scroller.max_scroll_x(), 300.0);
+        assert_eq!(scroller.offset_x(), 0.0);
+        assert_eq!(scroller.child_translation_x(), 0.0);
+
+        // At rest (right/inline-start edge), swiping left (delta_x < 0) cannot
+        // consume further past inline-start; swiping right (delta_x > 0) drags
+        // content rightwards to reveal overflowing items on the left.
+        let swipe_left = ScrollEvent::new(0.0, 0.0, -40.0, 0.0)
+            .with_precise(true)
+            .with_phase(ScrollPhase::Moved);
+        let swipe_right = ScrollEvent::new(0.0, 0.0, 40.0, 0.0)
+            .with_precise(true)
+            .with_phase(ScrollPhase::Moved);
+        assert!(!scroller.can_consume_horizontal(&swipe_left));
+        assert!(scroller.can_consume_horizontal(&swipe_right));
+
+        scroller.apply_event_horizontal(&swipe_right);
+        assert!((scroller.offset_x() - 40.0).abs() < 0.01);
+        assert!(
+            (scroller.child_translation_x() - 40.0).abs() < 0.01,
+            "RTL child translation must be positive to shift left-overflowing content right"
+        );
+
+        // Plain mouse wheel down (delta_y < 0) still advances forward toward inline-end.
+        let wheel_down = ScrollEvent::new(0.0, 0.0, 0.0, -60.0);
+        scroller.apply_event_horizontal(&wheel_down);
+        assert!((scroller.offset_x() - 100.0).abs() < 0.01);
+
+        // Clamps cleanly at max_scroll_x (300.0).
+        scroller.scroll_to_x(999.0, false);
+        assert_eq!(scroller.offset_x(), 300.0);
+        assert_eq!(scroller.child_translation_x(), 300.0);
+        assert!(!scroller.can_consume_horizontal(&swipe_right));
+        assert!(scroller.can_consume_horizontal(&swipe_left));
+
+        // reveal_delta_for aligns an oversized horizontal target to the right
+        // (inline-start) edge in RTL, and apply_reveal_delta converts physical
+        // dx to logical RTL offset.
+        let viewport = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let oversized = Rect::new(-120.0, 10.0, 400.0, 40.0);
+        let (dx, dy) = reveal_delta_for(oversized, viewport, 8.0, ResolvedDirection::Rtl);
+        assert_eq!(dy, 0.0);
+        // Oversized right edge is 280.0; visible_end is 192.0 -> dx = +88.0.
+        assert!((dx - 88.0).abs() < 0.01);
+
+        // Target hidden to the left (-80..0) produces negative physical dx (-88),
+        // which increases RTL logical offset_x by +88 (moving children right).
+        scroller.scroll_to_x(0.0, false);
+        let left_hidden = Rect::new(-80.0, 10.0, 60.0, 40.0);
+        let (dx_left, _) = reveal_delta_for(left_hidden, viewport, 8.0, ResolvedDirection::Rtl);
+        assert!(dx_left < 0.0);
+        scroller.apply_reveal_delta(dx_left, 0.0, false);
+        assert!((scroller.offset_x() - 88.0).abs() < 0.01);
+        assert!((scroller.child_translation_x() - 88.0).abs() < 0.01);
     }
 
     // -------------------------------------------------------------------------

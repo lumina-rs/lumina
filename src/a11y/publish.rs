@@ -158,8 +158,35 @@ pub(crate) struct PublishedNode<'a> {
     pub scroll_position: Option<f64>,
     /// The actions the view answers.
     pub actions: Advertised,
+    /// Resolved inline direction of this node (explicit `attrs.direction`, or
+    /// inherited from [`ViewTree::resolved_direction`]).
+    pub direction: crate::api::ResolvedDirection,
+    /// Resolved inline direction of the enclosing published parent node, or
+    /// `None` for the root of a reachable tree.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub parent_direction: Option<crate::api::ResolvedDirection>,
     /// The node's children, in paint order, hidden subtrees omitted.
     pub children: Vec<PublishedNodeId>,
+}
+
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+impl PublishedNode<'_> {
+    /// HTML `dir` attribute value to emit in the web ARIA bridge for this node.
+    ///
+    /// Emits `Some("rtl")` on an RTL root or an RTL override inside an LTR
+    /// parent, `Some("ltr")` on an LTR override inside an RTL parent, and
+    /// `None` when inheriting the parent's direction (or on an LTR root).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn web_dir_attribute(&self) -> Option<&'static str> {
+        use crate::api::ResolvedDirection;
+        match (self.parent_direction, self.direction) {
+            (None, ResolvedDirection::Ltr) => None,
+            (None, ResolvedDirection::Rtl) => Some("rtl"),
+            (Some(parent), dir) if parent == dir => None,
+            (Some(_), ResolvedDirection::Rtl) => Some("rtl"),
+            (Some(_), ResolvedDirection::Ltr) => Some("ltr"),
+        }
+    }
 }
 
 /// Every tree assistive technology can reach, walked.
@@ -187,7 +214,14 @@ impl<'a> PublishedTrees<'a> {
         for reachable in tree.accessible_trees() {
             let root = reachable.tree.root();
             roots.push(PublishedNodeId::for_view(reachable.layer, root));
-            walk(reachable.layer, reachable.tree, root, (0.0, 0.0), &mut sink);
+            walk(
+                reachable.layer,
+                reachable.tree,
+                root,
+                (0.0, 0.0),
+                None,
+                &mut sink,
+            );
         }
         Self {
             roots,
@@ -209,6 +243,7 @@ fn walk<'a>(
     tree: &'a ViewTree,
     view: &'a View,
     parent_origin: (f32, f32),
+    parent_direction: Option<crate::api::ResolvedDirection>,
     sink: &mut Sink<'a>,
 ) {
     let (parent_x, parent_y) = parent_origin;
@@ -241,6 +276,9 @@ fn walk<'a>(
         .as_deref()
         .map(|key| PublishedNodeId::for_key(layer, key));
     let scroll_position = scroll_position(tree, &attrs);
+    let direction = attrs
+        .direction
+        .unwrap_or_else(|| tree.resolved_direction(view.id()));
     sink.push(
         PublishedNode {
             id: PublishedNodeId::for_view(layer, view),
@@ -251,6 +289,8 @@ fn walk<'a>(
             bounds,
             scroll_position,
             actions: Advertised::of(view, tree),
+            direction,
+            parent_direction,
             children,
         },
         caption,
@@ -267,7 +307,7 @@ fn walk<'a>(
     };
     for child in view.child_views() {
         if !child.a11y().hidden {
-            walk(layer, tree, child, child_origin, sink);
+            walk(layer, tree, child, child_origin, Some(direction), sink);
         }
     }
 }
@@ -322,7 +362,13 @@ fn scroll_position(tree: &ViewTree, attrs: &AccessibilityAttrs) -> Option<f64> {
     let id = tree.id_for_key(&source.key)?;
     let (x, y) = tree.get_scroll_offset_current(id)?;
     Some(match source.axis {
-        ScrollAxis::Horizontal => -x as f64,
+        ScrollAxis::Horizontal => {
+            if tree.resolved_direction(id).is_rtl() {
+                x as f64
+            } else {
+                -x as f64
+            }
+        }
         ScrollAxis::Vertical => -y as f64,
     })
 }
@@ -1100,5 +1146,87 @@ mod tests {
             join_announcements(&["Network error.", "Try again!"]),
             "Network error. Try again!"
         );
+    }
+
+    #[test]
+    fn published_nodes_carry_resolved_direction_and_minimal_web_dir_overrides() {
+        use crate::api::{Direction, ResolvedDirection};
+
+        // RTL root -> inherited RTL child -> nested LTR island -> inherited LTR leaf
+        //          -> explicit RTL override inside LTR island.
+        let root = View::new()
+            .key("root")
+            .direction(Direction::Rtl)
+            .child(View::new().key("rtl_child").text("שלום"))
+            .child(
+                View::new()
+                    .key("ltr_island")
+                    .direction(Direction::Ltr)
+                    .child(View::new().key("ltr_leaf").text("Hello"))
+                    .child(
+                        View::new()
+                            .key("rtl_nested")
+                            .direction(Direction::Rtl)
+                            .text("مرحبا"),
+                    ),
+            );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let trees = PublishedTrees::of(&tree);
+
+        assert_eq!(node(&trees, "root").direction, ResolvedDirection::Rtl);
+        assert_eq!(node(&trees, "root").web_dir_attribute(), Some("rtl"));
+
+        assert_eq!(node(&trees, "rtl_child").direction, ResolvedDirection::Rtl);
+        assert_eq!(
+            node(&trees, "rtl_child").web_dir_attribute(),
+            None,
+            "inherited RTL child must not repeat dir=rtl"
+        );
+
+        assert_eq!(node(&trees, "ltr_island").direction, ResolvedDirection::Ltr);
+        assert_eq!(
+            node(&trees, "ltr_island").web_dir_attribute(),
+            Some("ltr"),
+            "LTR override inside RTL parent must emit dir=ltr"
+        );
+
+        assert_eq!(node(&trees, "ltr_leaf").direction, ResolvedDirection::Ltr);
+        assert_eq!(node(&trees, "ltr_leaf").web_dir_attribute(), None);
+
+        assert_eq!(node(&trees, "rtl_nested").direction, ResolvedDirection::Rtl);
+        assert_eq!(node(&trees, "rtl_nested").web_dir_attribute(), Some("rtl"));
+
+        // Default LTR root emits no dir attribute.
+        let ltr_tree = make_view_tree(View::new().key("ltr_root"), 200.0, 100.0);
+        let ltr_trees = PublishedTrees::of(&ltr_tree);
+        assert_eq!(
+            node(&ltr_trees, "ltr_root").direction,
+            ResolvedDirection::Ltr
+        );
+        assert_eq!(node(&ltr_trees, "ltr_root").web_dir_attribute(), None);
+    }
+
+    #[test]
+    fn rtl_horizontal_scrollbar_reports_positive_scroll_position() {
+        use crate::api::Direction;
+
+        let root = View::new().key("app").child(
+            View::new()
+                .key("rtl_scroller")
+                .direction(Direction::Rtl)
+                .child(
+                    View::new()
+                        .key("hbar")
+                        .role(Role::ScrollBar)
+                        .a11y_number(0.0, 0.0..=500.0)
+                        .a11y_scroll_position("rtl_scroller", ScrollAxis::Horizontal),
+                ),
+        );
+        let mut tree = make_view_tree(root, 400.0, 200.0);
+        // Positive child translation shifts left-overflowing RTL children right.
+        tree.set_scroll_offset_current_by_key("rtl_scroller", 140.0, 0.0);
+
+        let trees = PublishedTrees::of(&tree);
+        assert_eq!(node(&trees, "hbar").scroll_position, Some(140.0));
     }
 }

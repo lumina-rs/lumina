@@ -1132,6 +1132,9 @@ fn attributes_for(
     if let Some(role) = role_to_aria_string(attrs.role) {
         push("role", Cow::Borrowed(role));
     }
+    if let Some(dir) = node.web_dir_attribute() {
+        push("dir", Cow::Borrowed(dir));
+    }
     push("style", Cow::Owned(style_for(node, origin)));
     if let Some(tabindex) = tabindex {
         push("tabindex", Cow::Borrowed(tabindex));

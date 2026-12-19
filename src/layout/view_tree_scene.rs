@@ -2310,7 +2310,16 @@ fn cached_container_overscan(
         let after = want.min(content - (position + viewport)).max(0.0);
         (before, after)
     };
-    let (left, right) = margins(vw, content_w, -off_x);
+    let (left, right) = if tree.resolved_direction(view.id()).is_rtl() {
+        // In RTL, content overflows toward the left edge and `off_x` is
+        // positive as the user scrolls left-overflowing children into view:
+        // `off_x` pixels sit hidden past the right edge, and the remaining
+        // overflow sits hidden past the left edge.
+        let (hidden_right, hidden_left) = margins(vw, content_w, off_x);
+        (hidden_left, hidden_right)
+    } else {
+        margins(vw, content_w, -off_x)
+    };
     let (top, bottom) = margins(vh, content_h, -off_y);
 
     // Report in the scaled space the bounds live in.

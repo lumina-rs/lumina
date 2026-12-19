@@ -386,6 +386,10 @@ fn build_tree_update_with_live(
         // below so Linux/Windows do not announce both the widget and the
         // announcement node while macOS reads `node.value()`.
         ak_node.clear_live();
+        ak_node.set_text_direction(match node.direction {
+            crate::api::ResolvedDirection::Ltr => accesskit::TextDirection::LeftToRight,
+            crate::api::ResolvedDirection::Rtl => accesskit::TextDirection::RightToLeft,
+        });
         if let Some(position) = node.scroll_position {
             ak_node.set_numeric_value(position);
         }
@@ -1694,6 +1698,50 @@ mod tests {
                 accesskit::Live::Assertive,
                 true,
             )]
+        );
+    }
+
+    #[test]
+    fn accesskit_nodes_carry_resolved_text_direction_across_nested_overrides() {
+        use crate::api::Direction;
+
+        let root = View::new()
+            .key("rtl_root")
+            .direction(Direction::Rtl)
+            .child(View::new().key("rtl_btn").role(Role::Button).label("שלח"))
+            .child(
+                View::new()
+                    .key("ltr_island")
+                    .direction(Direction::Ltr)
+                    .child(View::new().key("ltr_btn").role(Role::Button).label("Send")),
+            );
+        let mut tree = ViewTree::new(root).unwrap();
+        tree.compute_layout(400.0, 200.0).unwrap();
+
+        let mut builder = AccessibilityTreeBuilder::new();
+        let staged = build_tree_update(&mut builder, &tree, None);
+        let by_id: std::collections::HashMap<NodeId, &Node> = staged
+            .update
+            .nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect();
+
+        assert_eq!(
+            by_id[&node_id_for_key(None, "rtl_root")].text_direction(),
+            Some(accesskit::TextDirection::RightToLeft)
+        );
+        assert_eq!(
+            by_id[&node_id_for_key(None, "rtl_btn")].text_direction(),
+            Some(accesskit::TextDirection::RightToLeft)
+        );
+        assert_eq!(
+            by_id[&node_id_for_key(None, "ltr_island")].text_direction(),
+            Some(accesskit::TextDirection::LeftToRight)
+        );
+        assert_eq!(
+            by_id[&node_id_for_key(None, "ltr_btn")].text_direction(),
+            Some(accesskit::TextDirection::LeftToRight)
         );
     }
 }

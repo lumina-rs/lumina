@@ -95,7 +95,7 @@ pub use screen_transition::{
 pub use scroll::{
     DECELERATION_FAST, DECELERATION_NORMAL, INPUT_GRACE_PERIOD, MAX_MOMENTUM_VELOCITY,
     OverscrollMode, RUBBER_BAND_COEFFICIENT, Scroller, VELOCITY_THRESHOLD, VELOCITY_WINDOW,
-    reveal_delta,
+    reveal_delta, reveal_delta_for,
 };
 pub use shared_element::{
     BorderSnapshot, FrozenFragment, MorphDriver, MorphFrame, SHARED_ELEMENT_BAND_SPAN,

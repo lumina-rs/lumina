@@ -648,3 +648,122 @@ fn pan_edge_leading_and_trailing_resolve_in_rtl_and_yield_physically() {
         "LTR child declining physical left must not exempt RTL ancestor listening on physical right"
     );
 }
+
+#[test]
+fn rtl_scroll_container_content_size_scroll_range_and_positive_offset_reveal() {
+    use crate::api::Overflow;
+    use crate::layout::Scroller;
+
+    // 200px RTL horizontal scroll viewport containing three 120px children (360px total).
+    // Taffy places child 0 at [80..200], child 1 at [-40..80], child 2 at [-160..-40].
+    let root = View::new()
+        .key("scroller")
+        .direction(Direction::Rtl)
+        .with_style(|s| {
+            s.size(200.0, 100.0)
+                .row()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+        })
+        .children(vec![
+            View::new()
+                .key("first")
+                .with_style(|s| s.width(120.0).height(100.0).flex_shrink(0.0)),
+            View::new()
+                .key("second")
+                .with_style(|s| s.width(120.0).height(100.0).flex_shrink(0.0)),
+            View::new()
+                .key("third")
+                .with_style(|s| s.width(120.0).height(100.0).flex_shrink(0.0)),
+        ]);
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+
+    let (content_w, _) = tree.content_size_by_key("scroller").unwrap();
+    assert_approx(content_w, 360.0, "RTL horizontal scroll content width");
+    let (scroll_w, scroll_h) = tree.scroll_range_by_key("scroller").unwrap();
+    assert_approx(scroll_w, 160.0, "RTL horizontal reachable scroll range");
+    assert_approx(scroll_h, 0.0, "no vertical overflow");
+
+    // At rest (offset 0), first child sits flush right inside [80..200],
+    // while third child sits off-screen to the left at [-160..-40].
+    let (_, first_bounds) = tree.view_by_key("first").unwrap();
+    let (_, third_bounds) = tree.view_by_key("third").unwrap();
+    assert_approx(first_bounds.x, 80.0, "first child at RTL right start");
+    assert_approx(third_bounds.x, -160.0, "third child overflows left");
+
+    // Cached scroll container overscan at rest must allocate overscan on the
+    // LEFT (where hidden RTL content sits), not on the right!
+    let scene_rest = tree.generate_clipped_scene(&InteractionContext::new(), 0.0);
+    let sc_rest = scene_rest
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "scroller")
+        .expect("cached scroll container");
+    assert!(
+        sc_rest.overscan[0] > 0.0 && sc_rest.overscan[2] == 0.0,
+        "at RTL rest, overscan must extend left only: {:?}",
+        sc_rest.overscan
+    );
+
+    // Scroll to the inline-end (left) edge via Scroller::child_translation_x() == +160.
+    let mut scroller = Scroller::new().with_direction(ResolvedDirection::Rtl);
+    scroller.set_bounds(content_w, 200.0, 100.0, 100.0);
+    scroller.scroll_to_x(160.0, false);
+    assert!(tree.set_scroll_offset_by_key("scroller", scroller.child_translation_x(), 0.0));
+
+    // After scrolling by +160, the third child moves into [0..120] and is hit-testable!
+    let hit_id = tree.node_at(60.0, 50.0).expect("hit scrolled third child");
+    assert_eq!(
+        hit_id,
+        tree.find_view_by_key("third").unwrap(),
+        "scrolling RTL container to inline-end must reveal third child on the left"
+    );
+
+    // Overscan at inline-end must now extend RIGHT (where hidden start content sits), not left.
+    let scene_end = tree.generate_clipped_scene(&InteractionContext::new(), 0.0);
+    let sc_end = scene_end
+        .scroll_containers
+        .iter()
+        .find(|sc| sc.key == "scroller")
+        .expect("cached scroll container");
+    assert!(
+        sc_end.overscan[0] == 0.0 && sc_end.overscan[2] > 0.0,
+        "at RTL inline-end, overscan must extend right only: {:?}",
+        sc_end.overscan
+    );
+}
+
+#[test]
+fn rtl_scroll_container_when_content_fits_has_zero_scroll_range() {
+    use crate::api::Overflow;
+
+    let root = View::new()
+        .key("scroller")
+        .direction(Direction::Rtl)
+        .with_style(|s| s.size(200.0, 100.0).row().overflow(Overflow::Scroll))
+        .child(
+            View::new()
+                .key("item")
+                .with_style(|s| s.width(80.0).height(100.0)),
+        );
+
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(200.0, 100.0).unwrap();
+    let (content_w, _) = tree.content_size_by_key("scroller").unwrap();
+    let (scroll_w, scroll_h) = tree.scroll_range_by_key("scroller").unwrap();
+    assert_approx(content_w, 200.0, "fitting RTL container content width");
+    assert_approx(
+        scroll_w,
+        0.0,
+        "fitting RTL container horizontal scroll range",
+    );
+    assert_approx(scroll_h, 0.0, "fitting RTL container vertical scroll range");
+    let (_, item_bounds) = tree.view_by_key("item").unwrap();
+    assert_approx(
+        item_bounds.x,
+        120.0,
+        "fitting RTL child anchors to right edge",
+    );
+}
