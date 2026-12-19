@@ -3,7 +3,10 @@
 //! This module provides functionality to read texture data back from the GPU
 //! to CPU memory, primarily for testing and screenshot capture.
 
-use std::sync::mpsc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
 
 use super::allocate::{self, OverDeviceLimit};
 
@@ -213,13 +216,51 @@ impl TextureReadback {
             rx.recv().map_err(|_| ReadbackError::ChannelClosed)??;
         }
 
+        self.extract_mapped_pixels()
+    }
+
+    /// Maps the staging buffers asynchronously and returns the texture's bytes,
+    /// row padding removed, in the texture's own format.
+    ///
+    /// Intended for targets where blocking on `device.poll` is unavailable
+    /// (such as WebGPU on `wasm32`, where the browser resolves `map_async`
+    /// promises on the event loop). Call this after submitting the command
+    /// encoder containing [`copy_texture_to_buffer`](Self::copy_texture_to_buffer).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadbackError::BufferMapFailed`] if GPU buffer mapping fails,
+    /// or [`ReadbackError::MappedRange`] if the mapped range cannot be read.
+    pub async fn read_pixels_async(self) -> Result<Vec<u8>, ReadbackError> {
+        let mut futures = Vec::with_capacity(self.bands.len());
+        for band in &self.bands {
+            let state = Arc::new(Mutex::new(BufferMapState::default()));
+            let cb_state = Arc::clone(&state);
+            band.buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    complete_buffer_map(&cb_state, result);
+                });
+            futures.push(BufferMapFuture { state });
+        }
+
+        for fut in futures {
+            fut.await?;
+        }
+
+        self.extract_mapped_pixels()
+    }
+
+    fn extract_mapped_pixels(&self) -> Result<Vec<u8>, ReadbackError> {
         let row = self.bytes_per_row as usize;
         let padded_row = self.padded_bytes_per_row as usize;
         let mut pixels = Vec::with_capacity(row * self.height as usize);
         for band in &self.bands {
             let data = band.buffer.slice(..).get_mapped_range()?;
             for padded in data.chunks_exact(padded_row) {
-                pixels.extend_from_slice(&padded[..row]);
+                if let Some(slice) = padded.get(..row) {
+                    pixels.extend_from_slice(slice);
+                }
             }
             drop(data);
             band.buffer.unmap();
@@ -245,6 +286,49 @@ fn band_rows(height: u32, padded_row: u64, band_bytes: u64) -> impl Iterator<Ite
     (0..height)
         .step_by(per_band as usize)
         .map(move |first_row| (first_row, per_band.min(height - first_row)))
+}
+
+#[derive(Default)]
+struct BufferMapState {
+    result: Option<Result<(), wgpu::BufferAsyncError>>,
+    waker: Option<Waker>,
+}
+
+struct BufferMapFuture {
+    state: Arc<Mutex<BufferMapState>>,
+}
+
+fn complete_buffer_map(
+    state: &Arc<Mutex<BufferMapState>>,
+    result: Result<(), wgpu::BufferAsyncError>,
+) {
+    let waker = {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.result = Some(result);
+        guard.waker.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+impl Future for BufferMapFuture {
+    type Output = Result<(), wgpu::BufferAsyncError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(result) = guard.result.take() {
+            Poll::Ready(result)
+        } else {
+            guard.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
 }
 
 #[cfg(test)]
@@ -325,5 +409,44 @@ mod tests {
         let whole = TextureReadback::new(device, width, height).expect("one buffer");
         assert_eq!(whole.bands.len(), 1);
         assert_eq!(read(whole), texels);
+    }
+
+    #[test]
+    fn buffer_map_future_resolves_both_before_and_after_poll() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::Wake;
+
+        struct FlagWaker(AtomicBool);
+        impl Wake for FlagWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        // Case 1: callback completes before first poll.
+        let state = Arc::new(Mutex::new(BufferMapState::default()));
+        complete_buffer_map(&state, Ok(()));
+        let mut fut = BufferMapFuture { state };
+        let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(
+            Pin::new(&mut fut).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+
+        // Case 2: polled while pending, then completed asynchronously.
+        let state = Arc::new(Mutex::new(BufferMapState::default()));
+        let mut fut = BufferMapFuture {
+            state: Arc::clone(&state),
+        };
+        assert!(matches!(Pin::new(&mut fut).poll(&mut cx), Poll::Pending));
+        assert!(!flag.0.load(Ordering::SeqCst));
+        complete_buffer_map(&state, Ok(()));
+        assert!(flag.0.load(Ordering::SeqCst));
+        assert!(matches!(
+            Pin::new(&mut fut).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
     }
 }

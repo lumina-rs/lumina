@@ -219,6 +219,13 @@ pub struct Renderer<'window> {
     // The result of the most recent capture, held until `take_screenshot`.
     screenshot_result: Option<Result<Screenshot, ScreenshotError>>,
 
+    // On wasm32, WebGPU buffer mapping is strictly asynchronous: the readback
+    // future populates this slot once `map_async` resolves and requests a redraw
+    // so callers polling `take_screenshot` on the next frame collect it.
+    #[cfg(target_arch = "wasm32")]
+    screenshot_async_result:
+        std::rc::Rc<std::cell::RefCell<Option<Result<Screenshot, ScreenshotError>>>>,
+
     // Edge detection for platform output application (cursor, IME state,
     // IME cursor area) so unchanged state doesn't spam window-system calls.
     platform_state: crate::platform::winit::WinitState,
@@ -609,10 +616,8 @@ impl<'window> Renderer<'window> {
         // COPY_SRC lets `request_screenshot` read the presented frame back, and
         // COPY_DST lets `finalize_scene_to_target` DMA-copy the composed scene
         // straight into the swapchain instead of running a fullscreen shader.
-        // Both are free where offered and cleanly omitted otherwise.
-        let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | (surface_caps.usages
-                & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST));
+        let surface_usage =
+            super::select_surface_usage(adapter.get_info().backend, surface_caps.usages);
 
         let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&device));
         let surface_config = wgpu::SurfaceConfiguration {
@@ -867,6 +872,8 @@ impl<'window> Renderer<'window> {
             window: None,
             screenshot_pending: false,
             screenshot_result: None,
+            #[cfg(target_arch = "wasm32")]
+            screenshot_async_result: std::rc::Rc::new(std::cell::RefCell::new(None)),
             platform_state: crate::platform::winit::WinitState::new(),
             #[cfg(target_arch = "wasm32")]
             web_ime: None,
@@ -1118,7 +1125,14 @@ impl<'window> Renderer<'window> {
     /// readback does not understand, or the GPU copy failed. HDR surfaces
     /// are read back clamped to SDR; see [`Screenshot`].
     pub fn take_screenshot(&mut self) -> Option<Result<Screenshot, ScreenshotError>> {
-        self.screenshot_result.take()
+        if let Some(result) = self.screenshot_result.take() {
+            return Some(result);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(result) = self.screenshot_async_result.borrow_mut().take() {
+            return Some(result);
+        }
+        None
     }
 
     /// How readback must decode this swapchain's pixels.
@@ -1182,6 +1196,7 @@ impl<'window> Renderer<'window> {
     /// Waits for the copy recorded by `begin_screenshot` and converts it to
     /// straight RGBA8. Blocks on the GPU — acceptable for a diagnostic
     /// capture, never on a hot path.
+    #[cfg(not(target_arch = "wasm32"))]
     fn finish_screenshot(&self, readback: TextureReadback) -> Result<Screenshot, ScreenshotError> {
         let encoding = self.surface_encoding()?;
         let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
@@ -1192,6 +1207,39 @@ impl<'window> Renderer<'window> {
             height,
             rgba: crate::backend::screenshot::to_rgba8(&pixels, encoding, opaque),
         })
+    }
+
+    /// Finishes the swapchain readback asynchronously on `wasm32`, storing the
+    /// decoded [`Screenshot`] into `screenshot_async_result` and requesting a
+    /// redraw so an idle app delivers it on the next frame.
+    #[cfg(target_arch = "wasm32")]
+    fn spawn_finish_screenshot(&self, readback: TextureReadback) {
+        let encoding = match self.surface_encoding() {
+            Ok(enc) => enc,
+            Err(err) => {
+                *self.screenshot_async_result.borrow_mut() = Some(Err(err));
+                return;
+            }
+        };
+        let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        let (width, height) = readback.dimensions();
+        let slot = std::rc::Rc::clone(&self.screenshot_async_result);
+        let window = self.window.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = readback
+                .read_pixels_async()
+                .await
+                .map_err(ScreenshotError::from)
+                .map(|pixels| Screenshot {
+                    width,
+                    height,
+                    rgba: crate::backend::screenshot::to_rgba8(&pixels, encoding, opaque),
+                });
+            *slot.borrow_mut() = Some(result);
+            if let Some(w) = window {
+                w.request_redraw();
+            }
+        });
     }
 
     /// Requests a new window content size in logical pixels.
@@ -1701,6 +1749,10 @@ impl<'window> Renderer<'window> {
         }
         self.platform_state = crate::platform::winit::WinitState::new();
         self.screenshot_pending = false;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.screenshot_async_result.borrow_mut().take();
+        }
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         {
             self.a11y_bridge = None;
@@ -1800,9 +1852,8 @@ impl<'window> Renderer<'window> {
         };
         let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&self.device));
         let actual_present_mode = self.presentation_mode.select_best(&surface_caps);
-        let surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
-            | (surface_caps.usages
-                & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST));
+        let surface_usage =
+            super::select_surface_usage(self.adapter.get_info().backend, surface_caps.usages);
 
         let surface_config = wgpu::SurfaceConfiguration {
             usage: surface_usage,

@@ -701,8 +701,16 @@ impl<'r, 'window> Frame<'r, 'window> {
         }
 
         if let Some(begun) = screenshot {
-            self.renderer.screenshot_result =
-                Some(begun.and_then(|readback| self.renderer.finish_screenshot(readback)));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.renderer.screenshot_result =
+                    Some(begun.and_then(|readback| self.renderer.finish_screenshot(readback)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            match begun {
+                Ok(readback) => self.renderer.spawn_finish_screenshot(readback),
+                Err(err) => self.renderer.screenshot_result = Some(Err(err)),
+            }
         }
 
         if let Some(ref mut timestamps) = self.renderer.compositor.gpu_timestamps {

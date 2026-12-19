@@ -123,6 +123,32 @@ pub const PORTABLE_TEXTURE_LIMIT: u32 = 4096;
 /// wgpu's recommended default; each further frame adds a frame of latency.
 pub(crate) const MAX_FRAME_LATENCY: u32 = 2;
 
+/// Selects the swapchain texture usages to request when configuring a surface.
+///
+/// `COPY_SRC` lets [`Renderer::request_screenshot`] read the presented frame
+/// back, and `COPY_DST` lets `finalize_scene_to_target` DMA-copy the composed
+/// scene straight into the swapchain instead of running a fullscreen shader.
+///
+/// On [`wgpu::Backend::BrowserWebGpu`], `wgpu`'s `Surface::get_capabilities`
+/// hardcodes `RENDER_ATTACHMENT` only even though `Surface::configure`
+/// forwards `usage` directly to `GPUCanvasConfiguration.usage`, where the W3C
+/// WebGPU spec supports `COPY_SRC` and `COPY_DST` on every standard canvas
+/// format (`bgra8unorm`, `rgba8unorm`, `rgba16float`). Request them on
+/// `BrowserWebGpu` so swapchain screenshot readback and direct copies work in
+/// browsers.
+pub(crate) fn select_surface_usage(
+    backend: wgpu::Backend,
+    caps_usages: wgpu::TextureUsages,
+) -> wgpu::TextureUsages {
+    let offered = if backend == wgpu::Backend::BrowserWebGpu {
+        caps_usages | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST
+    } else {
+        caps_usages
+    };
+    wgpu::TextureUsages::RENDER_ATTACHMENT
+        | (offered & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST))
+}
+
 pub(crate) mod allocate;
 pub mod blend_space;
 pub(crate) mod blue_noise;
@@ -238,5 +264,36 @@ mod tests {
         let (backends, allow_fallback) = initial_backends(Some(wgpu::Backends::GL));
         assert_eq!(backends, wgpu::Backends::GL);
         assert!(!allow_fallback);
+    }
+
+    #[test]
+    fn select_surface_usage_requests_copy_flags_on_browser_webgpu() {
+        let usage = select_surface_usage(
+            wgpu::Backend::BrowserWebGpu,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        assert_eq!(
+            usage,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST
+        );
+    }
+
+    #[test]
+    fn select_surface_usage_respects_caps_on_other_backends() {
+        let usage = select_surface_usage(wgpu::Backend::Gl, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        assert_eq!(usage, wgpu::TextureUsages::RENDER_ATTACHMENT);
+
+        let metal = select_surface_usage(
+            wgpu::Backend::Metal,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        assert_eq!(
+            metal,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+        );
     }
 }
