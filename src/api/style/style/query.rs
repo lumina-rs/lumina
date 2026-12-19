@@ -38,11 +38,40 @@ impl Style {
         result
     }
 
+    /// Whether this style's corner radii were declared logically.
+    #[inline]
+    pub(crate) const fn corner_radii_is_logical(&self) -> bool {
+        self.logical_edges.corner_radii_logical()
+    }
+
+    /// Applies a [`StyleOverride`] with interpolation, resolving any logical
+    /// corner radii or borders against `dir`.
+    pub fn apply_override_for(
+        &self,
+        override_style: &StyleOverride,
+        t: f32,
+        dir: ResolvedDirection,
+    ) -> Style {
+        let mut result = self.with_override_values_for(override_style, t, dir);
+        Adjustments::NONE.then(override_style, t).apply(&mut result);
+        result
+    }
+
     /// [`apply_override`](Self::apply_override) without its
     /// [`Adjustments`]: every property the override sets a value for, blended
     /// toward that value by `t`. A chain of overrides applies these one after
     /// another and folds the adjustments separately.
     pub(crate) fn with_override_values(&self, override_style: &StyleOverride, t: f32) -> Style {
+        self.with_override_values_for(override_style, t, ResolvedDirection::Ltr)
+    }
+
+    /// Direction-aware [`with_override_values`](Self::with_override_values).
+    pub(crate) fn with_override_values_for(
+        &self,
+        override_style: &StyleOverride,
+        t: f32,
+        dir: ResolvedDirection,
+    ) -> Style {
         let mut result = self.clone();
 
         // Visual properties
@@ -51,6 +80,7 @@ impl Style {
         }
         if let Some(bw) = override_style.border_width {
             let b = result.borders_mut();
+            b.resolve_in_place(dir);
             for edge in [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left] {
                 let (w, c) = edge.unwrap_or((0.0, Color::TRANSPARENT));
                 *edge = Some((lerp_f32(w, bw, t), c));
@@ -58,6 +88,7 @@ impl Style {
         }
         if let Some(bc) = override_style.border_color {
             let b = result.borders_mut();
+            b.resolve_in_place(dir);
             for edge in [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left] {
                 let (w, c) = edge.unwrap_or((0.0, Color::TRANSPARENT));
                 *edge = Some((w, c.lerp(bc, t)));
@@ -81,8 +112,8 @@ impl Style {
             };
             result.effects_mut().inline_gradient = Some(Box::new(base.lerp(target, t)));
         }
-        if let Some(cr) = override_style.corner_radii_px() {
-            result.set_corner_radii_px(lerp_array(result.corner_radii_px(), cr, t));
+        if let Some(cr) = override_style.corner_radii_px_for(dir) {
+            result.set_corner_radii_px(lerp_array(result.corner_radii_px_for(dir), cr, t));
         }
 
         // Transform properties
@@ -238,6 +269,7 @@ impl Style {
         use std::mem::discriminant;
 
         hash_color(&self.background, hasher);
+        self.logical_edges.corner_radii_logical().hash(hasher);
         for r in self.corner_radii_px() {
             r.to_bits().hash(hasher);
         }
@@ -248,6 +280,9 @@ impl Style {
                 hash_opt_border(&b.right, hasher);
                 hash_opt_border(&b.bottom, hasher);
                 hash_opt_border(&b.left, hasher);
+                hash_opt_border(&b.inline_start, hasher);
+                hash_opt_border(&b.inline_end, hasher);
+                b.seq.hash(hasher);
                 b.gradient.is_some().hash(hasher);
                 if let Some(ref grad) = b.gradient {
                     format!("{grad:?}").hash(hasher);
@@ -448,6 +483,8 @@ impl Style {
         }
 
         // Spacing & box model
+        self.direction.hash(hasher);
+        self.logical_edges.layout_bits().hash(hasher);
         discriminant(&self.box_sizing).hash(hasher);
         for &m in &self.margin {
             m.to_bits().hash(hasher);
@@ -455,14 +492,47 @@ impl Style {
         for p in self.padding_px() {
             p.to_bits().hash(hasher);
         }
-        for b in self.border_widths() {
-            b.to_bits().hash(hasher);
+        if let Some(ref mat) = self.inline_material {
+            1u8.hash(hasher);
+            for b in mat.border_widths() {
+                b.to_bits().hash(hasher);
+            }
+        } else if let Some(b) = self.borders.as_deref()
+            && !b.is_default()
+        {
+            2u8.hash(hasher);
+            for edge in [
+                b.top,
+                b.right,
+                b.bottom,
+                b.left,
+                b.inline_start,
+                b.inline_end,
+            ] {
+                edge.map_or(0.0_f32, |(w, _)| w.max(0.0))
+                    .to_bits()
+                    .hash(hasher);
+            }
+            b.seq.hash(hasher);
+        } else {
+            0u8.hash(hasher);
         }
 
         // Position + insets
         discriminant(&self.position).hash(hasher);
-        for inset in self.insets() {
-            inset.layout_hash(hasher);
+        if let Some(i) = self.insets.as_deref()
+            && !i.is_default_insets()
+        {
+            1u8.hash(hasher);
+            i.top.layout_hash(hasher);
+            i.right.layout_hash(hasher);
+            i.bottom.layout_hash(hasher);
+            i.left.layout_hash(hasher);
+            i.inline_start.layout_hash(hasher);
+            i.inline_end.layout_hash(hasher);
+            i.seq.hash(hasher);
+        } else {
+            0u8.hash(hasher);
         }
 
         // Overflow (affects Taffy layout behavior)
@@ -923,9 +993,13 @@ pub(crate) struct VisualStyleSnapshot {
 
 impl VisualStyleSnapshot {
     /// Captures the base visual style from `style` and an optional direct
-    /// text-content color.
-    pub(crate) fn from_style(style: &Style, content_text_color: Option<Color>) -> Self {
-        let [border_top, border_right, border_bottom, border_left] = style.border_edges();
+    /// text-content color, resolved for `dir`.
+    pub(crate) fn from_style_for(
+        style: &Style,
+        content_text_color: Option<Color>,
+        dir: ResolvedDirection,
+    ) -> Self {
+        let [border_top, border_right, border_bottom, border_left] = style.border_edges_for(dir);
         Self {
             background: style.background,
             border_top,
@@ -935,7 +1009,7 @@ impl VisualStyleSnapshot {
             box_shadows: style.box_shadows().to_vec(),
             filter: style.filter_chain().clone(),
             inline_gradient: style.inline_gradient_ref().map(|g| Box::new(g.clone())),
-            corner_radii: style.corner_radii_px(),
+            corner_radii: style.corner_radii_px_for(dir),
             scale_3d: style.scale_3d_val(),
             rotation: style.rotation,
             rotation_3d: style.rotation_3d_val(),
@@ -1042,15 +1116,17 @@ impl VisualStyleSnapshot {
     }
 
     /// Applies `self` (the outgoing `from` visual snapshot) onto `target` at
-    /// progress `t` (`1.0` = `from`, `0.0` = `target`).
-    pub(crate) fn blend_into(
+    /// progress `t` (`1.0` = `from`, `0.0` = `target`), resolving logical
+    /// visual edges on `target` against `dir`.
+    pub(crate) fn blend_into_for(
         &self,
         target: &Style,
         target_text_color: Option<Color>,
         t: f32,
+        dir: ResolvedDirection,
     ) -> Style {
         let mut result = target.clone();
-        Self::from_style(target, target_text_color)
+        Self::from_style_for(target, target_text_color, dir)
             .lerp_toward(self, t)
             .apply_to(&mut result);
         result

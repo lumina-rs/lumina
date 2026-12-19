@@ -378,6 +378,16 @@ impl View {
         self
     }
 
+    /// Sets the layout and text direction for this view subtree.
+    ///
+    /// Leaving direction unset inherits from the parent (defaulting to
+    /// [`ResolvedDirection::Ltr`](crate::api::ResolvedDirection::Ltr) at the root).
+    #[inline]
+    pub fn direction(mut self, dir: crate::api::Direction) -> Self {
+        self.style = self.style.direction(dir);
+        self
+    }
+
     /// Sets horizontal skew for slanted geometry.
     #[inline]
     pub fn skew(mut self, skew_x: f32) -> Self {

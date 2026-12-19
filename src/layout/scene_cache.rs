@@ -628,6 +628,7 @@ impl SceneCache {
     pub(super) fn record_subtree_visual_hashes(
         &mut self,
         view: &crate::api::View,
+        resolved_directions: &HashMap<crate::api::ViewId, crate::api::ResolvedDirection>,
         parent_key: Option<&Cow<'static, str>>,
     ) {
         super::tree_helpers::record_visual_hashes_into(
@@ -635,6 +636,7 @@ impl SceneCache {
             &mut self.dirty_keys,
             &mut self.prev_visual_hashes,
             &mut self.parent_key_map,
+            resolved_directions,
             parent_key,
         );
         self.children_index_dirty = true;

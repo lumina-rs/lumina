@@ -973,7 +973,8 @@ impl InteractionContext {
             }
             if let Some(key) = view.get_key() {
                 if let Some(transition) = view.style_transition_spring(default_transition) {
-                    let snapshot = BaseStyleTransition::snapshot_for(view);
+                    let dir = tree.resolved_direction(view.id());
+                    let snapshot = BaseStyleTransition::snapshot_for(view, dir);
                     match self.style_transitions.get_mut(key) {
                         Some(entry) => {
                             if entry.sync(snapshot, transition, reduce_motion) {

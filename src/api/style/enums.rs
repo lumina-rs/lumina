@@ -160,6 +160,100 @@ pub enum Display {
     Grid,
 }
 
+/// Concrete inline layout and text direction after inheritance and
+/// [`Direction::Auto`] resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum ResolvedDirection {
+    /// Left-to-right (default).
+    #[default]
+    Ltr,
+    /// Right-to-left.
+    Rtl,
+}
+
+impl ResolvedDirection {
+    /// Returns `true` when this direction is right-to-left.
+    #[inline]
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::Rtl)
+    }
+
+    /// Sign of the trailing inline edge along the physical X axis:
+    /// `+1.0` in LTR (right) and `-1.0` in RTL (left).
+    #[inline]
+    pub const fn trailing_sign(self) -> f32 {
+        match self {
+            Self::Ltr => 1.0,
+            Self::Rtl => -1.0,
+        }
+    }
+}
+
+/// Declared layout and text direction on a [`Style`](super::Style).
+///
+/// Leaving a style's direction unset (`None`) inherits the parent's
+/// [`ResolvedDirection`] (defaulting to [`ResolvedDirection::Ltr`] at the
+/// root). Setting [`Direction::Auto`] resolves from the first strong
+/// directional character in the view's text content (UAX #9 P2/P3), falling
+/// back to the inherited direction when none is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum Direction {
+    /// Explicit left-to-right direction.
+    Ltr,
+    /// Explicit right-to-left direction.
+    Rtl,
+    /// Detect direction from the first strong directional character in text
+    /// content (UAX #9), falling back to the inherited direction.
+    Auto,
+}
+
+impl Direction {
+    /// Resolves this declared direction given an `inherited` parent direction
+    /// and optional text content (consulted only for [`Direction::Auto`]).
+    #[inline]
+    pub fn resolve(self, inherited: ResolvedDirection, text: Option<&str>) -> ResolvedDirection {
+        match self {
+            Self::Ltr => ResolvedDirection::Ltr,
+            Self::Rtl => ResolvedDirection::Rtl,
+            Self::Auto => text
+                .and_then(detect_first_strong_direction)
+                .unwrap_or(inherited),
+        }
+    }
+}
+
+/// Detects base direction from the first strong directional character in `text`
+/// following UAX #9 rules P2/P3 (skipping directional isolate sequences
+/// `LRI`/`RLI`/`FSI`…`PDI`).
+///
+/// Returns `None` when `text` contains no strong directional characters (empty,
+/// numeric, punctuation, or whitespace only).
+pub(crate) fn detect_first_strong_direction(text: &str) -> Option<ResolvedDirection> {
+    use unicode_bidi::{BidiClass, bidi_class};
+
+    let mut isolate_depth: usize = 0;
+    for ch in text.chars() {
+        match bidi_class(ch) {
+            BidiClass::LRI | BidiClass::RLI | BidiClass::FSI => {
+                isolate_depth = isolate_depth.saturating_add(1);
+            }
+            BidiClass::PDI => {
+                isolate_depth = isolate_depth.saturating_sub(1);
+            }
+            BidiClass::L if isolate_depth == 0 => return Some(ResolvedDirection::Ltr),
+            BidiClass::R | BidiClass::AL if isolate_depth == 0 => {
+                return Some(ResolvedDirection::Rtl);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Flex direction for layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

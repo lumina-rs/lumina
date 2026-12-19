@@ -16,8 +16,8 @@ mod style;
 mod style_override;
 
 pub use enums::{
-    AlignContent, AlignItems, BlendMode, BoxSizing, Dimension, Display, FlexDirection, ImageFit,
-    JustifyContent, Overflow, Position, TextureId,
+    AlignContent, AlignItems, BlendMode, BoxSizing, Dimension, Direction, Display, FlexDirection,
+    ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
 };
 pub use grid::{GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound};
 #[cfg(feature = "devtools")]

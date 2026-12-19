@@ -13,7 +13,7 @@ use crate::api::text_content::TextOverflow;
 use crate::api::{Dimension, Overflow, View, ViewId};
 
 use super::LayoutError;
-use super::style_convert::convert_style_to_taffy;
+use super::style_convert::{convert_direction, convert_style_to_taffy_with_direction};
 use super::taffy_layout::{Layout, NodeContext};
 use super::text_measurer::TextMeasurer;
 use super::view_tree::{CachedTextMeasurement, TextRunSize};
@@ -303,26 +303,67 @@ pub(super) fn letter_spacing_extra(text: &str, letter_spacing: f32) -> f32 {
 ///
 /// This build sizes no text, so it gives no view a text leaf; a reused node
 /// that had one lets it go with its old child list.
+/// Resolves `view`'s concrete direction from its inherited `parent_dir`, its
+/// declared `style.direction`, and (for [`Direction::Auto`](crate::api::Direction::Auto))
+/// its text content.
+#[inline]
+pub(super) fn resolve_view_direction(
+    parent_dir: crate::api::ResolvedDirection,
+    view: &View,
+) -> crate::api::ResolvedDirection {
+    match view.style.direction {
+        Some(dir) => dir.resolve(
+            parent_dir,
+            view.text_content.as_ref().map(|tc| tc.text.as_str()),
+        ),
+        None => parent_dir,
+    }
+}
+
+/// Folds `resolved_dir` into a style's layout hash so flipping an ancestor's
+/// direction invalidates every inheriting descendant's cached Taffy style.
+#[inline]
+fn directed_layout_hash(layout_hash: u64, resolved_dir: crate::api::ResolvedDirection) -> u64 {
+    match resolved_dir {
+        crate::api::ResolvedDirection::Ltr => layout_hash,
+        crate::api::ResolvedDirection::Rtl => {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = crate::hash::FastHasher::default();
+            layout_hash.hash(&mut hasher);
+            1u8.hash(&mut hasher);
+            hasher.finish()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn build_node_recursive_with_reuse(
     root: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
+    resolved_directions: &mut HashMap<ViewId, crate::api::ResolvedDirection>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
     old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
     stats: &mut DiffStats,
     root_parent_overflow: Overflow,
+    root_parent_direction: crate::api::ResolvedDirection,
 ) -> Result<NodeId, LayoutError> {
     struct Frame<'a> {
         view: &'a View,
         parent_overflow: Overflow,
+        resolved_dir: crate::api::ResolvedDirection,
         next_child: usize,
         child_nodes: Vec<NodeId>,
     }
 
+    let root_dir = resolve_view_direction(root_parent_direction, root);
+    resolved_directions.insert(root.id(), root_dir);
+
     let mut current = Frame {
         view: root,
         parent_overflow: root_parent_overflow,
+        resolved_dir: root_dir,
         next_child: 0,
         child_nodes: Vec::with_capacity(root.children.len()),
     };
@@ -332,10 +373,13 @@ pub fn build_node_recursive_with_reuse(
         if current.next_child < current.view.children.len() {
             let child = &current.view.children[current.next_child];
             let child_overflow = current.view.style.overflow;
+            let child_dir = resolve_view_direction(current.resolved_dir, child);
+            resolved_directions.insert(child.id(), child_dir);
             current.next_child += 1;
             let next = Frame {
                 view: child,
                 parent_overflow: child_overflow,
+                resolved_dir: child_dir,
                 next_child: 0,
                 child_nodes: Vec::with_capacity(child.children.len()),
             };
@@ -353,6 +397,7 @@ pub fn build_node_recursive_with_reuse(
             new_persistent,
             stats,
             current.parent_overflow,
+            current.resolved_dir,
         )?;
         if let Some(mut parent) = parents.pop() {
             parent.child_nodes.push(node);
@@ -375,8 +420,9 @@ fn finish_node_with_reuse(
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
     stats: &mut DiffStats,
     parent_overflow: Overflow,
+    resolved_dir: crate::api::ResolvedDirection,
 ) -> Result<NodeId, LayoutError> {
-    let style_hash = view.style.layout_hash();
+    let style_hash = directed_layout_hash(view.style.layout_hash(), resolved_dir);
 
     // Check for reusable node
     if let Some(ref key) = view.key
@@ -388,7 +434,11 @@ fn finish_node_with_reuse(
         // Check style via hash (avoids taffy::Style conversion when unchanged)
         if let Some(old_pn) = old_persistent.get(key) {
             if style_hash != old_pn.style_hash {
-                let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+                let taffy_style = convert_style_to_taffy_with_direction(
+                    &view.style,
+                    parent_overflow,
+                    resolved_dir,
+                );
                 layout.set_style(old_node, taffy_style)?;
                 style_changed = true;
             }
@@ -398,7 +448,8 @@ fn finish_node_with_reuse(
             }
         } else {
             // No persistent state — fall back to always updating
-            let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+            let taffy_style =
+                convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
             let old_style = layout.style(old_node)?;
             if taffy_style != *old_style {
                 layout.set_style(old_node, taffy_style)?;
@@ -434,7 +485,8 @@ fn finish_node_with_reuse(
     }
 
     // Create path: no reusable node found
-    let taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+    let taffy_style =
+        convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
     let node = if child_nodes.is_empty() {
         layout.create_node(taffy_style)?
     } else {
@@ -468,29 +520,37 @@ fn finish_node_with_reuse(
 /// [`text_node_context`], [`text_taffy_style`] and [`text_leaf_style`]. A
 /// view with both text and children gets an anonymous text leaf as its first
 /// layout child, recorded in `view_to_text_node`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_node_with_text_recursive_with_reuse(
     root: &View,
     layout: &mut Layout,
     view_to_node: &mut HashMap<ViewId, NodeId>,
     view_to_text_node: &mut HashMap<ViewId, NodeId>,
+    resolved_directions: &mut HashMap<ViewId, crate::api::ResolvedDirection>,
     text_measurements: &HashMap<ViewId, TextRunSize>,
     old_key_to_node: &mut HashMap<Cow<'static, str>, NodeId>,
     old_persistent: &HashMap<Cow<'static, str>, PersistentNode>,
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
     stats: &mut DiffStats,
     root_parent_overflow: Overflow,
+    root_parent_direction: crate::api::ResolvedDirection,
 ) -> Result<NodeId, LayoutError> {
     struct Frame<'a> {
         view: &'a View,
         parent_overflow: Overflow,
+        resolved_dir: crate::api::ResolvedDirection,
         inherited_font_family: Option<&'a str>,
         next_child: usize,
         child_nodes: Vec<NodeId>,
     }
 
+    let root_dir = resolve_view_direction(root_parent_direction, root);
+    resolved_directions.insert(root.id(), root_dir);
+
     let mut current = Frame {
         view: root,
         parent_overflow: root_parent_overflow,
+        resolved_dir: root_dir,
         inherited_font_family: None,
         next_child: 0,
         child_nodes: Vec::with_capacity(root.children.len()),
@@ -507,10 +567,13 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
         if current.next_child < current.view.children.len() {
             let child = &current.view.children[current.next_child];
             let child_overflow = current.view.style.overflow;
+            let child_dir = resolve_view_direction(current.resolved_dir, child);
+            resolved_directions.insert(child.id(), child_dir);
             current.next_child += 1;
             let next = Frame {
                 view: child,
                 parent_overflow: child_overflow,
+                resolved_dir: child_dir,
                 inherited_font_family: effective_font_family,
                 next_child: 0,
                 child_nodes: Vec::with_capacity(child.children.len()),
@@ -531,6 +594,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             new_persistent,
             stats,
             current.parent_overflow,
+            current.resolved_dir,
             effective_font_family,
         )?;
         if let Some(mut parent) = parents.pop() {
@@ -556,6 +620,7 @@ fn finish_node_with_text_with_reuse(
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
     stats: &mut DiffStats,
     parent_overflow: Overflow,
+    resolved_dir: crate::api::ResolvedDirection,
     effective_font_family: Option<&str>,
 ) -> Result<NodeId, LayoutError> {
     let context = text_node_context(view, text_measurements, effective_font_family);
@@ -567,7 +632,7 @@ fn finish_node_with_text_with_reuse(
 
     // Taffy measures leaves only: a view with children measures its text in
     // its text leaf, and has no context of its own.
-    let leaf_style = text_leaf_style(view, text_measurements);
+    let leaf_style = text_leaf_style(view, text_measurements, resolved_dir);
     let (context, leaf_context) = match leaf_style {
         Some(_) => (None, context),
         None => (context, None),
@@ -591,14 +656,15 @@ fn finish_node_with_text_with_reuse(
     // The style hash covers everything `text_taffy_style` reads beyond the
     // view's style: whether the text truncates, and the height it pins.
     // For views without text content or measurement context, use the exact
-    // `layout_hash()` directly so hashes agree with `build_tree_with_reuse`
+    // `directed_layout_hash` directly so hashes agree with `build_tree_with_reuse`
     // and unchanged keyed nodes don't redundantly dirty Taffy.
+    let base_layout_hash = directed_layout_hash(view.style.layout_hash(), resolved_dir);
     let style_hash = if view.text_content.is_none() && context.is_none() {
-        view.style.layout_hash()
+        base_layout_hash
     } else {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
-        view.style.layout_hash().hash(&mut hasher);
+        base_layout_hash.hash(&mut hasher);
         view.text_content
             .as_ref()
             .is_some_and(|tc| truncates(tc.overflow))
@@ -619,7 +685,8 @@ fn finish_node_with_text_with_reuse(
 
         if let Some(old_pn) = old_persistent.get(key) {
             if style_hash != old_pn.style_hash {
-                let taffy_style = text_taffy_style(view, parent_overflow, text_measurements);
+                let taffy_style =
+                    text_taffy_style(view, parent_overflow, resolved_dir, text_measurements);
                 layout.set_style(old_node, taffy_style)?;
                 style_changed = true;
             }
@@ -629,7 +696,8 @@ fn finish_node_with_text_with_reuse(
             }
         } else {
             // No persistent state — fall back to always updating
-            let taffy_style = text_taffy_style(view, parent_overflow, text_measurements);
+            let taffy_style =
+                text_taffy_style(view, parent_overflow, resolved_dir, text_measurements);
             let old_style = layout.style(old_node)?;
             if taffy_style != *old_style {
                 layout.set_style(old_node, taffy_style)?;
@@ -672,7 +740,7 @@ fn finish_node_with_text_with_reuse(
     }
 
     // Create path
-    let taffy_style = text_taffy_style(view, parent_overflow, text_measurements);
+    let taffy_style = text_taffy_style(view, parent_overflow, resolved_dir, text_measurements);
     let node = match (child_nodes.is_empty(), context) {
         (true, Some(context)) => layout.create_node_with_context(taffy_style, context)?,
         (true, None) => layout.create_node(taffy_style)?,
@@ -765,9 +833,11 @@ fn text_node_context(
 fn text_taffy_style(
     view: &View,
     parent_overflow: Overflow,
+    resolved_dir: crate::api::ResolvedDirection,
     text_measurements: &HashMap<ViewId, TextRunSize>,
 ) -> taffy::Style {
-    let mut taffy_style = convert_style_to_taffy(&view.style, parent_overflow);
+    let mut taffy_style =
+        convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
     if let Some(tc) = &view.text_content
         && truncates(tc.overflow)
         && taffy_style.overflow.x == taffy::Overflow::Visible
@@ -794,12 +864,14 @@ fn text_taffy_style(
 fn text_leaf_style(
     view: &View,
     text_measurements: &HashMap<ViewId, TextRunSize>,
+    resolved_dir: crate::api::ResolvedDirection,
 ) -> Option<taffy::Style> {
     let tc = view.text_content.as_ref().filter(|tc| tc.is_laid_out())?;
     if view.children.is_empty() {
         return None;
     }
     let mut style = taffy::Style {
+        direction: convert_direction(resolved_dir),
         flex_grow: 1.0,
         align_self: Some(taffy::AlignSelf::STRETCH),
         justify_self: Some(taffy::JustifySelf::STRETCH),
@@ -870,10 +942,15 @@ pub(super) fn text_insets(
 // =============================================================================
 
 /// Hashes a single view's visual state (style + text content) into a hasher.
-fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
+fn hash_view_visual(
+    view: &View,
+    resolved_dir: crate::api::ResolvedDirection,
+    hasher: &mut impl std::hash::Hasher,
+) {
     use std::hash::Hash;
 
     view.style.visual_hash().hash(hasher);
+    resolved_dir.hash(hasher);
     if let Some(ref tc) = view.text_content {
         tc.text.hash(hasher);
         crate::api::text_content::hash_styled_spans(&tc.spans, hasher);
@@ -913,7 +990,7 @@ fn hash_view_visual(view: &View, hasher: &mut impl std::hash::Hasher) {
 /// Test-only public wrapper for [`hash_view_visual`].
 #[cfg(test)]
 pub fn hash_view_visual_pub(view: &View, hasher: &mut impl std::hash::Hasher) {
-    hash_view_visual(view, hasher);
+    hash_view_visual(view, view.style.standalone_direction(), hasher);
 }
 
 /// Walks the view tree to record visual hashes and parent-key relationships
@@ -933,6 +1010,7 @@ pub fn hash_view_visual_pub(view: &View, hasher: &mut impl std::hash::Hasher) {
 pub fn record_visual_hashes(
     view: &View,
     cache: &mut super::scene_cache::SceneCache,
+    resolved_directions: &HashMap<ViewId, crate::api::ResolvedDirection>,
     parent_key: Option<&Cow<'static, str>>,
 ) {
     let current_key = view.key.as_ref();
@@ -941,8 +1019,12 @@ pub fn record_visual_hashes(
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
-        // Hash this view's own visual state (style + text content)
-        hash_view_visual(view, &mut hasher);
+        // Hash this view's own visual state (style + resolved direction + text content)
+        let resolved_dir = resolved_directions
+            .get(&view.id())
+            .copied()
+            .unwrap_or_default();
+        hash_view_visual(view, resolved_dir, &mut hasher);
 
         // Hash children structure (count + keys) to detect additions,
         // removals, and reordering. Each child has its own cache entry,
@@ -967,7 +1049,7 @@ pub fn record_visual_hashes(
     // Recurse into children with updated parent key
     let child_parent = current_key.or(parent_key);
     for child in &view.children {
-        record_visual_hashes(child, cache, child_parent);
+        record_visual_hashes(child, cache, resolved_directions, child_parent);
     }
 }
 
@@ -985,6 +1067,7 @@ pub fn record_visual_hashes_into(
     dirty_keys: &mut HashSet<Cow<'static, str>>,
     visual_hashes: &mut HashMap<Cow<'static, str>, u64>,
     parent_key_map: &mut super::scene_cache::ParentKeyMap,
+    resolved_directions: &HashMap<ViewId, crate::api::ResolvedDirection>,
     parent_key: Option<&Cow<'static, str>>,
 ) {
     let current_key = view.key.as_ref();
@@ -993,7 +1076,11 @@ pub fn record_visual_hashes_into(
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
-        hash_view_visual(view, &mut hasher);
+        let resolved_dir = resolved_directions
+            .get(&view.id())
+            .copied()
+            .unwrap_or_default();
+        hash_view_visual(view, resolved_dir, &mut hasher);
 
         view.children.len().hash(&mut hasher);
         for child in &view.children {
@@ -1025,6 +1112,7 @@ pub fn record_visual_hashes_into(
             dirty_keys,
             visual_hashes,
             parent_key_map,
+            resolved_directions,
             child_parent,
         );
     }

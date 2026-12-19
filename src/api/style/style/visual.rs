@@ -112,6 +112,7 @@ impl Style {
     #[inline]
     pub const fn corner_radius(mut self, radius: Radius) -> Self {
         self.corner_radii = neutral_radii([radius; 4]);
+        self.logical_edges.set_corner_radii_logical(false);
         self
     }
 
@@ -120,6 +121,30 @@ impl Style {
     #[inline]
     pub const fn corner_radii(mut self, radii: [Radius; 4]) -> Self {
         self.corner_radii = neutral_radii(radii);
+        self.logical_edges.set_corner_radii_logical(false);
+        self
+    }
+
+    /// Sets each corner's radius using logical corners:
+    /// `[block_start_inline_start, block_start_inline_end, block_end_inline_end, block_end_inline_start]`.
+    ///
+    /// In LTR these map to `[top-left, top-right, bottom-right, bottom-left]`;
+    /// in RTL they mirror horizontally to `[top-right, top-left, bottom-left, bottom-right]`.
+    #[inline]
+    pub const fn corner_radii_logical(
+        mut self,
+        block_start_inline_start: Radius,
+        block_start_inline_end: Radius,
+        block_end_inline_end: Radius,
+        block_end_inline_start: Radius,
+    ) -> Self {
+        self.corner_radii = neutral_radii([
+            block_start_inline_start,
+            block_start_inline_end,
+            block_end_inline_end,
+            block_end_inline_start,
+        ]);
+        self.logical_edges.set_corner_radii_logical(true);
         self
     }
 
@@ -132,6 +157,9 @@ impl Style {
         b.right = edge;
         b.bottom = edge;
         b.left = edge;
+        b.inline_start = None;
+        b.inline_end = None;
+        b.seq.reset_physical_all();
         self
     }
 
@@ -180,7 +208,9 @@ impl Style {
     /// Sets a border on only the right edge.
     #[inline]
     pub fn border_right(mut self, width: f32, color: Color) -> Self {
-        self.borders_mut().right = Some((width, color));
+        let b = self.borders_mut();
+        b.right = Some((width, color));
+        b.seq.mark_right();
         self
     }
 
@@ -194,16 +224,58 @@ impl Style {
     /// Sets a border on only the left edge.
     #[inline]
     pub fn border_left(mut self, width: f32, color: Color) -> Self {
-        self.borders_mut().left = Some((width, color));
+        let b = self.borders_mut();
+        b.left = Some((width, color));
+        b.seq.mark_left();
         self
     }
 
-    /// Per-edge borders `[top, right, bottom, left]`, each `Some((width, color))`
-    /// when declared.
+    /// Sets a border on the logical inline-start edge (left in LTR, right in RTL).
+    #[inline]
+    pub fn border_inline_start(mut self, width: f32, color: Color) -> Self {
+        let b = self.borders_mut();
+        b.inline_start = Some((width, color));
+        b.seq.mark_inline_start();
+        self
+    }
+
+    /// Sets a border on the logical inline-end edge (right in LTR, left in RTL).
+    #[inline]
+    pub fn border_inline_end(mut self, width: f32, color: Color) -> Self {
+        let b = self.borders_mut();
+        b.inline_end = Some((width, color));
+        b.seq.mark_inline_end();
+        self
+    }
+
+    /// Sets a border on the logical block-start edge (top in horizontal writing modes).
+    #[inline]
+    pub fn border_block_start(mut self, width: f32, color: Color) -> Self {
+        self.borders_mut().top = Some((width, color));
+        self
+    }
+
+    /// Sets a border on the logical block-end edge (bottom in horizontal writing modes).
+    #[inline]
+    pub fn border_block_end(mut self, width: f32, color: Color) -> Self {
+        self.borders_mut().bottom = Some((width, color));
+        self
+    }
+
+    /// Per-edge borders `[top, right, bottom, left]` resolved in LTR.
+    ///
+    /// Use [`border_edges_for`](Self::border_edges_for) when resolving against a
+    /// known [`ResolvedDirection`].
     #[inline]
     pub fn border_edges(&self) -> [Option<(f32, Color)>; 4] {
+        self.border_edges_for(ResolvedDirection::Ltr)
+    }
+
+    /// Per-edge borders `[top, right, bottom, left]` resolved for `dir`.
+    #[inline]
+    pub fn border_edges_for(&self, dir: ResolvedDirection) -> [Option<(f32, Color)>; 4] {
         match self.borders.as_deref() {
-            Some(b) => [b.top, b.right, b.bottom, b.left],
+            Some(b) => b.resolve(dir),
             None => [None; 4],
         }
     }
@@ -219,6 +291,9 @@ impl Style {
         b.right = edges[1];
         b.bottom = edges[2];
         b.left = edges[3];
+        b.inline_start = None;
+        b.inline_end = None;
+        b.seq.reset_physical_all();
     }
 
     /// Raw resolved padding slots `[top, right, bottom, left]`.
@@ -233,6 +308,7 @@ impl Style {
     #[inline]
     pub(crate) const fn set_padding_resolved(&mut self, padding: [Resolved<Space>; 4]) {
         self.padding = padding;
+        self.logical_edges.set_padding_physical_all();
     }
 
     /// Sets padding edges directly in logical pixels `[top, right, bottom, left]`.
@@ -245,6 +321,7 @@ impl Style {
             Space::Px(px[2]),
             Space::Px(px[3]),
         ]);
+        self.logical_edges.set_padding_physical_all();
     }
 
     /// Sets margin edges directly in logical pixels `[top, right, bottom, left]`.
@@ -252,6 +329,7 @@ impl Style {
     #[inline]
     pub(crate) const fn set_margin_px(&mut self, px: [f32; 4]) {
         self.margin = px;
+        self.logical_edges.set_margin_physical_all();
     }
 
     /// Raw resolved gap slot.
@@ -287,10 +365,21 @@ impl Style {
     #[inline]
     pub(crate) const fn set_corner_radii_resolved(&mut self, radii: [Resolved<Radius>; 4]) {
         self.corner_radii = radii;
+        self.logical_edges.set_corner_radii_logical(false);
     }
 
     /// Returns the layout border widths `[top, right, bottom, left]` in logical
-    /// pixels (clamped non-negative).
+    /// pixels (clamped non-negative), resolved in LTR.
+    ///
+    /// Use [`border_widths_for`](Self::border_widths_for) when resolving
+    /// against a known [`ResolvedDirection`].
+    #[inline]
+    pub fn border_widths(&self) -> [f32; 4] {
+        self.border_widths_for(ResolvedDirection::Ltr)
+    }
+
+    /// Returns the layout border widths `[top, right, bottom, left]` in logical
+    /// pixels (clamped non-negative) resolved for `dir`.
     ///
     /// Follows the same precedence as quad lowering: if an
     /// [`inline_material`](Self::inline_material) is attached, its border
@@ -299,18 +388,19 @@ impl Style {
     /// `border_gradient` or a placeholder `border(1.0, Color::TRANSPARENT)`)
     /// still reserves its width in layout, matching CSS.
     #[inline]
-    pub fn border_widths(&self) -> [f32; 4] {
+    pub fn border_widths_for(&self, dir: ResolvedDirection) -> [f32; 4] {
         if let Some(ref mat) = self.inline_material {
             return mat.border_widths();
         }
         let Some(b) = self.borders.as_deref() else {
             return [0.0; 4];
         };
+        let [top, right, bottom, left] = b.resolve(dir);
         [
-            b.top.map_or(0.0, |(w, _)| w.max(0.0)),
-            b.right.map_or(0.0, |(w, _)| w.max(0.0)),
-            b.bottom.map_or(0.0, |(w, _)| w.max(0.0)),
-            b.left.map_or(0.0, |(w, _)| w.max(0.0)),
+            top.map_or(0.0, |(w, _)| w.max(0.0)),
+            right.map_or(0.0, |(w, _)| w.max(0.0)),
+            bottom.map_or(0.0, |(w, _)| w.max(0.0)),
+            left.map_or(0.0, |(w, _)| w.max(0.0)),
         ]
     }
 
@@ -322,9 +412,16 @@ impl Style {
             return;
         }
         if let Some(b) = self.borders.as_deref_mut() {
-            for (w, _) in [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left]
-                .into_iter()
-                .flatten()
+            for (w, _) in [
+                &mut b.top,
+                &mut b.right,
+                &mut b.bottom,
+                &mut b.left,
+                &mut b.inline_start,
+                &mut b.inline_end,
+            ]
+            .into_iter()
+            .flatten()
             {
                 *w *= factor;
             }
@@ -344,6 +441,8 @@ impl Style {
             || Self::edge_visible(b.right)
             || Self::edge_visible(b.bottom)
             || Self::edge_visible(b.left)
+            || Self::edge_visible(b.inline_start)
+            || Self::edge_visible(b.inline_end)
     }
 
     /// Whether an image texture is mixed into the fill.
@@ -437,6 +536,7 @@ impl Style {
     #[inline]
     pub const fn padding(mut self, p: Space) -> Self {
         self.padding = neutral_spaces([p; 4]);
+        self.logical_edges.set_padding_symmetric();
         self
     }
 
@@ -450,6 +550,7 @@ impl Style {
         left: Space,
     ) -> Self {
         self.padding = neutral_spaces([top, right, bottom, left]);
+        self.logical_edges.set_padding_physical_all();
         self
     }
 
@@ -459,6 +560,7 @@ impl Style {
     #[inline]
     pub const fn padding_vh(mut self, vertical: Space, horizontal: Space) -> Self {
         self.padding = neutral_spaces([vertical, horizontal, vertical, horizontal]);
+        self.logical_edges.set_padding_symmetric();
         self
     }
 
@@ -473,6 +575,7 @@ impl Style {
     #[inline]
     pub const fn padding_right(mut self, p: Space) -> Self {
         self.padding[1] = Resolved::<Space>::neutral(p);
+        self.logical_edges.set_padding_right();
         self
     }
 
@@ -487,6 +590,56 @@ impl Style {
     #[inline]
     pub const fn padding_left(mut self, p: Space) -> Self {
         self.padding[3] = Resolved::<Space>::neutral(p);
+        self.logical_edges.set_padding_left();
+        self
+    }
+
+    /// Sets the logical inline-start padding (left in LTR, right in RTL).
+    #[inline]
+    pub const fn padding_inline_start(mut self, p: Space) -> Self {
+        self.padding[3] = Resolved::<Space>::neutral(p);
+        self.logical_edges.set_padding_inline_start();
+        self
+    }
+
+    /// Sets the logical inline-end padding (right in LTR, left in RTL).
+    #[inline]
+    pub const fn padding_inline_end(mut self, p: Space) -> Self {
+        self.padding[1] = Resolved::<Space>::neutral(p);
+        self.logical_edges.set_padding_inline_end();
+        self
+    }
+
+    /// Sets both logical inline padding edges (`inline_start` and `inline_end`).
+    #[inline]
+    pub const fn padding_inline(mut self, p: Space) -> Self {
+        let resolved = Resolved::<Space>::neutral(p);
+        self.padding[1] = resolved;
+        self.padding[3] = resolved;
+        self.logical_edges.set_padding_symmetric();
+        self
+    }
+
+    /// Sets the logical block-start padding (top in horizontal writing modes).
+    #[inline]
+    pub const fn padding_block_start(mut self, p: Space) -> Self {
+        self.padding[0] = Resolved::<Space>::neutral(p);
+        self
+    }
+
+    /// Sets the logical block-end padding (bottom in horizontal writing modes).
+    #[inline]
+    pub const fn padding_block_end(mut self, p: Space) -> Self {
+        self.padding[2] = Resolved::<Space>::neutral(p);
+        self
+    }
+
+    /// Sets both logical block padding edges (`block_start` and `block_end`).
+    #[inline]
+    pub const fn padding_block(mut self, p: Space) -> Self {
+        let resolved = Resolved::<Space>::neutral(p);
+        self.padding[0] = resolved;
+        self.padding[2] = resolved;
         self
     }
 
@@ -516,32 +669,61 @@ impl Style {
         }
     }
 
-    /// Padding in logical pixels, [top, right, bottom, left].
+    /// Padding in logical pixels, `[top, right, bottom, left]`, resolved in LTR.
     #[inline]
     pub const fn padding_px(&self) -> [f32; 4] {
         px4(&self.padding)
     }
 
-    /// Margin in logical pixels, [top, right, bottom, left].
+    /// Padding in logical pixels, `[top, right, bottom, left]`, resolved for `dir`.
+    #[inline]
+    pub const fn padding_px_for(&self, dir: ResolvedDirection) -> [f32; 4] {
+        let resolved = self.logical_edges.resolve_padding(self.padding, dir);
+        px4(&resolved)
+    }
+
+    /// Margin in logical pixels, `[top, right, bottom, left]`, resolved in LTR.
     #[inline]
     pub const fn margin_px(&self) -> [f32; 4] {
         self.margin
     }
 
-    /// Position insets `[top, right, bottom, left]`.
+    /// Margin in logical pixels, `[top, right, bottom, left]`, resolved for `dir`.
+    #[inline]
+    pub const fn margin_px_for(&self, dir: ResolvedDirection) -> [f32; 4] {
+        self.logical_edges.resolve_margin(self.margin, dir)
+    }
+
+    /// Position insets `[top, right, bottom, left]` resolved in LTR.
     #[inline]
     pub fn insets(&self) -> [Dimension; 4] {
+        self.insets_for(ResolvedDirection::Ltr)
+    }
+
+    /// Position insets `[top, right, bottom, left]` resolved for `dir`.
+    #[inline]
+    pub fn insets_for(&self, dir: ResolvedDirection) -> [Dimension; 4] {
         match self.insets.as_deref() {
-            Some(i) => [i.top, i.right, i.bottom, i.left],
+            Some(i) => i.resolve(dir),
             None => [Dimension::Auto; 4],
         }
     }
 
-    /// Corner radii in logical pixels, [top-left, top-right, bottom-right,
-    /// bottom-left].
+    /// Corner radii in logical pixels, `[top-left, top-right, bottom-right,
+    /// bottom-left]`, resolved in LTR.
     #[inline]
     pub const fn corner_radii_px(&self) -> [f32; 4] {
         px4(&self.corner_radii)
+    }
+
+    /// Corner radii in logical pixels, `[top-left, top-right, bottom-right,
+    /// bottom-left]`, resolved for `dir`.
+    #[inline]
+    pub const fn corner_radii_px_for(&self, dir: ResolvedDirection) -> [f32; 4] {
+        let resolved = self
+            .logical_edges
+            .resolve_corner_radii(self.corner_radii, dir);
+        px4(&resolved)
     }
 
     /// The declared gap step.
@@ -568,17 +750,60 @@ impl Style {
             .map(|gap| gap.step())
     }
 
-    /// The declared padding steps, [top, right, bottom, left].
+    /// The declared padding steps, `[top, right, bottom, left]`, resolved in LTR.
     #[inline]
     pub const fn padding_steps(&self) -> [Space; 4] {
         steps4(&self.padding)
     }
 
-    /// The declared corner radius steps, [top-left, top-right, bottom-right,
-    /// bottom-left].
+    /// The declared padding steps, `[top, right, bottom, left]`, resolved for `dir`.
+    #[inline]
+    pub const fn padding_steps_for(&self, dir: ResolvedDirection) -> [Space; 4] {
+        let resolved = self.logical_edges.resolve_padding(self.padding, dir);
+        steps4(&resolved)
+    }
+
+    /// The declared corner radius steps, `[top-left, top-right, bottom-right,
+    /// bottom-left]`, resolved in LTR.
     #[inline]
     pub const fn corner_radius_steps(&self) -> [Radius; 4] {
         steps4(&self.corner_radii)
+    }
+
+    /// The declared corner radius steps, `[top-left, top-right, bottom-right,
+    /// bottom-left]`, resolved for `dir`.
+    #[inline]
+    pub const fn corner_radius_steps_for(&self, dir: ResolvedDirection) -> [Radius; 4] {
+        let resolved = self
+            .logical_edges
+            .resolve_corner_radii(self.corner_radii, dir);
+        steps4(&resolved)
+    }
+
+    /// Direction used when resolving a standalone [`Style`] outside a
+    /// `ViewTree` (e.g. a raw `Quad` or direct `convert_style_to_taffy` call).
+    #[inline]
+    pub(crate) const fn standalone_direction(&self) -> ResolvedDirection {
+        match self.direction {
+            Some(Direction::Rtl) => ResolvedDirection::Rtl,
+            _ => ResolvedDirection::Ltr,
+        }
+    }
+
+    /// Collapses logical borders and logical corner radii into their resolved
+    /// physical slots for `dir` so downstream quad/material lowering sees
+    /// physical `[top, right, bottom, left]` and `[tl, tr, br, bl]` directly.
+    #[inline]
+    pub(crate) fn resolve_logical_visual_edges_in_place(&mut self, dir: ResolvedDirection) {
+        if self.logical_edges.corner_radii_logical() {
+            self.corner_radii = self
+                .logical_edges
+                .resolve_corner_radii(self.corner_radii, dir);
+            self.logical_edges.set_corner_radii_logical(false);
+        }
+        if let Some(b) = self.borders.as_deref_mut() {
+            b.resolve_in_place(dir);
+        }
     }
 
     /// Sets the corner radii to exact pixel values computed by the engine,
@@ -586,6 +811,7 @@ impl Style {
     #[inline]
     pub(crate) const fn set_corner_radii_px(&mut self, radii: [f32; 4]) {
         self.corner_radii = px_radii(radii);
+        self.logical_edges.set_corner_radii_logical(false);
     }
 
     /// Builder form of [`set_corner_radii_px`](Self::set_corner_radii_px),

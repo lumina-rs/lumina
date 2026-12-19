@@ -6,10 +6,21 @@ use taffy::prelude::*;
 
 use crate::api::{
     AlignContent, AlignItems, BoxSizing, DeferredShape, Dimension, Edge, FlexDirection, GridTrack,
-    JustifyContent, Overflow, Position, TrackBound,
+    JustifyContent, Overflow, Position, ResolvedDirection, TrackBound,
 };
 
-/// Converts a Lumina Style to a Taffy Style.
+/// Converts a Lumina Style to a Taffy Style using its standalone direction.
+///
+/// For styles inside a [`ViewTree`](super::ViewTree), prefer
+/// [`convert_style_to_taffy_with_direction`] so inherited directions and
+/// [`Direction::Auto`](crate::api::Direction::Auto) are respected.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overflow) -> Style {
+    convert_style_to_taffy_with_direction(style, parent_overflow, style.standalone_direction())
+}
+
+/// Converts a Lumina Style to a Taffy Style with an explicit resolved inline
+/// direction.
 ///
 /// `parent_overflow` controls flex_shrink behavior: when the parent has
 /// `Overflow::Scroll`, children default to `flex_shrink: 0` so they maintain
@@ -18,7 +29,11 @@ use crate::api::{
 /// `Overflow::Hidden` is NOT included — it's used for visual clipping (text
 /// truncation, containment) where children should still respect flex shrink.
 /// Only `Overflow::Scroll` semantically means "content overflows, scroll to see it."
-pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overflow) -> Style {
+pub fn convert_style_to_taffy_with_direction(
+    style: &crate::api::Style,
+    parent_overflow: Overflow,
+    resolved_direction: ResolvedDirection,
+) -> Style {
     // In a scroll container, children should not shrink — the whole point is
     // that content overflows. Override the default flex_shrink=1.0 to 0.0.
     let flex_shrink = if parent_overflow == Overflow::Scroll && style.flex_shrink == 1.0 {
@@ -29,10 +44,11 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
 
     Style {
         display: convert_display(style.display),
+        direction: convert_direction(resolved_direction),
         box_sizing: convert_box_sizing(style.box_sizing),
         position: convert_position(style.position),
         inset: {
-            let [top, right, bottom, left] = style.insets();
+            let [top, right, bottom, left] = style.insets_for(resolved_direction);
             taffy::Rect {
                 top: convert_inset(top),
                 right: convert_inset(right),
@@ -73,7 +89,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
         grid_row: convert_grid_placement(style.grid_row_placement()),
         padding: {
             let (pt, pr, pb, pl) = callout_padding_offsets(style);
-            let [top, right, bottom, left] = style.padding_px();
+            let [top, right, bottom, left] = style.padding_px_for(resolved_direction);
             taffy::Rect {
                 top: LengthPercentage::length(top + pt),
                 right: LengthPercentage::length(right + pr),
@@ -82,7 +98,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             }
         },
         border: {
-            let [top, right, bottom, left] = style.border_widths();
+            let [top, right, bottom, left] = style.border_widths_for(resolved_direction);
             taffy::Rect {
                 top: LengthPercentage::length(top),
                 right: LengthPercentage::length(right),
@@ -91,7 +107,7 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             }
         },
         margin: {
-            let [top, right, bottom, left] = style.margin_px();
+            let [top, right, bottom, left] = style.margin_px_for(resolved_direction);
             taffy::Rect {
                 top: LengthPercentageAuto::length(top),
                 right: LengthPercentageAuto::length(right),
@@ -104,6 +120,14 @@ pub fn convert_style_to_taffy(style: &crate::api::Style, parent_overflow: Overfl
             taffy::Point { x: o, y: o }
         },
         ..Default::default()
+    }
+}
+
+/// Converts a Lumina [`ResolvedDirection`] to a Taffy [`taffy::Direction`].
+pub fn convert_direction(dir: ResolvedDirection) -> taffy::Direction {
+    match dir {
+        ResolvedDirection::Ltr => taffy::Direction::Ltr,
+        ResolvedDirection::Rtl => taffy::Direction::Rtl,
     }
 }
 

@@ -346,6 +346,18 @@ impl ViewTree {
         // rounding jumps on handoff.
         transition.outgoing.set_scale_factor(self.scale_factor);
         transition.incoming.set_scale_factor(self.scale_factor);
+        // Derive trailing_sign from the resolved direction unless the caller
+        // explicitly set it (via `.trailing_sign(...)` or direct field mutation).
+        if !transition.has_explicit_trailing_sign() && transition.trailing_sign == 1.0 {
+            let dir = if transition.incoming.root.style.direction.is_some() {
+                transition.incoming.root_direction()
+            } else if let Some(region) = transition.region {
+                self.direction_for_region(region)
+            } else {
+                self.root_direction()
+            };
+            transition.trailing_sign = dir.trailing_sign();
+        }
         // Auto-match shared elements between the two screens: tag views with
         // `transition_id` and navigation heroes just work — no second call.
         // The matched morphs ride the screen transition's own progress

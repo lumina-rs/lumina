@@ -126,16 +126,39 @@ enum YieldOutcome {
     Exhausted,
 }
 
-/// Whether a candidate pan filters the same screen edge a declining pan already
-/// certified the press against — in which case the candidate's own strip width
-/// is not re-tested (see [`ViewTree::yield_pan_to_next_ancestor`]).
+/// Physical screen edge after resolving a logical [`PanEdge`](crate::api::PanEdge)
+/// against a view's [`ResolvedDirection`](crate::api::ResolvedDirection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhysicalPanEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[inline]
+fn resolve_pan_edge(
+    edge: crate::api::PanEdge,
+    dir: crate::api::ResolvedDirection,
+) -> PhysicalPanEdge {
+    use crate::api::{PanEdge, ResolvedDirection};
+    match (edge, dir) {
+        (PanEdge::Leading, ResolvedDirection::Ltr)
+        | (PanEdge::Trailing, ResolvedDirection::Rtl) => PhysicalPanEdge::Left,
+        (PanEdge::Trailing, ResolvedDirection::Ltr)
+        | (PanEdge::Leading, ResolvedDirection::Rtl) => PhysicalPanEdge::Right,
+        (PanEdge::Top, _) => PhysicalPanEdge::Top,
+        (PanEdge::Bottom, _) => PhysicalPanEdge::Bottom,
+    }
+}
+
+/// Whether a candidate pan filters the same physical screen edge a declining
+/// pan already certified the press against — in which case the candidate's own
+/// strip width is not re-tested (see [`ViewTree::yield_pan_to_next_ancestor`]).
 ///
 /// `None` on either side is never a match: a pan that arms anywhere claims no
 /// side, and neither grants nor inherits an exemption.
-fn same_edge(
-    candidate: Option<crate::api::PanEdge>,
-    declined: Option<crate::api::PanEdge>,
-) -> bool {
+fn same_edge(candidate: Option<PhysicalPanEdge>, declined: Option<PhysicalPanEdge>) -> bool {
     matches!((candidate, declined), (Some(a), Some(b)) if a == b)
 }
 
@@ -2667,8 +2690,8 @@ impl ViewTree {
     }
 
     /// Whether a press at `(x, y)` satisfies the gesture's edge filter against
-    /// the pan view's rendered bounds. Logical edges resolve LTR (`Leading` =
-    /// left) until the engine exposes a resolved layout direction.
+    /// the pan view's rendered bounds, resolving logical edges
+    /// (`Leading`/`Trailing`) against the pan view's resolved direction.
     fn pan_press_within_edge(
         &self,
         view_id: ViewId,
@@ -2676,7 +2699,6 @@ impl ViewTree {
         x: f32,
         y: f32,
     ) -> bool {
-        use crate::api::PanEdge;
         let Some(edge) = gesture.edge else {
             return true;
         };
@@ -2684,11 +2706,11 @@ impl ViewTree {
             return false;
         };
         let w = gesture.edge_width;
-        match edge {
-            PanEdge::Leading => x <= bounds.x + w,
-            PanEdge::Trailing => x >= bounds.x + bounds.width - w,
-            PanEdge::Top => y <= bounds.y + w,
-            PanEdge::Bottom => y >= bounds.y + bounds.height - w,
+        match resolve_pan_edge(edge, self.resolved_direction(view_id)) {
+            PhysicalPanEdge::Left => x <= bounds.x + w,
+            PhysicalPanEdge::Right => x >= bounds.x + bounds.width - w,
+            PhysicalPanEdge::Top => y <= bounds.y + w,
+            PhysicalPanEdge::Bottom => y >= bounds.y + bounds.height - w,
         }
     }
 
@@ -2747,7 +2769,9 @@ impl ViewTree {
                     let pan = self.pan_interaction.as_ref()?;
                     let pan_view = pan.pan_view();
                     let (x, y) = pan.start();
-                    let declined_edge = pan.edge();
+                    let declined_edge = pan
+                        .edge()
+                        .map(|edge| resolve_pan_edge(edge, self.resolved_direction(pan_view)));
                     let accepted = !matches!(
                         self.fire_pan_handler(pan_view, PanPhase::Begin { x, y }),
                         None | Some(EventResult::Propagate)
@@ -2822,7 +2846,7 @@ impl ViewTree {
     fn yield_pan_to_next_ancestor(
         &mut self,
         declined: ViewId,
-        declined_edge: Option<crate::api::PanEdge>,
+        declined_edge: Option<PhysicalPanEdge>,
         start_x: f32,
         start_y: f32,
         event: &PointerEvent,
@@ -2836,8 +2860,12 @@ impl ViewTree {
                 .view_at(id)
                 .and_then(|v| v.pan_config())
                 .map(|c| c.gesture)
-                && (same_edge(gesture.edge, declined_edge)
-                    || self.pan_press_within_edge(id, gesture, start_x, start_y))
+                && (same_edge(
+                    gesture
+                        .edge
+                        .map(|edge| resolve_pan_edge(edge, self.resolved_direction(id))),
+                    declined_edge,
+                ) || self.pan_press_within_edge(id, gesture, start_x, start_y))
             {
                 let mut pan = PanInteraction::new(id, gesture, start_x, start_y, Instant::now());
                 if touch {

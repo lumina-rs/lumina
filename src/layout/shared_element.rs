@@ -127,9 +127,12 @@ pub struct BorderSnapshot {
 }
 
 impl BorderSnapshot {
-    /// Captures the border edges off a style.
-    pub(super) fn from_style(style: &crate::api::Style) -> Self {
-        let [top, right, bottom, left] = style.border_edges();
+    /// Captures the border edges off a style resolved for `dir`.
+    pub(super) fn from_style(
+        style: &crate::api::Style,
+        dir: crate::api::ResolvedDirection,
+    ) -> Self {
+        let [top, right, bottom, left] = style.border_edges_for(dir);
         Self {
             top,
             right,
@@ -984,6 +987,7 @@ impl SharedElementSnapshot {
     /// bounds and frozen content.
     pub(super) fn capture(
         view: &View,
+        dir: crate::api::ResolvedDirection,
         node_opacity: f32,
         bounds: Rect,
         fragment: FrozenFragment,
@@ -991,9 +995,9 @@ impl SharedElementSnapshot {
         let style = &view.style;
         Self {
             bounds,
-            corner_radii: style.corner_radii_px(),
+            corner_radii: style.corner_radii_px_for(dir),
             background: style.background,
-            border: BorderSnapshot::from_style(style),
+            border: BorderSnapshot::from_style(style, dir),
             box_shadows: style.box_shadows().to_vec(),
             opacity: (style.opacity * node_opacity).clamp(0.0, 1.0),
             fragment,
@@ -1108,8 +1112,9 @@ fn snapshot_from_tree(
         .and_then(|id| tree.node_transforms.get(&id))
         .map(|nt| nt.opacity)
         .unwrap_or(1.0);
+    let dir = tree.resolved_direction(view.id());
     Some((
-        SharedElementSnapshot::capture(view, node_opacity, bounds, frozen),
+        SharedElementSnapshot::capture(view, dir, node_opacity, bounds, frozen),
         generation,
     ))
 }
@@ -1262,7 +1267,8 @@ impl super::view_tree::ViewTree {
                 .find(|(k, _)| *k == key)
                 .map(|(_, nt)| nt.opacity)
                 .unwrap_or(1.0);
-            let snapshot = SharedElementSnapshot::capture(view, node_opacity, bounds, frozen);
+            let dir = self.resolved_direction(view.id());
+            let snapshot = SharedElementSnapshot::capture(view, dir, node_opacity, bounds, frozen);
             let content = view.get_transition_content();
             // The origin subtree is cloned now, while the old tree still
             // exists — resolution runs against the new tree, where it is gone.
@@ -1347,6 +1353,7 @@ impl super::view_tree::ViewTree {
             let from_content = content_for(from_content, from_scratch.is_some());
             let to_content = content_for(to_requested, to_scratch.is_some());
 
+            let to_dir = self.resolved_direction(view.id());
             morphs.push(SharedElementMorph {
                 id,
                 from_key,
@@ -1354,6 +1361,7 @@ impl super::view_tree::ViewTree {
                 from,
                 to: SharedElementSnapshot::capture(
                     view,
+                    to_dir,
                     node_opacity,
                     bounds,
                     FrozenFragment::default(),

@@ -264,9 +264,13 @@ pub struct ScreenTransition {
     /// [`region`](Self::region) scissor so pane-scoped transitions inside a
     /// rounded ancestor frame preserve its curved corners.
     pub region_rounded_clip: Option<(Rect, [f32; 4])>,
-    /// `+1.0` in LTR, `-1.0` in RTL. Supplied by the caller — lumina has no
-    /// tree-wide layout direction yet.
+    /// `+1.0` in LTR, `-1.0` in RTL. Derived automatically from the resolved
+    /// direction in [`ViewTree::begin_screen_transition`] unless explicitly
+    /// overridden via [`trailing_sign`](Self::trailing_sign).
     pub trailing_sign: f32,
+    /// Whether the caller explicitly set [`trailing_sign`](Self::trailing_sign)
+    /// (suppresses automatic direction derivation in `begin_screen_transition`).
+    trailing_sign_explicit: bool,
     /// The shared progress spring. A discrete transition targets `1.0` from
     /// construction; an interactive one is inert until
     /// [`release`](Self::release) picks `1.0` or `0.0`.
@@ -354,6 +358,7 @@ impl ScreenTransition {
             region: None,
             region_rounded_clip: None,
             trailing_sign: 1.0,
+            trailing_sign_explicit: false,
             progress: if instant { 1.0 } else { 0.0 },
             state: if instant {
                 TransitionState::Completed
@@ -396,6 +401,7 @@ impl ScreenTransition {
             region: None,
             region_rounded_clip: None,
             trailing_sign: 1.0,
+            trailing_sign_explicit: false,
             progress: 0.0,
             state: TransitionState::Running,
             spring: Spring1D::new(0.0).configure(transition),
@@ -469,10 +475,18 @@ impl ScreenTransition {
     }
 
     /// Sets the trailing-edge sign: `+1.0` for LTR (default), `-1.0` for RTL
-    /// (builder).
+    /// (builder). Overrides automatic derivation from the tree's resolved
+    /// direction in [`ViewTree::begin_screen_transition`].
     pub fn trailing_sign(mut self, sign: f32) -> Self {
         self.trailing_sign = sign;
+        self.trailing_sign_explicit = true;
         self
+    }
+
+    /// Returns `true` if [`trailing_sign`](Self::trailing_sign) was set
+    /// explicitly by the caller.
+    pub(crate) fn has_explicit_trailing_sign(&self) -> bool {
+        self.trailing_sign_explicit
     }
 
     /// The screen's own progress for `role`.

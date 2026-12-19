@@ -38,10 +38,13 @@ impl BaseStyleTransition {
         }
     }
 
-    /// Captures a view's visual base style snapshot.
-    pub(crate) fn snapshot_for(view: &View) -> VisualStyleSnapshot {
+    /// Captures a view's visual base style snapshot resolved for `dir`.
+    pub(crate) fn snapshot_for(
+        view: &View,
+        dir: crate::api::ResolvedDirection,
+    ) -> VisualStyleSnapshot {
         let content_text_color = view.text_content.as_ref().and_then(|tc| tc.color);
-        VisualStyleSnapshot::from_style(&view.style, content_text_color)
+        VisualStyleSnapshot::from_style_for(&view.style, content_text_color, dir)
     }
 
     /// Reconciles a rebuilt view's visual snapshot against the last observed

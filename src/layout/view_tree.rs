@@ -28,7 +28,9 @@ use super::types::{
 };
 use super::view_tree_hit_test;
 use crate::api::events::{Modifiers, ScrollPhase};
-use crate::api::{Adjustments, MotionPreference, Overflow, Quad, Style, View, ViewId};
+use crate::api::{
+    Adjustments, MotionPreference, Overflow, Quad, ResolvedDirection, Style, View, ViewId,
+};
 
 // ==========================================================================
 // Platform Defaults
@@ -209,6 +211,9 @@ pub struct ViewTree {
     pub(super) layout: Layout,
     /// Mapping from ViewId to Taffy NodeId
     pub(super) view_to_node: HashMap<ViewId, NodeId>,
+    /// Cascaded concrete inline direction (`Ltr` / `Rtl`) per ViewId, computed
+    /// top-down during layout tree construction and subtree patching.
+    pub(super) resolved_directions: HashMap<ViewId, ResolvedDirection>,
     /// The anonymous leaf each view with both text and children lays its
     /// text out in, from the last text layout. Taffy measures leaves only, so
     /// such a view's text needs a node of its own; it is the view node's
@@ -612,6 +617,7 @@ impl ViewTree {
             root,
             layout: Layout::new(),
             view_to_node: HashMap::new(),
+            resolved_directions: HashMap::new(),
             view_to_text_node: HashMap::new(),
             key_to_id: HashMap::new(),
             view_paths: HashMap::new(),
@@ -733,6 +739,7 @@ impl ViewTree {
         self.key_to_id.clear();
         self.view_paths.clear();
         self.user_data_views.clear();
+        self.resolved_directions.clear();
 
         // Phase 2: Auto-key assignment
         Self::assign_auto_keys(&mut self.root, &mut String::new());
@@ -751,11 +758,13 @@ impl ViewTree {
             &self.root,
             &mut self.layout,
             &mut self.view_to_node,
+            &mut self.resolved_directions,
             &mut self.old_key_to_node,
             &old_persistent,
             &mut new_persistent,
             &mut stats,
             Overflow::Visible,
+            ResolvedDirection::Ltr,
         )?;
         self.root_node = Some(root_node);
         self.persistent_nodes = new_persistent;
@@ -800,7 +809,12 @@ impl ViewTree {
 
         // Phase 6: Record visual hashes for scene fragment caching
         self.scene_cache.begin_rebuild();
-        super::tree_helpers::record_visual_hashes(&self.root, &mut self.scene_cache, None);
+        super::tree_helpers::record_visual_hashes(
+            &self.root,
+            &mut self.scene_cache,
+            &self.resolved_directions,
+            None,
+        );
         self.scene_cache.propagate_rebuild_dirty();
 
         // Collect live keys and finalize the rebuild phase
@@ -980,7 +994,12 @@ impl ViewTree {
     /// dirtying the scene fragments whose appearance changed in place.
     fn rerecord_visual_hashes(&mut self) {
         self.scene_cache.begin_rebuild();
-        super::tree_helpers::record_visual_hashes(&self.root, &mut self.scene_cache, None);
+        super::tree_helpers::record_visual_hashes(
+            &self.root,
+            &mut self.scene_cache,
+            &self.resolved_directions,
+            None,
+        );
         self.scene_cache.propagate_rebuild_dirty();
         let live_keys: HashSet<Cow<'static, str>> = self.key_to_id.keys().cloned().collect();
         self.scene_cache.finish_rebuild(&live_keys);
@@ -1146,6 +1165,7 @@ impl ViewTree {
         let old_view = view_at_in(&self.root, &self.view_paths, target_id)
             .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
         let old_layout_hash = old_view.style.layout_hash();
+        let old_resolved_dir = self.resolved_direction(target_id);
         let old_excluded_from_scroll_cache = old_view.style.exclude_from_scroll_cache;
         let old_children_count = old_view.children.len();
         let old_key = old_view.key.clone();
@@ -1184,6 +1204,9 @@ impl ViewTree {
         let parent_overflow = parent_view
             .map(|v| v.style.overflow)
             .unwrap_or(Overflow::Visible);
+        let parent_direction = parent_id
+            .map(|pid| self.resolved_direction(pid))
+            .unwrap_or(ResolvedDirection::Ltr);
 
         // Extract the auto-key path prefix for re-keying the new subtree
         let subtree_path = old_key
@@ -1259,6 +1282,7 @@ impl ViewTree {
         for (k, id) in &old_subtree_keys_vec {
             self.key_to_id.remove(k);
             self.view_to_node.remove(id);
+            self.resolved_directions.remove(id);
             self.view_paths.remove(id);
             stale_text_leaves.extend(self.view_to_text_node.remove(id));
             if let Some(nt) = self.node_transforms.remove(id) {
@@ -1277,7 +1301,10 @@ impl ViewTree {
             let subtree = view_at_path(&self.root, &target_path)
                 .ok_or_else(|| LayoutError::KeyNotFound(key.to_owned()))?;
 
-            let root_style_layout_unchanged = subtree.style.layout_hash() == old_layout_hash;
+            let new_resolved_dir =
+                super::tree_helpers::resolve_view_direction(parent_direction, subtree);
+            let root_style_layout_unchanged = subtree.style.layout_hash() == old_layout_hash
+                && new_resolved_dir == old_resolved_dir;
             let layout_changed =
                 !root_style_layout_unchanged || subtree.children.len() != old_children_count;
 
@@ -1315,11 +1342,13 @@ impl ViewTree {
                 subtree,
                 &mut self.layout,
                 &mut self.view_to_node,
+                &mut self.resolved_directions,
                 &mut self.old_key_to_node,
                 &reuse_persistent,
                 &mut self.persistent_nodes,
                 &mut stats,
                 parent_overflow,
+                parent_direction,
             )?;
 
             (layout_changed, root_style_layout_unchanged, new_root_node)
@@ -1448,8 +1477,11 @@ impl ViewTree {
             parent_id.and_then(|pid| Self::find_key_for_id(&self.key_to_id, pid));
 
         if let Some(subtree_view) = view_at_in(&self.root, &self.view_paths, target_id) {
-            self.scene_cache
-                .record_subtree_visual_hashes(subtree_view, parent_key_for_cache.as_ref());
+            self.scene_cache.record_subtree_visual_hashes(
+                subtree_view,
+                &self.resolved_directions,
+                parent_key_for_cache.as_ref(),
+            );
         }
         self.scene_cache.propagate_rebuild_dirty();
 

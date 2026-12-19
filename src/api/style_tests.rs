@@ -4,8 +4,8 @@
 
 use crate::api::design::{Radius, Space};
 use crate::api::style::{
-    AlignItems, BlendMode, Dimension, FlexDirection, JustifyContent, Overflow, Position, Style,
-    StyleOverride, TextureId,
+    AlignItems, BlendMode, Dimension, Direction, FlexDirection, JustifyContent, Overflow, Position,
+    ResolvedDirection, Style, StyleOverride, TextureId,
 };
 use crate::api::{Color, Shape};
 
@@ -2399,4 +2399,360 @@ fn default_style_boxed_substructs_stay_none_and_hash_canonically() {
     assert_eq!(fresh.layout_hash(), touched.layout_hash());
     assert_eq!(fresh.visual_hash(), touched.visual_hash());
     assert_eq!(fresh.paint_hash(), touched.paint_hash());
+}
+
+// ==================== RTL & Logical Properties Tests ====================
+
+#[test]
+fn logical_margin_resolution_ltr_and_rtl() {
+    let s = Style::new()
+        .margin_block_start(4.0)
+        .margin_block_end(8.0)
+        .margin_inline_start(12.0)
+        .margin_inline_end(20.0);
+    assert_eq!(
+        s.margin_px_for(ResolvedDirection::Ltr),
+        [4.0, 20.0, 8.0, 12.0]
+    );
+    assert_eq!(
+        s.margin_px_for(ResolvedDirection::Rtl),
+        [4.0, 12.0, 8.0, 20.0]
+    );
+
+    // Symmetric shorthand + single logical override keeps the untouched side on
+    // the opposite logical edge.
+    let base_plus_start = Style::new().margin(6.0).margin_inline_start(18.0);
+    assert_eq!(
+        base_plus_start.margin_px_for(ResolvedDirection::Ltr),
+        [6.0, 6.0, 6.0, 18.0]
+    );
+    assert_eq!(
+        base_plus_start.margin_px_for(ResolvedDirection::Rtl),
+        [6.0, 18.0, 6.0, 6.0]
+    );
+
+    // Physical setters stay invariant in RTL.
+    let phys = Style::new().margin(6.0).margin_left(18.0);
+    assert_eq!(
+        phys.margin_px_for(ResolvedDirection::Ltr),
+        [6.0, 6.0, 6.0, 18.0]
+    );
+    assert_eq!(
+        phys.margin_px_for(ResolvedDirection::Rtl),
+        [6.0, 6.0, 6.0, 18.0]
+    );
+
+    // Mixed physical + logical collapsing to the same physical edge in RTL:
+    // the later setter wins.
+    let mixed = Style::new().margin_left(5.0).margin_inline_end(15.0);
+    assert_eq!(
+        mixed.margin_px_for(ResolvedDirection::Ltr),
+        [0.0, 15.0, 0.0, 5.0]
+    );
+    assert_eq!(
+        mixed.margin_px_for(ResolvedDirection::Rtl),
+        [0.0, 0.0, 0.0, 15.0]
+    );
+
+    // `margin_inline` and `margin_block` are symmetric across directions.
+    let sym = Style::new().margin_inline(10.0).margin_block(3.0);
+    assert_eq!(
+        sym.margin_px_for(ResolvedDirection::Ltr),
+        [3.0, 10.0, 3.0, 10.0]
+    );
+    assert_eq!(
+        sym.margin_px_for(ResolvedDirection::Rtl),
+        [3.0, 10.0, 3.0, 10.0]
+    );
+}
+
+#[test]
+fn logical_padding_resolution_ltr_and_rtl() {
+    let s = Style::new()
+        .padding_block_start(Space::Px(2.0))
+        .padding_block_end(Space::Px(4.0))
+        .padding_inline_start(Space::Px(10.0))
+        .padding_inline_end(Space::Px(24.0));
+    assert_eq!(
+        s.padding_px_for(ResolvedDirection::Ltr),
+        [2.0, 24.0, 4.0, 10.0]
+    );
+    assert_eq!(
+        s.padding_px_for(ResolvedDirection::Rtl),
+        [2.0, 10.0, 4.0, 24.0]
+    );
+
+    // Design tokens still resolve through logical slots.
+    let mut tokenized = Style::new()
+        .padding(Space::Sm)
+        .padding_inline_start(Space::Lg);
+    let compact = crate::api::design::DesignTokens {
+        density: crate::api::design::Density {
+            scale: 0.5,
+            ..crate::api::design::Density::default()
+        },
+        ..crate::api::design::DesignTokens::default()
+    };
+    tokenized.resolve_design_tokens(&compact);
+    let sm = compact.space(Space::Sm);
+    let lg = compact.space(Space::Lg);
+    assert_eq!(
+        tokenized.padding_px_for(ResolvedDirection::Ltr),
+        [sm, sm, sm, lg]
+    );
+    assert_eq!(
+        tokenized.padding_px_for(ResolvedDirection::Rtl),
+        [sm, lg, sm, sm]
+    );
+
+    // Physical padding stays invariant in RTL.
+    let phys = Style::new().padding_left(Space::Px(14.0));
+    assert_eq!(
+        phys.padding_px_for(ResolvedDirection::Rtl),
+        [0.0, 0.0, 0.0, 14.0]
+    );
+}
+
+#[test]
+fn logical_insets_resolution_and_cascade_precedence() {
+    let s = Style::new()
+        .inset_block_start(4.0)
+        .inset_block_end_percent(10.0)
+        .inset_inline_start(12.0)
+        .inset_inline_end_percent(25.0);
+    assert_eq!(
+        s.insets_for(ResolvedDirection::Ltr),
+        [
+            Dimension::Px(4.0),
+            Dimension::Percent(25.0),
+            Dimension::Percent(10.0),
+            Dimension::Px(12.0),
+        ]
+    );
+    assert_eq!(
+        s.insets_for(ResolvedDirection::Rtl),
+        [
+            Dimension::Px(4.0),
+            Dimension::Px(12.0),
+            Dimension::Percent(10.0),
+            Dimension::Percent(25.0),
+        ]
+    );
+
+    // Mixing physical `left` and logical `inline_start`:
+    // In LTR both target physical left (later wins); in RTL they target
+    // opposite physical sides so both apply simultaneously.
+    let mixed = Style::new().inset_inline_start(12.0).left(30.0);
+    assert_eq!(
+        mixed.insets_for(ResolvedDirection::Ltr),
+        [
+            Dimension::Auto,
+            Dimension::Auto,
+            Dimension::Auto,
+            Dimension::Px(30.0)
+        ]
+    );
+    assert_eq!(
+        mixed.insets_for(ResolvedDirection::Rtl),
+        [
+            Dimension::Auto,
+            Dimension::Px(12.0),
+            Dimension::Auto,
+            Dimension::Px(30.0)
+        ]
+    );
+
+    // Physical `left` stays physical left under RTL.
+    let phys = Style::new().left(8.0);
+    assert_eq!(
+        phys.insets_for(ResolvedDirection::Rtl),
+        [
+            Dimension::Auto,
+            Dimension::Auto,
+            Dimension::Auto,
+            Dimension::Px(8.0)
+        ]
+    );
+}
+
+#[test]
+fn logical_borders_resolution_paints_and_cascade_precedence() {
+    let s = Style::new().border_inline_start(3.0, Color::RED);
+    assert!(s.has_visible_border());
+    assert!(s.paints(), "a view with only a logical border must paint");
+    assert_eq!(
+        s.border_edges_for(ResolvedDirection::Ltr),
+        [None, None, None, Some((3.0, Color::RED))]
+    );
+    assert_eq!(
+        s.border_edges_for(ResolvedDirection::Rtl),
+        [None, Some((3.0, Color::RED)), None, None]
+    );
+    assert_eq!(
+        s.border_widths_for(ResolvedDirection::Ltr),
+        [0.0, 0.0, 0.0, 3.0]
+    );
+    assert_eq!(
+        s.border_widths_for(ResolvedDirection::Rtl),
+        [0.0, 3.0, 0.0, 0.0]
+    );
+
+    // Uniform border followed by logical accent overrides inline-start only.
+    let accented = Style::new()
+        .border(1.0, Color::BLUE)
+        .border_inline_start(4.0, Color::RED);
+    assert_eq!(
+        accented.border_widths_for(ResolvedDirection::Ltr),
+        [1.0, 1.0, 1.0, 4.0]
+    );
+    assert_eq!(
+        accented.border_widths_for(ResolvedDirection::Rtl),
+        [1.0, 4.0, 1.0, 1.0]
+    );
+
+    // Logical border followed by uniform border lets uniform border win.
+    let reset = Style::new()
+        .border_inline_start(4.0, Color::RED)
+        .border(1.0, Color::BLUE);
+    assert_eq!(
+        reset.border_edges_for(ResolvedDirection::Rtl),
+        [Some((1.0, Color::BLUE)); 4]
+    );
+}
+
+#[test]
+fn logical_corner_radii_resolution_and_override() {
+    let s = Style::new().corner_radii_logical(
+        Radius::Px(2.0),
+        Radius::Px(6.0),
+        Radius::Px(10.0),
+        Radius::Px(14.0),
+    );
+    assert_eq!(
+        s.corner_radii_px_for(ResolvedDirection::Ltr),
+        [2.0, 6.0, 10.0, 14.0]
+    );
+    assert_eq!(
+        s.corner_radii_px_for(ResolvedDirection::Rtl),
+        [6.0, 2.0, 14.0, 10.0]
+    );
+
+    // Physical corner_radii stays invariant in RTL.
+    let phys = Style::new().corner_radii([
+        Radius::Px(2.0),
+        Radius::Px(6.0),
+        Radius::Px(10.0),
+        Radius::Px(14.0),
+    ]);
+    assert_eq!(
+        phys.corner_radii_px_for(ResolvedDirection::Rtl),
+        [2.0, 6.0, 10.0, 14.0]
+    );
+
+    // StyleOverride logical corner radii interpolate against resolved RTL corners.
+    let over = StyleOverride::new().corner_radii_logical(
+        Radius::Px(10.0),
+        Radius::Px(20.0),
+        Radius::Px(30.0),
+        Radius::Px(40.0),
+    );
+    let applied = s.apply_override_for(&over, 1.0, ResolvedDirection::Rtl);
+    assert_eq!(applied.corner_radii_px(), [20.0, 10.0, 40.0, 30.0]);
+}
+
+#[test]
+fn direction_auto_first_strong_character_detection() {
+    // Strong RTL scripts (Arabic, Hebrew)
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Ltr, Some("مرحبا بالعالم")),
+        ResolvedDirection::Rtl
+    );
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Ltr, Some("שלום עולם")),
+        ResolvedDirection::Rtl
+    );
+    // Leading digits/punctuation skipped until first strong character
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Ltr, Some("123 - مرحبا")),
+        ResolvedDirection::Rtl
+    );
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Rtl, Some("42 items")),
+        ResolvedDirection::Ltr
+    );
+    // Pure neutrals/digits/empty fall back to inherited direction
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Rtl, Some("12345 !?")),
+        ResolvedDirection::Rtl
+    );
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Ltr, Some("")),
+        ResolvedDirection::Ltr
+    );
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Rtl, None),
+        ResolvedDirection::Rtl
+    );
+    // Directional isolates (LRI..PDI) are skipped per UAX #9 P2
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Ltr, Some("\u{2066}Hello\u{2069} مرحبا")),
+        ResolvedDirection::Rtl
+    );
+    assert_eq!(
+        Direction::Auto.resolve(ResolvedDirection::Rtl, Some("\u{2067}مرحبا\u{2069} Hello")),
+        ResolvedDirection::Ltr
+    );
+}
+
+#[test]
+fn logical_edge_hashes_separate_layout_and_paint() {
+    let base = Style::new();
+    let rtl = Style::new().direction(Direction::Rtl);
+    assert_ne!(base.layout_hash(), rtl.layout_hash());
+    assert_ne!(base.visual_hash(), rtl.visual_hash());
+
+    // Logical vs physical padding with identical LTR values must hash distinctly
+    // so switching between them invalidates layout.
+    let pad_phys = Style::new().padding_left(Space::Px(12.0));
+    let pad_log = Style::new().padding_inline_start(Space::Px(12.0));
+    assert_ne!(pad_phys.layout_hash(), pad_log.layout_hash());
+
+    // Logical corner radii affect paint/visual hash only, not layout hash.
+    let cr_phys = Style::new().corner_radii([
+        Radius::Px(8.0),
+        Radius::Px(0.0),
+        Radius::Px(0.0),
+        Radius::Px(0.0),
+    ]);
+    let cr_log = Style::new().corner_radii_logical(
+        Radius::Px(8.0),
+        Radius::Px(0.0),
+        Radius::Px(0.0),
+        Radius::Px(0.0),
+    );
+    assert_eq!(cr_phys.layout_hash(), cr_log.layout_hash());
+    assert_ne!(cr_phys.paint_hash(), cr_log.paint_hash());
+    assert_ne!(cr_phys.visual_hash(), cr_log.visual_hash());
+}
+
+#[test]
+fn standalone_quad_resolves_logical_borders_and_corners() {
+    let quad = crate::api::Quad::new()
+        .at(0.0, 0.0)
+        .size(100.0, 40.0)
+        .with_style(
+            Style::new()
+                .direction(Direction::Rtl)
+                .border_inline_start(4.0, Color::RED)
+                .corner_radii_logical(
+                    Radius::Px(2.0),
+                    Radius::Px(6.0),
+                    Radius::Px(10.0),
+                    Radius::Px(14.0),
+                ),
+        );
+    let mat = quad.to_material().build().expect("valid material");
+    assert_eq!(mat.border_widths, [0.0, 4.0, 0.0, 0.0]);
+    let inst = quad.to_instance_for_test();
+    assert_eq!(inst.radii, [6.0, 2.0, 14.0, 10.0]);
 }

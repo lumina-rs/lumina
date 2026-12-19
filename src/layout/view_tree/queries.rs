@@ -489,12 +489,13 @@ impl ViewTree {
             let Some(rect) = self.get_bounds(view.id()) else {
                 return;
             };
+            let dir = self.resolved_direction(view.id());
             let radii = crate::math::normalize_corner_radii(
-                view.style.corner_radii_px(),
+                view.style.corner_radii_px_for(dir),
                 rect.width,
                 rect.height,
             );
-            let [bt, br, bb, bl] = view.style.border_widths();
+            let [bt, br, bb, bl] = view.style.border_widths_for(dir);
             let inner_radii = [
                 (radii[0] - bl.max(bt)).max(0.0),
                 (radii[1] - br.max(bt)).max(0.0),
@@ -626,14 +627,66 @@ impl ViewTree {
         view_tree_hit_test::tree_to_window(self, x, y)
     }
 
-    /// Gets the padding values for a view by its ID.
-    pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
-        self.get_style(view_id).map(|style| style.padding_px())
+    /// Returns the resolved inline direction (`Ltr` or `Rtl`) for `view_id`,
+    /// after cascading inheritance and [`Direction::Auto`](crate::api::Direction::Auto)
+    /// detection. Defaults to [`ResolvedDirection::Ltr`] if the view is not in
+    /// the tree.
+    #[inline]
+    pub fn resolved_direction(&self, view_id: ViewId) -> ResolvedDirection {
+        self.resolved_directions
+            .get(&view_id)
+            .copied()
+            .unwrap_or(ResolvedDirection::Ltr)
     }
 
-    /// Gets the margin values for a view by its ID.
+    /// Returns the resolved inline direction of the tree's root view.
+    #[inline]
+    pub fn root_direction(&self) -> ResolvedDirection {
+        self.resolved_direction(self.root.id())
+    }
+
+    /// Resolves the inline direction governing `region` by locating the deepest
+    /// view whose laid-out bounds enclose `region`, falling back to
+    /// [`root_direction`](Self::root_direction).
+    pub(super) fn direction_for_region(&self, region: Rect) -> ResolvedDirection {
+        const EPS: f32 = 1.0;
+        let encloses = |outer: Rect, inner: Rect| -> bool {
+            outer.x <= inner.x + EPS
+                && outer.y <= inner.y + EPS
+                && outer.x + outer.width + EPS >= inner.x + inner.width
+                && outer.y + outer.height + EPS >= inner.y + inner.height
+        };
+        let mut best: Option<(usize, ResolvedDirection)> = None;
+        let mut stack: Vec<(&View, usize)> = vec![(&self.root, 0)];
+        while let Some((view, depth)) = stack.pop() {
+            if let Some(bounds) = self.get_bounds(view.id())
+                && encloses(bounds, region)
+            {
+                if best.is_none_or(|(best_depth, _)| depth >= best_depth) {
+                    best = Some((depth, self.resolved_direction(view.id())));
+                }
+                for child in view.children.iter().rev() {
+                    stack.push((child, depth + 1));
+                }
+            }
+        }
+        best.map_or_else(|| self.root_direction(), |(_, dir)| dir)
+    }
+
+    /// Gets the resolved physical padding `[top, right, bottom, left]` for a
+    /// view by its ID.
+    pub fn get_padding(&self, view_id: ViewId) -> Option<[f32; 4]> {
+        let dir = self.resolved_direction(view_id);
+        self.get_style(view_id)
+            .map(|style| style.padding_px_for(dir))
+    }
+
+    /// Gets the resolved physical margin `[top, right, bottom, left]` for a
+    /// view by its ID.
     pub fn get_margin(&self, view_id: ViewId) -> Option<[f32; 4]> {
-        self.get_style(view_id).map(|style| style.margin_px())
+        let dir = self.resolved_direction(view_id);
+        self.get_style(view_id)
+            .map(|style| style.margin_px_for(dir))
     }
 
     /// Gets the computed padding from Taffy's layout for a view.

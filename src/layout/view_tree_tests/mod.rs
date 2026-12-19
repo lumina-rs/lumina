@@ -17,6 +17,7 @@ mod node_transform;
 mod overlays_and_transitions;
 mod patch_and_paths;
 mod presence;
+mod rtl;
 mod scene_cache;
 mod scroll_and_bench;
 mod text_and_focus;

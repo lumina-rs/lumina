@@ -564,7 +564,8 @@ impl Quad {
         let mut mat = Material::new();
 
         // Add borders (uniform or per-edge — all handled in the SDF shader).
-        let [top, right, bottom, left] = self.style.border_edges();
+        let dir = self.style.standalone_direction();
+        let [top, right, bottom, left] = self.style.border_edges_for(dir);
         if let Some((width, color)) = top
             && width > 0.0
         {
@@ -719,7 +720,8 @@ impl Quad {
                 ],
                 color: self.style.background,
                 radii: crate::math::normalize_corner_radii(
-                    self.style.corner_radii_px(),
+                    self.style
+                        .corner_radii_px_for(self.style.standalone_direction()),
                     self.size[0],
                     self.size[1],
                 ),
@@ -895,7 +897,8 @@ impl Quad {
             // every Style-derived quad passes through (fill, borders, outline,
             // backdrop, composite), so all of them see the same corner shape.
             radii: crate::math::normalize_corner_radii(
-                self.style.corner_radii_px(),
+                self.style
+                    .corner_radii_px_for(self.style.standalone_direction()),
                 self.size[0],
                 self.size[1],
             ),
@@ -993,7 +996,8 @@ impl Quad {
             color: self.style.background,
             // Keep in lockstep with to_instance: CSS border-radius overlap rule.
             radii: crate::math::normalize_corner_radii(
-                self.style.corner_radii_px(),
+                self.style
+                    .corner_radii_px_for(self.style.standalone_direction()),
                 self.size[0],
                 self.size[1],
             ),

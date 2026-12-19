@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **RTL layout & logical `Style` primitives (Phase 1):**
+  - Added `Direction::{Ltr, Rtl, Auto}` and `ResolvedDirection::{Ltr, Rtl}` with `Style::direction(...)`, `View::direction(...)`, top-down inheritance across `ViewTree` (including `patch_subtree` and UAX #9 first-strong-character detection for `Direction::Auto`), and `ViewTree::resolved_direction` / `ViewTree::root_direction`.
+  - Added logical edge builders on `Style` (`margin_inline_*`, `margin_block_*`, `padding_inline_*`, `padding_block_*`, `inset_inline_*`, `inset_block_*`, `border_inline_*`, `border_block_*`, `corner_radii_logical`), `StyleOverride::corner_radii_logical`, and direction-aware `*_for(ResolvedDirection)` accessors while preserving `Style`'s inline size budget and zero-allocation hot path.
+  - Wired `ResolvedDirection` into Taffy layout (`taffy::Direction`), quad/material border & corner lowering, style/scene cache invalidation, `ScreenTransition::trailing_sign`, and `PanEdge::{Leading, Trailing}` (including physical-edge yield resolution).
+
 ### Fixed
 - **Cross-platform live-region announcements (macOS, Linux, Windows, Web):** added a shared `LiveAnnouncementTracker` diffing published `Live::Polite` and `Live::Assertive` views across delivered frames. On desktop, `AccessibilityBridge` routes announcements through synthesized `Role::Label` leaf nodes (fixing macOS silently dropping `Alert`/`Status` live announcements because `accesskit_macos` reads `node.value()`, while avoiding `UIA_ValuePatternId` exposure on Windows and duplicate child announcements on Linux/Windows). On web, `WebAccessibilityBridge` mounts persistent alternating `aria-live="polite"` / `aria-live="assertive"` (`aria-atomic="true"`) regions in `document.body` outside `role="application"` so freshly inserted toasts, alerts, and validation errors announce reliably across browsers and repeated identical messages still mutate the DOM.
 

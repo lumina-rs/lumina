@@ -505,6 +505,7 @@ impl ViewTree {
         self.snapshot_keyed_nodes_from_current();
         let old_all_nodes = self.take_layout_nodes();
         self.key_to_id.clear();
+        self.resolved_directions.clear();
 
         // Phase 2: Build with reuse + text measurements + incremental layout
         let old_persistent = std::mem::take(&mut self.persistent_nodes);
@@ -515,12 +516,14 @@ impl ViewTree {
             &mut self.layout,
             &mut self.view_to_node,
             &mut self.view_to_text_node,
+            &mut self.resolved_directions,
             &self.text_measurements,
             &mut self.old_key_to_node,
             &old_persistent,
             &mut new_persistent,
             &mut stats,
             Overflow::Visible,
+            ResolvedDirection::Ltr,
         )?;
         self.root_node = Some(root_node);
         self.persistent_nodes = new_persistent;

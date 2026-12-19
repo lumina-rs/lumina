@@ -2599,7 +2599,11 @@ fn effective_style(
     state: Option<&InteractionContext>,
 ) -> crate::api::Style {
     state.map_or_else(
-        || view.style.clone(),
+        || {
+            let mut style = view.style.clone();
+            style.resolve_logical_visual_edges_in_place(tree.resolved_direction(view.id()));
+            style
+        },
         |state| tree.compute_effective_style(view, state),
     )
 }

@@ -7,15 +7,329 @@
 //! lazily only when configured.
 
 use crate::api::Color;
-use crate::api::design::Space;
+use crate::api::design::{Radius, Space};
 use crate::api::filter::{BlurRamp, FilterChain};
 use crate::api::rotation3d::Rotation3D;
 use crate::api::shape::{DeferredShape, Shape, StrokePattern};
-use crate::api::style::enums::{Dimension, ImageFit, TextureId};
+use crate::api::style::enums::{Dimension, ImageFit, ResolvedDirection, TextureId};
 use crate::api::style::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use crate::api::style::resolved::Resolved;
 use crate::backend::gradients::{ColorSpace, GradientDefinition};
 use crate::backend::materials::Shadow;
+
+/// Inline-axis slot origin for [`Style`](super::Style)'s inline `margin` and
+/// `padding` arrays (`[top, right/inline_end, bottom, left/inline_start]`).
+const EDGE_NEUTRAL: u16 = 0;
+const EDGE_PHYSICAL: u16 = 1;
+const EDGE_LOGICAL: u16 = 2;
+
+const MARGIN_SHIFT: u32 = 0;
+const PADDING_SHIFT: u32 = 5;
+const AXIS_MASK: u16 = 0b1_1111;
+const CORNER_RADII_LOGICAL_BIT: u16 = 1 << 10;
+
+/// Compact 2-byte bitfield recording whether [`Style`](super::Style)'s inline
+/// `margin`, `padding`, and `corner_radii` slots hold logical or physical
+/// edges. Fits inside `Style`'s existing alignment padding so logical setters
+/// add zero bytes to `Style` and perform zero heap allocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LogicalEdgeFlags(u16);
+
+impl LogicalEdgeFlags {
+    pub(crate) const EMPTY: Self = Self(0);
+
+    #[inline]
+    pub(crate) const fn layout_bits(self) -> u16 {
+        self.0 & !CORNER_RADII_LOGICAL_BIT
+    }
+
+    #[inline]
+    pub(crate) const fn corner_radii_logical(self) -> bool {
+        (self.0 & CORNER_RADII_LOGICAL_BIT) != 0
+    }
+
+    #[inline]
+    pub(crate) const fn set_corner_radii_logical(&mut self, logical: bool) {
+        if logical {
+            self.0 |= CORNER_RADII_LOGICAL_BIT;
+        } else {
+            self.0 &= !CORNER_RADII_LOGICAL_BIT;
+        }
+    }
+
+    #[inline]
+    const fn set_axis_bits(&mut self, shift: u32, bits: u16) {
+        self.0 = (self.0 & !(AXIS_MASK << shift)) | ((bits & AXIS_MASK) << shift);
+    }
+
+    #[inline]
+    const fn set_slot3(&mut self, shift: u32, kind: u16, last_logical: bool) {
+        let cur = (self.0 >> shift) & AXIS_MASK;
+        let next = (cur & 0b0_1100) | (kind & 0b11) | if last_logical { 0b1_0000 } else { 0 };
+        self.set_axis_bits(shift, next);
+    }
+
+    #[inline]
+    const fn set_slot1(&mut self, shift: u32, kind: u16, last_logical: bool) {
+        let cur = (self.0 >> shift) & AXIS_MASK;
+        let next =
+            (cur & 0b0_0011) | ((kind & 0b11) << 2) | if last_logical { 0b1_0000 } else { 0 };
+        self.set_axis_bits(shift, next);
+    }
+
+    #[inline]
+    pub(crate) const fn set_margin_symmetric(&mut self) {
+        self.set_axis_bits(MARGIN_SHIFT, 0);
+    }
+
+    #[inline]
+    pub(crate) const fn set_margin_physical_all(&mut self) {
+        self.set_axis_bits(MARGIN_SHIFT, EDGE_PHYSICAL | (EDGE_PHYSICAL << 2));
+    }
+
+    #[inline]
+    pub(crate) const fn set_margin_left(&mut self) {
+        self.set_slot3(MARGIN_SHIFT, EDGE_PHYSICAL, false);
+    }
+
+    #[inline]
+    pub(crate) const fn set_margin_right(&mut self) {
+        self.set_slot1(MARGIN_SHIFT, EDGE_PHYSICAL, false);
+    }
+
+    #[inline]
+    pub(crate) const fn set_margin_inline_start(&mut self) {
+        self.set_slot3(MARGIN_SHIFT, EDGE_LOGICAL, true);
+    }
+
+    #[inline]
+    pub(crate) const fn set_margin_inline_end(&mut self) {
+        self.set_slot1(MARGIN_SHIFT, EDGE_LOGICAL, true);
+    }
+
+    #[inline]
+    pub(crate) const fn set_padding_symmetric(&mut self) {
+        self.set_axis_bits(PADDING_SHIFT, 0);
+    }
+
+    #[inline]
+    pub(crate) const fn set_padding_physical_all(&mut self) {
+        self.set_axis_bits(PADDING_SHIFT, EDGE_PHYSICAL | (EDGE_PHYSICAL << 2));
+    }
+
+    #[inline]
+    pub(crate) const fn set_padding_left(&mut self) {
+        self.set_slot3(PADDING_SHIFT, EDGE_PHYSICAL, false);
+    }
+
+    #[inline]
+    pub(crate) const fn set_padding_right(&mut self) {
+        self.set_slot1(PADDING_SHIFT, EDGE_PHYSICAL, false);
+    }
+
+    #[inline]
+    pub(crate) const fn set_padding_inline_start(&mut self) {
+        self.set_slot3(PADDING_SHIFT, EDGE_LOGICAL, true);
+    }
+
+    #[inline]
+    pub(crate) const fn set_padding_inline_end(&mut self) {
+        self.set_slot1(PADDING_SHIFT, EDGE_LOGICAL, true);
+    }
+
+    #[inline]
+    const fn resolve_axis<T: Copy>(
+        self,
+        shift: u32,
+        slots: [T; 4],
+        zero: T,
+        dir: ResolvedDirection,
+    ) -> [T; 4] {
+        if matches!(dir, ResolvedDirection::Ltr) {
+            return slots;
+        }
+        let bits = (self.0 >> shift) & AXIS_MASK;
+        let k3 = bits & 0b11;
+        let k1 = (bits >> 2) & 0b11;
+        let last_logical = (bits & 0b1_0000) != 0;
+        match (k3, k1) {
+            (EDGE_LOGICAL, EDGE_LOGICAL)
+            | (EDGE_LOGICAL, EDGE_NEUTRAL)
+            | (EDGE_NEUTRAL, EDGE_LOGICAL) => [slots[0], slots[3], slots[2], slots[1]],
+            // Both `inline_start` (slot 3) and physical `right` (slot 1) land on
+            // physical right in RTL; the more recent declaration wins.
+            (EDGE_LOGICAL, EDGE_PHYSICAL) => {
+                let right = if last_logical { slots[3] } else { slots[1] };
+                [slots[0], right, slots[2], zero]
+            }
+            // Both physical `left` (slot 3) and `inline_end` (slot 1) land on
+            // physical left in RTL; the more recent declaration wins.
+            (EDGE_PHYSICAL, EDGE_LOGICAL) => {
+                let left = if last_logical { slots[1] } else { slots[3] };
+                [slots[0], zero, slots[2], left]
+            }
+            _ => slots,
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn resolve_margin(self, slots: [f32; 4], dir: ResolvedDirection) -> [f32; 4] {
+        self.resolve_axis(MARGIN_SHIFT, slots, 0.0, dir)
+    }
+
+    #[inline]
+    pub(crate) const fn resolve_padding(
+        self,
+        slots: [Resolved<Space>; 4],
+        dir: ResolvedDirection,
+    ) -> [Resolved<Space>; 4] {
+        self.resolve_axis(
+            PADDING_SHIFT,
+            slots,
+            Resolved::<Space>::neutral(Space::None),
+            dir,
+        )
+    }
+
+    #[inline]
+    pub(crate) const fn resolve_corner_radii(
+        self,
+        slots: [Resolved<Radius>; 4],
+        dir: ResolvedDirection,
+    ) -> [Resolved<Radius>; 4] {
+        if self.corner_radii_logical() && matches!(dir, ResolvedDirection::Rtl) {
+            [slots[1], slots[0], slots[3], slots[2]]
+        } else {
+            slots
+        }
+    }
+}
+
+/// Declaration-order sequence numbers for boxed edge structs that store both
+/// physical (`left`, `right`) and logical (`inline_start`, `inline_end`) slots
+/// simultaneously, giving exact CSS Logical Properties cascade precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub(crate) struct InlineEdgeOrder {
+    pub(crate) left: u8,
+    pub(crate) right: u8,
+    pub(crate) inline_start: u8,
+    pub(crate) inline_end: u8,
+    next: u8,
+}
+
+impl InlineEdgeOrder {
+    #[inline]
+    fn bump(&mut self) -> u8 {
+        if self.next == u8::MAX {
+            self.renormalize();
+        }
+        self.next += 1;
+        self.next
+    }
+
+    #[cold]
+    fn renormalize(&mut self) {
+        let mut vals = [self.left, self.right, self.inline_start, self.inline_end];
+        vals.sort_unstable();
+        let rank = |v: u8| -> u8 {
+            if v == 0 {
+                return 0;
+            }
+            let mut r = 0u8;
+            let mut prev = 0u8;
+            for &x in &vals {
+                if x > 0 && x != prev {
+                    r += 1;
+                    prev = x;
+                }
+                if x == v {
+                    return r;
+                }
+            }
+            r
+        };
+        self.left = rank(self.left);
+        self.right = rank(self.right);
+        self.inline_start = rank(self.inline_start);
+        self.inline_end = rank(self.inline_end);
+        self.next = self
+            .left
+            .max(self.right)
+            .max(self.inline_start)
+            .max(self.inline_end);
+    }
+
+    #[inline]
+    pub(crate) fn mark_left(&mut self) {
+        self.left = self.bump();
+    }
+
+    #[inline]
+    pub(crate) fn mark_right(&mut self) {
+        self.right = self.bump();
+    }
+
+    #[inline]
+    pub(crate) fn mark_inline_start(&mut self) {
+        self.inline_start = self.bump();
+    }
+
+    #[inline]
+    pub(crate) fn mark_inline_end(&mut self) {
+        self.inline_end = self.bump();
+    }
+
+    /// Resets logical ordering when a uniform physical setter overwrites all
+    /// four physical sides.
+    #[inline]
+    pub(crate) fn reset_physical_all(&mut self) {
+        self.left = 1;
+        self.right = 1;
+        self.inline_start = 0;
+        self.inline_end = 0;
+        self.next = 1;
+    }
+
+    /// Resolves `(right, left)` physical edges for `dir`.
+    #[inline]
+    pub(crate) fn resolve_right_left<T: Copy>(
+        &self,
+        right: T,
+        left: T,
+        inline_start: T,
+        inline_end: T,
+        dir: ResolvedDirection,
+    ) -> (T, T) {
+        match dir {
+            ResolvedDirection::Ltr => {
+                let resolved_right = if self.inline_end > self.right {
+                    inline_end
+                } else {
+                    right
+                };
+                let resolved_left = if self.inline_start > self.left {
+                    inline_start
+                } else {
+                    left
+                };
+                (resolved_right, resolved_left)
+            }
+            ResolvedDirection::Rtl => {
+                let resolved_right = if self.inline_start > self.right {
+                    inline_start
+                } else {
+                    right
+                };
+                let resolved_left = if self.inline_end > self.left {
+                    inline_end
+                } else {
+                    left
+                };
+                (resolved_right, resolved_left)
+            }
+        }
+    }
+}
 
 /// Default empty grid track slice returned when [`Style::grid`] is `None`.
 pub(super) static EMPTY_GRID_TRACKS: [GridTrack; 0] = [];
@@ -33,6 +347,9 @@ pub(crate) struct StyleInsets {
     pub(crate) right: Dimension,
     pub(crate) bottom: Dimension,
     pub(crate) left: Dimension,
+    pub(crate) inline_start: Dimension,
+    pub(crate) inline_end: Dimension,
+    pub(crate) seq: InlineEdgeOrder,
     pub(crate) row_gap: Option<Resolved<Space>>,
     pub(crate) column_gap: Option<Resolved<Space>>,
 }
@@ -45,9 +362,36 @@ impl Default for StyleInsets {
             right: Dimension::Auto,
             bottom: Dimension::Auto,
             left: Dimension::Auto,
+            inline_start: Dimension::Auto,
+            inline_end: Dimension::Auto,
+            seq: InlineEdgeOrder::default(),
             row_gap: None,
             column_gap: None,
         }
+    }
+}
+
+impl StyleInsets {
+    #[inline]
+    pub(crate) fn is_default_insets(&self) -> bool {
+        self.top == Dimension::Auto
+            && self.right == Dimension::Auto
+            && self.bottom == Dimension::Auto
+            && self.left == Dimension::Auto
+            && self.inline_start == Dimension::Auto
+            && self.inline_end == Dimension::Auto
+    }
+
+    #[inline]
+    pub(crate) fn resolve(&self, dir: ResolvedDirection) -> [Dimension; 4] {
+        let (right, left) = self.seq.resolve_right_left(
+            self.right,
+            self.left,
+            self.inline_start,
+            self.inline_end,
+            dir,
+        );
+        [self.top, right, self.bottom, left]
     }
 }
 
@@ -109,6 +453,12 @@ pub struct EdgeBorders {
     pub bottom: Option<(f32, Color)>,
     /// Left edge `(width, color)`.
     pub left: Option<(f32, Color)>,
+    /// Logical inline-start edge `(width, color)` (left in LTR, right in RTL).
+    pub inline_start: Option<(f32, Color)>,
+    /// Logical inline-end edge `(width, color)` (right in LTR, left in RTL).
+    pub inline_end: Option<(f32, Color)>,
+    /// Declaration order between physical and logical inline borders.
+    pub(crate) seq: InlineEdgeOrder,
     /// Gradient painted into the border annulus.
     pub gradient: Option<Box<GradientDefinition>>,
 }
@@ -120,7 +470,36 @@ impl EdgeBorders {
             && self.right.is_none()
             && self.bottom.is_none()
             && self.left.is_none()
+            && self.inline_start.is_none()
+            && self.inline_end.is_none()
             && self.gradient.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn resolve(&self, dir: ResolvedDirection) -> [Option<(f32, Color)>; 4] {
+        let (right, left) = self.seq.resolve_right_left(
+            self.right,
+            self.left,
+            self.inline_start,
+            self.inline_end,
+            dir,
+        );
+        [self.top, right, self.bottom, left]
+    }
+
+    #[inline]
+    pub(crate) fn resolve_in_place(&mut self, dir: ResolvedDirection) {
+        if self.inline_start.is_none() && self.inline_end.is_none() {
+            return;
+        }
+        let [top, right, bottom, left] = self.resolve(dir);
+        self.top = top;
+        self.right = right;
+        self.bottom = bottom;
+        self.left = left;
+        self.inline_start = None;
+        self.inline_end = None;
+        self.seq = InlineEdgeOrder::default();
     }
 }
 

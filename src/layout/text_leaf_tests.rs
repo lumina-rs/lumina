@@ -374,7 +374,7 @@ fn hash_view_visual_changes_when_spans_change() {
 
     let hash_of = |view: &View| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        hash_view_visual(view, &mut h);
+        hash_view_visual(view, view.style.standalone_direction(), &mut h);
         h.finish()
     };
 

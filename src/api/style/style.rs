@@ -7,8 +7,8 @@ use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
-    AlignContent, AlignItems, BoxSizing, Dimension, Display, FlexDirection, ImageFit,
-    JustifyContent, Overflow, Position, TextureId,
+    AlignContent, AlignItems, BoxSizing, Dimension, Direction, Display, FlexDirection, ImageFit,
+    JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};
@@ -24,7 +24,10 @@ mod visual;
 #[cfg(test)]
 pub(crate) use query::lerp_shadows;
 pub(crate) use query::{Adjustments, VisualStyleSnapshot};
-use storage::{DEFAULT_SHAPE, EMPTY_FILTER_CHAIN, EMPTY_GRID_TRACKS, EMPTY_SHADOWS, StyleInsets};
+use storage::{
+    DEFAULT_SHAPE, EMPTY_FILTER_CHAIN, EMPTY_GRID_TRACKS, EMPTY_SHADOWS, LogicalEdgeFlags,
+    StyleInsets,
+};
 pub use storage::{EdgeBorders, GridStyle, StyleEffects};
 
 /// Style properties for a view.
@@ -62,6 +65,11 @@ pub struct Style {
     /// friends) set this to [`Display::Grid`] automatically. As in CSS, flex
     /// properties are inert on a grid container.
     pub display: Display,
+    /// Declared layout and text direction (`None` inherits from parent).
+    pub direction: Option<Direction>,
+    /// Tracks whether inline `margin`, `padding`, and `corner_radii` slots
+    /// carry logical or physical edges.
+    logical_edges: LogicalEdgeFlags,
     /// Flex direction for children.
     pub flex_direction: FlexDirection,
     /// Main axis alignment.
@@ -181,6 +189,8 @@ impl Style {
             max_height: Dimension::Auto,
             box_sizing: BoxSizing::BorderBox,
             display: Display::Flex,
+            direction: None,
+            logical_edges: LogicalEdgeFlags::EMPTY,
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
@@ -1089,10 +1099,21 @@ impl Style {
         self
     }
 
+    /// Sets the layout and text direction for this view subtree.
+    ///
+    /// Leaving direction unset inherits from the parent (defaulting to
+    /// [`ResolvedDirection::Ltr`] at the root).
+    #[inline]
+    pub const fn direction(mut self, dir: Direction) -> Self {
+        self.direction = Some(dir);
+        self
+    }
+
     /// Sets uniform margin on all sides.
     #[inline]
     pub const fn margin(mut self, m: f32) -> Self {
         self.margin = [m; 4];
+        self.logical_edges.set_margin_symmetric();
         self
     }
 
@@ -1100,6 +1121,7 @@ impl Style {
     #[inline]
     pub const fn margin_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
         self.margin = [top, right, bottom, left];
+        self.logical_edges.set_margin_physical_all();
         self
     }
 
@@ -1115,6 +1137,7 @@ impl Style {
     #[inline]
     pub const fn margin_vh(mut self, vertical: f32, horizontal: f32) -> Self {
         self.margin = [vertical, horizontal, vertical, horizontal];
+        self.logical_edges.set_margin_symmetric();
         self
     }
 
@@ -1129,6 +1152,7 @@ impl Style {
     #[inline]
     pub const fn margin_right(mut self, m: f32) -> Self {
         self.margin[1] = m;
+        self.logical_edges.set_margin_right();
         self
     }
 
@@ -1143,6 +1167,54 @@ impl Style {
     #[inline]
     pub const fn margin_left(mut self, m: f32) -> Self {
         self.margin[3] = m;
+        self.logical_edges.set_margin_left();
+        self
+    }
+
+    /// Sets the logical inline-start margin (left in LTR, right in RTL).
+    #[inline]
+    pub const fn margin_inline_start(mut self, m: f32) -> Self {
+        self.margin[3] = m;
+        self.logical_edges.set_margin_inline_start();
+        self
+    }
+
+    /// Sets the logical inline-end margin (right in LTR, left in RTL).
+    #[inline]
+    pub const fn margin_inline_end(mut self, m: f32) -> Self {
+        self.margin[1] = m;
+        self.logical_edges.set_margin_inline_end();
+        self
+    }
+
+    /// Sets both logical inline margins (`inline_start` and `inline_end`).
+    #[inline]
+    pub const fn margin_inline(mut self, m: f32) -> Self {
+        self.margin[1] = m;
+        self.margin[3] = m;
+        self.logical_edges.set_margin_symmetric();
+        self
+    }
+
+    /// Sets the logical block-start margin (top in horizontal writing modes).
+    #[inline]
+    pub const fn margin_block_start(mut self, m: f32) -> Self {
+        self.margin[0] = m;
+        self
+    }
+
+    /// Sets the logical block-end margin (bottom in horizontal writing modes).
+    #[inline]
+    pub const fn margin_block_end(mut self, m: f32) -> Self {
+        self.margin[2] = m;
+        self
+    }
+
+    /// Sets both logical block margins (`block_start` and `block_end`).
+    #[inline]
+    pub const fn margin_block(mut self, m: f32) -> Self {
+        self.margin[0] = m;
+        self.margin[2] = m;
         self
     }
 
@@ -1194,14 +1266,18 @@ impl Style {
     /// Sets the distance from the right edge in pixels (for absolute positioning).
     #[inline]
     pub fn right(mut self, px: f32) -> Self {
-        self.insets_mut().right = Dimension::Px(px);
+        let insets = self.insets_mut();
+        insets.right = Dimension::Px(px);
+        insets.seq.mark_right();
         self
     }
 
     /// Sets the distance from the right edge as a percentage of the parent's width.
     #[inline]
     pub fn right_percent(mut self, percent: f32) -> Self {
-        self.insets_mut().right = Dimension::Percent(percent);
+        let insets = self.insets_mut();
+        insets.right = Dimension::Percent(percent);
+        insets.seq.mark_right();
         self
     }
 
@@ -1222,14 +1298,82 @@ impl Style {
     /// Sets the distance from the left edge in pixels (for absolute positioning).
     #[inline]
     pub fn left(mut self, px: f32) -> Self {
-        self.insets_mut().left = Dimension::Px(px);
+        let insets = self.insets_mut();
+        insets.left = Dimension::Px(px);
+        insets.seq.mark_left();
         self
     }
 
     /// Sets the distance from the left edge as a percentage of the parent's width.
     #[inline]
     pub fn left_percent(mut self, percent: f32) -> Self {
-        self.insets_mut().left = Dimension::Percent(percent);
+        let insets = self.insets_mut();
+        insets.left = Dimension::Percent(percent);
+        insets.seq.mark_left();
+        self
+    }
+
+    /// Sets the logical inline-start inset in pixels (left in LTR, right in RTL).
+    #[inline]
+    pub fn inset_inline_start(mut self, px: f32) -> Self {
+        let insets = self.insets_mut();
+        insets.inline_start = Dimension::Px(px);
+        insets.seq.mark_inline_start();
+        self
+    }
+
+    /// Sets the logical inline-end inset in pixels (right in LTR, left in RTL).
+    #[inline]
+    pub fn inset_inline_end(mut self, px: f32) -> Self {
+        let insets = self.insets_mut();
+        insets.inline_end = Dimension::Px(px);
+        insets.seq.mark_inline_end();
+        self
+    }
+
+    /// Sets the logical inline-start inset as a percentage of the parent's width.
+    #[inline]
+    pub fn inset_inline_start_percent(mut self, percent: f32) -> Self {
+        let insets = self.insets_mut();
+        insets.inline_start = Dimension::Percent(percent);
+        insets.seq.mark_inline_start();
+        self
+    }
+
+    /// Sets the logical inline-end inset as a percentage of the parent's width.
+    #[inline]
+    pub fn inset_inline_end_percent(mut self, percent: f32) -> Self {
+        let insets = self.insets_mut();
+        insets.inline_end = Dimension::Percent(percent);
+        insets.seq.mark_inline_end();
+        self
+    }
+
+    /// Sets the logical block-start inset in pixels (top in horizontal writing modes).
+    #[inline]
+    pub fn inset_block_start(mut self, px: f32) -> Self {
+        self.insets_mut().top = Dimension::Px(px);
+        self
+    }
+
+    /// Sets the logical block-end inset in pixels (bottom in horizontal writing modes).
+    #[inline]
+    pub fn inset_block_end(mut self, px: f32) -> Self {
+        self.insets_mut().bottom = Dimension::Px(px);
+        self
+    }
+
+    /// Sets the logical block-start inset as a percentage of the parent's height.
+    #[inline]
+    pub fn inset_block_start_percent(mut self, percent: f32) -> Self {
+        self.insets_mut().top = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets the logical block-end inset as a percentage of the parent's height.
+    #[inline]
+    pub fn inset_block_end_percent(mut self, percent: f32) -> Self {
+        self.insets_mut().bottom = Dimension::Percent(percent);
         self
     }
 
@@ -1248,6 +1392,9 @@ impl Style {
         insets.right = Dimension::Px(right);
         insets.bottom = Dimension::Px(bottom);
         insets.left = Dimension::Px(left);
+        insets.inline_start = Dimension::Auto;
+        insets.inline_end = Dimension::Auto;
+        insets.seq.reset_physical_all();
         self
     }
 }

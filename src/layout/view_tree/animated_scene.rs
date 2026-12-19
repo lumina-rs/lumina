@@ -783,8 +783,11 @@ impl ViewTree {
         view: &View,
         state: &crate::layout::InteractionContext,
     ) -> Style {
-        self.style_overrides(view, state)
-            .unwrap_or_else(|| view.style.clone())
+        let mut style = self
+            .style_overrides(view, state)
+            .unwrap_or_else(|| view.style.clone());
+        style.resolve_logical_visual_edges_in_place(self.resolved_direction(view.id()));
+        style
     }
 
     /// [`compute_effective_style`](Self::compute_effective_style), or `None`
@@ -795,6 +798,7 @@ impl ViewTree {
         view: &View,
         state: &crate::layout::InteractionContext,
     ) -> Option<Style> {
+        let dir = self.resolved_direction(view.id());
         let mut style: Option<Style> = None;
 
         // Cross-rebuild base-style transition sits at the very bottom so
@@ -804,7 +808,7 @@ impl ViewTree {
             && let Some((from, t)) = state.active_style_transition(key)
         {
             let target_text_color = view.text_content.as_ref().and_then(|tc| tc.color);
-            style = Some(from.blend_into(&view.style, target_text_color, t));
+            style = Some(from.blend_into_for(&view.style, target_text_color, t, dir));
         }
 
         // Scroll keyframes sit at the lowest precedence: a hover highlight
@@ -851,7 +855,7 @@ impl ViewTree {
                         style
                             .as_ref()
                             .unwrap_or(&view.style)
-                            .with_override_values(over, t),
+                            .with_override_values_for(over, t, dir),
                     );
                     adjustments = adjustments.then(over, t);
                 }
@@ -867,12 +871,11 @@ impl ViewTree {
             && let Some(dc) = view.drag_config()
             && let Some(ref drag_over_style) = dc.drag_over_style
         {
-            style = Some(
-                style
-                    .as_ref()
-                    .unwrap_or(&view.style)
-                    .apply_override(drag_over_style, 1.0),
-            );
+            style = Some(style.as_ref().unwrap_or(&view.style).apply_override_for(
+                drag_over_style,
+                1.0,
+                dir,
+            ));
         }
 
         style

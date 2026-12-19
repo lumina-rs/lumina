@@ -7,7 +7,28 @@ use crate::api::filter::FilterChain;
 use crate::backend::gradients::GradientDefinition;
 use crate::backend::materials::Shadow;
 
+use super::enums::ResolvedDirection;
 use super::resolved::{Resolved, neutral_radii, px4, steps4};
+
+/// Corner radii stored inside a [`StyleOverride`], tracking whether corners are
+/// declared physically (`[tl, tr, br, bl]`) or logically
+/// (`[bs_is, bs_ie, be_ie, be_is]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CornerRadiiOverride {
+    radii: [Resolved<Radius>; 4],
+    logical: bool,
+}
+
+impl CornerRadiiOverride {
+    #[inline]
+    const fn resolve(self, dir: ResolvedDirection) -> [Resolved<Radius>; 4] {
+        if self.logical && matches!(dir, ResolvedDirection::Rtl) {
+            [self.radii[1], self.radii[0], self.radii[3], self.radii[2]]
+        } else {
+            self.radii
+        }
+    }
+}
 
 /// Partial style that only overrides specific properties.
 ///
@@ -78,8 +99,8 @@ pub struct StyleOverride {
     /// — a neutral control washing blue on hover — which no brightness
     /// adjustment can express.
     pub inline_gradient: Option<Box<GradientDefinition>>,
-    /// Corner radii override [top-left, top-right, bottom-right, bottom-left].
-    corner_radii: Option<[Resolved<Radius>; 4]>,
+    /// Corner radii override (physical or logical).
+    corner_radii: Option<CornerRadiiOverride>,
 
     // === Transform Properties ===
     /// 3D scale override [x, y, z].
@@ -275,39 +296,87 @@ impl StyleOverride {
     /// bottom-left].
     #[inline]
     pub const fn corner_radii(mut self, radii: [Radius; 4]) -> Self {
-        self.corner_radii = Some(neutral_radii(radii));
+        self.corner_radii = Some(CornerRadiiOverride {
+            radii: neutral_radii(radii),
+            logical: false,
+        });
+        self
+    }
+
+    /// Sets the corner radii override using logical corners:
+    /// `[block_start_inline_start, block_start_inline_end, block_end_inline_end, block_end_inline_start]`.
+    #[inline]
+    pub const fn corner_radii_logical(
+        mut self,
+        block_start_inline_start: Radius,
+        block_start_inline_end: Radius,
+        block_end_inline_end: Radius,
+        block_end_inline_start: Radius,
+    ) -> Self {
+        self.corner_radii = Some(CornerRadiiOverride {
+            radii: neutral_radii([
+                block_start_inline_start,
+                block_start_inline_end,
+                block_end_inline_end,
+                block_end_inline_start,
+            ]),
+            logical: true,
+        });
         self
     }
 
     /// Sets one corner radius override for all four corners.
     #[inline]
     pub const fn corner_radius(mut self, radius: Radius) -> Self {
-        self.corner_radii = Some(neutral_radii([radius; 4]));
+        self.corner_radii = Some(CornerRadiiOverride {
+            radii: neutral_radii([radius; 4]),
+            logical: false,
+        });
         self
     }
 
-    /// The corner radii override in logical pixels.
+    /// The corner radii override in logical pixels (resolved in LTR).
     #[inline]
     pub const fn corner_radii_px(&self) -> Option<[f32; 4]> {
+        self.corner_radii_px_for(ResolvedDirection::Ltr)
+    }
+
+    /// The corner radii override in logical pixels resolved for `dir`.
+    #[inline]
+    pub const fn corner_radii_px_for(&self, dir: ResolvedDirection) -> Option<[f32; 4]> {
         match &self.corner_radii {
-            Some(radii) => Some(px4(radii)),
+            Some(radii) => {
+                let resolved = radii.resolve(dir);
+                Some(px4(&resolved))
+            }
             None => None,
         }
     }
 
-    /// The declared corner radius steps of the override.
+    /// The declared corner radius steps of the override (resolved in LTR).
     #[inline]
     pub const fn corner_radius_steps(&self) -> Option<[Radius; 4]> {
+        self.corner_radius_steps_for(ResolvedDirection::Ltr)
+    }
+
+    /// The declared corner radius steps of the override resolved for `dir`.
+    #[inline]
+    pub const fn corner_radius_steps_for(&self, dir: ResolvedDirection) -> Option<[Radius; 4]> {
         match &self.corner_radii {
-            Some(radii) => Some(steps4(radii)),
+            Some(radii) => {
+                let resolved = radii.resolve(dir);
+                Some(steps4(&resolved))
+            }
             None => None,
         }
     }
 
     /// Resolves the override's radius steps against `tokens`.
     pub(crate) fn resolve_design_tokens(&mut self, tokens: &DesignTokens) {
-        for corner in self.corner_radii.iter_mut().flatten() {
-            corner.resolve(tokens);
+        if let Some(ref mut cr) = self.corner_radii {
+            for corner in &mut cr.radii {
+                corner.resolve(tokens);
+            }
         }
     }
 
@@ -524,7 +593,10 @@ impl StyleOverride {
             box_shadows: Some(style.box_shadows().to_vec()),
             filter: Some(style.filter_chain().clone()),
             inline_gradient: style.inline_gradient_ref().map(|g| Box::new(g.clone())),
-            corner_radii: Some(style.corner_radii),
+            corner_radii: Some(CornerRadiiOverride {
+                radii: style.corner_radii,
+                logical: style.corner_radii_is_logical(),
+            }),
             scale_3d: Some(style.scale_3d_val()),
             rotation: Some(style.rotation),
             rotation_3d: Some(style.rotation_3d_val()),
