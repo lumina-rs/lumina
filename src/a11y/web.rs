@@ -51,7 +51,10 @@ use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement};
 
 use crate::a11y::action::AccessibilityAction;
 use crate::a11y::node::{AccessibilityAttrs, HasPopup, Live, Role, SortDirection};
-use crate::a11y::publish::{PublishedNode, PublishedNodeId, PublishedTrees, ResendGate};
+use crate::a11y::publish::{
+    LiveAnnouncement, LiveAnnouncementTracker, PublishedNode, PublishedNodeId, PublishedTrees,
+    ResendGate, join_announcements,
+};
 use crate::api::{CursorStyle, Overflow, ViewId};
 use crate::hash::FastHashMap;
 use crate::layout::ViewTree;
@@ -293,6 +296,91 @@ struct Shadow {
     attributes: Vec<&'static str>,
 }
 
+/// Persistent visually-hidden ARIA live regions mounted in `document.body`
+/// outside `role="application"`.
+///
+/// Two alternating slots per politeness level guarantee a real DOM text
+/// mutation even when identical text repeats (e.g. a validation error cleared
+/// and re-triggered), without timers or invisible-character hacks.
+struct WebLiveRegions {
+    host: Element,
+    polite: [Element; 2],
+    assertive: [Element; 2],
+    polite_slot: usize,
+    assertive_slot: usize,
+}
+
+impl WebLiveRegions {
+    fn create(document: &Document) -> WebA11yResult<Self> {
+        let host = document
+            .create_element("div")
+            .map_err(|_| WebA11yError::ElementCreationFailed)?;
+        set_attribute(&host, "data-lumina-live-announcer", "")?;
+        set_attribute(
+            &host,
+            "style",
+            "position:fixed;left:-9999px;top:0;width:1px;height:1px;\
+             overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none;",
+        )?;
+
+        let make_slot = |live: Live| -> WebA11yResult<Element> {
+            let slot = document
+                .create_element("div")
+                .map_err(|_| WebA11yError::ElementCreationFailed)?;
+            set_attribute(&slot, "aria-live", live_to_aria_string(live))?;
+            set_attribute(&slot, "aria-atomic", "true")?;
+            host.append_child(&slot)
+                .map_err(|_| WebA11yError::AppendChildFailed)?;
+            Ok(slot)
+        };
+
+        let polite = [make_slot(Live::Polite)?, make_slot(Live::Polite)?];
+        let assertive = [make_slot(Live::Assertive)?, make_slot(Live::Assertive)?];
+
+        if let Some(body) = document.body() {
+            body.append_child(&host)
+                .map_err(|_| WebA11yError::AppendChildFailed)?;
+        }
+
+        Ok(Self {
+            host,
+            polite,
+            assertive,
+            polite_slot: 0,
+            assertive_slot: 0,
+        })
+    }
+
+    fn announce(&mut self, incoming: &[LiveAnnouncement]) {
+        if incoming.is_empty() {
+            return;
+        }
+        let polite_texts: Vec<&str> = incoming
+            .iter()
+            .filter(|a| a.live == Live::Polite)
+            .map(|a| a.text.as_str())
+            .collect();
+        if !polite_texts.is_empty() {
+            let joined = join_announcements(&polite_texts);
+            self.polite_slot ^= 1;
+            self.polite[1 - self.polite_slot].set_text_content(None);
+            self.polite[self.polite_slot].set_text_content(Some(&joined));
+        }
+
+        let assertive_texts: Vec<&str> = incoming
+            .iter()
+            .filter(|a| a.live == Live::Assertive)
+            .map(|a| a.text.as_str())
+            .collect();
+        if !assertive_texts.is_empty() {
+            let joined = join_announcements(&assertive_texts);
+            self.assertive_slot ^= 1;
+            self.assertive[1 - self.assertive_slot].set_text_content(None);
+            self.assertive[self.assertive_slot].set_text_content(Some(&joined));
+        }
+    }
+}
+
 /// Syncs Lumina's accessibility tree to DOM ARIA attributes.
 ///
 /// See the [module documentation](self) for how the elements are kept.
@@ -332,6 +420,10 @@ pub struct WebAccessibilityBridge {
     cursor: CursorStyle,
     /// Last canvas viewport rect written to the container style.
     last_rect: Option<(f64, f64, f64, f64)>,
+    /// Pre-mounted polite/assertive live regions in `document.body`.
+    live_regions: WebLiveRegions,
+    /// Tracks live-region nodes across delivered frames.
+    live_tracker: LiveAnnouncementTracker,
 }
 
 impl WebAccessibilityBridge {
@@ -435,6 +527,7 @@ impl WebAccessibilityBridge {
         canvas: Option<HtmlCanvasElement>,
         document: Document,
     ) -> WebA11yResult<Self> {
+        let live_regions = WebLiveRegions::create(&document)?;
         let mut bridge = Self {
             container,
             owns_container,
@@ -449,6 +542,8 @@ impl WebAccessibilityBridge {
             listeners: Vec::new(),
             cursor: CursorStyle::Default,
             last_rect: None,
+            live_regions,
+            live_tracker: LiveAnnouncementTracker::default(),
         };
         bridge.attach_listeners()?;
         Ok(bridge)
@@ -627,10 +722,15 @@ impl WebAccessibilityBridge {
             }
         }
 
+        let (incoming_live, live_snapshot) = self.live_tracker.diff(trees);
+
         match focus_owner {
             DomFocusOwner::Bridge => self.move_dom_focus(focused_id),
             DomFocusOwner::TextInput => self.dom_focus.set(None),
         }
+
+        self.live_tracker.commit(live_snapshot);
+        self.live_regions.announce(&incoming_live);
         Ok(())
     }
 
@@ -905,6 +1005,7 @@ impl Drop for WebAccessibilityBridge {
         for (_, shadow) in self.elements.drain() {
             shadow.element.remove();
         }
+        self.live_regions.host.remove();
         if self.owns_container {
             self.container.remove();
         }
@@ -1047,8 +1148,11 @@ fn attributes_for(
     if attrs.disabled {
         push("aria-disabled", Cow::Borrowed("true"));
     }
-    if attrs.live != Live::Off {
-        push("aria-live", Cow::Borrowed(live_to_aria_string(attrs.live)));
+    // Shadow elements keep their semantic role (`alert`/`status`) for browsing,
+    // while `aria-live="off"` suppresses implicit double-firing because the
+    // bridge's persistent `WebLiveRegions` own live announcements.
+    if attrs.live != Live::Off || matches!(attrs.role, Role::Alert | Role::Status) {
+        push("aria-live", Cow::Borrowed(live_to_aria_string(Live::Off)));
     }
 
     let number = node.scroll_position.or(attrs.numeric_value);
@@ -2048,15 +2152,136 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn bridge_sets_live_region() {
-        let (bridge, badge, _) = published(
-            "a11y-test-live",
-            View::new()
-                .role(Role::Status)
-                .label("3 unread")
-                .live(Live::Polite),
+        let container = create_test_container("a11y-test-live");
+        let mut bridge = WebAccessibilityBridge::new(container).unwrap();
+
+        // Persistent polite/assertive live regions are pre-mounted in body.
+        assert_eq!(
+            attr(&bridge.live_regions.polite[0], "aria-live").as_deref(),
+            Some("polite")
         );
-        assert_eq!(attr(&badge, "aria-live").as_deref(), Some("polite"));
+        assert_eq!(
+            attr(&bridge.live_regions.polite[0], "aria-atomic").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            attr(&bridge.live_regions.assertive[0], "aria-live").as_deref(),
+            Some("assertive")
+        );
+        assert_eq!(
+            attr(&bridge.live_regions.assertive[0], "aria-atomic").as_deref(),
+            Some("true")
+        );
+        assert!(bridge.live_regions.host.parent_element().is_some());
+
+        // Initial publish records baseline silently; shadow element suppresses
+        // duplicate implicit live announcements.
+        let initial = make_view_tree(
+            View::new().key("root").child(
+                View::new()
+                    .key("badge")
+                    .role(Role::Status)
+                    .label("3 unread")
+                    .live(Live::Polite),
+            ),
+            200.0,
+            100.0,
+        );
+        bridge
+            .update(&initial, None, DomFocusOwner::Bridge)
+            .unwrap();
+        let badge = bridge.element_for_key(None, "badge").unwrap().clone();
+        assert_eq!(attr(&badge, "role").as_deref(), Some("status"));
+        assert_eq!(attr(&badge, "aria-live").as_deref(), Some("off"));
+        assert_eq!(
+            bridge.live_regions.polite[bridge.live_regions.polite_slot]
+                .text_content()
+                .as_deref(),
+            Some("")
+        );
+
+        // Updating the badge announces politely; adding an error announces assertively.
+        let updated = make_view_tree(
+            View::new()
+                .key("root")
+                .child(
+                    View::new()
+                        .key("badge")
+                        .role(Role::Status)
+                        .label("4 unread")
+                        .live(Live::Polite),
+                )
+                .child(
+                    View::new()
+                        .key("err")
+                        .role(Role::Alert)
+                        .label("This field is required")
+                        .live(Live::Assertive),
+                ),
+            200.0,
+            100.0,
+        );
+        bridge.mark_dirty();
+        bridge
+            .update(&updated, None, DomFocusOwner::Bridge)
+            .unwrap();
+        assert_eq!(
+            bridge.live_regions.polite[bridge.live_regions.polite_slot]
+                .text_content()
+                .as_deref(),
+            Some("4 unread")
+        );
+        let first_assertive_slot = bridge.live_regions.assertive_slot;
+        assert_eq!(
+            bridge.live_regions.assertive[first_assertive_slot]
+                .text_content()
+                .as_deref(),
+            Some("This field is required")
+        );
+
+        // Clearing and re-triggering identical error alternates assertive slots.
+        let cleared = make_view_tree(
+            View::new().key("root").child(
+                View::new()
+                    .key("badge")
+                    .role(Role::Status)
+                    .label("4 unread")
+                    .live(Live::Polite),
+            ),
+            200.0,
+            100.0,
+        );
+        bridge.mark_dirty();
+        bridge
+            .update(&cleared, None, DomFocusOwner::Bridge)
+            .unwrap();
+        bridge.mark_dirty();
+        bridge
+            .update(&updated, None, DomFocusOwner::Bridge)
+            .unwrap();
+        assert_ne!(
+            bridge.live_regions.assertive_slot, first_assertive_slot,
+            "repeating identical text alternates slots to force a DOM mutation"
+        );
+        assert_eq!(
+            bridge.live_regions.assertive[bridge.live_regions.assertive_slot]
+                .text_content()
+                .as_deref(),
+            Some("This field is required")
+        );
+        assert_eq!(
+            bridge.live_regions.assertive[first_assertive_slot]
+                .text_content()
+                .as_deref(),
+            Some("")
+        );
+
+        let live_host = bridge.live_regions.host.clone();
         finish(bridge);
+        assert!(
+            live_host.parent_element().is_none(),
+            "dropping bridge removes persistent live regions"
+        );
     }
 
     /// A slider's number is `aria-valuenow`, its range the min and max, and a

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Cross-platform live-region announcements (macOS, Linux, Windows, Web):** added a shared `LiveAnnouncementTracker` diffing published `Live::Polite` and `Live::Assertive` views across delivered frames. On desktop, `AccessibilityBridge` routes announcements through synthesized `Role::Label` leaf nodes (fixing macOS silently dropping `Alert`/`Status` live announcements because `accesskit_macos` reads `node.value()`, while avoiding `UIA_ValuePatternId` exposure on Windows and duplicate child announcements on Linux/Windows). On web, `WebAccessibilityBridge` mounts persistent alternating `aria-live="polite"` / `aria-live="assertive"` (`aria-atomic="true"`) regions in `document.body` outside `role="application"` so freshly inserted toasts, alerts, and validation errors announce reliably across browsers and repeated identical messages still mutate the DOM.
+
 ## [0.1.3] - 2026-12-18
 
 ### Fixed

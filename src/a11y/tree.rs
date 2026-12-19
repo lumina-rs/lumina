@@ -185,7 +185,9 @@ pub fn build_node(
         node.set_hidden();
     }
 
-    node.set_live(convert_live(attrs.live));
+    if attrs.live != Live::Off {
+        node.set_live(convert_live(attrs.live));
+    }
 
     // A password's value is its bullets (`published_value`), never its text.
     if let Some(value) = attrs.published_value() {

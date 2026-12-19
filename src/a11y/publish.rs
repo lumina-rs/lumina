@@ -11,10 +11,12 @@
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
-#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
-use crate::a11y::node::ScrollAxis;
 use crate::a11y::node::{AccessibilityAttrs, Role};
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+use crate::a11y::node::{Live, ScrollAxis};
 use crate::api::View;
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+use crate::hash::FastHashMap;
 #[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 use crate::layout::Rect;
 use crate::layout::ViewTree;
@@ -79,6 +81,20 @@ impl PublishedNodeId {
         "text run".hash(&mut hasher);
         field.0.hash(&mut hasher);
         index.hash(&mut hasher);
+        Self(hasher.finish() | KEYED_NODE_BIT)
+    }
+
+    /// The id of a synthesized desktop live-region announcement node.
+    ///
+    /// Hashed into the keyed family with a monotonic sequence number so even
+    /// repeated identical text (e.g. a validation error cleared and
+    /// re-triggered) arrives as a fresh node on every desktop AccessKit
+    /// adapter.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    pub(crate) fn for_live_announcement(seq: u64) -> Self {
+        let mut hasher = crate::hash::FastHasher::default();
+        "live announcement".hash(&mut hasher);
+        seq.hash(&mut hasher);
         Self(hasher.finish() | KEYED_NODE_BIT)
     }
 }
@@ -427,6 +443,218 @@ fn needs_resend(dirty: bool, scroll_moved: bool, sent: Option<SentTrees>, now: S
     dirty || scroll_moved || sent != Some(now) || now.layers > 0
 }
 
+/// One live-region announcement produced by diffing consecutive published trees.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveAnnouncement {
+    pub(crate) live: Live,
+    pub(crate) text: String,
+}
+
+/// Snapshot of live-region nodes computed during staging, committed only once
+/// the platform bridge actually delivers the frame's update.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub(crate) struct LiveSnapshot {
+    nodes: FastHashMap<PublishedNodeId, (Live, String)>,
+}
+
+/// Tracks published live-region views across frames so both desktop AccessKit
+/// and web ARIA bridges emit announcements once per arrival or content change.
+///
+/// Desktop AccessKit adapters diverge on what triggers speech: macOS announces
+/// only `node.value()` on live nodes, whereas setting `value` on `Role::Alert`
+/// or `Role::Status` advertises `UIA_ValuePatternId` on Windows. On the web,
+/// inserting a new DOM element that already carries `aria-live` and text in
+/// the same mutation is routinely dropped by screen readers. Diffing live
+/// nodes here lets both bridges route announcements through their platform's
+/// canonical live-announcer primitive without duplicating widget logic.
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub(crate) struct LiveAnnouncementTracker {
+    /// Initial mount records baseline live nodes without speaking so attaching
+    /// a screen reader to an open window does not read every static badge.
+    initialized: bool,
+    previous: FastHashMap<PublishedNodeId, (Live, String)>,
+}
+
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+impl LiveAnnouncementTracker {
+    /// Computes the announcements owed by `trees` and the snapshot to commit
+    /// once the frame is delivered. Does not mutate `self`, so a discarded
+    /// frame never drops an announcement.
+    pub(crate) fn diff(&self, trees: &PublishedTrees<'_>) -> (Vec<LiveAnnouncement>, LiveSnapshot) {
+        let mut by_id: Option<FastHashMap<PublishedNodeId, usize>> = None;
+        let mut current: FastHashMap<PublishedNodeId, (Live, String)> = FastHashMap::default();
+        let mut announcements = Vec::new();
+
+        for (index, node) in trees.nodes.iter().enumerate() {
+            if node.attrs.live == Live::Off {
+                continue;
+            }
+            let Some(text) = announced_text(trees, index, &mut by_id) else {
+                continue;
+            };
+            let live = node.attrs.live;
+            if self.initialized {
+                let changed = match self.previous.get(&node.id) {
+                    Some((prev_live, prev_text)) => *prev_live != live || prev_text != &text,
+                    None => true,
+                };
+                if changed {
+                    announcements.push(LiveAnnouncement {
+                        live,
+                        text: text.clone(),
+                    });
+                }
+            }
+            current.insert(node.id, (live, text));
+        }
+
+        (announcements, LiveSnapshot { nodes: current })
+    }
+
+    /// Commits a snapshot produced by [`diff`](Self::diff) after the bridge
+    /// successfully delivered the update.
+    pub(crate) fn commit(&mut self, snapshot: LiveSnapshot) {
+        self.initialized = true;
+        self.previous = snapshot.nodes;
+    }
+
+    /// Resets tracking to uninitialized — used when a screen reader detaches
+    /// and later reconnects with a fresh initial tree.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reset(&mut self) {
+        self.initialized = false;
+        self.previous.clear();
+    }
+}
+
+/// Joins same-frame announcements into one readable utterance without doubling
+/// terminal punctuation.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn join_announcements(messages: &[&str]) -> String {
+    let mut out = String::new();
+    for msg in messages {
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            if out.ends_with(['.', '!', '?']) {
+                out.push(' ');
+            } else {
+                out.push_str(". ");
+            }
+        }
+        out.push_str(trimmed);
+    }
+    out
+}
+
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+fn announced_text(
+    trees: &PublishedTrees<'_>,
+    node_index: usize,
+    by_id: &mut Option<FastHashMap<PublishedNodeId, usize>>,
+) -> Option<String> {
+    let node = trees.nodes.get(node_index)?;
+    if let Some(value) = node.attrs.published_value() {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Some(label) = node.attrs.label.as_deref() {
+        let trimmed = label.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let index_map = by_id.get_or_insert_with(|| {
+        trees
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id, i))
+            .collect()
+    });
+    if let Some(caption_id) = node.labelled_by
+        && let Some(&caption_idx) = index_map.get(&caption_id)
+        && let Some(caption) = trees.nodes.get(caption_idx)
+    {
+        let text = caption
+            .attrs
+            .published_value()
+            .or_else(|| caption.attrs.label.as_deref().map(Cow::Borrowed));
+        if let Some(text) = text {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    collect_descendant_text(trees, index_map, &node.children, &mut parts);
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+fn collect_descendant_text(
+    trees: &PublishedTrees<'_>,
+    by_id: &FastHashMap<PublishedNodeId, usize>,
+    children: &[PublishedNodeId],
+    out: &mut Vec<String>,
+) {
+    for child_id in children {
+        let Some(&idx) = by_id.get(child_id) else {
+            continue;
+        };
+        let Some(child) = trees.nodes.get(idx) else {
+            continue;
+        };
+        // Stop at nested live regions (they announce themselves) and skip
+        // interactive controls such as a toast's Undo / Dismiss buttons.
+        if child.attrs.live != Live::Off || is_interactive_role(child.attrs.role) {
+            continue;
+        }
+        if matches!(child.attrs.role, Role::StaticText | Role::Label) {
+            if let Some(label) = child.attrs.label.as_deref() {
+                let trimmed = label.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_owned());
+                }
+            }
+        } else {
+            collect_descendant_text(trees, by_id, &child.children, out);
+        }
+    }
+}
+
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+fn is_interactive_role(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::Link
+            | Role::Checkbox
+            | Role::Switch
+            | Role::RadioButton
+            | Role::ComboBox
+            | Role::Slider
+            | Role::TextField
+            | Role::Tab
+            | Role::MenuItem
+            | Role::DisclosureTriangle
+            | Role::ScrollBar
+            | Role::ColorWell
+    )
+}
+
 #[cfg(all(test, any(feature = "a11y", target_arch = "wasm32")))]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -729,5 +957,148 @@ mod tests {
 
         let trees = PublishedTrees::of(&tree);
         assert_eq!(node(&trees, "bar").scroll_position, Some(320.0));
+    }
+
+    #[test]
+    fn live_tracker_ignores_initial_baseline_and_announces_arrivals_changes_and_reappearances() {
+        let mut tracker = LiveAnnouncementTracker::default();
+
+        // Initial frame records baseline live nodes silently.
+        let initial = make_view_tree(
+            View::new().key("app").child(
+                View::new()
+                    .key("badge")
+                    .role(Role::Status)
+                    .label("3")
+                    .live(Live::Polite),
+            ),
+            200.0,
+            100.0,
+        );
+        let (ann, snap) = tracker.diff(&PublishedTrees::of(&initial));
+        assert!(ann.is_empty(), "initial mount stays silent");
+        tracker.commit(snap);
+
+        // Unchanged frame stays silent.
+        let (ann, snap) = tracker.diff(&PublishedTrees::of(&initial));
+        assert!(ann.is_empty());
+        tracker.commit(snap);
+
+        // New toast + updated badge announce in tree order.
+        let updated = make_view_tree(
+            View::new()
+                .key("app")
+                .child(
+                    View::new()
+                        .key("badge")
+                        .role(Role::Status)
+                        .label("4")
+                        .live(Live::Polite),
+                )
+                .child(
+                    View::new()
+                        .key("toast-0")
+                        .role(Role::Alert)
+                        .label("Upload failed")
+                        .live(Live::Assertive),
+                ),
+            200.0,
+            100.0,
+        );
+        // Diffing without committing (e.g. discarded frame) does not lose announcements.
+        let (ann_discarded, _) = tracker.diff(&PublishedTrees::of(&updated));
+        assert_eq!(ann_discarded.len(), 2);
+
+        let (ann, snap) = tracker.diff(&PublishedTrees::of(&updated));
+        assert_eq!(
+            ann,
+            vec![
+                LiveAnnouncement {
+                    live: Live::Polite,
+                    text: "4".into(),
+                },
+                LiveAnnouncement {
+                    live: Live::Assertive,
+                    text: "Upload failed".into(),
+                },
+            ]
+        );
+        tracker.commit(snap);
+
+        // Clearing the error drops it from tracking; reappearing with identical text announces again.
+        let cleared = make_view_tree(
+            View::new()
+                .key("app")
+                .child(
+                    View::new()
+                        .key("badge")
+                        .role(Role::Status)
+                        .label("4")
+                        .live(Live::Polite),
+                )
+                .child(
+                    View::new()
+                        .key("toast-0")
+                        .role(Role::Alert)
+                        .label("Upload failed")
+                        .live(Live::Assertive)
+                        .a11y_hidden(true),
+                ),
+            200.0,
+            100.0,
+        );
+        let (ann, snap) = tracker.diff(&PublishedTrees::of(&cleared));
+        assert!(ann.is_empty());
+        tracker.commit(snap);
+
+        let (ann, snap) = tracker.diff(&PublishedTrees::of(&updated));
+        assert_eq!(
+            ann,
+            vec![LiveAnnouncement {
+                live: Live::Assertive,
+                text: "Upload failed".into(),
+            }]
+        );
+        tracker.commit(snap);
+    }
+
+    #[test]
+    fn live_tracker_reads_container_text_and_skips_interactive_children() {
+        let mut tracker = LiveAnnouncementTracker::default();
+        let empty = make_view_tree(View::new().key("app"), 200.0, 100.0);
+        let (_, snap) = tracker.diff(&PublishedTrees::of(&empty));
+        tracker.commit(snap);
+
+        let with_container = make_view_tree(
+            View::new().key("app").child(
+                View::new()
+                    .key("banner")
+                    .live(Live::Polite)
+                    .child(View::new().text("File saved"))
+                    .child(View::new().role(Role::Button).label("Undo")),
+            ),
+            200.0,
+            100.0,
+        );
+        let (ann, _) = tracker.diff(&PublishedTrees::of(&with_container));
+        assert_eq!(
+            ann,
+            vec![LiveAnnouncement {
+                live: Live::Polite,
+                text: "File saved".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn join_announcements_avoids_double_punctuation() {
+        assert_eq!(
+            join_announcements(&["File saved", "Synced."]),
+            "File saved. Synced."
+        );
+        assert_eq!(
+            join_announcements(&["Network error.", "Try again!"]),
+            "Network error. Try again!"
+        );
     }
 }

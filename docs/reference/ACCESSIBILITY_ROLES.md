@@ -32,7 +32,10 @@ a list of the others is a combo box whether it is drawn as a select, a pill, or 
 | `progress_bar` | `ProgressBar` + `a11y_number` | |
 | indeterminate `spinner` | `ProgressBar`, no number | AccessKit announces a progress indicator with no numeric value as *indeterminate*, which is exactly what a spinner is. It was `Image`. |
 | `badge` | `Status` + `Live::Polite` | A count that changes should be heard without interrupting. |
-| `toast` | `Alert` + `Live` | Assertive for errors, polite otherwise. |
+| `toast` | `Status` + `Live::Polite`, `Alert` + `Live::Assertive` | Polite status for info/success/warning; assertive alert for errors. |
+| `alert` | `Status` + `Live::Polite`, `Alert` + `Live::Assertive` | Polite status for info/success; assertive alert for warning/error. |
+| `error_state` | `Alert` + `Live::Assertive` | Recoverable failure surfaces announce headline and description assertively. |
+| validation message | `Alert` + `Live::Assertive` (errors), `Status` + `Live::Polite` (warnings) | Announced on appearance/change; also attached via `a11y_description` on the owning input. |
 | `tooltip` | `Tooltip` | |
 | `dialog`, and any modal / sheet / drawer / fullscreen presentation | `Dialog` | They trap focus and take over interaction; that is what a dialog is. |
 | dropdown / popover / context-menu wrapper | *none* | See below. |
@@ -170,3 +173,4 @@ report one, nothing in Lumina changes it.
   the text as its name, so every caption and line of copy is heard. Derived, not declared — a view
   that gives itself a role or a name keeps it.
 - **A role outside the name-from-descendants list needs its own name.** See the switch above.
+- **Live announcements are routed centrally by both bridges.** Views declare `.live(Live::Polite | Live::Assertive)` alongside their semantic role and label. On desktop, `AccessibilityBridge` diffs live nodes across delivered frames and publishes synthesized `Role::Label` announcement nodes (so macOS reads `node.value()`, Linux AT-SPI and Windows UIA fire once, and Windows does not expose `UIA_ValuePatternId` on `Alert`/`Status` containers). On web, `WebAccessibilityBridge` owns persistent, alternating `aria-live` slots mounted in `document.body` outside `role="application"`, and sets `aria-live="off"` on shadow nodes to prevent duplicate announcements.

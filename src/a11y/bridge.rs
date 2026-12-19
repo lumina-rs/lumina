@@ -17,11 +17,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::a11y::action::AccessibilityAction;
-use crate::a11y::publish::{PublishedTrees, ResendGate};
+use crate::a11y::node::Live;
+use crate::a11y::publish::{
+    LiveAnnouncement, LiveAnnouncementTracker, LiveSnapshot, PublishedNodeId, PublishedTrees,
+    ResendGate,
+};
 use crate::a11y::text_runs::{
     StagedTextField, complete_text_fields, edit_text_of, password_grapheme_boundaries,
 };
-use crate::a11y::tree::{AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node};
+use crate::a11y::tree::{
+    AccessibilityTreeBuilder, WINDOW_NODE_ID, advertise_actions, build_node, convert_live,
+};
 use crate::api::ViewId;
 use crate::layout::ViewTree;
 
@@ -44,6 +50,67 @@ pub struct AccessibilityBridge {
     /// The tree built this frame, sent once the frame has drawn its text
     /// ([`publish`](Self::publish)).
     staged: Option<StagedUpdate>,
+    /// Tracks live-region nodes across delivered frames so arrivals and text
+    /// updates announce once on every desktop OS.
+    live_tracker: LiveAnnouncementTracker,
+    /// Currently published announcement nodes kept under `WINDOW_NODE_ID` so
+    /// asynchronous platform readers (notably Windows UIA) still find them
+    /// after `LiveRegionChanged` fires.
+    announcements: DesktopAnnouncements,
+}
+
+/// Active desktop live-announcement nodes partitioned by politeness so an
+/// assertive error does not evict a polite toast's node before an async reader
+/// queries it.
+#[derive(Debug, Default, Clone)]
+struct DesktopAnnouncements {
+    next_seq: u64,
+    polite: Vec<(NodeId, String)>,
+    assertive: Vec<(NodeId, String)>,
+}
+
+impl DesktopAnnouncements {
+    fn clear(&mut self) {
+        self.polite.clear();
+        self.assertive.clear();
+    }
+
+    /// Produces the announcement set for the next frame without mutating
+    /// `self`, so a discarded frame leaves the committed state intact.
+    fn next(&self, incoming: &[LiveAnnouncement]) -> Self {
+        if incoming.is_empty() {
+            return self.clone();
+        }
+        let mut next_seq = self.next_seq;
+        let mut new_polite = Vec::new();
+        let mut new_assertive = Vec::new();
+        for announcement in incoming {
+            next_seq = next_seq.wrapping_add(1);
+            let id = NodeId(PublishedNodeId::for_live_announcement(next_seq).0);
+            match announcement.live {
+                Live::Polite => new_polite.push((id, announcement.text.clone())),
+                Live::Assertive => new_assertive.push((id, announcement.text.clone())),
+                Live::Off => {}
+            }
+        }
+        Self {
+            next_seq,
+            polite: if new_polite.is_empty() {
+                self.polite.clone()
+            } else {
+                new_polite
+            },
+            assertive: if new_assertive.is_empty() {
+                self.assertive.clone()
+            } else {
+                new_assertive
+            },
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.polite.len() + self.assertive.len()
+    }
 }
 
 /// A tree built before the frame drew, waiting for what its text fields drew.
@@ -56,6 +123,8 @@ struct StagedUpdate {
     update: TreeUpdate,
     fields: Vec<StagedTextField>,
     scale_factor: f64,
+    live_snapshot: LiveSnapshot,
+    announcements: DesktopAnnouncements,
 }
 
 /// Activation handler.
@@ -166,6 +235,8 @@ impl AccessibilityBridge {
             activated,
             listening,
             staged: None,
+            live_tracker: LiveAnnouncementTracker::default(),
+            announcements: DesktopAnnouncements::default(),
         }
     }
 
@@ -195,13 +266,17 @@ impl AccessibilityBridge {
     pub fn stage(&mut self, tree: &ViewTree, focused_view_id: Option<ViewId>) {
         if self.activated.swap(false, Ordering::Relaxed) {
             self.gate.mark_dirty();
+            self.live_tracker.reset();
+            self.announcements.clear();
         }
         if !self.gate.take(tree) || !self.listening.load(Ordering::Relaxed) {
             return;
         }
         self.tree_builder.clear();
-        self.staged = Some(build_tree_update(
+        self.staged = Some(build_tree_update_with_live(
             &mut self.tree_builder,
+            &self.live_tracker,
+            &self.announcements,
             tree,
             focused_view_id,
         ));
@@ -215,23 +290,24 @@ impl AccessibilityBridge {
             return;
         };
         let layouts = compositor.edit_text_layouts();
-        let mut run_offsets = None;
+        let mut committed = None;
         self.adapter.update_if_active(|| {
             let StagedUpdate {
                 mut update,
                 fields,
                 scale_factor,
+                live_snapshot,
+                announcements,
             } = staged;
-            run_offsets = Some(complete_text_fields(
-                &mut update.nodes,
-                &fields,
-                layouts,
-                scale_factor,
-            ));
+            let run_offsets =
+                complete_text_fields(&mut update.nodes, &fields, layouts, scale_factor);
+            committed = Some((run_offsets, live_snapshot, announcements));
             update
         });
-        if let Some(run_offsets) = run_offsets {
+        if let Some((run_offsets, live_snapshot, announcements)) = committed {
             self.tree_builder.set_text_runs(run_offsets);
+            self.live_tracker.commit(live_snapshot);
+            self.announcements = announcements;
         }
     }
 
@@ -265,15 +341,22 @@ impl AccessibilityBridge {
 ///
 /// Each tree hangs from one window node, in paint order. Element bounds come
 /// from the layout, in window space, so assistive technology (VoiceOver,
-/// NVDA, Orca) can draw focus highlights.
-fn build_tree_update(
+/// NVDA, Orca) can draw focus highlights. Live announcements are routed
+/// through synthesized `Role::Label` leaf nodes carrying `value` + `live` so
+/// macOS, Linux AT-SPI, and Windows UIA each announce once without exposing
+/// `ValuePattern` on `Alert`/`Status` containers.
+fn build_tree_update_with_live(
     builder: &mut AccessibilityTreeBuilder,
+    live_tracker: &LiveAnnouncementTracker,
+    announcements: &DesktopAnnouncements,
     tree: &ViewTree,
     focused_view_id: Option<ViewId>,
 ) -> StagedUpdate {
     let published = PublishedTrees::of(tree);
+    let (incoming_live, live_snapshot) = live_tracker.diff(&published);
+    let next_announcements = announcements.next(&incoming_live);
     let scale_factor = tree.scale_factor() as f64;
-    let mut nodes = Vec::with_capacity(published.nodes.len() + 1);
+    let mut nodes = Vec::with_capacity(published.nodes.len() + next_announcements.len() + 1);
     let mut fields = Vec::new();
     for node in &published.nodes {
         let node_id = builder.get_or_create_node_id(node.layer, node.view);
@@ -299,6 +382,10 @@ fn build_tree_update(
         }
         let children = node.children.iter().map(|child| NodeId(child.0)).collect();
         let mut ak_node = build_node(&node.attrs, children, node.bounds.as_ref(), scale_factor);
+        // Live speech travels through the synthesized `Role::Label` nodes
+        // below so Linux/Windows do not announce both the widget and the
+        // announcement node while macOS reads `node.value()`.
+        ak_node.clear_live();
         if let Some(position) = node.scroll_position {
             ak_node.set_numeric_value(position);
         }
@@ -309,11 +396,24 @@ fn build_tree_update(
         nodes.push((node_id, ak_node));
     }
 
+    let mut roots: Vec<NodeId> = published.roots.iter().map(|root| NodeId(root.0)).collect();
+    for (politeness, entries) in [
+        (Live::Polite, &next_announcements.polite),
+        (Live::Assertive, &next_announcements.assertive),
+    ] {
+        for (id, text) in entries {
+            let mut label_node = Node::new(Role::Label);
+            label_node.set_value(text.clone());
+            label_node.set_live(convert_live(politeness));
+            nodes.push((*id, label_node));
+            roots.push(*id);
+        }
+    }
+
     let mut window = Node::new(Role::Window);
     if let Some(label) = builder.window_label() {
         window.set_label(label.to_owned());
     }
-    let roots: Vec<NodeId> = published.roots.iter().map(|root| NodeId(root.0)).collect();
     window.set_children(roots);
     nodes.push((WINDOW_NODE_ID, window));
 
@@ -330,7 +430,24 @@ fn build_tree_update(
         },
         fields,
         scale_factor,
+        live_snapshot,
+        announcements: next_announcements,
     }
+}
+
+#[cfg(test)]
+fn build_tree_update(
+    builder: &mut AccessibilityTreeBuilder,
+    tree: &ViewTree,
+    focused_view_id: Option<ViewId>,
+) -> StagedUpdate {
+    build_tree_update_with_live(
+        builder,
+        &LiveAnnouncementTracker::default(),
+        &DesktopAnnouncements::default(),
+        tree,
+        focused_view_id,
+    )
 }
 
 #[cfg(test)]
@@ -1331,6 +1448,252 @@ mod tests {
                 focus: 3,
             }],
             "character indices 1..2 on masked bullets map to 'ä' (bytes 1..3)"
+        );
+    }
+
+    /// Drives `accesskit_consumer::Tree` directly across frames and records
+    /// every live-region event that macOS (`node.value()` + `node.live()`),
+    /// Linux AT-SPI, and Windows UIA observe — verifying exact single delivery,
+    /// zero ValuePattern pollution, repeated-text re-announcement, and
+    /// discarded-frame recovery.
+    #[test]
+    fn desktop_live_announcements_fire_once_across_all_accesskit_platforms() {
+        use accesskit_consumer::{Node as ConsumerNode, Tree as ConsumerTree, TreeChangeHandler};
+
+        #[derive(Default)]
+        struct LiveRecorder {
+            /// `(role, value, live, label_comes_from_value)` for every added
+            /// or updated node that would trigger a desktop live announcement.
+            events: Vec<(accesskit::Role, String, accesskit::Live, bool)>,
+        }
+
+        impl TreeChangeHandler for LiveRecorder {
+            fn node_added(&mut self, node: &ConsumerNode) {
+                if node.live() != accesskit::Live::Off
+                    && let Some(text) = node.value().or_else(|| node.label())
+                {
+                    self.events.push((
+                        node.role(),
+                        text,
+                        node.live(),
+                        node.label_comes_from_value(),
+                    ));
+                }
+            }
+
+            fn node_updated(&mut self, old: &ConsumerNode, new: &ConsumerNode) {
+                if new.live() != accesskit::Live::Off
+                    && (new.value() != old.value()
+                        || new.label() != old.label()
+                        || new.live() != old.live())
+                    && let Some(text) = new.value().or_else(|| new.label())
+                {
+                    self.events
+                        .push((new.role(), text, new.live(), new.label_comes_from_value()));
+                }
+            }
+
+            fn focus_moved(&mut self, _: Option<&ConsumerNode>, _: Option<&ConsumerNode>) {}
+            fn node_removed(&mut self, _: &ConsumerNode) {}
+        }
+
+        struct Harness {
+            builder: AccessibilityTreeBuilder,
+            tracker: LiveAnnouncementTracker,
+            announcements: DesktopAnnouncements,
+            consumer: ConsumerTree,
+        }
+
+        impl Harness {
+            fn new(initial: &ViewTree) -> Self {
+                let mut builder = AccessibilityTreeBuilder::new();
+                let mut tracker = LiveAnnouncementTracker::default();
+                let announcements = DesktopAnnouncements::default();
+                let staged = build_tree_update_with_live(
+                    &mut builder,
+                    &tracker,
+                    &announcements,
+                    initial,
+                    None,
+                );
+                assert_well_formed(&staged.update);
+                tracker.commit(staged.live_snapshot);
+                let announcements = staged.announcements;
+                let consumer = ConsumerTree::new(staged.update, true);
+                Self {
+                    builder,
+                    tracker,
+                    announcements,
+                    consumer,
+                }
+            }
+
+            fn stage_discarded(&mut self, tree: &ViewTree) {
+                self.builder.clear();
+                let staged = build_tree_update_with_live(
+                    &mut self.builder,
+                    &self.tracker,
+                    &self.announcements,
+                    tree,
+                    None,
+                );
+                assert_well_formed(&staged.update);
+            }
+
+            fn step(
+                &mut self,
+                tree: &ViewTree,
+            ) -> Vec<(accesskit::Role, String, accesskit::Live, bool)> {
+                self.builder.clear();
+                let staged = build_tree_update_with_live(
+                    &mut self.builder,
+                    &self.tracker,
+                    &self.announcements,
+                    tree,
+                    None,
+                );
+                assert_well_formed(&staged.update);
+                self.tracker.commit(staged.live_snapshot);
+                self.announcements = staged.announcements;
+                let mut recorder = LiveRecorder::default();
+                self.consumer
+                    .update_and_process_changes(staged.update, &mut recorder);
+                recorder.events
+            }
+        }
+
+        // Frame 1: initial baseline tree with a resting badge.
+        let frame1 = make_view_tree(
+            View::new().key("app").child(
+                View::new()
+                    .key("badge")
+                    .role(Role::Status)
+                    .label("0")
+                    .live(Live::Polite),
+            ),
+            400.0,
+            300.0,
+        );
+        let mut h = Harness::new(&frame1);
+
+        // Frame 2: polite toast arrives with an Undo button child.
+        let toast_tree = make_view_tree(
+            View::new()
+                .key("app")
+                .child(
+                    View::new()
+                        .key("badge")
+                        .role(Role::Status)
+                        .label("0")
+                        .live(Live::Polite),
+                )
+                .child(
+                    View::new()
+                        .key("toast-0")
+                        .role(Role::Status)
+                        .label("File saved")
+                        .live(Live::Polite)
+                        .child(View::new().text("File saved"))
+                        .child(View::new().key("undo").role(Role::Button).label("Undo")),
+                ),
+            400.0,
+            300.0,
+        );
+        // Simulate a discarded frame first: stage without committing, then step normally.
+        h.stage_discarded(&toast_tree);
+        let events = h.step(&toast_tree);
+        assert_eq!(
+            events,
+            vec![(
+                accesskit::Role::Label,
+                "File saved".to_owned(),
+                accesskit::Live::Polite,
+                true,
+            )],
+            "exact single Role::Label announcement with label_comes_from_value() == true"
+        );
+        // The toast node keeps Role::Status and has no value (never exposes ValuePattern on Windows).
+        let toast_node = h
+            .consumer
+            .state()
+            .node_by_tree_local_id(node_id_for_key(None, "toast-0"), TreeId::ROOT)
+            .expect("toast published");
+        assert_eq!(toast_node.role(), accesskit::Role::Status);
+        assert_eq!(toast_node.value(), None);
+        assert_eq!(toast_node.live(), accesskit::Live::Off);
+
+        // Frame 3: unchanged frame (e.g. toast slide animation) emits nothing.
+        assert!(h.step(&toast_tree).is_empty());
+
+        // Frame 4: assertive validation error appears alongside the polite toast.
+        let error_tree = make_view_tree(
+            View::new()
+                .key("app")
+                .child(
+                    View::new()
+                        .key("toast-0")
+                        .role(Role::Status)
+                        .label("File saved")
+                        .live(Live::Polite),
+                )
+                .child(
+                    View::new()
+                        .key("email::validation")
+                        .role(Role::Alert)
+                        .label("This field is required")
+                        .live(Live::Assertive),
+                ),
+            400.0,
+            300.0,
+        );
+        let events = h.step(&error_tree);
+        assert_eq!(
+            events,
+            vec![(
+                accesskit::Role::Label,
+                "This field is required".to_owned(),
+                accesskit::Live::Assertive,
+                true,
+            )]
+        );
+        // Polite announcement node stays alive beside the new assertive one.
+        assert_eq!(h.announcements.polite.len(), 1);
+        assert_eq!(h.announcements.assertive.len(), 1);
+
+        // Frame 5: validation error hides when fixed -> silent.
+        let cleared_tree = make_view_tree(
+            View::new()
+                .key("app")
+                .child(
+                    View::new()
+                        .key("toast-0")
+                        .role(Role::Status)
+                        .label("File saved")
+                        .live(Live::Polite),
+                )
+                .child(
+                    View::new()
+                        .key("email::validation")
+                        .role(Role::Alert)
+                        .label("This field is required")
+                        .live(Live::Assertive)
+                        .a11y_hidden(true),
+                ),
+            400.0,
+            300.0,
+        );
+        assert!(h.step(&cleared_tree).is_empty());
+
+        // Frame 6: identical validation error reappears -> fresh NodeId triggers announcement again.
+        let events = h.step(&error_tree);
+        assert_eq!(
+            events,
+            vec![(
+                accesskit::Role::Label,
+                "This field is required".to_owned(),
+                accesskit::Live::Assertive,
+                true,
+            )]
         );
     }
 }
