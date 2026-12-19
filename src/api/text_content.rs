@@ -485,7 +485,13 @@ impl SpanStyle {
         self.style(FontStyle::Italic)
     }
 
-    /// Sets the font family.
+    /// Sets the font family for this span.
+    ///
+    /// Accepts a concrete family name or a CSS generic family (`"monospace"`,
+    /// `"serif"`, `"sans-serif"`, `"cursive"`, `"fantasy"`, case-insensitive).
+    /// Switching families on a span also resets default OpenType features to
+    /// the target family rather than inheriting the surrounding sans-serif
+    /// defaults.
     #[inline]
     pub fn font_family(mut self, family: impl Into<String>) -> Self {
         self.font_family = Some(family.into());
@@ -1691,8 +1697,10 @@ impl TextContent {
 
     /// Sets the font family name.
     ///
-    /// The name is passed to cosmic-text's fontdb for lookup. If the font is
-    /// not found, the system default font is used as a fallback.
+    /// Accepts either a concrete installed/loaded family name or a CSS generic
+    /// family (`"monospace"`, `"serif"`, `"sans-serif"`, `"cursive"`,
+    /// `"fantasy"`, matched case-insensitively). Unknown or unavailable names
+    /// fall back to the default sans-serif family.
     ///
     /// # Example
     ///

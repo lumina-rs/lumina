@@ -1145,6 +1145,8 @@ impl Style {
 
     /// Sets an inheritable font family for this view's text and its descendants.
     ///
+    /// Accepts a concrete family name or a CSS generic family (`"monospace"`,
+    /// `"serif"`, `"sans-serif"`, `"cursive"`, `"fantasy"`, case-insensitive).
     /// A descendant's `Style::font_family` overrides its parent's, and an
     /// explicit [`View::font_family`](crate::View::font_family) overrides the
     /// inherited value.

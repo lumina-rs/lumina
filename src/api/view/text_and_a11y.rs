@@ -125,8 +125,12 @@ impl View {
 
     /// Sets the font family name.
     ///
-    /// The name is passed to cosmic-text's fontdb for lookup. If the font is
-    /// not found, the system default font is used as a fallback.
+    /// Accepts either a concrete installed/loaded family name (such as
+    /// `"Inter"` or `"Menlo"`) or a CSS generic family (`"monospace"`,
+    /// `"serif"`, `"sans-serif"`, `"cursive"`, `"fantasy"`, matched
+    /// case-insensitively). Generic families resolve to the platform's
+    /// configured face, and unknown or unavailable names fall back to the
+    /// default sans-serif family.
     ///
     /// If no text content exists, creates one with an empty string.
     ///
