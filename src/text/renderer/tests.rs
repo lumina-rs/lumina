@@ -2860,3 +2860,98 @@ fn visual_left_right_stepping_across_pure_rtl_and_mixed_bidi() {
         "Right from start of RTL row 1 must wrap back to end of row 0"
     );
 }
+
+#[test]
+fn generic_font_families_resolve_and_do_not_inherit_sans_features() {
+    let mut renderer = TextRenderer::new();
+
+    // Case-insensitive CSS generic family names map to cosmic-text generic variants.
+    assert_eq!(renderer.resolve_family("monospace"), Family::Monospace);
+    assert_eq!(renderer.resolve_family("MONOSPACE"), Family::Monospace);
+    assert_eq!(renderer.resolve_family("serif"), Family::Serif);
+    assert_eq!(renderer.resolve_family("sans-serif"), Family::SansSerif);
+    assert_eq!(renderer.resolve_family("cursive"), Family::Cursive);
+    assert_eq!(renderer.resolve_family("fantasy"), Family::Fantasy);
+    assert_eq!(
+        renderer.resolve_family("NonexistentLuminaFontXYZ"),
+        Family::SansSerif
+    );
+
+    // When the host system provides a distinct monospace family, shaping
+    // `font_family("monospace")` produces equal-advance monospace metrics both
+    // at run level and on inline spans, and does not inherit Inter's default
+    // font features.
+    let sans_name = renderer.effective_family(None).to_owned();
+    let mono_name = renderer.effective_family(Some("monospace")).to_owned();
+    if mono_name != sans_name {
+        let sans_i_buf = renderer.shape_buffer(&TextRun::new("iiii", 16.0, 20.0));
+        let sans_w_buf = renderer.shape_buffer(&TextRun::new("WWWW", 16.0, 20.0));
+        let (sans_i, _) = renderer.measure(&sans_i_buf);
+        let (sans_w, _) = renderer.measure(&sans_w_buf);
+        assert!(
+            sans_w > sans_i + 4.0,
+            "proportional sans-serif should make W wider than i ({sans_i} vs {sans_w})"
+        );
+
+        let mono_i_buf =
+            renderer.shape_buffer(&TextRun::new("iiii", 16.0, 20.0).font_family("monospace"));
+        let mono_w_buf =
+            renderer.shape_buffer(&TextRun::new("WWWW", 16.0, 20.0).font_family("monospace"));
+        let (mono_i, _) = renderer.measure(&mono_i_buf);
+        let (mono_w, _) = renderer.measure(&mono_w_buf);
+        assert!(
+            (mono_w - mono_i).abs() <= 0.25,
+            "generic monospace run should give equal advances for i and W ({mono_i} vs {mono_w})"
+        );
+
+        // Inline span switching to monospace must also shape with monospace advances.
+        let span_text = "x iiii WWWW";
+        let spans = vec![
+            crate::api::StyledSpan::new(
+                2..6,
+                crate::api::SpanStyle::new().font_family("monospace"),
+            ),
+            crate::api::StyledSpan::new(
+                7..11,
+                crate::api::SpanStyle::new().font_family("monospace"),
+            ),
+        ];
+        let buf = renderer.shape_buffer(&TextRun::new(span_text, 16.0, 20.0).spans(&spans));
+        let run = buf.layout_runs().next().expect("layout run");
+        let i_adv: f32 = run
+            .glyphs
+            .iter()
+            .filter(|g| g.start >= 2 && g.end <= 6)
+            .map(|g| g.w)
+            .sum();
+        let w_adv: f32 = run
+            .glyphs
+            .iter()
+            .filter(|g| g.start >= 7 && g.end <= 11)
+            .map(|g| g.w)
+            .sum();
+        assert!(
+            (w_adv - i_adv).abs() <= 0.25,
+            "inline monospace spans should have equal advances for i and W ({i_adv} vs {w_adv})"
+        );
+
+        // Inter's default features (e.g. cv05) must not leak to monospace.
+        assert!(
+            renderer.resolve_font_features(&mono_name, None).is_none(),
+            "monospace family {mono_name:?} should not inherit Inter's default features"
+        );
+    }
+
+    // In bundled-only mode (mirroring WASM where no system monospace face is
+    // installed), generic "monospace" must fall back to SansSerif cleanly with
+    // real Inter glyphs (zero `.notdef`).
+    let mut bundled = TextRenderer::new_bundled();
+    assert_eq!(bundled.resolve_family("monospace"), Family::SansSerif);
+    let buf = bundled.shape_buffer(&TextRun::new("code", 16.0, 20.0).font_family("monospace"));
+    let run = buf.layout_runs().next().expect("bundled layout run");
+    assert_eq!(run.glyphs.len(), 4);
+    assert!(
+        run.glyphs.iter().all(|g| g.glyph_id != 0),
+        "bundled fallback must not produce .notdef glyphs"
+    );
+}

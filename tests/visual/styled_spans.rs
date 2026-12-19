@@ -502,3 +502,221 @@ fn styled_spans_sdf_lane() {
     assert!(green > 20, "SDF lane missing green span pixels: {green}");
     assert!(blue > 40, "SDF lane missing big blue span pixels: {blue}");
 }
+
+/// Text decorations (span backgrounds, underlines, strikethroughs) inside a
+/// cached `Overflow::Scroll` container render into the scroll RTT rather than
+/// the main scene: scrolled-off overscan items never bleed over a sibling top
+/// header, span backgrounds stay behind glyphs, and underlines/strikethroughs
+/// stay crisp on both freshly rendered and blit-served frames at 1x and 2x.
+#[test]
+#[ignore = "requires GPU backend"]
+fn styled_spans_cached_scroll_decorations_clip_and_hidpi() {
+    const LOGICAL_W: u32 = 440;
+    const LOGICAL_H: u32 = 220;
+    const HEADER_H: f32 = 56.0;
+
+    let make_rich = || {
+        RichText::new()
+            .push(
+                TextSpan::new("CODE_BG").style(
+                    SpanStyle::new()
+                        .color(Color::rgb(12, 14, 20))
+                        .background(Color::srgb(1.0, 0.85, 0.15)),
+                ),
+            )
+            .text("  ")
+            .push(
+                TextSpan::new("LINK_UL").style(
+                    SpanStyle::new()
+                        .color(Color::WHITE)
+                        .underline_color(Color::srgb(0.1, 0.95, 0.95)),
+                ),
+            )
+            .text("  ")
+            .push(
+                TextSpan::new("STRIKE").style(
+                    SpanStyle::new()
+                        .color(Color::rgb(210, 214, 224))
+                        .strikethrough_color(Color::srgb(1.0, 0.2, 0.3)),
+                ),
+            )
+    };
+
+    for scale in [1.0f32, 2.0f32] {
+        let pw = (LOGICAL_W as f32 * scale) as u32;
+        let ph = (LOGICAL_H as f32 * scale) as u32;
+        let mut cfg = HeadlessConfig::new(pw, ph).with_text();
+        cfg.scale_factor = scale;
+        let mut harness =
+            pollster::block_on(CompositorTestHarness::with_config(cfg)).expect("harness");
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(LOGICAL_W as f32)
+                    .height(LOGICAL_H as f32)
+                    .column()
+                    .background(DARK_BG),
+            )
+            .child(
+                // Solid top header bar: must stay completely free of scroll decorations.
+                View::new().style(
+                    Style::new()
+                        .width(LOGICAL_W as f32)
+                        .height(HEADER_H)
+                        .background(Color::rgb(14, 18, 30)),
+                ),
+            )
+            .child(
+                View::new()
+                    .key("md_scroll")
+                    .style(
+                        Style::new()
+                            .width(LOGICAL_W as f32)
+                            .height(LOGICAL_H as f32 - HEADER_H)
+                            .column()
+                            .padding(Space::Px(12.0))
+                            .gap(Space::Px(48.0))
+                            .overflow(Overflow::Scroll)
+                            .background(Color::rgb(22, 26, 36)),
+                    )
+                    // Item 0: scrolled into top overscan behind the header.
+                    .child(
+                        View::new()
+                            .rich_text(make_rich())
+                            .font_size(20.0)
+                            .line_height(30.0)
+                            .text_color(Color::WHITE),
+                    )
+                    // Item 1: scrolled into the visible scroll viewport.
+                    .child(
+                        View::new()
+                            .rich_text(make_rich())
+                            .font_size(20.0)
+                            .line_height(30.0)
+                            .text_color(Color::WHITE),
+                    )
+                    // Spacer to guarantee tall scrollable content.
+                    .child(View::new().style(Style::new().width(10.0).height(400.0))),
+            );
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        {
+            let tr = harness
+                .compositor_mut()
+                .text_renderer_mut()
+                .expect("text renderer");
+            tree.compute_layout_with_text(LOGICAL_W as f32, LOGICAL_H as f32, tr)
+                .expect("layout");
+        }
+
+        // Scroll down by 54 logical px: item 0 sits in top overscan (window y ≈ 14..44,
+        // overlapping the top header!) while item 1 is squarely inside y ≈ 92..122.
+        tree.set_scroll_offset_by_key("md_scroll", 0.0, -54.0);
+        let state = InteractionContext::new();
+        let empty_cache = std::collections::HashSet::new();
+        let scene1 = tree.generate_clipped_scene_with_cache(&state, 0.0, &empty_cache);
+        harness.compositor_mut().queue_positioned_text(scene1.text);
+        let pixels1 = harness
+            .render_clipped_groups_cached(
+                &scene1.quad_groups,
+                wgpu_color(DARK_BG),
+                1,
+                &scene1.scroll_containers,
+                true,
+            )
+            .expect("frame 1 cached render");
+        let frame1 = Frame::new(pixels1, pw, ph);
+        frame1.capture(&format!(
+            "styled_spans/cached_scroll_{}x_fresh",
+            scale as u32
+        ));
+
+        // Frame 2: small scroll nudge served directly from the cached scroll RTT
+        // (zero fresh scroll quad groups).
+        tree.set_scroll_offset_by_key("md_scroll", 0.0, -62.0);
+        let cached_keys: std::collections::HashSet<String> =
+            std::iter::once("md_scroll".to_owned()).collect();
+        let scene2 = tree.generate_clipped_scene_with_cache(&state, 0.0, &cached_keys);
+        assert!(
+            scene2
+                .quad_groups
+                .iter()
+                .all(|g| g.scroll_container_key.is_none()),
+            "frame 2 should be blit-served from content_layer_cache"
+        );
+        harness.compositor_mut().queue_positioned_text(scene2.text);
+        let pixels2 = harness
+            .render_clipped_groups_cached(
+                &scene2.quad_groups,
+                wgpu_color(DARK_BG),
+                1,
+                &scene2.scroll_containers,
+                true,
+            )
+            .expect("frame 2 blit render");
+        let frame2 = Frame::new(pixels2, pw, ph);
+        frame2.capture(&format!(
+            "styled_spans/cached_scroll_{}x_blit",
+            scale as u32
+        ));
+
+        let header_end_y = ((HEADER_H - 2.0) * scale) as u32;
+        let scroll_start_y = ((HEADER_H + 2.0) * scale) as u32;
+        let area_scale = (scale * scale) as usize;
+
+        for (label, frame) in [("fresh", &frame1), ("blit", &frame2)] {
+            // 1. Zero decoration bleed into the top header.
+            let header_yellow = count_region(frame, 0, 0, pw, header_end_y, |r, g, b| {
+                r > 180 && g > 140 && b < 100
+            });
+            let header_cyan = count_region(frame, 0, 0, pw, header_end_y, |r, g, b| {
+                r < 100 && g > 160 && b > 160
+            });
+            let header_red = count_region(frame, 0, 0, pw, header_end_y, |r, g, b| {
+                r > 180 && g < 100 && b < 110
+            });
+            assert_eq!(
+                header_yellow + header_cyan + header_red,
+                0,
+                "scale={scale} {label}: scrolled-off decorations bled over header \
+                 (yellow={header_yellow}, cyan={header_cyan}, red={header_red})"
+            );
+
+            // 2. Visible span background, dark ink on top of it, underline, and strikethrough.
+            let yellow_bg = count_region(frame, 0, scroll_start_y, pw, ph, |r, g, b| {
+                r > 200 && g > 170 && b < 80
+            });
+            let dark_ink = count_region(
+                frame,
+                (10.0 * scale) as u32,
+                scroll_start_y,
+                (130.0 * scale) as u32,
+                ph,
+                |r, g, b| r < 40 && g < 40 && b < 50 && (r != 22 || g != 26 || b != 36),
+            );
+            let cyan_ul = count_region(frame, 0, scroll_start_y, pw, ph, |r, g, b| {
+                r < 100 && g > 170 && b > 170
+            });
+            let red_strike = count_region(frame, 0, scroll_start_y, pw, ph, |r, g, b| {
+                r > 190 && g < 100 && b < 115
+            });
+            assert!(
+                yellow_bg > 150 * area_scale,
+                "scale={scale} {label}: missing yellow span background ({yellow_bg})"
+            );
+            assert!(
+                dark_ink > 30 * area_scale,
+                "scale={scale} {label}: glyphs must draw over span background ({dark_ink})"
+            );
+            assert!(
+                cyan_ul > 15 * area_scale,
+                "scale={scale} {label}: missing cyan underline inside scroll RTT ({cyan_ul})"
+            );
+            assert!(
+                red_strike > 12 * area_scale,
+                "scale={scale} {label}: missing red strikethrough inside scroll RTT ({red_strike})"
+            );
+        }
+    }
+}

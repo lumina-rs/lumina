@@ -24,7 +24,7 @@ use crate::engine::{DamageRegion, PhysicalDamage};
 use crate::layout::ScrollContainerInfo;
 
 use super::damage_plan::ClippedBackdropCache;
-use super::prepare::{PreparedClippedFrame, RttGeometry};
+use super::prepare::{DecoQuadRange, PreparedClippedFrame, RttGeometry};
 
 /// Scroll-container RTT ready to render in Phase 0b: `(key, target, physical_origin)`.
 type ScrollRttTarget = (String, Arc<ViewTreeTarget>, [f32; 2]);
@@ -187,6 +187,7 @@ impl Compositor {
         direct_scroll_keys: &HashSet<String>,
         group_ranges: &[ClippedGroupRange],
         text_plan: &ClippedTextPlan,
+        scroll_decos: &HashMap<String, Vec<DecoQuadRange>>,
         phase_cuts: &PhaseCuts,
         frame_bind_group: &wgpu::BindGroup,
         scroll_containers: &[ScrollContainerInfo],
@@ -214,6 +215,13 @@ impl Compositor {
                 for band in 0..num_container_bands {
                     let band_marker = band as u32;
                     let band_text = container_text_bands.get(band);
+                    let band_deco = scroll_decos
+                        .get(key.as_str())
+                        .and_then(|v| v.get(band))
+                        .copied()
+                        .unwrap_or_default();
+                    let fused_band_text =
+                        (band_deco.under_count == 0).then_some(band_text).flatten();
                     let consumed = self.render_clipped_quad_groups(
                         encoder,
                         scene_view,
@@ -227,13 +235,27 @@ impl Compositor {
                         textures,
                         needs_stencil,
                         Some(scene_backdrop_cache),
-                        band_text,
+                        fused_band_text,
                         text_scissor_rect,
                         |gr| {
                             gr.scroll_container_key.as_deref() == Some(key.as_str())
                                 && gr.z_band == band_marker
                         },
                     )?;
+                    if band_deco.under_count > 0 {
+                        self.draw_decoration_quads_to(
+                            encoder,
+                            scene_view,
+                            (width, height),
+                            frame_bind_group,
+                            textures,
+                            text_scissor_rect,
+                            band_deco.under_start,
+                            band_deco.under_count,
+                            "Lumina Direct Scroll Span Background Pass",
+                            "scroll_span_background",
+                        )?;
+                    }
                     if let Some(band_text) = band_text {
                         self.draw_clipped_text_phase_from(
                             device,
@@ -244,6 +266,20 @@ impl Compositor {
                             height,
                             text_scissor_rect,
                             consumed,
+                        )?;
+                    }
+                    if band_deco.over_count > 0 {
+                        self.draw_decoration_quads_to(
+                            encoder,
+                            scene_view,
+                            (width, height),
+                            frame_bind_group,
+                            textures,
+                            text_scissor_rect,
+                            band_deco.over_start,
+                            band_deco.over_count,
+                            "Lumina Direct Scroll Edit Decoration Pass",
+                            "scroll_edit_decoration",
                         )?;
                     }
                 }
@@ -432,6 +468,7 @@ impl Compositor {
             prepared.under_quad_count,
             prepared.edit_quad_start,
             prepared.edit_quad_count,
+            &prepared.scroll_decos,
             &scroll_keys,
             &prepared.fitted_scroll_infos,
             &scroll_rtt_targets,
@@ -1045,6 +1082,14 @@ impl Compositor {
                                     && gr.z_band == band_marker
                             });
                             let band_text = container_text_bands.get(band);
+                            let band_deco = prepared
+                                .scroll_decos
+                                .get(key.as_str())
+                                .and_then(|v| v.get(band))
+                                .copied()
+                                .unwrap_or_default();
+                            let fused_band_text =
+                                (band_deco.under_count == 0).then_some(band_text).flatten();
                             let consumed = if has_band_quads {
                                 self.render_groups_to_layer_target(
                                     encoder,
@@ -1062,12 +1107,27 @@ impl Compositor {
                                     &prepared.frame_uniforms,
                                     prepared.scale,
                                     Some(layer_backdrop_cache),
-                                    band_text,
+                                    fused_band_text,
                                     Some(strip_sc),
                                 )?
                             } else {
                                 0
                             };
+
+                            if band_deco.under_count > 0 {
+                                self.draw_decoration_quads_to(
+                                    encoder,
+                                    &target.view,
+                                    (target.width, target.height),
+                                    &rtt_frame_bind_group,
+                                    textures,
+                                    Some(strip_sc),
+                                    band_deco.under_start,
+                                    band_deco.under_count,
+                                    "Lumina Scroll Span Background Pass",
+                                    "scroll_span_background",
+                                )?;
+                            }
 
                             #[cfg(feature = "text")]
                             if let Some(band_text) = band_text {
@@ -1086,6 +1146,21 @@ impl Compositor {
                             }
                             #[cfg(not(feature = "text"))]
                             let _ = consumed;
+
+                            if band_deco.over_count > 0 {
+                                self.draw_decoration_quads_to(
+                                    encoder,
+                                    &target.view,
+                                    (target.width, target.height),
+                                    &rtt_frame_bind_group,
+                                    textures,
+                                    Some(strip_sc),
+                                    band_deco.over_start,
+                                    band_deco.over_count,
+                                    "Lumina Scroll Edit Decoration Pass",
+                                    "scroll_edit_decoration",
+                                )?;
+                            }
                         }
                     }
                 }
@@ -1149,6 +1224,14 @@ impl Compositor {
                     });
 
                     let band_text = container_text_bands.get(band);
+                    let band_deco = prepared
+                        .scroll_decos
+                        .get(key.as_str())
+                        .and_then(|v| v.get(band))
+                        .copied()
+                        .unwrap_or_default();
+                    let fused_band_text =
+                        (band_deco.under_count == 0).then_some(band_text).flatten();
                     let consumed = if has_band_quads {
                         let c = self.render_groups_to_layer_target(
                             encoder,
@@ -1166,7 +1249,7 @@ impl Compositor {
                             &prepared.frame_uniforms,
                             prepared.scale,
                             Some(layer_backdrop_cache),
-                            band_text,
+                            fused_band_text,
                             layer_scissor,
                         )?;
                         rtt_cleared = true;
@@ -1195,6 +1278,21 @@ impl Compositor {
                         0
                     };
 
+                    if band_deco.under_count > 0 {
+                        self.draw_decoration_quads_to(
+                            encoder,
+                            &target.view,
+                            (target.width, target.height),
+                            &rtt_frame_bind_group,
+                            textures,
+                            layer_scissor,
+                            band_deco.under_start,
+                            band_deco.under_count,
+                            "Lumina Scroll Span Background Pass",
+                            "scroll_span_background",
+                        )?;
+                    }
+
                     #[cfg(feature = "text")]
                     if let Some(band_text) = band_text {
                         self.draw_text_runs_from(
@@ -1212,6 +1310,21 @@ impl Compositor {
                     }
                     #[cfg(not(feature = "text"))]
                     let _ = consumed;
+
+                    if band_deco.over_count > 0 {
+                        self.draw_decoration_quads_to(
+                            encoder,
+                            &target.view,
+                            (target.width, target.height),
+                            &rtt_frame_bind_group,
+                            textures,
+                            layer_scissor,
+                            band_deco.over_start,
+                            band_deco.over_count,
+                            "Lumina Scroll Edit Decoration Pass",
+                            "scroll_edit_decoration",
+                        )?;
+                    }
                 }
             }
 
@@ -1396,13 +1509,41 @@ impl Compositor {
         pass_label: &'static str,
         capture_phase: &'static str,
     ) -> Result<(), CompositorError> {
+        self.draw_decoration_quads_to(
+            encoder,
+            &prepared.scene_view,
+            (prepared.width, prepared.height),
+            &prepared.frame_bind_group,
+            textures,
+            text_scissor_rect,
+            start,
+            count,
+            pass_label,
+            capture_phase,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_decoration_quads_to(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        target_size: (u32, u32),
+        frame_bind_group: &wgpu::BindGroup,
+        textures: Option<&TextureManager>,
+        scissor_rect: Option<[u32; 4]>,
+        start: u32,
+        count: u32,
+        pass_label: &'static str,
+        capture_phase: &'static str,
+    ) -> Result<(), CompositorError> {
         if count == 0 {
             return Ok(());
         }
-        let scissor = text_scissor_rect.and_then(|[x, y, sw, sh]| {
-            crate::compositor::clamp_scissor_rect(x, y, sw, sh, prepared.width, prepared.height)
+        let scissor = scissor_rect.and_then(|[x, y, sw, sh]| {
+            crate::compositor::clamp_scissor_rect(x, y, sw, sh, target_size.0, target_size.1)
         });
-        if text_scissor_rect.is_some() && scissor.is_none() {
+        if scissor_rect.is_some() && scissor.is_none() {
             return Ok(());
         }
 
@@ -1413,7 +1554,7 @@ impl Compositor {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(pass_label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &prepared.scene_view,
+                view: target_view,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
@@ -1432,7 +1573,7 @@ impl Compositor {
         }
         render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
         render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        render_pass.set_bind_group(2, &prepared.frame_bind_group, &[]);
+        render_pass.set_bind_group(2, frame_bind_group, &[]);
         render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
 
         let draws = crate::compositor::texture_batching::draw_textured_instances(
@@ -1447,7 +1588,7 @@ impl Compositor {
             resources.sdf_pipeline.dummy_texture_bind_group(),
         );
         drop(render_pass);
-        self.record_capture_phase(capture_phase, draws, count, self.state.physical_size);
+        self.record_capture_phase(capture_phase, draws, count, target_size);
         Ok(())
     }
 
@@ -1483,6 +1624,7 @@ impl Compositor {
             &prepared.direct_scroll_keys,
             &prepared.group_ranges,
             &prepared.text_plan,
+            &prepared.scroll_decos,
             &prepared.phases.phase_cuts,
             &prepared.frame_bind_group,
             &prepared.fitted_scroll_infos,
@@ -1556,6 +1698,7 @@ impl Compositor {
                     &prepared.direct_scroll_keys,
                     &prepared.group_ranges,
                     &prepared.text_plan,
+                    &prepared.scroll_decos,
                     &prepared.phases.phase_cuts,
                     &prepared.frame_bind_group,
                     &prepared.fitted_scroll_infos,

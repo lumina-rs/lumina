@@ -1210,17 +1210,48 @@ pub(crate) fn generate_text_decoration_quads(
     }
 
     let mut out = TextDecorationQuads::default();
-    let inv_scale = 1.0 / text_renderer.scale_factor();
-
     for text in text_items {
-        let has_edit = text.edit_info.is_some();
-        let has_span_decos = crate::api::text_content::spans_have_decorations(&text.spans);
-        if !has_edit && !has_span_decos {
-            continue;
-        }
+        collect_item_text_decorations(
+            state,
+            text_renderer,
+            text,
+            text.clip_bounds,
+            scale,
+            record_edit_state,
+            &mut out,
+        );
+    }
 
+    out
+}
+
+/// Generates text decoration quads for a single [`QueuedText`] item, appending
+/// span backgrounds into `out.under_text` and underlines, strikethroughs,
+/// selections, and carets into `out.over_text`.
+///
+/// `clip_bounds` overrides `text.clip_bounds` so direct-scroll items can
+/// intersect with their scroll container's visible viewport clip.
+#[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_item_text_decorations(
+    state: &mut CompositorState,
+    text_renderer: &mut crate::text::TextRenderer,
+    text: &QueuedText,
+    clip_bounds: Option<[f32; 4]>,
+    scale: f32,
+    record_edit_state: bool,
+    out: &mut TextDecorationQuads,
+) {
+    let has_edit = text.edit_info.is_some();
+    let has_span_decos = crate::api::text_content::spans_have_decorations(&text.spans);
+    if !has_edit && !has_span_decos {
+        return;
+    }
+
+    let inv_scale = 1.0 / text_renderer.scale_factor();
+    {
         let buffer = create_text_buffer(text_renderer, text);
-        let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
+        let phys_clip = crate::backend::buffers::physical_clip(clip_bounds, scale);
         let ts = text.text_scale;
         let has_ts = (ts - 1.0).abs() >= 0.001;
         let has_rot = text.rotation.abs() > 1e-6;
@@ -1402,7 +1433,7 @@ pub(crate) fn generate_text_decoration_quads(
         }
 
         let Some(ref edit_info) = text.edit_info else {
-            continue;
+            return;
         };
 
         let cursor = edit_info.caret.as_ref().and_then(|caret| {
@@ -1518,8 +1549,6 @@ pub(crate) fn generate_text_decoration_quads(
             );
         }
     }
-
-    out
 }
 
 /// Readies a z-sorted frame's text for drawing: accumulates every text

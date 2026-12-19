@@ -47,6 +47,8 @@ use crate::compositor::screen_snapshot::SnapshotKey;
 use crate::engine::{DamageRegion, DamageTracker, PhysicalDamage};
 use crate::hash::FastHasher;
 
+use super::prepare::DecoQuadRange;
+
 /// Tag bytes distinguishing `composite_painted_item` producers in paint order.
 const TAG_BACKDROP_COMPOSITE: u8 = 0x30;
 const TAG_FILTER_LAYER: u8 = 0x31;
@@ -116,6 +118,7 @@ impl Compositor {
         under_quad_count: u32,
         edit_quad_start: u32,
         edit_quad_count: u32,
+        scroll_decos: &HashMap<String, Vec<DecoQuadRange>>,
         scroll_keys: &[String],
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         scroll_rtt_targets: &[(String, std::sync::Arc<ViewTreeTarget>, [f32; 2])],
@@ -162,6 +165,7 @@ impl Compositor {
             textures,
             group_ranges,
             text_plan,
+            scroll_decos,
             phase_cuts,
             needs_stencil,
             scroll_containers,
@@ -222,6 +226,7 @@ impl Compositor {
             textures,
             group_ranges,
             text_plan,
+            scroll_decos,
             phase_cuts,
             needs_stencil,
             placement_opt,
@@ -232,6 +237,29 @@ impl Compositor {
             &scroll_in_place_damage,
             &mut walk,
         )?;
+        if under_quad_count > 0 {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let item_ctx = ItemHashContext {
+                resources,
+                textures,
+                has_custom_texture_bind_group: false,
+                viewport: (width, height),
+                scale_factor: scale,
+                debug_mode: self.state.debug_mode,
+                cursor_xy_bits,
+                shader_time_bits,
+                frame_number: self.frame_number,
+            };
+            let start = under_quad_start as usize;
+            let end = (start + under_quad_count as usize).min(self.state.scaled_quad_buffer.len());
+            for inst in &self.state.scaled_quad_buffer[start..end] {
+                let item = quad_painted_item(inst, &item_ctx, None);
+                self.state.scene_damage.push_item(item);
+            }
+        }
         self.push_band_text_items(&text_plan.bands[0][0], (width, height))?;
 
         // Main z-bands above 0.
@@ -260,6 +288,7 @@ impl Compositor {
                 textures,
                 group_ranges,
                 text_plan,
+                scroll_decos,
                 phase_cuts,
                 needs_stencil,
                 placement_opt,
@@ -270,30 +299,6 @@ impl Compositor {
                 &scroll_in_place_damage,
                 &mut walk,
             )?;
-            if band_marker == 0 && under_quad_count > 0 {
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
-                let item_ctx = ItemHashContext {
-                    resources,
-                    textures,
-                    has_custom_texture_bind_group: false,
-                    viewport: (width, height),
-                    scale_factor: scale,
-                    debug_mode: self.state.debug_mode,
-                    cursor_xy_bits,
-                    shader_time_bits,
-                    frame_number: self.frame_number,
-                };
-                let start = under_quad_start as usize;
-                let end =
-                    (start + under_quad_count as usize).min(self.state.scaled_quad_buffer.len());
-                for inst in &self.state.scaled_quad_buffer[start..end] {
-                    let item = quad_painted_item(inst, &item_ctx, None);
-                    self.state.scene_damage.push_item(item);
-                }
-            }
             self.push_band_text_items(band_text, (width, height))?;
         }
 
@@ -435,6 +440,7 @@ impl Compositor {
         textures: Option<&TextureManager>,
         group_ranges: &[ClippedGroupRange],
         text_plan: &ClippedTextPlan,
+        scroll_decos: &HashMap<String, Vec<DecoQuadRange>>,
         phase_cuts: &PhaseCuts,
         needs_stencil: bool,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
@@ -536,6 +542,29 @@ impl Compositor {
                     }
                 }
 
+                let band_deco = scroll_decos
+                    .get(key.as_str())
+                    .and_then(|v| v.get(band))
+                    .copied()
+                    .unwrap_or_default();
+
+                if !has_complex_arm && band_deco.under_count > 0 {
+                    let start = band_deco.under_start as usize;
+                    let end = (start + band_deco.under_count as usize)
+                        .min(self.state.scaled_quad_buffer.len());
+                    for inst in &self.state.scaled_quad_buffer[start..end] {
+                        let shifted = shift_quad_to_rtt(inst, *origin);
+                        let mut item = quad_painted_item(&shifted, &item_ctx, None);
+                        item.bounds = item
+                            .bounds
+                            .intersection(&rtt_bounds)
+                            .unwrap_or_else(DamageRegion::empty);
+                        if !item.bounds.is_empty() {
+                            new_items.push(item);
+                        }
+                    }
+                }
+
                 #[cfg(feature = "text")]
                 if !has_complex_arm
                     && let Some(band_text) = container_text_bands.get(band)
@@ -548,6 +577,38 @@ impl Compositor {
                     )?
                 {
                     has_complex_arm = true;
+                }
+
+                if !has_complex_arm && band_deco.over_count > 0 {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let item_ctx = ItemHashContext {
+                        resources,
+                        textures,
+                        has_custom_texture_bind_group: false,
+                        viewport: rtt_viewport,
+                        scale_factor: scale,
+                        debug_mode: self.state.debug_mode,
+                        cursor_xy_bits,
+                        shader_time_bits,
+                        frame_number,
+                    };
+                    let start = band_deco.over_start as usize;
+                    let end = (start + band_deco.over_count as usize)
+                        .min(self.state.scaled_quad_buffer.len());
+                    for inst in &self.state.scaled_quad_buffer[start..end] {
+                        let shifted = shift_quad_to_rtt(inst, *origin);
+                        let mut item = quad_painted_item(&shifted, &item_ctx, None);
+                        item.bounds = item
+                            .bounds
+                            .intersection(&rtt_bounds)
+                            .unwrap_or_else(DamageRegion::empty);
+                        if !item.bounds.is_empty() {
+                            new_items.push(item);
+                        }
+                    }
                 }
             }
 
@@ -601,6 +662,7 @@ impl Compositor {
         textures: Option<&TextureManager>,
         group_ranges: &[ClippedGroupRange],
         text_plan: &ClippedTextPlan,
+        scroll_decos: &HashMap<String, Vec<DecoQuadRange>>,
         phase_cuts: &PhaseCuts,
         needs_stencil: bool,
         placement: Option<SlotPlacement>,
@@ -627,6 +689,11 @@ impl Compositor {
                     .max(phase_cuts.scroll.get(key).map(|c| c.len() + 1).unwrap_or(1));
                 for band in 0..num_container_bands {
                     let band_marker = band as u32;
+                    let band_deco = scroll_decos
+                        .get(key.as_str())
+                        .and_then(|v| v.get(band))
+                        .copied()
+                        .unwrap_or_default();
                     self.push_clipped_group_items(
                         frame_uniforms,
                         textures,
@@ -640,8 +707,62 @@ impl Compositor {
                                 && gr.z_band == band_marker
                         },
                     )?;
+                    if band_deco.under_count > 0 {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let item_ctx = ItemHashContext {
+                            resources,
+                            textures,
+                            has_custom_texture_bind_group: false,
+                            viewport: (width, height),
+                            scale_factor: scale,
+                            debug_mode: self.state.debug_mode,
+                            cursor_xy_bits: Some([
+                                frame_uniforms.cursor_x.to_bits(),
+                                frame_uniforms.cursor_y.to_bits(),
+                            ]),
+                            shader_time_bits: frame_uniforms.time.to_bits(),
+                            frame_number: self.frame_number,
+                        };
+                        let start = band_deco.under_start as usize;
+                        let end = (start + band_deco.under_count as usize)
+                            .min(self.state.scaled_quad_buffer.len());
+                        for inst in &self.state.scaled_quad_buffer[start..end] {
+                            let item = quad_painted_item(inst, &item_ctx, None);
+                            self.state.scene_damage.push_item(item);
+                        }
+                    }
                     if let Some(band_text) = container_text_bands.get(band) {
                         self.push_band_text_items(band_text, (width, height))?;
+                    }
+                    if band_deco.over_count > 0 {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let item_ctx = ItemHashContext {
+                            resources,
+                            textures,
+                            has_custom_texture_bind_group: false,
+                            viewport: (width, height),
+                            scale_factor: scale,
+                            debug_mode: self.state.debug_mode,
+                            cursor_xy_bits: Some([
+                                frame_uniforms.cursor_x.to_bits(),
+                                frame_uniforms.cursor_y.to_bits(),
+                            ]),
+                            shader_time_bits: frame_uniforms.time.to_bits(),
+                            frame_number: self.frame_number,
+                        };
+                        let start = band_deco.over_start as usize;
+                        let end = (start + band_deco.over_count as usize)
+                            .min(self.state.scaled_quad_buffer.len());
+                        for inst in &self.state.scaled_quad_buffer[start..end] {
+                            let item = quad_painted_item(inst, &item_ctx, None);
+                            self.state.scene_damage.push_item(item);
+                        }
                     }
                 }
                 continue;
@@ -2054,6 +2175,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &[],
                 &[],
                 &[],
@@ -2164,6 +2286,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &[],
                 &[],
                 &[],
@@ -2212,6 +2335,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &[],
                 &[],
                 &[],
@@ -2242,6 +2366,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &[],
                 &[],
                 &[],
@@ -2275,6 +2400,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &[],
                 &[],
                 &[],
@@ -2389,6 +2515,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
                 &scroll_targets,
@@ -2432,6 +2559,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
                 &scroll_targets,
@@ -2467,6 +2595,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
                 &scroll_targets,
@@ -2510,6 +2639,7 @@ mod tests {
                 0,
                 0,
                 0,
+                &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
                 &scroll_targets,
@@ -2535,6 +2665,161 @@ mod tests {
                 && plan4.scene_damage.0.height < 40,
             "expected translated window-space damage around y=20..40, got {:?}",
             plan4.scene_damage.0
+        );
+    }
+
+    #[test]
+    fn scroll_rtt_damage_tracks_scroll_text_decoration_quads() {
+        let mut ctx = pollster::block_on(HeadlessContext::new(
+            HeadlessConfig::new(200, 200).software(),
+        ))
+        .expect("headless context");
+        let device = ctx.device().clone();
+        let uniforms = SdfFrameUniforms::new([200.0, 200.0], 0.0, None);
+        let text_plan = ClippedTextPlan {
+            bands: vec![vec![BandText::default()]],
+            scroll: Vec::new(),
+        };
+        let phase_cuts = empty_phase_cuts();
+        let empty_direct = HashSet::new();
+
+        let target = std::sync::Arc::new(
+            ViewTreeTarget::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 200, 100)
+                .expect("scroll rtt target"),
+        );
+        let scroll_keys = vec!["scroller".to_string()];
+        let scroll_info = crate::layout::ScrollContainerInfo {
+            key: "scroller".to_string(),
+            bounds: [0.0, 50.0, 200.0, 100.0],
+            clip: [0.0, 50.0, 200.0, 100.0],
+            offset: (0.0, 0.0),
+            overscan: [0.0; 4],
+            z: 0.0,
+            clip_rounded_rect: None,
+        };
+        let scroll_targets = vec![(
+            "scroller".to_string(),
+            std::sync::Arc::clone(&target),
+            [0.0, 50.0],
+        )];
+        let mut scroll_group = plain_group(vec![Stratum {
+            start: 0,
+            count: 1,
+            backdrop_regions: Vec::new(),
+            region_indices: Vec::new(),
+        }]);
+        scroll_group.scroll_container_key = Some(std::sync::Arc::from("scroller"));
+
+        let bg_quad = Quad::new()
+            .at(0.0, 50.0)
+            .size(200.0, 100.0)
+            .background(Color::BLACK)
+            .to_instance(ctx.compositor_mut());
+        let underline_cyan = Quad::new()
+            .at(20.0, 80.0)
+            .size(80.0, 2.0)
+            .background(Color::BLUE)
+            .to_instance(ctx.compositor_mut());
+        let underline_yellow = Quad::new()
+            .at(20.0, 80.0)
+            .size(80.0, 2.0)
+            .background(Color::GREEN)
+            .to_instance(ctx.compositor_mut());
+
+        let mut scroll_decos = HashMap::new();
+        scroll_decos.insert(
+            "scroller".to_string(),
+            vec![DecoQuadRange {
+                under_start: 0,
+                under_count: 0,
+                over_start: 1,
+                over_count: 1,
+            }],
+        );
+
+        let comp = ctx.compositor_mut();
+        comp.frame_number = 1;
+        comp.state.scaled_quad_buffer = vec![bg_quad, underline_cyan];
+        let _ = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&scroll_group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &scroll_decos,
+                &scroll_keys,
+                std::slice::from_ref(&scroll_info),
+                &scroll_targets,
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 1");
+        {
+            let entry = comp.content_layer_cache.get_or_create("scroller");
+            entry.target = Some(std::sync::Arc::clone(&target));
+            entry.rendered_bounds_size = (200.0, 100.0);
+            entry.mark_rendered(
+                scroll_info.offset,
+                (0.0, 50.0),
+                scroll_info.overscan,
+                1,
+                true,
+            );
+        }
+        comp.state.scene_damage.mark_persistent_scene_valid();
+
+        // Frame 2: only the scroll container's text decoration quad changes color.
+        comp.frame_number = 2;
+        comp.state.scaled_quad_buffer = vec![bg_quad, underline_yellow];
+        let plan2 = comp
+            .plan_clipped_damage(
+                Some(wgpu::Color::BLACK),
+                &uniforms,
+                None,
+                std::slice::from_ref(&scroll_group),
+                &text_plan,
+                &phase_cuts,
+                false,
+                0,
+                0,
+                0,
+                0,
+                &scroll_decos,
+                &scroll_keys,
+                std::slice::from_ref(&scroll_info),
+                &scroll_targets,
+                &empty_direct,
+                &[],
+                0,
+                false,
+                0,
+            )
+            .expect("frame 2");
+        let rtt_dmg = plan2
+            .scroll_rtt_damage
+            .get("scroller")
+            .copied()
+            .expect("changing a scroll decoration quad must produce RTT damage");
+        assert!(
+            rtt_dmg.x <= 20
+                && rtt_dmg.x + rtt_dmg.width >= 100
+                && rtt_dmg.y <= 30
+                && rtt_dmg.y + rtt_dmg.height >= 32,
+            "expected RTT damage covering underline at (20..100, 30..32), got {rtt_dmg:?}"
+        );
+        assert!(
+            !plan2.scene_damage.is_empty(),
+            "visible scroll decoration change must also dirty scene_damage"
         );
     }
 }

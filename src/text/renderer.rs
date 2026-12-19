@@ -853,6 +853,7 @@ impl TextRenderer {
         }
 
         let known_families = Self::collect_known_families(&font_system);
+        Self::configure_generic_families(&mut font_system, &known_families);
 
         Self {
             font_system,
@@ -908,13 +909,110 @@ impl TextRenderer {
         self.family_default_features.get(family)
     }
 
-    /// The family a run shapes in: its own when fontdb knows it, otherwise
-    /// the generic sans-serif family — the same resolution `shape_buffer`
-    /// applies to the run's `Attrs`.
+    /// Maps CSS generic family keywords (`"monospace"`, `"serif"`,
+    /// `"sans-serif"`, `"cursive"`, `"fantasy"`) to their `cosmic_text::Family`.
+    fn parse_generic_family(name: &str) -> Option<Family<'static>> {
+        if name.eq_ignore_ascii_case("monospace") {
+            Some(Family::Monospace)
+        } else if name.eq_ignore_ascii_case("serif") {
+            Some(Family::Serif)
+        } else if name.eq_ignore_ascii_case("sans-serif") {
+            Some(Family::SansSerif)
+        } else if name.eq_ignore_ascii_case("cursive") {
+            Some(Family::Cursive)
+        } else if name.eq_ignore_ascii_case("fantasy") {
+            Some(Family::Fantasy)
+        } else {
+            None
+        }
+    }
+
+    /// Configures fontdb's generic `monospace` and `serif` families to real
+    /// installed faces so `font_family("monospace")` / `font_family("serif")`
+    /// render with crisp platform defaults instead of missing or legacy names.
+    fn configure_generic_families(font_system: &mut FontSystem, known_families: &HashSet<String>) {
+        let mono_candidates: &[&str] = &[
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            "Menlo",
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            "SF Mono",
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            "Monaco",
+            #[cfg(target_os = "windows")]
+            "Consolas",
+            #[cfg(target_os = "windows")]
+            "Cascadia Mono",
+            #[cfg(target_os = "android")]
+            "Droid Sans Mono",
+            #[cfg(target_os = "android")]
+            "Roboto Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "Noto Sans Mono",
+            "Ubuntu Mono",
+            "Menlo",
+            "Consolas",
+            "Courier New",
+        ];
+        if let Some(&name) = mono_candidates
+            .iter()
+            .find(|n| known_families.contains(**n))
+        {
+            font_system.db_mut().set_monospace_family(name);
+        }
+
+        let current_serif = font_system.db().family_name(&Family::Serif).to_string();
+        if !known_families.contains(current_serif.as_str()) {
+            let serif_candidates = [
+                "Georgia",
+                "Times New Roman",
+                "DejaVu Serif",
+                "Liberation Serif",
+                "Noto Serif",
+                "Droid Serif",
+            ];
+            if let Some(&name) = serif_candidates
+                .iter()
+                .find(|n| known_families.contains(**n))
+            {
+                font_system.db_mut().set_serif_family(name);
+            }
+        }
+    }
+
+    /// Resolves a requested font family string (exact face name or CSS generic
+    /// family keyword) to a `cosmic_text::Family` backed by a loaded face,
+    /// falling back to `Family::SansSerif` if unavailable.
+    fn resolve_family<'a>(&'a self, requested: &'a str) -> Family<'a> {
+        if let Some(generic) = Self::parse_generic_family(requested) {
+            let resolved_name = self.font_system.db().family_name(&generic);
+            if self.known_families.contains(resolved_name) {
+                return generic;
+            }
+            return Family::SansSerif;
+        }
+        if self.known_families.contains(requested) {
+            Family::Name(requested)
+        } else {
+            Family::SansSerif
+        }
+    }
+
+    /// The family a run shapes in: its own (or generic target) when fontdb
+    /// knows it, otherwise the generic sans-serif family — the same resolution
+    /// `shape_buffer` applies to the run's `Attrs`.
     fn effective_family<'a>(&'a self, requested: Option<&'a str>) -> &'a str {
-        match requested {
-            Some(family) if self.known_families.contains(family) => family,
-            _ => self.font_system.db().family_name(&Family::SansSerif),
+        let family = match requested {
+            Some(name) => self.resolve_family(name),
+            None => Family::SansSerif,
+        };
+        match family {
+            Family::Name(name) => name,
+            Family::Serif => self.font_system.db().family_name(&Family::Serif),
+            Family::SansSerif => self.font_system.db().family_name(&Family::SansSerif),
+            Family::Cursive => self.font_system.db().family_name(&Family::Cursive),
+            Family::Fantasy => self.font_system.db().family_name(&Family::Fantasy),
+            Family::Monospace => self.font_system.db().family_name(&Family::Monospace),
         }
     }
 
@@ -1024,6 +1122,7 @@ impl TextRenderer {
     /// [`load_font_data`]: Self::load_font_data
     pub fn rebuild_known_families(&mut self) {
         self.known_families = Self::collect_known_families(&self.font_system);
+        Self::configure_generic_families(&mut self.font_system, &self.known_families);
     }
 
     /// Monotonic counter bumped on every successful [`load_font_data`] call.
@@ -1257,14 +1356,7 @@ impl TextRenderer {
         buffer.set_size(width.map(f32::from_bits), None);
 
         let mut attrs = if let Some(family) = run.font_family {
-            // Check if fontdb knows this font family name.  If not (e.g. a
-            // stale virtual alias), fall back to the generic SansSerif which we
-            // configured to a real font at init.
-            if self.known_families.contains(family) {
-                Attrs::new().family(Family::Name(family))
-            } else {
-                Attrs::new().family(Family::SansSerif)
-            }
+            Attrs::new().family(self.resolve_family(family))
         } else {
             Attrs::new()
         };
@@ -1303,11 +1395,7 @@ impl TextRenderer {
                     };
                     let mut span_attrs = attrs.clone().metadata(seg.style_index);
                     if let Some(ref fam) = span_style.font_family {
-                        span_attrs = if self.known_families.contains(fam.as_str()) {
-                            span_attrs.family(Family::Name(fam.as_str()))
-                        } else {
-                            span_attrs.family(Family::SansSerif)
-                        };
+                        span_attrs = span_attrs.family(self.resolve_family(fam.as_str()));
                     }
                     if let Some(w) = span_style.weight {
                         span_attrs = span_attrs.weight(Weight(w.to_value()));
@@ -1342,9 +1430,10 @@ impl TextRenderer {
                             span_style.font_family.as_deref().or(run.font_family),
                         );
                         let feats = span_style.font_features.as_ref().or(run.font_features);
-                        if let Some(resolved_feats) = self.resolve_font_features(eff_fam, feats) {
-                            span_attrs = span_attrs.font_features(resolved_feats);
-                        }
+                        let resolved_feats = self
+                            .resolve_font_features(eff_fam, feats)
+                            .unwrap_or_default();
+                        span_attrs = span_attrs.font_features(resolved_feats);
                     }
                     if span_style.underline {
                         span_attrs = span_attrs.underline(cosmic_text::UnderlineStyle::Single);

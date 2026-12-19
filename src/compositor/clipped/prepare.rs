@@ -56,6 +56,24 @@ pub(super) struct ClippedPhaseSummary {
     pub phase_cuts: PhaseCuts,
 }
 
+/// Decoration quad ranges (`under_text` behind glyphs, `over_text` above glyphs)
+/// stored in `CompositorState::scaled_quad_buffer`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct DecoQuadRange {
+    pub under_start: u32,
+    pub under_count: u32,
+    pub over_start: u32,
+    pub over_count: u32,
+}
+
+struct UploadedDecorationQuads {
+    under_quad_start: u32,
+    under_quad_count: u32,
+    edit_quad_start: u32,
+    edit_quad_count: u32,
+    scroll_decos: HashMap<String, Vec<DecoQuadRange>>,
+}
+
 /// All prepared CPU state, uploaded GPU buffers, and resolved targets needed
 /// to encode a clipped frame's render passes.
 pub(super) struct PreparedClippedFrame {
@@ -78,6 +96,7 @@ pub(super) struct PreparedClippedFrame {
     pub under_quad_count: u32,
     pub edit_quad_start: u32,
     pub edit_quad_count: u32,
+    pub scroll_decos: HashMap<String, Vec<DecoQuadRange>>,
     pub frame_uniforms: SdfFrameUniforms,
     pub frame_bind_group: wgpu::BindGroup,
     pub wgpu_clear_color: Option<wgpu::Color>,
@@ -173,15 +192,23 @@ impl Compositor {
             quiescent,
         )?;
 
-        let (under_quad_start, under_quad_count, edit_quad_start, edit_quad_count) = self
-            .append_decoration_quads_and_upload(
-                &device,
-                &queue,
-                group_ranges.len() as u32,
-                scale,
-                needs_scaling,
-                max_z,
-            )?;
+        let UploadedDecorationQuads {
+            under_quad_start,
+            under_quad_count,
+            edit_quad_start,
+            edit_quad_count,
+            scroll_decos,
+        } = self.append_decoration_quads_and_upload(
+            &device,
+            &queue,
+            group_ranges.len() as u32,
+            &converted.fitted_scroll_infos,
+            &direct_scroll_keys,
+            &phases.phase_cuts,
+            scale,
+            needs_scaling,
+            max_z,
+        )?;
 
         // Prepare frame uniforms (steps cursor smoothing at most once per frame timestamp).
         let frame_uniforms = self.frame_uniforms([width as f32, height as f32], time, cursor);
@@ -267,6 +294,7 @@ impl Compositor {
             under_quad_count,
             edit_quad_start,
             edit_quad_count,
+            scroll_decos,
             frame_uniforms,
             frame_bind_group,
             wgpu_clear_color,
@@ -1100,31 +1128,100 @@ impl Compositor {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         group_count: u32,
+        #[cfg_attr(not(feature = "text"), allow(unused_variables))]
+        scroll_containers: &[ScrollContainerInfo],
+        #[cfg_attr(not(feature = "text"), allow(unused_variables))] direct_scroll_keys: &HashSet<
+            String,
+        >,
+        #[cfg_attr(not(feature = "text"), allow(unused_variables))] phase_cuts: &PhaseCuts,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] scale: f32,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] needs_scaling: bool,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] max_z: f32,
-    ) -> Result<(u32, u32, u32, u32), CompositorError> {
+    ) -> Result<UploadedDecorationQuads, CompositorError> {
         let (under_quad_start, under_quad_count, edit_quad_start, edit_quad_count);
+        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
+        let mut scroll_decos: HashMap<String, Vec<DecoQuadRange>> = HashMap::new();
         #[cfg(feature = "text")]
         {
+            use crate::compositor::render::text_helpers::{
+                TextDecorationQuads, collect_item_text_decorations,
+            };
+
             let text_items = std::mem::take(&mut self.state.text.queued_text);
             let resources = self
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let decos = crate::compositor::render::text_helpers::generate_text_decoration_quads(
-                &mut self.state,
-                resources,
-                &text_items,
-                scale,
-                true,
-            );
+
+            // The records of the edited text a frame shows start empty each frame.
+            self.state.text.clear_edit_records();
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            self.state.edit_text_layouts.clear();
+
+            let mut main_decos = TextDecorationQuads::default();
+            let mut scroll_buckets: HashMap<String, Vec<TextDecorationQuads>> = HashMap::new();
+
+            if let Some(text_renderer) = resources.text.text_renderer.as_mut() {
+                for text in &text_items {
+                    if let Some(ref scroll_key) = text.scroll_container_key {
+                        let clip_bounds = if direct_scroll_keys.contains(scroll_key.as_ref())
+                            && let Some(sc) = scroll_containers
+                                .iter()
+                                .find(|sc| sc.key == scroll_key.as_ref())
+                        {
+                            Some(super::intersect_logical_clip(text.clip_bounds, sc.clip))
+                        } else {
+                            text.clip_bounds
+                        };
+                        let cuts = phase_cuts
+                            .scroll
+                            .get(scroll_key.as_ref())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let band = crate::compositor::z_band::band_of(cuts, text.z_index) as usize;
+                        let bands = scroll_buckets
+                            .entry(scroll_key.as_ref().to_owned())
+                            .or_insert_with(|| {
+                                (0..=cuts.len())
+                                    .map(|_| TextDecorationQuads::default())
+                                    .collect()
+                            });
+                        if band >= bands.len() {
+                            bands.resize_with(band + 1, TextDecorationQuads::default);
+                        }
+                        collect_item_text_decorations(
+                            &mut self.state,
+                            text_renderer,
+                            text,
+                            clip_bounds,
+                            scale,
+                            true,
+                            &mut bands[band],
+                        );
+                    } else {
+                        collect_item_text_decorations(
+                            &mut self.state,
+                            text_renderer,
+                            text,
+                            text.clip_bounds,
+                            scale,
+                            true,
+                            &mut main_decos,
+                        );
+                    }
+                }
+            }
             self.state.text.queued_text = text_items;
 
-            let max_z = decos
+            let max_z = main_decos
                 .under_text
                 .iter()
-                .chain(decos.over_text.iter())
+                .chain(main_decos.over_text.iter())
+                .chain(scroll_buckets.values().flat_map(|bands| {
+                    bands
+                        .iter()
+                        .flat_map(|b| b.under_text.iter().chain(b.over_text.iter()))
+                }))
                 .map(|q| q.position[2])
                 .fold(max_z, f32::max);
             self.state.current_max_z = Some(max_z);
@@ -1145,9 +1242,32 @@ impl Compositor {
             };
 
             (under_quad_start, under_quad_count) =
-                push_decos(&decos.under_text, &mut self.state.scaled_quad_buffer);
+                push_decos(&main_decos.under_text, &mut self.state.scaled_quad_buffer);
             (edit_quad_start, edit_quad_count) =
-                push_decos(&decos.over_text, &mut self.state.scaled_quad_buffer);
+                push_decos(&main_decos.over_text, &mut self.state.scaled_quad_buffer);
+
+            for (key, bands) in scroll_buckets {
+                let mut ranges = Vec::with_capacity(bands.len());
+                let mut any = false;
+                for band in &bands {
+                    let (under_start, under_count) =
+                        push_decos(&band.under_text, &mut self.state.scaled_quad_buffer);
+                    let (over_start, over_count) =
+                        push_decos(&band.over_text, &mut self.state.scaled_quad_buffer);
+                    if under_count > 0 || over_count > 0 {
+                        any = true;
+                    }
+                    ranges.push(DecoQuadRange {
+                        under_start,
+                        under_count,
+                        over_start,
+                        over_count,
+                    });
+                }
+                if any {
+                    scroll_decos.insert(key, ranges);
+                }
+            }
         }
         #[cfg(not(feature = "text"))]
         {
@@ -1197,12 +1317,13 @@ impl Compositor {
                 );
         }
 
-        Ok((
+        Ok(UploadedDecorationQuads {
             under_quad_start,
             under_quad_count,
             edit_quad_start,
             edit_quad_count,
-        ))
+            scroll_decos,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
