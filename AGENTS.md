@@ -526,3 +526,16 @@ Keep `CHANGELOG.md` `## [Unreleased]` current: every user-visible feature, fix,
 or breaking change gets a bullet under `## [Unreleased]` (`### Breaking`,
 `### Added`, `### Changed`, or `### Fixed`) in the same commit. Skip purely
 internal chores, CI tweaks, and refactors.
+
+Keep documentation in sync as part of the same task (never wait to be asked):
+- **Rustdoc:** document every new *or behavior-changed* public API, builder, or
+  feature flag (including updated semantics on existing methods) and verify
+  clean `cargo doc --no-deps`.
+- **In-repo docs:** update `README.md` and the relevant `docs/reference/*` page
+  whenever a public capability, feature flag, limit, or supported platform
+  changes.
+- **Website (`../lumina-website`):** when a user-facing engine capability,
+  feature flag, or public API story changes, update `engine.html` and/or
+  `docs/index.html` + `docs/getting-started.html` in `../lumina-website` and
+  run `./build.sh docs`. Skip internal refactors and narrow bugfixes that do
+  not change documented capabilities.
