@@ -97,12 +97,19 @@ impl ChildAnimation {
     }
 
     /// Sets the enter away-state.
+    ///
+    /// Passing [`ViewTransition::identity`] skips the enter spring and stagger
+    /// delay so mounted children start settled immediately while still
+    /// participating in FLIP layout animations.
     pub fn enter(mut self, transition: ViewTransition) -> Self {
         self.enter = transition;
         self
     }
 
     /// Sets the exit away-state (otherwise the enter shape reversed).
+    ///
+    /// Passing [`ViewTransition::identity`] snaps exits immediately without
+    /// retaining a frozen exit ghost.
     pub fn exit(mut self, transition: ViewTransition) -> Self {
         self.exit = Some(transition);
         self

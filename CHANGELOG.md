@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Presence `ViewTransition::identity()` enter/exit no-op snapping:** `ViewTree::freeze_presence_exits` and `capture_presence_exits_from` now skip capturing frozen `Ghost`s when an exiting child's resolved exit transition is `ViewTransition::identity()`, and `PresenceState::seed` starts identity enters settled immediately (skipping the enter spring and stagger delay while keeping FLIP layout tracking intact). Eliminates full-opacity frozen exit ghosts from FLIP-only `animate_children` containers (such as `segmented_control` and `tabs`) bleeding through transparent rows in cached `Overflow::Scroll` containers, and stops identity-enter mounts from blocking `ContentLayerCache` quiescence.
 - **Flat-path equal-`z` layering across layered `Frame` verbs:** `Frame::view_tree`, `Frame::animated_view_tree`, `HeadlessFrame::view_tree`, `HeadlessFrame::animated_view_tree`, `quads`, `add_render_data`, and `positioned_text` now preserve per-submission call order in `SortedRenderData` when `z` values tie, so an earlier tree's text (and text decorations) no longer leaks over a later tree's quads or RTT image at the same `z`. Text span backgrounds (`under_text`) and underlines/strikethroughs/selections/carets (`over_text`) now sort by explicit `ItemKind` at the owning text's exact `(layer, z, call_order)` instead of synthetic `±0.001` `z` offsets.
 
 ## [0.2.0] - 2026-12-19

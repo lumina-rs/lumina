@@ -148,9 +148,10 @@ pub(crate) struct PresenceState {
 impl PresenceState {
     /// Seeds a freshly-tracked key: an enter (from the away-state) or, when a
     /// ghost for this key is still exiting, a re-enter from that ghost's
-    /// progress so it reverses seamlessly. Under reduced motion it seeds at
-    /// identity (appears in place). The stagger delay applies only to fresh
-    /// enters — a re-enter resumes immediately, and reduced motion skips it.
+    /// progress so it reverses seamlessly. Under reduced motion or an identity
+    /// enter transition it seeds settled at identity (no-op enter spring) while
+    /// still recording `prev_bounds` so subsequent FLIP moves animate normally.
+    /// The stagger delay applies only to fresh non-identity enters.
     fn seed(
         spec: &ResolvedChildSpec,
         bounds: Rect,
@@ -158,7 +159,8 @@ impl PresenceState {
         motion: MotionPreference,
     ) -> Self {
         let reduce = motion.prefers_reduced();
-        let start = if reduce {
+        let skip_enter = reduce || spec.enter_away.is_identity();
+        let start = if skip_enter {
             1.0
         } else {
             ghost_progress.unwrap_or(0.0)
@@ -166,7 +168,7 @@ impl PresenceState {
         let mut enter = Spring1D::new(start).configure(spec.spring);
         enter.set_target(1.0);
         let mv = Spring::new(Vec2::ZERO).configure(spec.spring);
-        let delay = if reduce || ghost_progress.is_some() {
+        let delay = if skip_enter || ghost_progress.is_some() {
             0.0
         } else {
             spec.enter_delay
@@ -642,8 +644,8 @@ impl ViewTree {
     ) {
         for spec in exits {
             self.presence_exited_keys.push(spec.key.clone());
-            if self.motion_preference.prefers_reduced() {
-                continue; // reduced motion: the exit snaps — no ghost
+            if self.motion_preference.prefers_reduced() || spec.exit_away.is_identity() {
+                continue; // reduced motion or identity exit: snap immediately — no ghost
             }
             if self.presence_ghosts.iter().any(|g| g.key == spec.key) {
                 continue; // already animating out from an earlier rebuild
@@ -699,8 +701,8 @@ impl ViewTree {
                 continue; // survived the swap
             }
             self.presence_exited_keys.push(spec.key.clone());
-            if self.motion_preference.prefers_reduced() {
-                continue; // reduced motion: the exit snaps — no ghost
+            if self.motion_preference.prefers_reduced() || spec.exit_away.is_identity() {
+                continue; // reduced motion or identity exit: snap immediately — no ghost
             }
             if self.presence_ghosts.iter().any(|g| g.key == spec.key) {
                 continue; // migrated ghost, already animating out

@@ -1867,3 +1867,145 @@ fn patch_subtree_reduced_motion_snaps_and_survivor_keeps_transform() {
     state.update_presence_animations(&mut tree, PRESENCE_DT);
     assert!(!state.presence.contains_key("b"));
 }
+
+#[test]
+fn identity_enter_and_exit_snap_across_set_root_patch_subtree_and_overlay() {
+    use crate::api::{Position, ViewTransition};
+
+    let build_bar = |pill_left: f32| {
+        let identity = ViewTransition::identity();
+        View::new()
+            .key("seg-bar")
+            .style(Style::new().row().width(240.0).height(32.0))
+            .animate_children(
+                ChildAnimation::new()
+                    .enter(identity.clone())
+                    .exit(identity)
+                    .layout(false),
+            )
+            .child(
+                View::new()
+                    .key("seg-bar::indicator")
+                    .style(
+                        Style::new()
+                            .position(Position::Absolute)
+                            .left(pill_left)
+                            .top(2.0)
+                            .width(80.0)
+                            .height(28.0)
+                            .background(Color::rgb(60, 120, 240)),
+                    )
+                    .animate_layout(true),
+            )
+            .child(
+                View::new()
+                    .key("seg-bar-0")
+                    .style(Style::new().width(80.0).height(32.0)),
+            )
+            .child(
+                View::new()
+                    .key("seg-bar-1")
+                    .style(Style::new().width(80.0).height(32.0)),
+            )
+    };
+
+    let wrap_panel = |child: View| {
+        View::new()
+            .key("inspector-body")
+            .style(Style::new().width(300.0).height(200.0))
+            .child(child)
+    };
+
+    // 1. Mount + FLIP + unmount via patch_subtree:
+    //    Mount is immediately quiescent (no enter spring), FLIP still glides,
+    //    and unmounting captures zero exit ghosts and releases presence state.
+    let mut tree = ViewTree::new(
+        View::new()
+            .key("root")
+            .style(Style::new().width(400.0).height(300.0))
+            .child(wrap_panel(build_bar(0.0))),
+    )
+    .unwrap();
+    tree.compute_layout(400.0, 300.0).unwrap();
+    let mut state = InteractionContext::new();
+    let active_on_mount = state.update_presence_animations(&mut tree, PRESENCE_DT);
+    assert!(
+        !active_on_mount && !tree.has_active_presence(&state),
+        "identity enter must be immediately quiescent on mount"
+    );
+    let _ = gen_scene(&mut tree);
+
+    // Moving the pill still triggers a FLIP glide.
+    tree.patch_subtree("inspector-body", wrap_panel(build_bar(80.0)))
+        .unwrap();
+    tree.compute_layout(400.0, 300.0).unwrap();
+    assert!(
+        state.update_presence_animations(&mut tree, PRESENCE_DT),
+        "FLIP-enabled pill must still glide when its layout box moves"
+    );
+    while state.update_presence_animations(&mut tree, PRESENCE_DT) {}
+    let _ = gen_scene(&mut tree);
+
+    // Unmounting the whole segmented control via patch_subtree snaps with zero ghosts.
+    tree.patch_subtree(
+        "inspector-body",
+        wrap_panel(View::new().key("transparent-row")),
+    )
+    .unwrap();
+    tree.compute_layout(400.0, 300.0).unwrap();
+    assert!(
+        tree.presence_ghosts.is_empty(),
+        "identity exit via patch_subtree must capture no ghosts"
+    );
+    let active_on_exit = state.update_presence_animations(&mut tree, PRESENCE_DT);
+    assert!(
+        !active_on_exit && !tree.has_active_presence(&state),
+        "identity exit must stay quiescent"
+    );
+    assert!(!state.presence.contains_key("seg-bar-0"));
+    assert!(!state.presence.contains_key("seg-bar::indicator"));
+
+    // 2. Unmount via set_root captures zero ghosts.
+    tree.set_root(
+        View::new()
+            .key("root")
+            .style(Style::new().width(400.0).height(300.0))
+            .child(wrap_panel(build_bar(0.0))),
+    )
+    .unwrap();
+    tree.compute_layout(400.0, 300.0).unwrap();
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+    let _ = gen_scene(&mut tree);
+
+    tree.set_root(
+        View::new()
+            .key("root")
+            .style(Style::new().width(400.0).height(300.0))
+            .child(wrap_panel(View::new().key("empty"))),
+    )
+    .unwrap();
+    tree.compute_layout(400.0, 300.0).unwrap();
+    assert!(
+        tree.presence_ghosts.is_empty(),
+        "identity exit via set_root must capture no ghosts"
+    );
+    assert!(!state.update_presence_animations(&mut tree, PRESENCE_DT));
+    assert!(!state.presence.contains_key("seg-bar-0"));
+
+    // 3. Unmount via set_overlay replacement captures zero ghosts.
+    let mut overlay1 = ViewTree::new(build_bar(0.0)).unwrap();
+    overlay1.compute_layout(240.0, 32.0).unwrap();
+    let _ = gen_scene(&mut overlay1);
+    tree.set_overlay(OverlayLayer::new("popover", overlay1));
+    state.update_presence_animations(&mut tree, PRESENCE_DT);
+
+    let mut overlay2 = ViewTree::new(View::new().key("popover-empty")).unwrap();
+    overlay2.compute_layout(240.0, 32.0).unwrap();
+    tree.set_overlay(OverlayLayer::new("popover", overlay2));
+    assert!(
+        !tree.has_active_presence(&state),
+        "identity exit via set_overlay must capture no ghosts"
+    );
+    assert!(!state.update_presence_animations(&mut tree, PRESENCE_DT));
+    assert!(!state.presence.contains_key("seg-bar-0"));
+}

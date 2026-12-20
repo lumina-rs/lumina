@@ -2327,3 +2327,209 @@ fn in_place_texture_updates_invalidate_cached_scroll_container() {
         "frame 5 must show updated blue texture, got {sample5:?}"
     );
 }
+
+/// Removing an `animate_children` control with `ViewTransition::identity()`
+/// enter/exit (such as `segmented_control` or `tabs`) inside a cached
+/// `Overflow::Scroll` container and replacing that row with a transparent
+/// container must leave zero stale pixels on the very next frame — neither
+/// from an identity exit ghost nor from stale scroll RTT pixels.
+#[test]
+#[ignore = "requires GPU backend"]
+fn removing_identity_presence_control_in_cached_scroll_leaves_no_stale_pixels() {
+    use lumina::api::{ChildAnimation, Position, Style, ViewTransition};
+    use lumina::{HeadlessConfig, HeadlessContext};
+
+    const DT: f32 = 1.0 / 60.0;
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(W, H)))
+        .expect("headless context");
+    let mut state = InteractionContext::new();
+
+    let build_segmented_body = || {
+        let identity = ViewTransition::identity();
+        View::new()
+            .key("inspector-content")
+            .style(Style::new().column().width(W as f32).height(300.0))
+            .child(View::new().style(Style::new().width(W as f32).height(40.0)))
+            .child(
+                View::new()
+                    .key("quick-presets")
+                    .style(
+                        Style::new()
+                            .row()
+                            .width(180.0)
+                            .height(32.0)
+                            .background(Color::rgb(200, 30, 30)),
+                    )
+                    .animate_children(
+                        ChildAnimation::new()
+                            .enter(identity.clone())
+                            .exit(identity)
+                            .layout(false),
+                    )
+                    .child(
+                        View::new()
+                            .key("quick-presets::indicator")
+                            .style(
+                                Style::new()
+                                    .position(Position::Absolute)
+                                    .left(2.0)
+                                    .top(2.0)
+                                    .width(56.0)
+                                    .height(28.0)
+                                    .background(Color::rgb(240, 40, 40)),
+                            )
+                            .animate_layout(true),
+                    )
+                    .child(
+                        View::new().key("quick-presets-0").style(
+                            Style::new()
+                                .width(60.0)
+                                .height(32.0)
+                                .background(Color::rgb(220, 20, 20)),
+                        ),
+                    )
+                    .child(
+                        View::new().key("quick-presets-1").style(
+                            Style::new()
+                                .width(60.0)
+                                .height(32.0)
+                                .background(Color::rgb(220, 20, 20)),
+                        ),
+                    )
+                    .child(
+                        View::new().key("quick-presets-2").style(
+                            Style::new()
+                                .width(60.0)
+                                .height(32.0)
+                                .background(Color::rgb(220, 20, 20)),
+                        ),
+                    ),
+            )
+    };
+
+    let build_transparent_replacement = || {
+        View::new()
+            .key("inspector-content")
+            .style(Style::new().column().width(W as f32).height(300.0))
+            .child(View::new().style(Style::new().width(W as f32).height(40.0)))
+            .child(
+                // Transparent row at the exact same y = 40..72 band, with only a small
+                // right-aligned button so x = 20..120 has zero opaque coverage.
+                View::new()
+                    .key("transparent-row")
+                    .style(Style::new().row().width(180.0).height(32.0))
+                    .child(View::new().style(Style::new().width(140.0).height(32.0)))
+                    .child(
+                        View::new().style(
+                            Style::new()
+                                .width(32.0)
+                                .height(32.0)
+                                .background(Color::rgb(40, 180, 80)),
+                        ),
+                    ),
+            )
+    };
+
+    let wrap_scroll = |body: View| {
+        View::new()
+            .key("inspector-scroll")
+            .style(
+                Style::new()
+                    .width(W as f32)
+                    .height(H as f32)
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(true),
+            )
+            .child(body)
+    };
+
+    let mut tree = ViewTree::new(wrap_scroll(build_segmented_body())).expect("tree");
+    let render_frame = |ctx: &mut HeadlessContext,
+                        tree: &mut ViewTree,
+                        state: &mut InteractionContext|
+     -> (bool, Vec<u8>) {
+        tree.compute_layout(W as f32, H as f32).expect("layout");
+        state.update_presence_animations(tree, DT);
+        let quiescent = !tree.should_bypass_content_caches(state);
+        let valid = if quiescent {
+            ctx.compositor()
+                .valid_content_layer_keys_for_frame(tree, 1.0, tree.rebuild_counter())
+        } else {
+            std::collections::HashSet::new()
+        };
+        let hit = valid.contains("inspector-scroll");
+        let scene = tree.generate_clipped_scene_with_cache(state, 1.0, &valid);
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        let target_view = ctx.render_target().view.clone();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("identity presence scroll cache test"),
+        });
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &target_view,
+                &scene.quad_groups,
+                Some(Color::rgb(26, 26, 26)),
+                0.0,
+                None,
+                scene.rebuild_counter,
+                &scene.scroll_containers,
+                &[],
+                quiescent,
+                None,
+            )
+            .expect("render");
+        queue.submit(std::iter::once(encoder.finish()));
+        let pixels = ctx.read_pixels().expect("read pixels");
+        assert!(
+            ctx.last_fidelity_report().is_complete(),
+            "unexpected fidelity drop: {:?}",
+            ctx.last_fidelity_report()
+        );
+        (hit, pixels)
+    };
+
+    // Frame 1: renders the red segmented control and marks the cache quiescent
+    // immediately (identity enter must not hold has_active_presence open).
+    let (hit1, px1) = render_frame(&mut ctx, &mut tree, &mut state);
+    assert!(!hit1, "frame 1 populates cache");
+    assert!(
+        !tree.has_active_presence(&state),
+        "identity enter must not keep presence active"
+    );
+    let red_px = crate::common::pixel_at(&px1, 60, 56, W).expect("red_px");
+    assert!(
+        red_px[0] > 180 && red_px[1] < 60 && red_px[2] < 60,
+        "frame 1 must show red segmented control at (60, 56), got {red_px:?}"
+    );
+
+    // Frame 2: steady frame immediately hits ContentLayerCache.
+    let (hit2, _) = render_frame(&mut ctx, &mut tree, &mut state);
+    assert!(
+        hit2,
+        "frame 2 must hit ContentLayerCache immediately after identity-enter mount"
+    );
+
+    // Frame 3: patch_subtree removes segmented control and puts a transparent row in
+    // its place. The very next frame must show clean CLEAR pixels at (60, 56).
+    tree.patch_subtree("inspector-content", build_transparent_replacement())
+        .expect("patch_subtree");
+    let (hit3, px3) = render_frame(&mut ctx, &mut tree, &mut state);
+    assert!(!hit3, "rebuilt scroll content must re-render");
+    assert!(
+        !tree.has_active_presence(&state),
+        "identity exit must not leave presence ghosts active"
+    );
+    let bg_px = crate::common::pixel_at(&px3, 60, 56, W).expect("bg_px");
+    let expected_clear = crate::common::pixel_at(&px3, 10, 10, W).expect("expected_clear");
+    assert_eq!(
+        bg_px, expected_clear,
+        "vacated segmented_control area behind transparent row must match clear background, got {bg_px:?} vs {expected_clear:?}"
+    );
+    let green_px = crate::common::pixel_at(&px3, 156, 56, W).expect("green_px");
+    assert!(
+        green_px[1] > 140 && green_px[0] < 80,
+        "replacement row's right-aligned button must render at (156, 56), got {green_px:?}"
+    );
+}

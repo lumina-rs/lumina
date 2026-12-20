@@ -358,3 +358,30 @@ fn collect_recurses_into_nested_containers() {
     keys.sort();
     assert_eq!(keys, ["x", "y"]);
 }
+
+#[test]
+fn identity_enter_seeds_settled_ignoring_stagger_and_still_flips() {
+    let mut spec = spec_with(ViewTransition::identity());
+    spec.enter_delay = 0.25;
+    spec.layout = true;
+
+    let origin = Rect::new(10.0, 20.0, 80.0, 32.0);
+    let mut state = PresenceState::seed(&spec, origin, None, MotionPreference::NoPreference);
+
+    assert!(
+        !state.is_animating(),
+        "identity enter must start settled without spinning a no-op enter spring"
+    );
+    assert!(state.sample((80.0, 32.0)).is_identity());
+
+    // Subsequent layout move must still trigger a FLIP spring.
+    let moved = Rect::new(110.0, 20.0, 80.0, 32.0);
+    state.reconcile(&spec, moved, moved, MotionPreference::NoPreference);
+    assert!(state.is_animating(), "FLIP move must animate normally");
+    let nt = state.sample((80.0, 32.0));
+    assert!(
+        (nt.offset.0 - (-100.0)).abs() < 1e-3,
+        "FLIP offset should start at old - new (-100), got {}",
+        nt.offset.0
+    );
+}
