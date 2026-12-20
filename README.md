@@ -175,7 +175,7 @@ Not an afterthought. Not a checkbox. Real accessibility:
 
 ```toml
 [dependencies]
-lumina-engine = "0.1"   # imported in Rust as `use lumina::…`
+lumina-engine = "0.2"   # imported in Rust as `use lumina::…`
 ```
 
 ```rust

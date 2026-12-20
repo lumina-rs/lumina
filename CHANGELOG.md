@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 - **Async `wasm32` swapchain screenshot readback:** added `TextureReadback::read_pixels_async`, requested `COPY_SRC | COPY_DST` on `wgpu::Backend::BrowserWebGpu` surfaces (where `wgpu`'s `Surface::get_capabilities` reports `RENDER_ATTACHMENT` only despite WebGPU supporting both flags on standard canvas formats), and wired `Renderer::request_screenshot` / `take_screenshot` on `wasm32` via `wasm_bindgen_futures::spawn_local` + redraw wake, enabling non-blocking WebGPU canvas frame capture for browser devtools and `lumina-mcp`.
 - **RTL layout & logical `Style` primitives (Phase 1):**
