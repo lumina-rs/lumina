@@ -992,7 +992,7 @@ impl Compositor {
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
-        let default_capture = self.state.backdrop_config.capture_scale;
+        let default_capture = self.state.backdrop_config.effective_capture_scale();
         let physical = self.state.physical_size;
         let resources = self
             .resources
@@ -1154,7 +1154,9 @@ impl Compositor {
         let placed_rects: Vec<_> = expanded_rects
             .iter()
             .zip(regions)
-            .map(|(expanded, region)| placement.place(expanded, region.config.capture_scale))
+            .map(|(expanded, region)| {
+                placement.place(expanded, region.config.effective_capture_scale())
+            })
             .collect();
         let blend_space = self.blend_space();
 

@@ -664,7 +664,7 @@ pub(crate) fn backdrop_composite_hash(
         &mut h,
         &[
             config.blur_radius,
-            config.capture_scale,
+            config.effective_capture_scale(),
             config.effect_strength,
             config.vibrancy,
             config.brightness,

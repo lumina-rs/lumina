@@ -55,7 +55,7 @@ impl Compositor {
         // pool must be too — they're paired.
         let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
             (width, height),
-            self.state.backdrop_config.capture_scale,
+            self.state.backdrop_config.effective_capture_scale(),
         );
         resources.region_blur_pool = Some(RegionBlurPool::new(
             device,
@@ -119,7 +119,7 @@ impl Compositor {
             if let Some(ref mut pool) = resources.region_blur_pool {
                 let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
                     (width, height),
-                    self.state.backdrop_config.capture_scale,
+                    self.state.backdrop_config.effective_capture_scale(),
                 );
                 swapped_blur_pool = pool.resize(device, blur_w, blur_h)?;
             }
@@ -435,7 +435,7 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
         let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
             self.state.physical_size,
-            self.state.backdrop_config.capture_scale,
+            self.state.backdrop_config.effective_capture_scale(),
         );
 
         resources.region_blur_pool = Some(RegionBlurPool::new(

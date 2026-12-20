@@ -371,11 +371,21 @@ pub(super) fn place(
     };
 
     // Represent the view's oriented box as an axis-aligned rect centered on
-    // the painted center, plus `total_rot` about that center. When `total_rot`
-    // is zero this collapses to `Rect::new(x, y, w, h)` directly.
-    let bounds = if total_rot != 0.0 {
+    // the painted center, plus `total_rot` about that center. `Style::scale_3d`
+    // scales only this view's own quad (never children) about `transform_origin`
+    // before planar rotation — or about `[0.5, 0.5]` when an ancestor rotated
+    // this view's frame (`view_tree_scene` centers inherited-rotation quads).
+    let [sx, sy, _] = style.scale_3d_val();
+    let sw = w * sx.abs();
+    let sh = h * sy.abs();
+    let bounds = if parent.rotation != 0.0 {
         let (hdx, hdy) = rotate_vec(w * 0.5, h * 0.5, total_rot);
-        Rect::new(frame_x + hdx - w * 0.5, frame_y + hdy - h * 0.5, w, h)
+        Rect::new(frame_x + hdx - sw * 0.5, frame_y + hdy - sh * 0.5, sw, sh)
+    } else if own_rot != 0.0 || sx != 1.0 || sy != 1.0 {
+        let ox = w * style.transform_origin[0];
+        let oy = h * style.transform_origin[1];
+        let (cdx, cdy) = rotate_vec((w * 0.5 - ox) * sx, (h * 0.5 - oy) * sy, own_rot);
+        Rect::new(x + ox + cdx - sw * 0.5, y + oy + cdy - sh * 0.5, sw, sh)
     } else {
         Rect::new(x, y, w, h)
     };
@@ -2351,5 +2361,92 @@ mod tests {
             screen_y,
             scroll_amount
         );
+    }
+
+    #[test]
+    fn hit_test_and_rendered_bounds_honor_scale_3d_and_transform_origin() {
+        // 1. Uniform scale 2.0 about default center [0.5, 0.5]:
+        //    layout [100..160, 100..140] -> painted [70..190, 80..160].
+        let scaled = View::new().key("scaled").style(
+            Style::new()
+                .position(crate::api::Position::Absolute)
+                .left(100.0)
+                .top(100.0)
+                .width(60.0)
+                .height(40.0)
+                .scale_uniform(2.0),
+        );
+        let scaled_id = scaled.id();
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(scaled);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        let rendered = get_rendered_bounds(&tree, scaled_id).expect("rendered bounds");
+        assert!((rendered.x - 70.0).abs() < 1e-3, "got {rendered:?}");
+        assert!((rendered.y - 80.0).abs() < 1e-3, "got {rendered:?}");
+        assert!((rendered.width - 120.0).abs() < 1e-3, "got {rendered:?}");
+        assert!((rendered.height - 80.0).abs() < 1e-3, "got {rendered:?}");
+
+        // Outside unscaled [100..160], inside scaled [70..190].
+        assert_eq!(node_at(&tree, 80.0, 120.0), Some(scaled_id));
+        assert_eq!(node_at(&tree, 180.0, 120.0), Some(scaled_id));
+        // Outside scaled box.
+        assert_ne!(node_at(&tree, 65.0, 120.0), Some(scaled_id));
+
+        // 2. Non-uniform scale_3d with origin [0.0, 0.0] + 90° planar rotation:
+        //    [0..40, 0..20] scaled by (2.0, 0.5) -> [0..80, 0..10],
+        //    rotated +90° around (100, 100) -> x in [90..100], y in [100..180].
+        let combo = View::new().key("combo").style(
+            Style::new()
+                .position(crate::api::Position::Absolute)
+                .left(100.0)
+                .top(100.0)
+                .width(40.0)
+                .height(20.0)
+                .transform_origin(0.0, 0.0)
+                .scale_3d(2.0, 0.5, 1.0)
+                .rotate(std::f32::consts::FRAC_PI_2),
+        );
+        let combo_id = combo.id();
+        let root2 = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(combo);
+        let mut tree2 = ViewTree::new(root2).expect("tree2");
+        tree2.compute_layout(400.0, 400.0).expect("layout2");
+
+        // Inside rotated+scaled strip [90..100, 100..180].
+        assert_eq!(node_at(&tree2, 95.0, 170.0), Some(combo_id));
+        // Unrotated scaled area [100..180, 100..110] must miss.
+        assert_ne!(node_at(&tree2, 150.0, 105.0), Some(combo_id));
+
+        // 3. Quad-only scale_3d on a parent must NOT scale its child's hit box.
+        let child = View::new()
+            .key("child")
+            .style(Style::new().width(20.0).height(20.0));
+        let child_id = child.id();
+        let parent = View::new()
+            .key("parent")
+            .style(
+                Style::new()
+                    .position(crate::api::Position::Absolute)
+                    .left(100.0)
+                    .top(100.0)
+                    .width(60.0)
+                    .height(60.0)
+                    .scale_uniform(2.0),
+            )
+            .child(child);
+        let parent_id = parent.id();
+        let root3 = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(parent);
+        let mut tree3 = ViewTree::new(root3).expect("tree3");
+        tree3.compute_layout(400.0, 400.0).expect("layout3");
+
+        // Child stays at [100..120, 100..120], while parent's scaled quad covers [70..190].
+        assert_eq!(node_at(&tree3, 110.0, 110.0), Some(child_id));
+        assert_eq!(node_at(&tree3, 80.0, 80.0), Some(parent_id));
     }
 }

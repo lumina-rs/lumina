@@ -1449,7 +1449,7 @@ impl Compositor {
                     resources,
                     device,
                     &frame_regions,
-                    self.state.backdrop_config.capture_scale,
+                    self.state.backdrop_config.effective_capture_scale(),
                     self.state.physical_size,
                 )?
             {

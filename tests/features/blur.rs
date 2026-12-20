@@ -411,3 +411,63 @@ fn clipped_path_over_budget_trims_regions_not_the_frame() {
         "cards that fit the original budget must render identically"
     );
 }
+
+/// A backdrop with `blur_radius(0.0)` and neutral material settings must act as
+/// the pixel-sharp identity even under `BackdropConfig::default()`'s 0.5×
+/// `capture_scale` (1 px alternating black/white stripes would collapse to flat
+/// grey if downsampled to 0.5× before compositing).
+#[test]
+#[ignore = "requires GPU backend"]
+fn zero_blur_radius_backdrop_is_pixel_sharp_identity() {
+    use lumina::api::Color;
+    use lumina::backend::buffers::QuadInstance;
+    use lumina::testing::CompositorTestHarness;
+
+    const W: u32 = 128;
+    const H: u32 = 64;
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+
+    // 1 px alternating black/white vertical stripes: any 0.5× bilinear capture
+    // destroys every stripe into mid-grey.
+    let stripes: Vec<QuadInstance> = (0..W)
+        .step_by(2)
+        .map(|x| {
+            QuadInstance::new()
+                .at(x as f32, 0.0)
+                .size(1.0, H as f32)
+                .color(Color::BLACK)
+        })
+        .collect();
+
+    let cfg = BackdropConfig::default()
+        .blur_radius(0.0)
+        .vibrancy(1.0)
+        .brightness(0.0)
+        .noise_intensity(0.0);
+    assert_eq!(
+        cfg.capture_scale, 0.5,
+        "test must exercise default 0.5 capture_scale"
+    );
+
+    let region = BackdropRegion::new(16.0, 8.0, 96.0, 48.0, cfg);
+    let pixels = harness
+        .render_with_backdrop(&stripes, &[region], &[], wgpu::Color::WHITE)
+        .expect("render zero-blur backdrop");
+
+    // Inside the backdrop region, alternating columns must remain crisp black
+    // and white (no 0.5× resampling blur).
+    for x in 24..104 {
+        let px = crate::common::pixel_at(&pixels, x, 32, W).expect("in bounds");
+        if x % 2 == 0 {
+            assert!(
+                px[0] < 16 && px[1] < 16 && px[2] < 16,
+                "even column {x} inside blur(0) backdrop should stay black, got {px:?}"
+            );
+        } else {
+            assert!(
+                px[0] > 240 && px[1] > 240 && px[2] > 240,
+                "odd column {x} inside blur(0) backdrop should stay white, got {px:?}"
+            );
+        }
+    }
+}

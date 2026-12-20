@@ -240,10 +240,11 @@ pub(super) struct GlassFit {
 }
 
 /// A fitted drop shadow with no offset: a wide, faint darkening past the
-/// edge. `sigma` in logical px; `color` is a grey level.
+/// edge. `softness` is the CSS blur radius (`2σ`) in logical px passed to
+/// `Material::shadow`; `color` is a grey level.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct GlassHalo {
-    pub(super) sigma: f32,
+    pub(super) softness: f32,
     pub(super) color: f32,
     pub(super) alpha: f32,
 }
@@ -366,7 +367,7 @@ impl GlassFit {
                     brightness: 0.113,
                 }),
                 halo: Some(GlassHalo {
-                    sigma: 36.0,
+                    softness: 36.0,
                     color: 0.0,
                     alpha: 0.25,
                 }),
@@ -387,7 +388,7 @@ impl GlassFit {
                     brightness: -0.25,
                 }),
                 halo: Some(GlassHalo {
-                    sigma: 22.0,
+                    softness: 22.0,
                     color: 0.0,
                     alpha: 0.07,
                 }),

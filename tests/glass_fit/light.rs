@@ -46,17 +46,17 @@ fn without_rim(preset: Material) -> Material {
 }
 
 /// A black drop shadow with no offset: what the descent on the outside
-/// profile walks, σ in logical px.
+/// profile walks, CSS softness (`2σ`) in logical px.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ShadowParams {
-    sigma: f32,
+    softness: f32,
     alpha: f32,
 }
 
 impl ShadowParams {
     fn apply(&self, base: &Material) -> Material {
         base.clone().clear_shadows().shadow(
-            self.sigma,
+            self.softness,
             Color::BLACK.with_alpha(self.alpha),
             [0.0, 0.0],
         )
@@ -66,7 +66,7 @@ impl ShadowParams {
 /// Coordinate descent on the shadow, scored on the outside profile.
 fn descend_shadow(score: &mut dyn FnMut(&Material) -> f32, base: &Material) -> (ShadowParams, f32) {
     let mut best = ShadowParams {
-        sigma: 8.0,
+        softness: 8.0,
         alpha: 0.05,
     };
     let mut best_score = score(&best.apply(base));
@@ -77,7 +77,7 @@ fn descend_shadow(score: &mut dyn FnMut(&Material) -> f32, base: &Material) -> (
             for dir in [1.0, -1.0] {
                 let mut candidate = best;
                 if i == 0 {
-                    candidate.sigma = (best.sigma + dir * steps[0]).clamp(0.5, 60.0);
+                    candidate.softness = (best.softness + dir * steps[0]).clamp(0.5, 60.0);
                 } else {
                     candidate.alpha = (best.alpha + dir * steps[1]).clamp(0.0, 1.0);
                 }
@@ -446,7 +446,7 @@ pub fn run(dir: &Path, captures: &[Capture]) {
         let (p, s) = descend_shadow(&mut |m| outside_score(m, false), &bare);
         println!(
             "\nbest shadow: shadow({:.2}, black α {:.3}, [0, 0]) rms {s:.2}",
-            p.sigma, p.alpha
+            p.softness, p.alpha
         );
         outside_score(&p.apply(&bare), true);
         println!("\ncurrent preset: rms {:.2}", outside_score(&preset, true));

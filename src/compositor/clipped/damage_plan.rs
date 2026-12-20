@@ -1028,12 +1028,8 @@ impl Compositor {
         let shader_time_bits = frame_uniforms.time.to_bits();
 
         let group_scissor_phys = clip_rect.map(|[x, y, w, h]| {
-            [
-                (x * scale) as u32,
-                (y * scale) as u32,
-                (w * scale).ceil() as u32,
-                (h * scale).ceil() as u32,
-            ]
+            DamageRegion::from_f32_bounds(x * scale, y * scale, (x + w) * scale, (y + h) * scale)
+                .rect_array()
         });
 
         for stratum in strata {
@@ -1089,7 +1085,8 @@ impl Compositor {
                         &region.config,
                         logical_dims,
                     );
-                    let placed = placement.place(&expanded, region.config.capture_scale);
+                    let placed =
+                        placement.place(&expanded, region.config.effective_capture_scale());
                     let mut geometry =
                         compute_composite_geometry(region, scale, width, height, &placed);
                     if let Some(clip) = group_scissor_phys {
@@ -1339,7 +1336,7 @@ impl Compositor {
             &region.config,
             logical_dims,
         );
-        let placed = placement.place(&expanded, region.config.capture_scale);
+        let placed = placement.place(&expanded, region.config.effective_capture_scale());
         let source_uv = expanded.source_uv_rect(logical_dims);
         let sigma_slot = region.config.blur_radius * placed.texel_scale;
         let progressive = region.config.ramp.map(|ramp| {
@@ -1929,13 +1926,12 @@ pub(super) fn isolated_layer_composite_bounds(
         isolation_extent(layer.bounds, scale, max_texture_dim, (width, height));
     let sx = origin_x.max(0.0);
     let sy = origin_y.max(0.0);
-    let sw = (((bx + bw) * scale).min(width as f32) - sx).max(0.0);
-    let sh = (((by + bh) * scale).min(height as f32) - sy).max(0.0);
-    if sw < 1.0 || sh < 1.0 {
+    let ex = ((bx + bw) * scale).min(width as f32);
+    let ey = ((by + bh) * scale).min(height as f32);
+    if ex - sx < 1.0 || ey - sy < 1.0 {
         DamageRegion::empty()
     } else {
-        DamageRegion::new(sx as u32, sy as u32, sw.ceil() as u32, sh.ceil() as u32)
-            .clamp(width, height)
+        DamageRegion::from_f32_bounds(sx, sy, ex, ey).clamp(width, height)
     }
 }
 
@@ -2266,7 +2262,7 @@ mod tests {
         .expect("slot placement");
         let expanded =
             ExpandedRect::for_backdrop([100.0, 100.0, 40.0, 40.0], &region.config, (200.0, 200.0));
-        let placed = placement.place(&expanded, region.config.capture_scale);
+        let placed = placement.place(&expanded, region.config.effective_capture_scale());
         let source_uv = expanded.source_uv_rect((200.0, 200.0));
         let sigma_slot = region.config.blur_radius * placed.texel_scale;
 
@@ -2821,5 +2817,21 @@ mod tests {
             !plan2.scene_damage.is_empty(),
             "visible scroll decoration change must also dirty scene_damage"
         );
+    }
+
+    #[test]
+    fn isolated_layer_composite_bounds_keeps_fractional_last_column_and_row() {
+        // Fractional origin + width crossing an extra pixel boundary:
+        // x: 10.6..21.2 -> pixels 10..22 (width 12, not floor(10.6)+ceil(10.6) = 10..21).
+        let layer = crate::layout::IsolatedLayer {
+            sum: 1,
+            id: 1,
+            bounds: [10.6, 20.6, 10.6, 10.6],
+            corner_radii: [0.0; 4],
+            weight: 1.0,
+            last: true,
+        };
+        let bounds = isolated_layer_composite_bounds(&layer, 1.0, 4096, (200, 200));
+        assert_eq!(bounds, DamageRegion::new(10, 20, 12, 12));
     }
 }

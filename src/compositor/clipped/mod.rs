@@ -240,12 +240,13 @@ impl Compositor {
                     .view
                     .clone();
                 let clip_rect_phys = clip_rect.map(|[x, y, w, h]| {
-                    [
-                        (x * scale) as u32,
-                        (y * scale) as u32,
-                        (w * scale).ceil() as u32,
-                        (h * scale).ceil() as u32,
-                    ]
+                    crate::engine::DamageRegion::from_f32_bounds(
+                        x * scale,
+                        y * scale,
+                        (x + w) * scale,
+                        (y + h) * scale,
+                    )
+                    .rect_array()
                 });
                 (
                     source_view,

@@ -83,12 +83,14 @@ impl Compositor {
         );
         let sx = origin_x.max(0.0);
         let sy = origin_y.max(0.0);
-        let sw = (((bx + bw) * scale).min(width as f32) - sx).max(0.0);
-        let sh = (((by + bh) * scale).min(height as f32) - sy).max(0.0);
-        if sw < 1.0 || sh < 1.0 {
+        let ex = ((bx + bw) * scale).min(width as f32);
+        let ey = ((by + bh) * scale).min(height as f32);
+        if ex - sx < 1.0 || ey - sy < 1.0 {
             return Ok(None);
         }
-        let mut composite_scissor = [sx as u32, sy as u32, sw.ceil() as u32, sh.ceil() as u32];
+        let mut composite_scissor = crate::engine::DamageRegion::from_f32_bounds(sx, sy, ex, ey)
+            .clamp(width, height)
+            .rect_array();
         if let Some(dmg) = scene_scissor
             && !dmg.is_full_viewport(width, height)
         {

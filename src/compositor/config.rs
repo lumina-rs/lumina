@@ -854,6 +854,11 @@ impl BackdropConfig {
     /// - Kawase: iteration count derived from this
     /// - DualFilter: number of levels derived from this
     ///
+    /// A radius of `0.0` with no [`ramp`](Self::ramp) disables blurring and
+    /// captures the backdrop at full physical resolution (`1.0`), ignoring
+    /// lower [`capture_scale`](Self::capture_scale) values so `blur(0)` stays
+    /// pixel-sharp.
+    ///
     /// # Example
     /// ```ignore
     /// let config = BackdropConfig::default().blur_radius(30.0);
@@ -861,6 +866,20 @@ impl BackdropConfig {
     pub fn blur_radius(mut self, radius: f32) -> Self {
         self.blur_radius = radius;
         self
+    }
+
+    /// Capture density actually used for this region.
+    ///
+    /// When blur is disabled (`blur_radius <= 0.0` with no [`ramp`](Self::ramp)),
+    /// returns `1.0` so zero-radius backdrops stay pixel-sharp instead of
+    /// resampling at the default `0.5` downscale factor.
+    #[inline]
+    pub(crate) fn effective_capture_scale(&self) -> f32 {
+        if self.blur_radius <= 0.0 && self.ramp.is_none() {
+            1.0
+        } else {
+            self.capture_scale
+        }
     }
 
     /// Ramps the blur from sharp to `blur_radius` across the region — see
@@ -2137,5 +2156,26 @@ mod tests {
     #[test]
     fn has_material_effects_thick() {
         assert!(BackdropConfig::thick().has_material_effects());
+    }
+
+    #[test]
+    fn effective_capture_scale_forces_full_res_for_zero_blur() {
+        let zero = BackdropConfig::default().blur_radius(0.0);
+        assert_eq!(zero.capture_scale, 0.5);
+        assert_eq!(zero.effective_capture_scale(), 1.0);
+
+        let zero_low = BackdropConfig::default()
+            .blur_radius(0.0)
+            .capture_scale(0.25);
+        assert_eq!(zero_low.effective_capture_scale(), 1.0);
+
+        let blurred = BackdropConfig::default().blur_radius(8.0);
+        assert_eq!(blurred.effective_capture_scale(), 0.5);
+
+        let ramped = BackdropConfig::default()
+            .blur_radius(0.0)
+            .ramp(crate::api::BlurRamp::vertical())
+            .capture_scale(0.5);
+        assert_eq!(ramped.effective_capture_scale(), 0.5);
     }
 }

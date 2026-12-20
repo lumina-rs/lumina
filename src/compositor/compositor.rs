@@ -544,7 +544,7 @@ impl Compositor {
             if resources.material_pipeline.is_some() {
                 let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
                     (width, height),
-                    state.backdrop_config.capture_scale,
+                    state.backdrop_config.effective_capture_scale(),
                 );
                 resources.region_blur_pool = Some(RegionBlurPool::new(
                     &device,
@@ -884,7 +884,7 @@ impl Compositor {
             let format = self.state.surface_format;
             let max_regions = self.state.max_backdrop_regions;
             let phys = self.state.physical_size;
-            let capture_scale = self.state.backdrop_config.capture_scale;
+            let capture_scale = self.state.backdrop_config.effective_capture_scale();
 
             if let Some(resources) = self.resources.as_mut() {
                 loop {
@@ -1113,7 +1113,7 @@ impl Compositor {
                     if resources.region_blur_pool.is_none() {
                         let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
                             self.state.physical_size,
-                            self.state.backdrop_config.capture_scale,
+                            self.state.backdrop_config.effective_capture_scale(),
                         );
                         resources.region_blur_pool = Some(RegionBlurPool::new(
                             device, regions, blur_w, blur_h, format,
@@ -1255,7 +1255,7 @@ impl Compositor {
         // pool must be too — they're paired.
         let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
             (width, height),
-            state.backdrop_config.capture_scale,
+            state.backdrop_config.effective_capture_scale(),
         );
         resources.region_blur_pool = Some(RegionBlurPool::new(
             &device,

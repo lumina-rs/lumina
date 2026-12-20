@@ -131,16 +131,12 @@ impl MaskWindow {
         texture: (u32, u32),
     ) -> Option<(u32, u32, u32, u32)> {
         let [x, y, w, h] = clip;
-        // A clip starting inside the window keeps its start and its ceiled
-        // length; one starting before it loses what the window does not hold.
+        // Snap start down and far edge up so fractional offsets + widths
+        // never drop their final pixel column or row.
         let axis = |start: f32, len: f32, origin: f32| {
-            let into = start * scale - origin;
-            let len = (len * scale).ceil();
-            if into >= 0.0 {
-                (into as u32, len as u32)
-            } else {
-                (0, (len + into).max(0.0).ceil() as u32)
-            }
+            let s = (start * scale - origin).max(0.0).floor() as u32;
+            let e = ((start + len) * scale - origin).max(0.0).ceil() as u32;
+            (s, e.saturating_sub(s))
         };
         let (sx, sw) = axis(x, w, self.origin.0);
         let (sy, sh) = axis(y, h, self.origin.1);
@@ -392,7 +388,7 @@ pub(crate) fn prepare_pool_for_regions(
 ) -> Result<bool, crate::backend::OverDeviceLimit> {
     let capture = regions
         .iter()
-        .map(|r| r.config.capture_scale)
+        .map(|r| r.config.effective_capture_scale())
         .fold(default_capture_scale, f32::max);
     let ramped = regions.iter().any(|r| r.config.ramp.is_some());
     if ramped {
@@ -446,7 +442,7 @@ pub(crate) fn build_material_uniforms(
     let aabb = region.aabb();
     let expanded =
         ExpandedRect::for_backdrop([aabb.0, aabb.1, aabb.2, aabb.3], config, logical_size);
-    let placed = placement.place(&expanded, config.capture_scale);
+    let placed = placement.place(&expanded, config.effective_capture_scale());
     build_material_uniforms_for_placed(
         region,
         scale,
@@ -738,7 +734,7 @@ fn encode_one_region(
     let aabb = region.aabb();
     let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
     let expanded = ExpandedRect::for_backdrop(aabb_rect, config, logical_size);
-    let placed = placement.place(&expanded, config.capture_scale);
+    let placed = placement.place(&expanded, config.effective_capture_scale());
 
     // Source UV rect in [0, 1] of the source texture (the scene), which is
     // the logical viewport's size.
@@ -1484,6 +1480,11 @@ mod tests {
         assert_eq!(
             inside.scissor([30.5, 40.0, 20.2, 10.0], 1.0, (128, 128)),
             Some((20, 20, 21, 10))
+        );
+        // Fractional start + width crossing an extra pixel boundary (20.6..41.2 → 20..42).
+        assert_eq!(
+            inside.scissor([30.6, 40.6, 20.6, 10.6], 1.0, (128, 128)),
+            Some((20, 20, 22, 12))
         );
         let cut = MaskWindow::new([-30.0, -40.0, 120.0, 120.0], 1.0, SCREEN);
         assert_eq!(

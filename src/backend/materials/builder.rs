@@ -915,7 +915,7 @@ impl Material {
         let material = Self::new().corner_smoothing(0.0).backdrop_blur(backdrop);
         match f.halo {
             Some(h) => material.shadow(
-                h.sigma,
+                h.softness,
                 Color::srgb(h.color, h.color, h.color).with_alpha(h.alpha),
                 [0.0, 0.0],
             ),
