@@ -728,12 +728,12 @@ impl Compositor {
         };
 
         let render_data = if foreground_instances.is_empty() {
-            self.sort_frame_items(instances)?
+            self.sort_frame_items(instances, with_scene_frame)?
         } else {
             let mut combined = Vec::with_capacity(instances.len() + foreground_instances.len());
             combined.extend_from_slice(instances);
             combined.extend_from_slice(foreground_instances);
-            self.sort_frame_items(&combined)?
+            self.sort_frame_items(&combined, with_scene_frame)?
         };
 
         if !render_data.sorted_quads.is_empty() {

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Reduced-transparency fallback shape & rotation on auto/feedback paths:** `BackdropRegion::solid_fallback_quad` now preserves `ClipShape` (`Ellipse`, `Polygon`, `Line`) and Z-axis `rotation`, matching the clipped and simple paths (`fallback_beneath`).
+- **Simple/no-backdrop paths with `Quad::to_instance` glass quads:** gated `SortedRenderData`'s `Background`-layer backdrop `debug_assert!` on backdrop-enabled passes so `Quad::to_instance` quads rendered via `render_simple`, `render_to_view`, feedback, or RTT paths no longer panic in debug builds while preserving `(layer, z)` ordering.
 - **Zero-radius backdrop capture resolution:** `BackdropConfig` with `blur_radius <= 0.0` (and no `BlurRamp`) now captures at full physical resolution (`effective_capture_scale = 1.0`) instead of resampling at the default `0.5` downscale factor, keeping `blur(0)` backdrops pixel-sharp.
 - **Hit-testing & rendered bounds for `Style::scale_3d` / `Style::scale_uniform`:** `ViewTree` hit-testing and `get_rendered_bounds` now fold quad-only `Style::scale_3d` around `transform_origin` (before planar rotation) to match GPU vertex placement without scaling children.
 - **Fractional clipped-path scissor rounding:** fixed off-by-1px right/bottom scissor truncation (`floor(x) + ceil(w)` instead of `ceil(x + w) - floor(x)`) across clipped backdrop group scissors, `MaskWindow::scissor`, and isolated-layer composite bounds.

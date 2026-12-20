@@ -502,3 +502,120 @@ fn a_view_s_vibrant_text_adapts_on_the_clipped_path() {
         assert!(inked, "the label fully covers a pixel over the {side} half");
     }
 }
+
+/// Vibrant text rendered inside a feedback frame (`CompositorTestHarness::enable_feedback`)
+/// samples the frame's light/dark backdrop and composites identically to the
+/// analytical vibrant formula over both halves.
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_in_feedback_frame() {
+    use lumina::compositor::FeedbackConfig;
+    use lumina::testing::CompositorTestHarness;
+
+    const W: u32 = 240;
+    const H: u32 = 80;
+    let config = VibrantTextConfig::default();
+    let label = Line {
+        text: "Vibrant Feedback",
+        y: 26.0,
+        size: 24.0,
+        ink: config,
+    };
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
+    harness
+        .enable_feedback(FeedbackConfig::default())
+        .expect("enable feedback");
+
+    let bg_quads = [
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(120.0, H as f32)
+            .color(DARK)
+            .to_instance(harness.compositor_mut()),
+        Quad::new()
+            .at(120.0, 0.0)
+            .size(120.0, H as f32)
+            .color(LIGHT)
+            .to_instance(harness.compositor_mut()),
+    ];
+
+    let behind = Frame::new(
+        harness
+            .render_feedback_frame(&bg_quads, wgpu::Color::BLACK)
+            .expect("feedback backdrop"),
+        W,
+        H,
+    );
+
+    // Fresh feedback harness so frame 1 has no prior trail from `behind`.
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
+    harness
+        .enable_feedback(FeedbackConfig::default())
+        .expect("enable feedback");
+    let bg_quads = [
+        Quad::new()
+            .at(0.0, 0.0)
+            .size(120.0, H as f32)
+            .color(DARK)
+            .to_instance(harness.compositor_mut()),
+        Quad::new()
+            .at(120.0, 0.0)
+            .size(120.0, H as f32)
+            .color(LIGHT)
+            .to_instance(harness.compositor_mut()),
+    ];
+    harness
+        .compositor_mut()
+        .text(label.text)
+        .at(16.0, label.y)
+        .size(label.size)
+        .vibrant(label.ink)
+        .queue();
+    let frame = Frame::new(
+        harness
+            .render_feedback_frame(&bg_quads, wgpu::Color::BLACK)
+            .expect("feedback vibrant text"),
+        W,
+        H,
+    );
+    frame.capture("vibrant_text/feedback_frame");
+
+    // Measure glyph coverage cleanly without feedback.
+    let mut cov_harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("cov harness");
+    crate::common::frame::blend_text_coverage_as_it_is(cov_harness.compositor_mut());
+    let mut render_plain = |clear: wgpu::Color, ink: Color| {
+        cov_harness
+            .compositor_mut()
+            .text(label.text)
+            .at(16.0, label.y)
+            .size(label.size)
+            .color(ink)
+            .queue();
+        Frame::new(cov_harness.render_simple(&[], clear).expect("plain"), W, H)
+    };
+    let c = Coverage::new(
+        render_plain(wgpu::Color::BLACK, Color::WHITE),
+        render_plain(wgpu::Color::WHITE, Color::BLACK),
+    );
+
+    frame.assert_stores_between(ROUNDING, "vibrant text in feedback frame", |x, y| {
+        vibrant_over(
+            &config,
+            behind.linear(x, y),
+            c.at(i64::from(x), i64::from(y)),
+            c.slack(x.into(), y.into()),
+        )
+    });
+    for (side, xs) in [("dark", 16..120), ("light", 120..224)] {
+        let inked = xs
+            .flat_map(|x| (20..56).map(move |y| (x, y)))
+            .any(|(x, y)| c.at(x, y) > 0.99);
+        assert!(inked, "feedback label must cover a pixel over {side} half");
+    }
+}

@@ -207,13 +207,18 @@ impl Compositor {
                 Vec::with_capacity(
                     quad_instances.len() + decos.under_text.len() + decos.over_text.len(),
                 ),
+                false,
             )
         };
         #[cfg(not(feature = "text"))]
         let render_data = {
             crate::compositor::note_dropped_text(text.len());
             self.note_dropped(super::Dropped::TextFeature, text.len());
-            SortedRenderData::from_quads(&quad_instances)
+            SortedRenderData::from_quads_into(
+                &quad_instances,
+                Vec::with_capacity(quad_instances.len()),
+                false,
+            )
         };
 
         // Store queue reference for text rendering

@@ -188,7 +188,7 @@ impl Compositor {
                 .clone()
                 .ok_or(CompositorError::NotInitialized)?;
 
-            let render_data = self.sort_frame_items(quads)?;
+            let render_data = self.sort_frame_items(quads, false)?;
 
             // Upload ALL sorted quads to GPU buffer ONCE using the global z
             // range for consistent normalization between quads and text.
@@ -382,6 +382,7 @@ impl Compositor {
     pub(crate) fn sort_frame_items(
         &mut self,
         quads: &[QuadInstance],
+        validate_backdrop: bool,
     ) -> Result<crate::compositor::state::SortedRenderData, CompositorError> {
         use crate::compositor::state::SortedRenderData;
 
@@ -416,13 +417,14 @@ impl Compositor {
                 all_text,
                 sdf_ready,
                 scratch,
+                validate_backdrop,
             )
         };
         #[cfg(not(feature = "text"))]
         let render_data = {
             self.state.flat_quad_orders.clear();
             let scratch = std::mem::take(&mut self.state.sorted_quads_scratch);
-            SortedRenderData::from_quads_into(quads, scratch)
+            SortedRenderData::from_quads_into(quads, scratch, validate_backdrop)
         };
 
         self.state.current_min_z = Some(render_data.min_z);

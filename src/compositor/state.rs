@@ -389,7 +389,7 @@ impl SortedRenderData {
     /// need backdrop blur, feedback effects, and texture compositing.
     #[cfg_attr(feature = "text", allow(dead_code))]
     pub fn from_quads(quads: &[QuadInstance]) -> Self {
-        Self::from_quads_into(quads, Vec::with_capacity(quads.len()))
+        Self::from_quads_into(quads, Vec::with_capacity(quads.len()), true)
     }
 
     /// Like [`from_quads`](Self::from_quads), reusing `sorted_quads` backing
@@ -397,8 +397,11 @@ impl SortedRenderData {
     pub(crate) fn from_quads_into(
         quads: &[QuadInstance],
         mut sorted_quads: Vec<QuadInstance>,
+        validate_backdrop: bool,
     ) -> Self {
-        validate_backdrop_layers(quads);
+        if validate_backdrop {
+            validate_backdrop_layers(quads);
+        }
         sorted_quads.clear();
         if quads.is_empty() {
             return Self {
@@ -505,6 +508,7 @@ impl SortedRenderData {
             text,
             sdf_ready,
             Vec::with_capacity(quads.len()),
+            true,
         )
     }
 
@@ -530,12 +534,15 @@ impl SortedRenderData {
         text: Vec<QueuedText>,
         sdf_ready: bool,
         mut sorted_quads: Vec<QuadInstance>,
+        validate_backdrop: bool,
     ) -> Self {
         if text.is_empty() && under_text.is_empty() && over_text.is_empty() {
-            return Self::from_quads_into(quads, sorted_quads);
+            return Self::from_quads_into(quads, sorted_quads, validate_backdrop);
         }
 
-        validate_backdrop_layers(quads);
+        if validate_backdrop {
+            validate_backdrop_layers(quads);
+        }
         let offsets = scan_quads(quads).offsets;
 
         let mut text_slots: Vec<Option<QueuedText>> = Vec::with_capacity(text.len());
@@ -3745,7 +3752,7 @@ mod tests {
 
         let mut state = CompositorState::new(800, 600, 1.0);
         let scratch = std::mem::take(&mut state.sorted_quads_scratch);
-        let sorted = SortedRenderData::from_quads_into(&unsorted, scratch);
+        let sorted = SortedRenderData::from_quads_into(&unsorted, scratch, true);
 
         // Background (z=1, z=5 [x=2], z=5 [x=3]), then Foreground (shifted above 5 -> 6),
         // then Overlay (shifted above 6 -> 10).
@@ -3865,6 +3872,7 @@ mod tests {
             vec![t0, t2],
             false,
             Vec::new(),
+            true,
         );
 
         // Expected draw sequence:
@@ -3913,6 +3921,7 @@ mod tests {
             many_texts,
             false,
             Vec::new(),
+            true,
         );
         assert_eq!(single.batches.len(), 2);
         assert!(matches!(

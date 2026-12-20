@@ -381,22 +381,44 @@ fn reduced_transparency_clipped_and_simple_paths() {
         quads.push(glass(PANEL));
 
         let reference = auto(&mut harness, &quads);
+        // `Quad::to_instance` keeps `RenderLayer::Background` by default; the
+        // simple path has no backdrop pass and must render it cleanly in debug
+        // builds without requiring callers to manually promote its layer.
         let instances: Vec<QuadInstance> = quads
             .iter()
-            .map(|quad| {
-                let instance = quad.to_instance(harness.compositor_mut());
-                if instance.has_backdrop() {
-                    instance.layer(RenderLayer::Foreground)
-                } else {
-                    instance
-                }
-            })
+            .map(|quad| quad.to_instance(harness.compositor_mut()))
             .collect();
         let pixels = harness
             .render_simple(&instances, wgpu::Color::BLACK)
             .expect("nothing is dropped under the preference");
         let frame = Frame::new(pixels, reference.width, reference.height);
         assert_same_frames("accessibility/simple_path_fallback", &reference, &frame);
+    }
+
+    // 3b. A rotated ellipse glass card under reduced transparency matches
+    // between the auto path (`solid_fallback_quad`) and the clipped path
+    // (`fallback_beneath`).
+    {
+        harness
+            .compositor_mut()
+            .set_preferences(reduced(ColorScheme::Light));
+        let mut quads = checkerboard();
+        quads.push(
+            Quad::new()
+                .at(PANEL.x, PANEL.y)
+                .z(1.0)
+                .size(PANEL.width, PANEL.height)
+                .with_style(lumina::Style::new().shape(lumina::api::Shape::Ellipse))
+                .rotation(std::f32::consts::FRAC_PI_6)
+                .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
+        );
+        let auto_frame = auto(&mut harness, &quads);
+        let clipped_frame = render_clipped(&mut harness, &[group(quads)]);
+        assert_same_frames(
+            "accessibility/rotated_ellipse_fallback",
+            &clipped_frame,
+            &auto_frame,
+        );
     }
 
     // 4. Under the preference each glass variant falls back to the grey

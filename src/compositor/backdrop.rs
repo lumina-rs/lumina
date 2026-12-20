@@ -219,16 +219,25 @@ impl BackdropRegion {
     }
 
     /// The plain quad a region with reduced transparency draws instead of
-    /// its blur: its bounds and corner radii, filled with its fallback colour
-    /// under `scheme`.
+    /// its blur: its bounds, corner radii, clip shape, and rotation, filled
+    /// with its fallback colour under `scheme`.
     pub(crate) fn solid_fallback_quad(&self, scheme: crate::ColorScheme) -> QuadInstance {
         let (x, y, width, height) = self.bounds();
-        QuadInstance::new()
+        let (shape_type, polygon_id, vertex_count) = self.shape.lower();
+        let mut quad = QuadInstance::new()
             .at(x, y)
             .size(width, height)
             .color(self.config.solid_fallback(scheme))
             .corner_radii(self.corner_radii)
             .with_opacity(self.opacity)
+            .with_shape_type(shape_type)
+            .with_polygon(polygon_id)
+            .with_vertex_count(vertex_count);
+        if self.rotation.abs() >= 1e-6 {
+            let (sin_half, cos_half) = (self.rotation * 0.5).sin_cos();
+            quad.rotation = [0.0, 0.0, sin_half, cos_half];
+        }
+        quad
     }
 
     /// Returns true if any corner has a non-zero radius.
@@ -1059,5 +1068,37 @@ mod transparency_fallback_tests {
             BackdropConfig::frosted_glass().solid_fallback(ColorScheme::Light)
         );
         assert_eq!(reduced[4].color, solid_colour());
+    }
+
+    #[test]
+    fn solid_fallback_quad_preserves_shape_and_rotation() {
+        use super::{BackdropRegion, ClipShape};
+
+        let angle = std::f32::consts::FRAC_PI_4;
+        let ellipse = BackdropRegion::new(10.0, 20.0, 80.0, 40.0, BackdropConfig::frosted_glass())
+            .with_shape(ClipShape::Ellipse)
+            .with_rotation(angle)
+            .with_opacity(0.75);
+        let q_ellipse = ellipse.solid_fallback_quad(ColorScheme::Light);
+        assert_eq!(q_ellipse.shape_type(), 1);
+        assert_eq!(q_ellipse.opacity, 0.75);
+        let round_tripped = 2.0 * q_ellipse.rotation[2].atan2(q_ellipse.rotation[3]);
+        assert!(
+            (round_tripped - angle).abs() < 1e-5,
+            "expected rotation {angle}, got {round_tripped}"
+        );
+
+        let poly = BackdropRegion::new(0.0, 0.0, 50.0, 50.0, BackdropConfig::frosted_glass())
+            .with_shape(ClipShape::Polygon { id: 7, vertices: 5 });
+        let q_poly = poly.solid_fallback_quad(ColorScheme::Dark);
+        assert_eq!(q_poly.shape_type(), 2);
+        assert_eq!(q_poly.polygon_id, 7);
+        assert_eq!(q_poly.vertex_count(), 5);
+
+        let line = BackdropRegion::new(0.0, 0.0, 50.0, 10.0, BackdropConfig::frosted_glass())
+            .with_shape(ClipShape::Line { id: 11 });
+        let q_line = line.solid_fallback_quad(ColorScheme::Light);
+        assert_eq!(q_line.shape_type(), 3);
+        assert_eq!(q_line.polygon_id, 11);
     }
 }
