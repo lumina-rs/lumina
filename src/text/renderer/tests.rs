@@ -2866,12 +2866,52 @@ fn generic_font_families_resolve_and_do_not_inherit_sans_features() {
     let mut renderer = TextRenderer::new();
 
     // Case-insensitive CSS generic family names map to cosmic-text generic variants.
-    assert_eq!(renderer.resolve_family("monospace"), Family::Monospace);
-    assert_eq!(renderer.resolve_family("MONOSPACE"), Family::Monospace);
-    assert_eq!(renderer.resolve_family("serif"), Family::Serif);
-    assert_eq!(renderer.resolve_family("sans-serif"), Family::SansSerif);
-    assert_eq!(renderer.resolve_family("cursive"), Family::Cursive);
-    assert_eq!(renderer.resolve_family("fantasy"), Family::Fantasy);
+    assert_eq!(
+        TextRenderer::parse_generic_family("monospace"),
+        Some(Family::Monospace)
+    );
+    assert_eq!(
+        TextRenderer::parse_generic_family("MONOSPACE"),
+        Some(Family::Monospace)
+    );
+    assert_eq!(
+        TextRenderer::parse_generic_family("serif"),
+        Some(Family::Serif)
+    );
+    assert_eq!(
+        TextRenderer::parse_generic_family("sans-serif"),
+        Some(Family::SansSerif)
+    );
+    assert_eq!(
+        TextRenderer::parse_generic_family("cursive"),
+        Some(Family::Cursive)
+    );
+    assert_eq!(
+        TextRenderer::parse_generic_family("fantasy"),
+        Some(Family::Fantasy)
+    );
+    assert_eq!(
+        TextRenderer::parse_generic_family("NonexistentLuminaFontXYZ"),
+        None
+    );
+
+    // `resolve_family` returns the generic variant when the host has a loaded
+    // face backing it (e.g. macOS ships cursive/fantasy faces while minimal
+    // Linux CI images do not) and falls back to `Family::SansSerif` otherwise.
+    for (input, generic) in [
+        ("monospace", Family::Monospace),
+        ("MONOSPACE", Family::Monospace),
+        ("serif", Family::Serif),
+        ("sans-serif", Family::SansSerif),
+        ("cursive", Family::Cursive),
+        ("fantasy", Family::Fantasy),
+    ] {
+        let backed = renderer
+            .known_families
+            .contains(renderer.font_system.db().family_name(&generic));
+        let expected = if backed { generic } else { Family::SansSerif };
+        assert_eq!(renderer.resolve_family(input), expected);
+    }
     assert_eq!(
         renderer.resolve_family("NonexistentLuminaFontXYZ"),
         Family::SansSerif
