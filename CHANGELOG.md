@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Flat-path equal-`z` layering across layered `Frame` verbs:** `Frame::view_tree`, `Frame::animated_view_tree`, `HeadlessFrame::view_tree`, `HeadlessFrame::animated_view_tree`, `quads`, `add_render_data`, and `positioned_text` now preserve per-submission call order in `SortedRenderData` when `z` values tie, so an earlier tree's text (and text decorations) no longer leaks over a later tree's quads or RTT image at the same `z`. Text span backgrounds (`under_text`) and underlines/strikethroughs/selections/carets (`over_text`) now sort by explicit `ItemKind` at the owning text's exact `(layer, z, call_order)` instead of synthetic `±0.001` `z` offsets.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

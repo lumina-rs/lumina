@@ -70,6 +70,7 @@ pub struct TextBuilder<'c> {
     render_layer: RenderLayer,
     direction: crate::api::ResolvedDirection,
     align: crate::api::TextAlign,
+    call_order: u32,
 }
 
 impl<'c> TextBuilder<'c> {
@@ -100,6 +101,7 @@ impl<'c> TextBuilder<'c> {
             render_layer: RenderLayer::Background,
             direction: crate::api::ResolvedDirection::Ltr,
             align: crate::api::TextAlign::Start,
+            call_order: 0,
         }
     }
 
@@ -622,6 +624,16 @@ impl<'c> TextBuilder<'c> {
         self
     }
 
+    /// Sets the flat-path verb call order so overlay text sorts with its
+    /// companion quads at equal `z`.
+    #[cfg(feature = "profiler")]
+    #[inline]
+    #[must_use]
+    pub(crate) fn call_order(mut self, order: u32) -> Self {
+        self.call_order = order;
+        self
+    }
+
     /// Queues this text for rendering.
     ///
     /// The text will be rendered when [`Compositor::render()`] is called.
@@ -673,6 +685,7 @@ impl<'c> TextBuilder<'c> {
             align: self.align,
             paragraph_direction: Some(self.direction),
             align_in_buffer: true,
+            call_order: self.call_order,
         });
     }
 }

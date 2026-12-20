@@ -193,13 +193,22 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Renders a ViewTree, including both quads and positioned text.
+    /// Renders a ViewTree on the flat (unclipped) path, including both quads
+    /// and positioned text.
     ///
     /// Automatically re-layouts the tree before rendering. Accumulates: call
     /// again to layer another tree on top — trees composite by z-index, with
-    /// later calls drawing above earlier ones at equal z. Each tree gets the
-    /// full pipeline: overlays, RTT compositing for transformed trees, and
+    /// later calls drawing above earlier ones at equal z (quads and text alike).
+    /// Each tree gets overlays, RTT compositing for transformed trees, and
     /// platform cursor/IME capture.
+    ///
+    /// **Flat-path scope:** this method does not apply `Overflow::Hidden` /
+    /// `Overflow::Scroll` clipping (rect or rounded), `clip_shape`,
+    /// `alpha_mask`, or `filter` effects (`filter` drops are counted in
+    /// [`FidelityReport`](crate::FidelityReport) as
+    /// [`Dropped::FlatPathFilter`](crate::Dropped::FlatPathFilter)). Use
+    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) when
+    /// your tree uses clipping, masks, filters, or scroll containers.
     ///
     /// For interactive UIs with hover/press/focus styles, use
     /// [`animated_view_tree`](Self::animated_view_tree) instead.
@@ -224,16 +233,23 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Renders a ViewTree with animated interactive styles.
+    /// Renders a ViewTree with animated interactive styles on the flat
+    /// (unclipped) path.
     ///
-    /// This is the primary method for rendering interactive UIs. It automatically:
+    /// This is the flat-path method for interactive UIs without clipping,
+    /// masks, or filters. It automatically:
     /// 1. Re-layouts the tree (handles resize, text measurement)
     /// 2. Applies interactive style transitions (hover, focus, pressed)
     /// 3. Generates render data for the frame
     /// 4. Pushes the accessibility tree to the OS (desktop AccessKit bridge)
     ///
     /// Accumulates: call again to layer another tree on top — trees composite
-    /// by z-index, with later calls drawing above earlier ones at equal z.
+    /// by z-index, with later calls drawing above earlier ones at equal z
+    /// (quads and text alike). Like [`view_tree`](Self::view_tree), this does
+    /// not apply `Overflow::Hidden` / `Overflow::Scroll` clipping,
+    /// `clip_shape`, `alpha_mask`, or `filter` effects — use
+    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) for
+    /// trees that need them.
     ///
     /// # Example
     ///
@@ -443,8 +459,9 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// ```
     #[must_use]
     #[cfg(feature = "text")]
-    pub fn positioned_text(self, text: Vec<crate::layout::PositionedText>) -> Self {
-        self.renderer.compositor.queue_positioned_text(text);
+    pub fn positioned_text(mut self, text: Vec<crate::layout::PositionedText>) -> Self {
+        self.scene
+            .add_positioned_text(&mut self.renderer.compositor, text);
         self
     }
 
@@ -566,41 +583,50 @@ impl<'r, 'window> Frame<'r, 'window> {
         // pushing stops being drawn.
         #[cfg(feature = "devtools")]
         if let Some(overlay) = self.renderer.devtools_overlay.take() {
-            if !overlay.quads.is_empty() {
-                self.scene.extend(overlay.quads);
-            }
             #[cfg(feature = "text")]
-            if !overlay.text.is_empty() {
-                self.renderer.compositor.queue_positioned_text(overlay.text);
+            let text = overlay.text;
+            #[cfg(not(feature = "text"))]
+            let text = Vec::new();
+            if !overlay.quads.is_empty() || !text.is_empty() {
+                self.scene
+                    .add_render_data(&mut self.renderer.compositor, overlay.quads, text);
             }
         }
 
         #[cfg(feature = "profiler")]
         if let Some(overlay) = self.renderer.profiler_overlay.take() {
-            if !overlay.quads.is_empty() {
-                self.scene.extend(overlay.quads);
-            }
             #[cfg(feature = "text")]
-            if let Some((fps_line, detail_line)) = overlay.lines {
-                let tl = overlay.text_layout;
-                self.renderer
-                    .compositor
-                    .text(&fps_line)
-                    .at(tl.fps_origin[0], tl.fps_origin[1])
-                    .z(tl.z_index)
-                    .size(tl.font_size)
-                    .color(tl.color)
-                    .layer(tl.layer)
-                    .queue();
-                self.renderer
-                    .compositor
-                    .text(&detail_line)
-                    .at(tl.detail_origin[0], tl.detail_origin[1])
-                    .z(tl.z_index)
-                    .size(tl.font_size)
-                    .color(tl.color)
-                    .layer(tl.layer)
-                    .queue();
+            let has_lines = overlay.lines.is_some();
+            #[cfg(not(feature = "text"))]
+            let has_lines = false;
+            if !overlay.quads.is_empty() || has_lines {
+                let order = self.scene.extend(overlay.quads);
+                #[cfg(feature = "text")]
+                if let Some((fps_line, detail_line)) = overlay.lines {
+                    let tl = overlay.text_layout;
+                    self.renderer
+                        .compositor
+                        .text(&fps_line)
+                        .at(tl.fps_origin[0], tl.fps_origin[1])
+                        .z(tl.z_index)
+                        .size(tl.font_size)
+                        .color(tl.color)
+                        .layer(tl.layer)
+                        .call_order(order)
+                        .queue();
+                    self.renderer
+                        .compositor
+                        .text(&detail_line)
+                        .at(tl.detail_origin[0], tl.detail_origin[1])
+                        .z(tl.z_index)
+                        .size(tl.font_size)
+                        .color(tl.color)
+                        .layer(tl.layer)
+                        .call_order(order)
+                        .queue();
+                }
+                #[cfg(not(feature = "text"))]
+                let _ = order;
             }
         }
 

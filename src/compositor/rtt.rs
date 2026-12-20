@@ -170,6 +170,7 @@ impl Compositor {
                     align: p.align,
                     paragraph_direction: p.paragraph_direction,
                     align_in_buffer: p.align_in_buffer,
+                    call_order: 0,
                 }
             })
             .collect();
@@ -190,14 +191,23 @@ impl Compositor {
             } else {
                 crate::compositor::render::text_helpers::TextDecorationQuads::default()
             };
-            let mut all_quads = quad_instances;
-            all_quads.extend(decos.under_text);
-            all_quads.extend(decos.over_text);
             let sdf_ready = self
                 .resources
                 .as_ref()
                 .is_some_and(|r| r.has_sdf_text_support());
-            SortedRenderData::from_items(&all_quads, queued_text, sdf_ready)
+            SortedRenderData::from_items_into_with_orders(
+                &quad_instances,
+                &[],
+                &decos.under_text,
+                &decos.under_text_orders,
+                &decos.over_text,
+                &decos.over_text_orders,
+                queued_text,
+                sdf_ready,
+                Vec::with_capacity(
+                    quad_instances.len() + decos.under_text.len() + decos.over_text.len(),
+                ),
+            )
         };
         #[cfg(not(feature = "text"))]
         let render_data = {

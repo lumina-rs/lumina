@@ -255,6 +255,7 @@ mod tests {
                 align: crate::api::TextAlign::Start,
                 paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
                 align_in_buffer: false,
+                call_order: 0,
             }
         }
 

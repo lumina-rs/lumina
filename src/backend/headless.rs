@@ -1638,11 +1638,17 @@ impl<'c> HeadlessFrame<'c> {
         self.time = time;
         self
     }
-    /// Adds a laid-out tree, as [`Frame::view_tree`](crate::Frame::view_tree)
-    /// does: its content (or, when its transform draws it as one image, that
-    /// image), then its screen transition, shared-element morphs and overlays
-    /// above it. Trees accumulate, later calls drawing above earlier ones at
-    /// equal z.
+    /// Adds a laid-out tree on the flat (unclipped) path, as
+    /// [`Frame::view_tree`](crate::Frame::view_tree) does: its content (or,
+    /// when its transform draws it as one image, that image), then its screen
+    /// transition, shared-element morphs and overlays above it. Trees
+    /// accumulate, later calls drawing above earlier ones at equal z (quads
+    /// and text alike).
+    ///
+    /// Does not apply `Overflow::Hidden` / `Overflow::Scroll` clipping (rect
+    /// or rounded), `clip_shape`, `alpha_mask`, or `filter` effects — use
+    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) for
+    /// trees that need them.
     pub fn view_tree(mut self, tree: &ViewTree) -> Self {
         self.scene.add_tree(
             &mut self.ctx.compositor,
@@ -1653,9 +1659,13 @@ impl<'c> HeadlessFrame<'c> {
         self
     }
 
-    /// Adds a laid-out tree as [`view_tree`](Self::view_tree) does, with the
-    /// hover, press and focus styles of the context's interaction state — as
+    /// Adds a laid-out tree on the flat (unclipped) path as
+    /// [`view_tree`](Self::view_tree) does, with the hover, press and focus
+    /// styles of the context's interaction state — as
     /// [`Frame::animated_view_tree`](crate::Frame::animated_view_tree) does.
+    /// Does not apply clipping, masks, or filters; use
+    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) when
+    /// those are needed.
     pub fn animated_view_tree(mut self, tree: &ViewTree) -> Self {
         self.scene.add_tree(
             &mut self.ctx.compositor,

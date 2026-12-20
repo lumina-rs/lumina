@@ -387,6 +387,7 @@ impl Compositor {
 
         #[cfg(feature = "text")]
         let render_data = {
+            let quad_orders = std::mem::take(&mut self.state.flat_quad_orders);
             let all_text = std::mem::take(&mut self.state.text.queued_text);
             let scale = self.state.scale_factor;
             let resources = self
@@ -400,28 +401,26 @@ impl Compositor {
                 scale,
                 true,
             );
-            let merged_quads;
-            let all_quads: &[QuadInstance] =
-                if decos.under_text.is_empty() && decos.over_text.is_empty() {
-                    quads
-                } else {
-                    merged_quads = quads
-                        .iter()
-                        .copied()
-                        .chain(decos.under_text)
-                        .chain(decos.over_text)
-                        .collect::<Vec<_>>();
-                    &merged_quads
-                };
             let sdf_ready = self
                 .resources
                 .as_ref()
                 .is_some_and(|r| r.has_sdf_text_support());
             let scratch = std::mem::take(&mut self.state.sorted_quads_scratch);
-            SortedRenderData::from_items_into(all_quads, all_text, sdf_ready, scratch)
+            SortedRenderData::from_items_into_with_orders(
+                quads,
+                &quad_orders,
+                &decos.under_text,
+                &decos.under_text_orders,
+                &decos.over_text,
+                &decos.over_text_orders,
+                all_text,
+                sdf_ready,
+                scratch,
+            )
         };
         #[cfg(not(feature = "text"))]
         let render_data = {
+            self.state.flat_quad_orders.clear();
             let scratch = std::mem::take(&mut self.state.sorted_quads_scratch);
             SortedRenderData::from_quads_into(quads, scratch)
         };

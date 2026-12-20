@@ -36,13 +36,16 @@ const OVERLAY_MIN_OPACITY: f32 = 0.001;
 pub(crate) struct FrameScene<'r> {
     /// A quads-only frame's quads, borrowed until anything joins them.
     quads: Option<&'r [Quad]>,
-    /// Quads from trees and the quads around them, z-sorted when drawn.
-    /// `None` until the first tree, or quads after one, arrive.
-    accumulated: Option<Vec<Quad>>,
+    /// Quads from trees and the quads around them, paired with their
+    /// submission order so equal-`z` quads and text across separate frame verbs
+    /// draw in call order. `None` until the first tree, or quads after one, arrive.
+    accumulated: Option<Vec<(Quad, u32)>>,
+    /// Monotone counter assigning a call order to each flat-path frame verb.
+    next_call_order: u32,
     /// Trees whose transform draws them as one image, rendered when the frame
-    /// draws — each with how many flat quads came before it, so its image
-    /// keeps its call order among equal-z content.
-    transformed_trees: Vec<(usize, TransformedTree)>,
+    /// draws — each with how many flat quads came before it and its call order,
+    /// so its image keeps its call order among equal-z content.
+    transformed_trees: Vec<(usize, u32, TransformedTree)>,
     /// Texels those trees' images take, against
     /// [`Compositor::transformed_tree_budget`].
     image_texels: u64,
@@ -134,9 +137,13 @@ impl<'r> FrameScene<'r> {
     /// replacing any set before; once a tree has joined, they join the
     /// accumulated scene.
     pub(crate) fn quads(&mut self, quads: &'r [Quad]) {
-        match &mut self.accumulated {
-            Some(accumulated) => accumulated.extend_from_slice(quads),
-            None => self.quads = Some(quads),
+        if self.accumulated.is_some() {
+            let order = self.take_call_order();
+            if let Some(accumulated) = &mut self.accumulated {
+                accumulated.extend(quads.iter().cloned().map(|q| (q, order)));
+            }
+        } else {
+            self.quads = Some(quads);
         }
     }
 
@@ -158,8 +165,21 @@ impl<'r> FrameScene<'r> {
         quads: Vec<Quad>,
         text: Vec<PositionedText>,
     ) {
-        queue_text(compositor, text, None);
-        self.extend(quads);
+        let order = self.take_call_order();
+        queue_text(compositor, text, None, order);
+        self.extend_with_order(quads, order);
+    }
+
+    /// Adds positioned text that comes from no tree, preserving its call order
+    /// among equal-`z` flat quads and trees.
+    #[cfg(feature = "text")]
+    pub(crate) fn add_positioned_text(
+        &mut self,
+        compositor: &mut Compositor,
+        text: Vec<PositionedText>,
+    ) {
+        let order = self.take_call_order();
+        queue_text(compositor, text, None, order);
     }
 
     /// Sets the prepared text the frame draws over its scene, replacing any
@@ -191,6 +211,7 @@ impl<'r> FrameScene<'r> {
     ) {
         self.note_platform_state(tree, interaction);
 
+        let main_order = self.take_call_order();
         let mut rendered_as_image = false;
         if tree.needs_rtt() {
             let (width, height) = physical_extent(
@@ -202,7 +223,7 @@ impl<'r> FrameScene<'r> {
             if !fits_device || self.image_texels + texels > compositor.transformed_tree_budget() {
                 compositor.note_degraded(Degraded::TransformedTree, 1);
             } else {
-                self.add_tree_image(interaction, tree, animated, texels);
+                self.add_tree_image(interaction, tree, animated, texels, main_order);
                 rendered_as_image = true;
             }
         }
@@ -210,8 +231,8 @@ impl<'r> FrameScene<'r> {
         if !rendered_as_image {
             let scene = tree.flat_scene(animated.then_some(interaction));
             note_scene_drops(compositor, scene.drops);
-            queue_text(compositor, scene.text, None);
-            self.extend(scene.quads);
+            queue_text(compositor, scene.text, None, main_order);
+            self.extend_with_order(scene.quads, main_order);
         }
 
         let viewport = compositor.logical_size();
@@ -219,19 +240,21 @@ impl<'r> FrameScene<'r> {
         // The non-clipped path orders everything by z, so the per-screen and
         // per-overlay z bands are all it takes to stack these correctly.
         if let Some(transition) = tree.screen_transition() {
+            let order = self.take_call_order();
             let (quads, text) = crate::layout::collect_screen_transition_render_data(
                 transition,
                 interaction,
                 viewport,
                 animated,
             );
-            queue_text(compositor, text, None);
-            self.extend(quads);
+            queue_text(compositor, text, None, order);
+            self.extend_with_order(quads, order);
         }
         if let Some(shared) = tree.shared_transition() {
+            let order = self.take_call_order();
             let (quads, text) = crate::layout::collect_shared_element_render_data(shared);
-            queue_text(compositor, text, None);
-            self.extend(quads);
+            queue_text(compositor, text, None, order);
+            self.extend_with_order(quads, order);
         }
 
         let poses = crate::layout::overlay_poses(tree, viewport, OVERLAY_Z_STEP);
@@ -239,17 +262,22 @@ impl<'r> FrameScene<'r> {
             if !draws(&pose) {
                 continue;
             }
-            self.extend(overlay_backdrop(overlay, index, &pose, viewport));
+            let order = self.take_call_order();
+            self.extend_with_order(overlay_backdrop(overlay, index, &pose, viewport), order);
             let scene = overlay.tree.flat_scene(animated.then_some(interaction));
             note_scene_drops(compositor, scene.drops);
-            self.extend(scene.quads.into_iter().map(|mut quad| {
-                pose.apply_quad(&mut quad);
-                quad
-            }));
+            self.extend_with_order(
+                scene.quads.into_iter().map(|mut quad| {
+                    pose.apply_quad(&mut quad);
+                    quad
+                }),
+                order,
+            );
             queue_text(
                 compositor,
                 posed_text(scene.text, &pose),
                 Some((&overlay.key, index)),
+                order,
             );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
@@ -264,10 +292,12 @@ impl<'r> FrameScene<'r> {
         tree: &ViewTree,
         animated: bool,
         texels: u64,
+        call_order: u32,
     ) {
         self.image_texels += texels;
         let transformed = TransformedTree::capture(tree, animated.then_some(interaction));
-        self.transformed_trees.push((self.flat_len(), transformed));
+        self.transformed_trees
+            .push((self.flat_len(), call_order, transformed));
     }
 
     /// Makes a laid-out tree the frame's clipped content: its clipped groups,
@@ -444,7 +474,7 @@ impl<'r> FrameScene<'r> {
 
         self.note_platform_state(tree, interaction);
         note_scene_drops(compositor, scene.drops);
-        queue_text(compositor, scene.text, None);
+        queue_text(compositor, scene.text, None, 0);
         let mut clipped = ClippedScene {
             groups: scene.quad_groups,
             scroll_containers: scene.scroll_containers,
@@ -480,7 +510,7 @@ impl<'r> FrameScene<'r> {
                     clip_rounded: layer.clip_rounded,
                 });
                 clipped.groups.extend(layer.groups);
-                queue_text(compositor, layer.text, None);
+                queue_text(compositor, layer.text, None, 0);
             }
         }
 
@@ -489,7 +519,7 @@ impl<'r> FrameScene<'r> {
         if let Some(shared) = tree.shared_transition() {
             let (groups, text) = crate::layout::collect_shared_element_clipped(shared);
             clipped.groups.extend(groups);
-            queue_text(compositor, text, None);
+            queue_text(compositor, text, None, 0);
         }
 
         // Every overlay group carries its overlay's index, so the compositor
@@ -515,6 +545,7 @@ impl<'r> FrameScene<'r> {
                 compositor,
                 posed_text(scene.text, &pose),
                 Some((&overlay.key, index)),
+                0,
             );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
@@ -522,10 +553,29 @@ impl<'r> FrameScene<'r> {
         self.clipped = Some(clipped);
     }
 
-    /// Adds quads to the accumulated scene. A quads-only frame's borrowed
-    /// quads seed it first, keeping their place ahead of later content.
-    pub(crate) fn extend(&mut self, quads: impl IntoIterator<Item = Quad>) {
-        self.accumulated_mut().extend(quads);
+    /// Appends quads as a single flat-path verb and returns its assigned call
+    /// order so companion text shares the same order.
+    #[cfg(feature = "profiler")]
+    pub(crate) fn extend(&mut self, quads: impl IntoIterator<Item = Quad>) -> u32 {
+        let order = self.take_call_order();
+        self.extend_with_order(quads, order);
+        order
+    }
+
+    fn extend_with_order(&mut self, quads: impl IntoIterator<Item = Quad>, order: u32) {
+        self.accumulated_mut()
+            .extend(quads.into_iter().map(|q| (q, order)));
+    }
+
+    /// Allocates the next monotone call order, promoting any earlier borrowed
+    /// `quads` slice first so it retains a strictly smaller order.
+    fn take_call_order(&mut self) -> u32 {
+        if self.quads.is_some() {
+            let _ = self.accumulated_mut();
+        }
+        let order = self.next_call_order;
+        self.next_call_order = self.next_call_order.saturating_add(1);
+        order
     }
 
     /// The cursor the frame's hovered views ask for, if any tree was added.
@@ -613,22 +663,23 @@ impl<'r> FrameScene<'r> {
         // transformed-tree RTTs or the main compositor pass sample them.
         textures.paint_pending_canvases(device, queue, encoder, time);
 
-        for (inserted, (quads_before, tree)) in std::mem::take(&mut self.transformed_trees)
-            .into_iter()
-            .enumerate()
+        for (inserted, (quads_before, call_order, tree)) in
+            std::mem::take(&mut self.transformed_trees)
+                .into_iter()
+                .enumerate()
         {
             let quad = compositor
                 .transformed_tree_quad(device, queue, encoder, textures, &tree, time, cursor)?;
             let accumulated = self.accumulated_mut();
             let index = (quads_before + inserted).min(accumulated.len());
-            accumulated.insert(index, quad);
+            accumulated.insert(index, (quad, call_order));
         }
 
         if let Some(mut clipped) = self.clipped {
             // Overlay-layer quads among the flat ones still draw above
             // everything: the compositor lifts them into a phase of their own.
             let flat = match self.accumulated {
-                Some(accumulated) => accumulated,
+                Some(accumulated) => accumulated.into_iter().map(|(q, _)| q).collect(),
                 None => self.quads.map(<[Quad]>::to_vec).unwrap_or_default(),
             };
             clipped.groups.extend(ClippedQuadGroup::unclipped(flat));
@@ -676,7 +727,7 @@ impl<'r> FrameScene<'r> {
                 Some(extra_quads) if !extra_quads.is_empty() => {
                     let mut combined = Vec::with_capacity(base_instances.len() + extra_quads.len());
                     combined.extend_from_slice(base_instances);
-                    for quad in extra_quads {
+                    for (quad, _) in extra_quads {
                         combined.push(quad.to_instance(compositor));
                     }
                     Cow::Owned(combined)
@@ -707,19 +758,24 @@ impl<'r> FrameScene<'r> {
             return drawn;
         }
 
-        let quads = match self.accumulated {
+        let (quads, quad_orders): (Cow<'_, [Quad]>, Vec<u32>) = match self.accumulated {
             Some(mut accumulated) => {
-                // Stable, so equal z keeps the order content was added in.
-                accumulated.sort_by(|a, b| {
+                // Stable, so equal (z, call_order) keeps intra-tree paint order.
+                accumulated.sort_by(|(a, a_ord), (b, b_ord)| {
                     a.position[2]
                         .partial_cmp(&b.position[2])
                         .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a_ord.cmp(b_ord))
                 });
-                Cow::Owned(accumulated)
+                let (quads, orders) = cull_occluded_ordered(compositor, accumulated);
+                (Cow::Owned(quads), orders)
             }
-            None => Cow::Borrowed(self.quads.unwrap_or_default()),
+            None => (
+                cull_occluded(compositor, Cow::Borrowed(self.quads.unwrap_or_default())),
+                Vec::new(),
+            ),
         };
-        let quads = cull_occluded(compositor, quads);
+        compositor.set_flat_quad_orders(quad_orders);
         let texture = texture.or_else(|| texture_id.and_then(|id| textures.bind_group(id)));
         #[cfg(feature = "profiler")]
         let render_start = record_prepare(compositor, prepare_start);
@@ -753,11 +809,18 @@ impl<'r> FrameScene<'r> {
     }
 
     /// The owned accumulation, promoting a quads-only frame's borrowed slice
-    /// into it first.
-    fn accumulated_mut(&mut self) -> &mut Vec<Quad> {
+    /// into it first under the next call order.
+    fn accumulated_mut(&mut self) -> &mut Vec<(Quad, u32)> {
         let quads = &mut self.quads;
-        self.accumulated
-            .get_or_insert_with(|| quads.take().map(<[Quad]>::to_vec).unwrap_or_default())
+        let next_order = &mut self.next_call_order;
+        self.accumulated.get_or_insert_with(|| match quads.take() {
+            Some(slice) => {
+                let order = *next_order;
+                *next_order = next_order.saturating_add(1);
+                slice.iter().cloned().map(|q| (q, order)).collect()
+            }
+            None => Vec::new(),
+        })
     }
 
     /// Records the cursor and IME `tree` asks for. Platform state accumulates
@@ -808,9 +871,15 @@ fn queue_text(
     compositor: &mut Compositor,
     text: Vec<PositionedText>,
     overlay: Option<(&str, usize)>,
+    call_order: u32,
 ) {
     #[cfg(feature = "text")]
-    compositor.queue_overlay_text(text, overlay.map(|(k, _)| k), overlay.map(|(_, i)| i));
+    compositor.queue_overlay_text_ordered(
+        text,
+        overlay.map(|(k, _)| k),
+        overlay.map(|(_, i)| i),
+        call_order,
+    );
     #[cfg(not(feature = "text"))]
     {
         crate::compositor::note_dropped_text(text.len());
@@ -860,6 +929,43 @@ fn posed_text(text: Vec<PositionedText>, pose: &LayerTransform) -> Vec<Positione
             text
         })
         .collect()
+}
+
+/// Like [`cull_occluded`], keeping each surviving quad's submission order.
+fn cull_occluded_ordered(
+    compositor: &mut Compositor,
+    quads: Vec<(Quad, u32)>,
+) -> (Vec<Quad>, Vec<u32>) {
+    if !compositor.occlusion_culling_enabled() {
+        return quads.into_iter().unzip();
+    }
+    compositor.clear_occlusion();
+    if let Some(tracker) = compositor.occlusion_tracker_mut() {
+        for (quad, _) in quads.iter().rev().filter(|(quad, _)| quad.is_opaque()) {
+            if let Some(region) = OpaqueRegion::from_quad_bounds(
+                quad.position[0],
+                quad.position[1],
+                quad.size[0],
+                quad.size[1],
+                quad.style.max_corner_radius(),
+                quad.position[2] as i32,
+            ) {
+                tracker.add_opaque(region);
+            }
+        }
+    }
+    quads
+        .into_iter()
+        .filter(|(quad, _)| {
+            let bounds = Rect::new(
+                quad.position[0],
+                quad.position[1],
+                quad.size[0],
+                quad.size[1],
+            );
+            compositor.is_layer_visible(&bounds, quad.position[2] as i32)
+        })
+        .unzip()
 }
 
 /// `quads` less those that opaque quads above them hide entirely. `quads` are
@@ -952,8 +1058,8 @@ mod tests {
         // Promoting via accumulated_mut() moves borrowed quads into owned vec and clears `quads`.
         let acc = scene.accumulated_mut();
         assert_eq!(acc.len(), 1);
-        assert_eq!(acc[0].position[0], 5.0);
-        acc.push(solid_quad(30.0, 30.0, 10.0, 10.0, 2.0));
+        assert_eq!(acc[0].0.position[0], 5.0);
+        acc.push((solid_quad(30.0, 30.0, 10.0, 10.0, 2.0), 0));
         assert!(scene.quads.is_none());
         assert_eq!(scene.flat_len(), 2);
 
@@ -961,10 +1067,10 @@ mod tests {
         scene.quads(&initial);
         assert_eq!(scene.flat_len(), 4);
         let acc = scene.accumulated.as_ref().expect("accumulated");
-        assert_eq!(acc[0].position[0], 5.0);
-        assert_eq!(acc[1].position[0], 30.0);
-        assert_eq!(acc[2].position[0], 0.0);
-        assert_eq!(acc[3].position[0], 20.0);
+        assert_eq!(acc[0].0.position[0], 5.0);
+        assert_eq!(acc[1].0.position[0], 30.0);
+        assert_eq!(acc[2].0.position[0], 0.0);
+        assert_eq!(acc[3].0.position[0], 20.0);
     }
 
     #[test]
@@ -2457,5 +2563,52 @@ mod tests {
                 "step {label}: cached nested scroll with excluded scrollbar diverged from uncached ({diff_pixels} pixels, max_diff={max_diff}, bbox=({min_dx}..={max_dx}, {min_dy}..={max_dy}), sample={sample:?})"
             );
         }
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn flat_frame_verbs_assign_monotone_call_orders() {
+        let mut comp = Compositor::create_empty(400, 300, 1.0);
+        let interaction = InteractionContext::new();
+
+        let make_tree = |label: &str| {
+            let mut tree = ViewTree::new(
+                View::new()
+                    .style(Style::new().size(100.0, 40.0).background(Color::RED))
+                    .text(label),
+            )
+            .expect("tree");
+            tree.compute_layout(400.0, 300.0).expect("layout");
+            tree
+        };
+        let tree_a = make_tree("A");
+        let tree_b = make_tree("B");
+        let bg = [solid_quad(0.0, 0.0, 400.0, 300.0, 0.0)];
+        let scrim = [solid_quad(0.0, 0.0, 400.0, 300.0, 0.0)];
+
+        // Leading borrowed quads promote under order 0 before tree_a (1), scrim (2), tree_b (3).
+        let mut scene = FrameScene::default();
+        scene.quads(&bg);
+        scene.add_tree(&mut comp, &interaction, &tree_a, false);
+        scene.quads(&scrim);
+        scene.add_tree(&mut comp, &interaction, &tree_b, false);
+
+        let quad_orders: Vec<u32> = scene
+            .accumulated
+            .as_ref()
+            .expect("accumulated")
+            .iter()
+            .map(|(_, order)| *order)
+            .collect();
+        assert_eq!(quad_orders, vec![0, 1, 2, 3]);
+
+        let text_orders: Vec<u32> = comp
+            .state
+            .text
+            .queued_text
+            .iter()
+            .map(|t| t.call_order)
+            .collect();
+        assert_eq!(text_orders, vec![1, 3]);
     }
 }

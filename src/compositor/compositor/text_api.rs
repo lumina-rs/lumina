@@ -136,6 +136,20 @@ impl Compositor {
         layer: Option<&str>,
         overlay_index: Option<usize>,
     ) {
+        self.queue_overlay_text_ordered(text_items, layer, overlay_index, 0);
+    }
+
+    /// Like [`queue_overlay_text`](Self::queue_overlay_text), tagging each item
+    /// with the frame submission `call_order` so flat-path equal-`z` sorting
+    /// honors call order across layered trees and quads.
+    #[cfg(feature = "text")]
+    pub(crate) fn queue_overlay_text_ordered(
+        &mut self,
+        text_items: Vec<PositionedText>,
+        layer: Option<&str>,
+        overlay_index: Option<usize>,
+        call_order: u32,
+    ) {
         use crate::compositor::state::QueuedText;
         use crate::text::TextStyle;
 
@@ -212,6 +226,7 @@ impl Compositor {
                 align: item.align,
                 paragraph_direction: item.paragraph_direction,
                 align_in_buffer: item.align_in_buffer,
+                call_order,
             });
         }
     }
@@ -593,6 +608,7 @@ impl Compositor {
     /// epoch clears it), so its polygon IDs are the rows the call drew,
     /// instances a caller converted in an earlier frame included.
     pub(crate) fn end_render_call(&mut self) {
+        self.state.flat_quad_orders.clear();
         let Some(resources) = self.resources.as_mut() else {
             return;
         };

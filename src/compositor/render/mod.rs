@@ -508,6 +508,13 @@ impl Compositor {
         recorded
     }
 
+    /// Sets per-quad submission order parallel to the flat-path quad slice
+    /// passed into the next [`render_with_auto_backdrop`](Self::render_with_auto_backdrop)
+    /// call. Consumed by `sort_frame_items` and cleared at `end_render_call`.
+    pub(crate) fn set_flat_quad_orders(&mut self, orders: Vec<u32>) {
+        self.state.flat_quad_orders = orders;
+    }
+
     /// [`render_with_auto_backdrop`](Self::render_with_auto_backdrop), short of ending the render call.
     fn record_with_auto_backdrop(
         &mut self,
@@ -573,9 +580,14 @@ impl Compositor {
             }
         }
 
-        // Pass 2: partition quads
-        for quad in &instances {
+        // Pass 2: partition quads (and any parallel flat-path submission orders)
+        let quad_orders = std::mem::take(&mut self.state.flat_quad_orders);
+        let has_orders = !quad_orders.is_empty();
+        let mut background_orders: Vec<u32> = Vec::new();
+        let mut foreground_orders: Vec<u32> = Vec::new();
+        for (i, quad) in instances.iter().enumerate() {
             let material = resources.materials.get(quad.material_id);
+            let order = quad_orders.get(i).copied().unwrap_or(0);
 
             if quad.needs_composite_pass(material) {
                 // This quad needs the composite pass — extract region and add to foreground.
@@ -601,13 +613,28 @@ impl Compositor {
                 .with_opacity(quad.opacity);
                 backdrop_regions.push(region);
                 foreground_quads.push(*quad);
+                if has_orders {
+                    foreground_orders.push(order);
+                }
             } else if quad.position[2] > min_backdrop_z {
                 // Above backdrop z - render sharp on top (overlay content)
                 foreground_quads.push(*quad);
+                if has_orders {
+                    foreground_orders.push(order);
+                }
             } else {
                 // Below backdrop z - gets blurred (background content)
                 background_quads.push(*quad);
+                if has_orders {
+                    background_orders.push(order);
+                }
             }
+        }
+        if has_orders {
+            if !backdrop_regions.is_empty() {
+                background_orders.extend(foreground_orders);
+            }
+            self.state.flat_quad_orders = background_orders;
         }
 
         // Partition queued text by z relative to backdrop threshold.

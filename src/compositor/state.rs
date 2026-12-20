@@ -185,21 +185,32 @@ struct QuadSortKey {
 }
 
 #[cfg(feature = "text")]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ItemKind {
-    Quad,
-    Text,
+    Quad = 0,
+    UnderText = 1,
+    Text = 2,
+    OverText = 3,
 }
 
-/// Compact 12-byte sort key for interleaving quads and text without
-/// moving 200-byte quads or 544-byte queued texts during sorting.
+/// Compact 16-byte sort key for interleaving quads, text decorations, and text
+/// without moving 168-byte quads or queued texts during sorting.
 #[cfg(feature = "text")]
 #[derive(Clone, Copy)]
 struct ItemSortKey {
     z: f32,
     index: u32,
+    order: u32,
     layer: RenderLayer,
     kind: ItemKind,
+}
+
+#[cfg(feature = "text")]
+#[inline]
+fn cmp_item_key(a: &ItemSortKey, b: &ItemSortKey) -> std::cmp::Ordering {
+    cmp_layer_z(a.layer, a.z, b.layer, b.z)
+        .then_with(|| a.order.cmp(&b.order))
+        .then_with(|| a.kind.cmp(&b.kind))
 }
 
 /// A batch of consecutive render items of the same type.
@@ -482,21 +493,45 @@ impl SortedRenderData {
     ///
     /// # Returns
     /// Sorted render data with quads buffer and batch list.
-    #[cfg(feature = "text")]
+    #[cfg(all(test, feature = "text"))]
     pub fn from_items(quads: &[QuadInstance], text: Vec<QueuedText>, sdf_ready: bool) -> Self {
-        Self::from_items_into(quads, text, sdf_ready, Vec::with_capacity(quads.len()))
+        Self::from_items_into_with_orders(
+            quads,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            text,
+            sdf_ready,
+            Vec::with_capacity(quads.len()),
+        )
     }
 
-    /// Like [`from_items`](Self::from_items), reusing `sorted_quads` backing
-    /// memory across frames and sorting lightweight 12-byte keys.
+    /// Sorts quads, text decoration quads (`under_text` / `over_text`), and
+    /// queued text by `(layer, z, call_order, kind)`, reusing `sorted_quads`
+    /// backing memory across frames.
+    ///
+    /// Within one submission (`call_order`), items tie-break as
+    /// `Quad < UnderText < Text < OverText`, keeping labels over their own
+    /// background, span highlights between background and glyphs, and
+    /// underlines/carets above glyphs without synthetic `z` offsets. Across
+    /// separate frame verbs, later `call_order` wins ties so a later tree's
+    /// quads occlude an earlier tree's text at equal `z`.
     #[cfg(feature = "text")]
-    pub(crate) fn from_items_into(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_items_into_with_orders(
         quads: &[QuadInstance],
+        quad_orders: &[u32],
+        under_text: &[QuadInstance],
+        under_text_orders: &[u32],
+        over_text: &[QuadInstance],
+        over_text_orders: &[u32],
         text: Vec<QueuedText>,
         sdf_ready: bool,
         mut sorted_quads: Vec<QuadInstance>,
     ) -> Self {
-        if text.is_empty() {
+        if text.is_empty() && under_text.is_empty() && over_text.is_empty() {
             return Self::from_quads_into(quads, sorted_quads);
         }
 
@@ -504,30 +539,24 @@ impl SortedRenderData {
         let offsets = scan_quads(quads).offsets;
 
         let mut text_slots: Vec<Option<QueuedText>> = Vec::with_capacity(text.len());
-        let mut keys: Vec<ItemSortKey> = Vec::with_capacity(quads.len() + text.len());
+        let mut keys: Vec<ItemSortKey> =
+            Vec::with_capacity(quads.len() + under_text.len() + over_text.len() + text.len());
         let mut min_z = f32::INFINITY;
         let mut max_z = f32::NEG_INFINITY;
         let mut already_sorted = true;
-        let mut prev_layer = RenderLayer::Background;
-        let mut prev_z = f32::NEG_INFINITY;
-        let mut has_prev = false;
+        let mut prev_key: Option<ItemSortKey> = None;
 
         let mut push_key = |key: ItemSortKey| {
             min_z = min_z.min(key.z);
             max_z = max_z.max(key.z);
-            if has_prev
+            if let Some(prev) = prev_key
                 && already_sorted
                 && (key.z.is_nan()
-                    || matches!(
-                        cmp_layer_z(prev_layer, prev_z, key.layer, key.z),
-                        std::cmp::Ordering::Greater
-                    ))
+                    || matches!(cmp_item_key(&prev, &key), std::cmp::Ordering::Greater))
             {
                 already_sorted = false;
             }
-            prev_layer = key.layer;
-            prev_z = key.z;
-            has_prev = true;
+            prev_key = Some(key);
             keys.push(key);
         };
 
@@ -537,10 +566,33 @@ impl SortedRenderData {
             push_key(ItemSortKey {
                 z,
                 index: i as u32,
+                order: quad_orders.get(i).copied().unwrap_or(0),
                 layer,
                 kind: ItemKind::Quad,
             });
         }
+
+        let mut push_deco_quads = |decos: &[QuadInstance], orders: &[u32], kind: ItemKind| {
+            for (i, quad) in decos.iter().enumerate() {
+                let mut layer = quad.render_layer();
+                if !offsets.fg_min.is_infinite()
+                    && quad.position[2] >= offsets.fg_min
+                    && layer == RenderLayer::Background
+                {
+                    layer = RenderLayer::Foreground;
+                }
+                let z = adjust_layer_z(quad.position[2], layer, &offsets);
+                push_key(ItemSortKey {
+                    z,
+                    index: i as u32,
+                    order: orders.get(i).copied().unwrap_or(0),
+                    layer,
+                    kind,
+                });
+            }
+        };
+        push_deco_quads(under_text, under_text_orders, ItemKind::UnderText);
+        push_deco_quads(over_text, over_text_orders, ItemKind::OverText);
 
         // Assign text to the correct render layer based on z-index relative to
         // foreground quads. Text with z >= min foreground z should render ON TOP
@@ -556,6 +608,7 @@ impl SortedRenderData {
             push_key(ItemSortKey {
                 z: t.z_index,
                 index: i as u32,
+                order: t.call_order,
                 layer: t.render_layer,
                 kind: ItemKind::Text,
             });
@@ -563,19 +616,26 @@ impl SortedRenderData {
         }
 
         if !already_sorted {
-            keys.sort_by(|a, b| cmp_layer_z(a.layer, a.z, b.layer, b.z));
+            keys.sort_by(cmp_item_key);
         }
 
         sorted_quads.clear();
-        sorted_quads.reserve(quads.len());
+        sorted_quads.reserve(quads.len() + under_text.len() + over_text.len());
         let mut batches: Vec<RenderBatch> = Vec::new();
         let mut last_quad_layer: Option<RenderLayer> = None;
 
         for key in keys {
             match key.kind {
-                ItemKind::Quad => {
+                ItemKind::Quad | ItemKind::UnderText | ItemKind::OverText => {
+                    let source = match key.kind {
+                        ItemKind::Quad => quads,
+                        ItemKind::UnderText => under_text,
+                        ItemKind::OverText => over_text,
+                        ItemKind::Text => continue,
+                    };
                     let quad_index = sorted_quads.len() as u32;
-                    let mut quad = quads[key.index as usize];
+                    let mut quad = source[key.index as usize];
+                    quad = quad.layer(key.layer);
                     quad.position[2] = key.z;
                     sorted_quads.push(quad);
                     push_quad_to_batches(&mut batches, quad_index, key.layer, &mut last_quad_layer);
@@ -985,6 +1045,9 @@ pub struct QueuedText {
     /// buffer; when `false`, `position[0]` already aligns the single-line run
     /// and the buffer anchors glyphs at `x = 0`.
     pub(crate) align_in_buffer: bool,
+    /// Monotone frame-submission order from `FrameScene` so equal-`z` text and
+    /// quads across separate `.view_tree()` / `.quads()` calls keep call order.
+    pub(crate) call_order: u32,
 }
 
 /// The pipeline a non-vibrant text draws through.
@@ -1918,6 +1981,10 @@ pub struct CompositorState {
     /// render path, eliminating per-frame large allocations at high quad counts.
     pub(crate) sorted_quads_scratch: Vec<QuadInstance>,
 
+    /// Per-quad submission order parallel to the flat-path quad slice, set by
+    /// `FrameScene` before `render_with_auto_backdrop` and cleared after sorting.
+    pub(crate) flat_quad_orders: Vec<u32>,
+
     /// Per-frame text rendering state (zero-sized stub when the `text` feature
     /// is disabled).
     pub(crate) text: TextState,
@@ -2053,6 +2120,7 @@ impl CompositorState {
             scaled_quad_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             compact_instance_buffer: Vec::with_capacity(buffer_capacity.min(4096)),
             sorted_quads_scratch: Vec::new(),
+            flat_quad_orders: Vec::new(),
             text: TextState::new(),
             stored_device: None,
             stored_queue: None,
@@ -2713,6 +2781,7 @@ mod tests {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            call_order: 0,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new();
@@ -2776,6 +2845,7 @@ mod tests {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            call_order: 0,
         };
         let sorted =
             SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)], false);
@@ -2922,6 +2992,7 @@ mod tests {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            call_order: 0,
         }
     }
 
@@ -3045,6 +3116,7 @@ mod tests {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            call_order: 0,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
 
@@ -3109,6 +3181,7 @@ mod tests {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            call_order: 0,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new(); // No ranges provided
@@ -3755,5 +3828,103 @@ mod tests {
         );
         assert!(!state.delta_tracker.stats.full_upload);
         assert_eq!(state.delta_tracker.stats.dirty_instances, 0);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn equal_z_respects_call_order_and_decoration_kind_without_splitting_single_tree() {
+        // Tree 0 (order=0, z=0): view bg + span bg (under_text) + text + underline (over_text)
+        // Scrim (order=1, z=0): quad
+        // Tree 2 (order=2, z=0): modal bg + modal text
+        // Plus a high-z quad from tree 0 (order=0, z=10) that must still rise above z=0.
+        let quads = vec![
+            QuadInstance::new().at(1.0, 0.0).z(0.0),  // order 0: view bg
+            QuadInstance::new().at(9.0, 0.0).z(10.0), // order 0: high-z badge
+            QuadInstance::new().at(4.0, 0.0).z(0.0),  // order 1: scrim
+            QuadInstance::new().at(5.0, 0.0).z(0.0),  // order 2: modal bg
+        ];
+        let quad_orders = vec![0, 0, 1, 2];
+        let under_text = vec![QuadInstance::new().at(2.0, 0.0).z(0.0)];
+        let under_text_orders = vec![0];
+        let over_text = vec![QuadInstance::new().at(3.0, 0.0).z(0.0)];
+        let over_text_orders = vec![0];
+        let mut t0 = lane_text(0.0);
+        t0.content = "main".to_string();
+        t0.call_order = 0;
+        let mut t2 = lane_text(0.0);
+        t2.content = "modal".to_string();
+        t2.call_order = 2;
+
+        let sorted = SortedRenderData::from_items_into_with_orders(
+            &quads,
+            &quad_orders,
+            &under_text,
+            &under_text_orders,
+            &over_text,
+            &over_text_orders,
+            vec![t0, t2],
+            false,
+            Vec::new(),
+        );
+
+        // Expected draw sequence:
+        // 1. Quads batch [view bg (x=1), span bg (x=2)]  (order 0: Quad + UnderText merge!)
+        // 2. Text batch ["main"]                          (order 0: Text)
+        // 3. Quads batch [underline (x=3), scrim (x=4), modal bg (x=5)] (order 0 OverText, order 1 Quad, order 2 Quad merge!)
+        // 4. Text batch ["modal"]                         (order 2: Text)
+        // 5. Quads batch [high-z badge (x=9)]             (z=10 beats z=0 regardless of order)
+        let xs: Vec<f32> = sorted.sorted_quads.iter().map(|q| q.position[0]).collect();
+        assert_eq!(xs, vec![1.0, 2.0, 3.0, 4.0, 5.0, 9.0]);
+        assert_eq!(sorted.batches.len(), 5);
+        assert!(matches!(
+            sorted.batches[0],
+            RenderBatch::Quads { start: 0, count: 2 }
+        ));
+        assert!(matches!(
+            &sorted.batches[1],
+            RenderBatch::Text { texts, .. } if texts.len() == 1 && texts[0].content == "main"
+        ));
+        assert!(matches!(
+            sorted.batches[2],
+            RenderBatch::Quads { start: 2, count: 3 }
+        ));
+        assert!(matches!(
+            &sorted.batches[3],
+            RenderBatch::Text { texts, .. } if texts.len() == 1 && texts[0].content == "modal"
+        ));
+        assert!(matches!(
+            sorted.batches[4],
+            RenderBatch::Quads { start: 5, count: 1 }
+        ));
+
+        // Single-order scene with 50 quads and 50 texts at z=0 must stay 2 batches (no shattering).
+        let many_quads: Vec<QuadInstance> = (0..50)
+            .map(|i| QuadInstance::new().at(i as f32, 0.0).z(0.0))
+            .collect();
+        let many_orders = vec![0u32; 50];
+        let many_texts: Vec<QueuedText> = (0..50).map(|_| lane_text(0.0)).collect();
+        let single = SortedRenderData::from_items_into_with_orders(
+            &many_quads,
+            &many_orders,
+            &[],
+            &[],
+            &[],
+            &[],
+            many_texts,
+            false,
+            Vec::new(),
+        );
+        assert_eq!(single.batches.len(), 2);
+        assert!(matches!(
+            single.batches[0],
+            RenderBatch::Quads {
+                start: 0,
+                count: 50
+            }
+        ));
+        assert!(matches!(
+            &single.batches[1],
+            RenderBatch::Text { texts, .. } if texts.len() == 50
+        ));
     }
 }

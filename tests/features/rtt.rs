@@ -516,6 +516,97 @@ fn a_trees_image_composites_at_the_trees_z() {
     );
 }
 
+/// On the flat path, later frame calls occlude an earlier tree's text even when
+/// every quad, scrim, and transformed modal sits at equal z = 0.
+#[test]
+#[ignore = "requires GPU backend"]
+fn equal_z_later_tree_and_scrim_occlude_earlier_tree_text() {
+    let mut ctx = text_context();
+    let main_view = View::new()
+        .style(
+            Style::new()
+                .width(TEST_WIDTH as f32)
+                .height(TEST_HEIGHT as f32)
+                .background(Color::rgb(20, 20, 40))
+                .center(),
+        )
+        .text("Main Content")
+        .text_color(Color::WHITE)
+        .font_size(28.0);
+    let main_tree = laid_out(&mut ctx, main_view, TEST_WIDTH as f32);
+
+    // Sanity check: main_tree rendered alone has bright white glyph ink.
+    let alone = drawn_alone(&mut ctx, &main_tree, wgpu::Color::BLACK);
+    assert!(
+        white_ink(&alone) > 40,
+        "main tree must draw visible white text"
+    );
+
+    // Case 1: opaque red scrim + transformed blue modal, ALL at z = 0.
+    let opaque_red = [Quad::new()
+        .at(0.0, 0.0)
+        .size(TEST_WIDTH as f32, TEST_HEIGHT as f32)
+        .z(0.0)
+        .color(Color::rgb(180, 20, 20))];
+    let modal_view = View::new().style(
+        Style::new()
+            .width(120.0)
+            .height(80.0)
+            .background(Color::rgb(20, 40, 180))
+            .center(),
+    );
+    let mut modal_tree = laid_out(&mut ctx, centring(modal_view), TEST_WIDTH as f32);
+    modal_tree.set_transform(RenderTransform::new().scale(0.9));
+
+    let pixels = ctx
+        .frame(wgpu::Color::BLACK)
+        .view_tree(&main_tree)
+        .quads(&opaque_red)
+        .view_tree(&modal_tree)
+        .render()
+        .expect("equal-z layered render");
+    let frame = Frame::new(pixels, TEST_WIDTH, TEST_HEIGHT);
+
+    // Zero white text pixels from main_tree may leak through the red scrim or blue modal.
+    assert_eq!(
+        white_ink(&frame),
+        0,
+        "earlier tree's text at z=0 must not leak above later equal-z scrim or RTT modal"
+    );
+    // Center pixel is the blue modal; corner pixel is the red scrim.
+    let center = frame.at(TEST_WIDTH / 2, TEST_HEIGHT / 2);
+    assert!(
+        center[2] > 150 && center[0] < 40,
+        "expected blue modal at center, got {center:?}"
+    );
+    let corner = frame.at(10, 10);
+    assert!(
+        corner[0] > 150 && corner[2] < 40,
+        "expected red scrim at corner, got {corner:?}"
+    );
+
+    // Case 2: untransformed second tree with an opaque green box at z = 0 over main_tree.
+    let cover_view = View::new().style(
+        Style::new()
+            .width(TEST_WIDTH as f32)
+            .height(TEST_HEIGHT as f32)
+            .background(Color::rgb(20, 160, 40)),
+    );
+    let cover_tree = laid_out(&mut ctx, cover_view, TEST_WIDTH as f32);
+    let pixels2 = ctx
+        .frame(wgpu::Color::BLACK)
+        .view_tree(&main_tree)
+        .view_tree(&cover_tree)
+        .render()
+        .expect("equal-z two-tree render");
+    let frame2 = Frame::new(pixels2, TEST_WIDTH, TEST_HEIGHT);
+    assert_eq!(
+        white_ink(&frame2),
+        0,
+        "earlier tree's text at z=0 must not leak above later equal-z ViewTree quads"
+    );
+}
+
 /// In one frame an untransformed tree draws directly and a scale 0.9,
 /// opacity 0.8 tree draws as an image, each in place.
 #[test]

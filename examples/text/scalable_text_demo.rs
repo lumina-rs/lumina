@@ -180,8 +180,8 @@ impl App for ScalableTextApp {
             b: 0.035,
             a: 1.0,
         };
-        // frame().view_tree() renders through the clipped path — the same
-        // route widget toolkits take, which is where the scalable lane lives.
+        // frame().view_tree() renders through the flat path (which also routes
+        // scalable text through the SDF lane when the `text-sdf` feature is enabled).
         frame
             .renderer
             .frame(clear_color, time)?

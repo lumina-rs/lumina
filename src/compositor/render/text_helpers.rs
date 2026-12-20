@@ -1177,8 +1177,12 @@ pub(crate) fn create_text_buffer(
 pub(crate) struct TextDecorationQuads {
     /// Span background highlight quads (behind text glyphs).
     pub under_text: Vec<QuadInstance>,
+    /// Submission `call_order` parallel to `under_text`.
+    pub under_text_orders: Vec<u32>,
     /// Underlines, strikethroughs, selection highlights, and caret quads.
     pub over_text: Vec<QuadInstance>,
+    /// Submission `call_order` parallel to `over_text`.
+    pub over_text_orders: Vec<u32>,
 }
 
 /// Generates text decoration quads (span backgrounds, underlines,
@@ -1275,7 +1279,10 @@ pub(crate) fn collect_item_text_decorations(
             } else {
                 (text.position[0] + lx, text.position[1] + ly)
             };
-            let mut quad = QuadInstance::at_size(qx, qy, qw, qh).z(z).color(color);
+            let mut quad = QuadInstance::at_size(qx, qy, qw, qh)
+                .z(z)
+                .layer(text.render_layer)
+                .color(color);
             if has_rot {
                 let half = text.rotation * 0.5;
                 quad = quad.rotation_quat([0.0, 0.0, half.sin(), half.cos()]);
@@ -1326,9 +1333,10 @@ pub(crate) fn collect_item_text_decorations(
                             run.line_top * inv_scale,
                             w,
                             run.line_height * inv_scale,
-                            text.z_index - 0.001,
+                            text.z_index,
                             bg,
                         ));
+                        out.under_text_orders.push(text.call_order);
                     }
                     i = j;
                 }
@@ -1396,14 +1404,9 @@ pub(crate) fn collect_item_text_decorations(
                                 -0.12 * font_size_logical
                             };
                             let y = baseline_y - offset;
-                            out.over_text.push(place_quad(
-                                x,
-                                y,
-                                w,
-                                thickness,
-                                text.z_index + 0.0002,
-                                color,
-                            ));
+                            out.over_text
+                                .push(place_quad(x, y, w, thickness, text.z_index, color));
+                            out.over_text_orders.push(text.call_order);
                         }
 
                         if chunk_strike {
@@ -1418,14 +1421,9 @@ pub(crate) fn collect_item_text_decorations(
                                 0.3 * font_size_logical
                             };
                             let y = baseline_y - offset;
-                            out.over_text.push(place_quad(
-                                x,
-                                y,
-                                w,
-                                thickness,
-                                text.z_index + 0.0002,
-                                color,
-                            ));
+                            out.over_text
+                                .push(place_quad(x, y, w, thickness, text.z_index, color));
+                            out.over_text_orders.push(text.call_order);
                         }
                     }
                 }
@@ -1520,14 +1518,9 @@ pub(crate) fn collect_item_text_decorations(
             if start != end {
                 let rects = text_renderer.get_selection_rects(&buffer, start, end);
                 for (sx, sy, sw, sh) in rects {
-                    out.over_text.push(place_quad(
-                        sx,
-                        sy,
-                        sw,
-                        sh,
-                        text.z_index + 0.0005,
-                        sel.color,
-                    ));
+                    out.over_text
+                        .push(place_quad(sx, sy, sw, sh, text.z_index, sel.color));
+                    out.over_text_orders.push(text.call_order);
                 }
             }
         }
@@ -1542,11 +1535,12 @@ pub(crate) fn collect_item_text_decorations(
                     cy - caret.height_padding,
                     caret.width,
                     ch + 2.0 * caret.height_padding,
-                    text.z_index + 0.001,
+                    text.z_index,
                     caret.color,
                 )
                 .corner_radius(caret.corner_radius),
             );
+            out.over_text_orders.push(text.call_order);
         }
     }
 }
