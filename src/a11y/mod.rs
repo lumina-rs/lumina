@@ -21,7 +21,7 @@
 //! # Web/WASM Usage
 //!
 //! In the browser the same tree is published as ARIA elements laid over the
-//! canvas by [`WebAccessibilityBridge`]. A [`Renderer`](crate::backend::Renderer)
+//! canvas by `WebAccessibilityBridge` (on `wasm32`). A [`Renderer`](crate::backend::Renderer)
 //! creates one for its canvas and publishes every frame, exactly as it does
 //! through AccessKit on desktop; an app that drives the compositor itself
 //! creates its own:

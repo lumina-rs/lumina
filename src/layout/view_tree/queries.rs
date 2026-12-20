@@ -758,7 +758,7 @@ impl ViewTree {
         view_at_in(&self.root, &self.view_paths, id)
     }
 
-    /// Mutable counterpart of [`view_at`]. O(depth).
+    /// Mutable counterpart of [`view_at`](Self::view_at). O(depth).
     pub fn view_at_mut(&mut self, id: ViewId) -> Option<&mut View> {
         // Clone the path locally so we can release the `view_paths` borrow
         // before taking a mutable borrow on `self.root`.

@@ -658,7 +658,9 @@ impl HeadlessContext {
             })
             .await?;
 
-        // Wrap in Arc for shared ownership (compositor needs them for text rendering)
+        // Wrap in Arc for shared ownership (compositor needs them for text rendering).
+        // wgpu::Device is !Send + !Sync on wasm32, where the engine shares this cross-platform Arc signature.
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let device = std::sync::Arc::new(device);
         let queue = std::sync::Arc::new(queue);
 
@@ -1347,7 +1349,7 @@ impl HeadlessContext {
 
     /// Returns the texture bind group layout for creating texture bind groups.
     ///
-    /// Use this when loading textures via [`TextureManager`](crate::TextureManager).
+    /// Use this when loading textures via [`TextureManager`].
     #[inline]
     pub fn texture_bind_group_layout(&self) -> Option<&wgpu::BindGroupLayout> {
         self.compositor.texture_bind_group_layout()
@@ -1467,7 +1469,7 @@ impl HeadlessContext {
     /// Resolves every image source in the tree to a texture and writes it
     /// into the view's style: [`View::raster_image`](crate::View::raster_image)
     /// bytes are decoded once at native size, and
-    /// [`View::svg_image`](crate::View::svg_image) sources are rasterized at
+    /// `View::svg_image` sources (requires the `svg` feature) are rasterized at
     /// their laid-out physical size (`laid-out size × scale`).
     ///
     /// Call after the tree is laid out, before rendering it. The headless

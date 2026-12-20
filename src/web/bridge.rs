@@ -573,6 +573,7 @@ impl LuminaApp {
     /// * `height` - Height in logical pixels
     /// * `r`, `g`, `b`, `a` - Color components (0.0-1.0)
     #[wasm_bindgen]
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_rect(
         &mut self,
         x: f32,
@@ -891,6 +892,7 @@ impl LuminaApp {
     /// * `r`, `g`, `b`, `a` - Text color (0.0-1.0)
     #[wasm_bindgen]
     #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &mut self,
         buffer_id: u32,
@@ -1261,6 +1263,7 @@ impl WebView {
 
     /// Add a shadow effect.
     #[wasm_bindgen]
+    #[allow(clippy::too_many_arguments)]
     pub fn shadow(
         mut self,
         blur: f32,

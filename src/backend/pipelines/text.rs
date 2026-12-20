@@ -56,8 +56,8 @@ impl TextUniforms {
     /// The single place the `BlendSpace` → `blend_space` flag encoding lives —
     /// every text pass derives it here rather than open-coding
     /// `!space.is_linear()`, so a gamma-compositing fix can't reach one pass
-    /// and miss another. Mirrors
-    /// [`SdfTextUniforms::with_blend_space`](crate::backend::pipelines::SdfTextUniforms::with_blend_space).
+    /// and miss another. Mirrors `SdfTextUniforms::with_blend_space`
+    /// (requires the `text-sdf` feature).
     #[must_use]
     pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
         self.blend_space = u32::from(!space.is_linear());

@@ -484,7 +484,7 @@ impl InteractionContext {
     /// Sets the current frame time in seconds.
     ///
     /// Called by the renderer before quad generation so that
-    /// [`ContinuousAnimation`](crate::api::view::ContinuousAnimation)
+    /// [`ContinuousAnimation`](crate::api::ContinuousAnimation)
     /// can evaluate time-dependent transforms.
     #[inline]
     pub fn set_time(&mut self, time: f64) {

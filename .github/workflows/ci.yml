@@ -38,6 +38,8 @@ jobs:
       # `--all-targets` leaves out `test = false` targets: the glass fit,
       # text calibration, and windowed surface lifecycle targets.
       - run: cargo clippy --all-features --test glass_fit --test text_calibration --test surface_lifecycle_windowed -- -D warnings
+      - run: cargo doc --no-deps --lib
+        env: { RUSTDOCFLAGS: "-D warnings" }
       # --all-features reuses the build from check/clippy above and runs the
       # feature-gated unit suites (devtools, hdr, text-sdf, color-fonts,
       # gpu-profiler, platform-drm/logind, ...) as well as the pure-CPU

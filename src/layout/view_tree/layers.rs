@@ -413,7 +413,7 @@ impl ViewTree {
 
     /// Ends an interactive screen transition's drag with the finger's release
     /// velocity (progress-units/sec), handing progress off to the spring with
-    /// [`DEFAULT_RELEASE_THRESHOLD`](super::screen_transition::DEFAULT_RELEASE_THRESHOLD).
+    /// [`DEFAULT_RELEASE_THRESHOLD`](crate::layout::DEFAULT_RELEASE_THRESHOLD).
     ///
     /// A no-op when there is no transition or it is not interactively held.
     /// Applied by [`compute_layout_with_text`](Self::compute_layout_with_text)
@@ -653,7 +653,7 @@ impl ViewTree {
 
     /// Ends a gesture-held shared-element transition's drag with the finger's
     /// release velocity (progress-units/sec), handing progress off to the
-    /// spring with [`DEFAULT_RELEASE_THRESHOLD`](super::screen_transition::DEFAULT_RELEASE_THRESHOLD)
+    /// spring with [`DEFAULT_RELEASE_THRESHOLD`](crate::layout::DEFAULT_RELEASE_THRESHOLD)
     /// and the shared fling semantics ([`ScreenTransition::release`](super::ScreenTransition::release)).
     /// A no-op when there is no transition or it is not held.
     ///

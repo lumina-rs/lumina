@@ -1,6 +1,6 @@
 //! Canonical serializable configuration for [`Material`].
 //!
-//! [`QuadMaterial`] is a GPU storage-buffer layout carrying padding, bit-packed
+//! [`QuadMaterial`](super::materials::QuadMaterial) is a GPU storage-buffer layout carrying padding, bit-packed
 //! flags, runtime buffer IDs (`texture_id`, `gradient_id`, `shadow_offset`),
 //! and transient interaction state (`ripple_*`, `reveal`). [`MaterialConfig`]
 //! captures only the authorable surface properties — backdrop blur, refraction,

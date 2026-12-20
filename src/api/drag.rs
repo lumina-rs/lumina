@@ -128,7 +128,7 @@ impl std::fmt::Debug for DragData {
 
 /// Current phase of the drag system, queryable by framework authors.
 ///
-/// Use [`ViewTree::drag_phase()`] to check the current state.
+/// Use [`ViewTree::drag_phase()`](crate::ViewTree::drag_phase) to check the current state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DragState {
     /// No drag in progress.
@@ -146,7 +146,7 @@ pub enum DragState {
 
 /// Returns a predicate that accepts drag data containing type `T`.
 ///
-/// Use this with [`View::drop_target()`] for simple type-based acceptance:
+/// Use this with [`View::drop_target()`](crate::View::drop_target) for simple type-based acceptance:
 ///
 /// ```ignore
 /// use lumina::drag::accepts;
@@ -197,7 +197,7 @@ pub struct DropTarget {
 
 /// Combined drag-and-drop configuration for a view.
 ///
-/// Stored as `Option<Box<DragConfig>>` on [`View`] to avoid bloating
+/// Stored as `Option<Box<DragConfig>>` on [`View`](crate::View) to avoid bloating
 /// the common case (most views are neither drag sources nor drop targets).
 #[non_exhaustive]
 pub struct DragConfig {

@@ -48,7 +48,7 @@ impl StreamingTexture {
     /// # Arguments
     ///
     /// * `device` - The WGPU device
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `label` - Optional debug label

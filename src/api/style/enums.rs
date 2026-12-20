@@ -16,7 +16,7 @@ impl TextureId {
 ///
 /// # Usage
 ///
-/// Blend modes are applied via [`QuadInstance::blend_mode()`](crate::QuadInstance::blend_mode).
+/// Convert to a `wgpu::BlendState` with [`BlendMode::to_wgpu_blend_state`].
 /// Quads with different blend modes must be rendered in separate batches.
 ///
 /// # Example
@@ -129,7 +129,7 @@ pub enum Overflow {
     Hidden,
     /// Content that overflows the View bounds is clipped and scrollable.
     /// Like `Hidden`, children don't force the container to grow.
-    /// After layout, use [`ViewTree::content_size()`] to read the content
+    /// After layout, use [`ViewTree::content_size()`](crate::ViewTree::content_size) to read the content
     /// extent for scroll physics.
     Scroll,
 }

@@ -52,13 +52,12 @@ pub fn apply_output(output: &crate::api::PlatformOutput) {
 
 /// Sets the cursor style on the document body.
 fn set_body_cursor(cursor: &str) {
-    if let Some(window) = web_sys::window() {
-        if let Some(document) = window.document() {
-            if let Some(body) = document.body() {
-                let style = body.style();
-                let _ = style.set_property("cursor", cursor);
-            }
-        }
+    if let Some(window) = web_sys::window()
+        && let Some(document) = window.document()
+        && let Some(body) = document.body()
+    {
+        let style = body.style();
+        let _ = style.set_property("cursor", cursor);
     }
 }
 
@@ -79,15 +78,13 @@ fn set_body_cursor(cursor: &str) {
 pub fn apply_to_element(element_id: &str, cursor: Option<CursorStyle>) {
     let css_cursor = cursor.map(|c| c.to_css()).unwrap_or("default");
 
-    if let Some(window) = web_sys::window() {
-        if let Some(document) = window.document() {
-            if let Some(element) = document.get_element_by_id(element_id) {
-                if let Some(html_element) = element.dyn_ref::<web_sys::HtmlElement>() {
-                    let style = html_element.style();
-                    let _ = style.set_property("cursor", css_cursor);
-                }
-            }
-        }
+    if let Some(window) = web_sys::window()
+        && let Some(document) = window.document()
+        && let Some(element) = document.get_element_by_id(element_id)
+        && let Some(html_element) = element.dyn_ref::<web_sys::HtmlElement>()
+    {
+        let style = html_element.style();
+        let _ = style.set_property("cursor", css_cursor);
     }
 }
 

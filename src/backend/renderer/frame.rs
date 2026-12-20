@@ -351,7 +351,7 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// # Arguments
     ///
     /// * `tree` - The ViewTree to render
-    /// * `alpha` - Interpolation factor (0.0-1.0) from [`Engine::interpolation_alpha`].
+    /// * `alpha` - Interpolation factor (0.0-1.0) from [`Engine::interpolation_alpha`](crate::Engine::interpolation_alpha).
     ///   Used to interpolate scroll offsets for smooth scrolling.
     ///
     /// # Example

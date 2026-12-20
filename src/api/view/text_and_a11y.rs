@@ -20,7 +20,7 @@ impl View {
     /// Sets text content for this View.
     ///
     /// The View's intrinsic size will be computed based on text
-    /// dimensions during layout when using [`ViewTree::compute_layout_with_text`].
+    /// dimensions during layout when using [`ViewTree::compute_layout_with_text`](crate::ViewTree::compute_layout_with_text).
     ///
     /// # Example
     ///

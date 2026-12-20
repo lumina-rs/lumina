@@ -14,7 +14,7 @@
 //!
 //! All types are available unconditionally for downstream consumption,
 //! but data collection only happens when the `profiler` feature is enabled.
-//! The [`profile_scope!`] macro compiles to nothing without the feature.
+//! The [`profile_scope!`](crate::profile_scope) macro compiles to nothing without the feature.
 //!
 //! # Usage
 //!
@@ -51,7 +51,7 @@ use crate::compositor::resources::DeltaUploadStats;
 /// at the start of each frame and [`end_frame`](Self::end_frame) at the end
 /// to capture a [`FrameProfile`].
 ///
-/// Between those calls, use the [`profile_scope!`] macro to instrument
+/// Between those calls, use the [`profile_scope!`](crate::profile_scope) macro to instrument
 /// individual phases of the render loop.
 pub struct Profiler {
     spans: RefCell<SpanCollector>,
@@ -168,7 +168,7 @@ impl Profiler {
         self.excluded_wait_us = 0.0;
     }
 
-    /// Returns a reference to the span collector for use by [`profile_scope!`].
+    /// Returns a reference to the span collector for use by [`profile_scope!`](crate::profile_scope).
     ///
     /// The `RefCell` wrapper allows the macro's [`SpanGuard`] to record
     /// spans on drop without requiring mutable access to the profiler.
@@ -179,7 +179,7 @@ impl Profiler {
 
     /// Records a named CPU phase with an explicit duration.
     ///
-    /// Use this inside compositor methods where [`profile_scope!`] can't
+    /// Use this inside compositor methods where [`profile_scope!`](crate::profile_scope) can't
     /// be used due to borrow conflicts (the macro needs `&self` while
     /// compositor methods take `&mut self`).
     ///

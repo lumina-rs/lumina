@@ -41,7 +41,7 @@ pub struct PublishedNodeId(pub u64);
 impl PublishedNodeId {
     /// The node every published tree hangs from, where the platform has one
     /// (the desktop window node). Clear of both id families: keyed ids carry
-    /// [`KEYED_NODE_BIT`], and `ViewId`s count up from zero and never reach it.
+    /// `KEYED_NODE_BIT`, and `ViewId`s count up from zero and never reach it.
     pub const WINDOW: Self = Self(!KEYED_NODE_BIT);
 
     /// The id of the view keyed `key` in the main tree (`layer: None`) or in

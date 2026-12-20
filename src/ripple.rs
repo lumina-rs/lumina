@@ -9,7 +9,7 @@
 //!
 //! # Architecture
 //!
-//! Ripple state is stored per-view (by stable key) in the [`InteractionContext`].
+//! Ripple state is stored per-view (by stable key) in the [`InteractionContext`](crate::layout::InteractionContext).
 //! On each frame tick, progress is advanced and completed ripples are removed.
 //! During quad generation, active ripple data is injected into the material
 //! so the SDF shader can composite the effect.

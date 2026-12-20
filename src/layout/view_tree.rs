@@ -203,7 +203,7 @@ pub(super) type LayoutStamp = (u64, u32, u32, u32);
 /// Views can have associated text content that affects intrinsic sizing.
 /// Use [`compute_layout_with_text`](Self::compute_layout_with_text) instead of
 /// [`compute_layout`](Self::compute_layout) to enable text measurement, then
-/// use [`generate_text`](Self::generate_text) to produce text instances.
+/// use [`generate_positioned_text`](Self::generate_positioned_text) to produce text instances.
 pub struct ViewTree {
     /// The root view
     pub(super) root: View,
@@ -1008,7 +1008,7 @@ impl ViewTree {
     /// Updates the root view and rebuilds the layout tree.
     ///
     /// Interaction state (hover, focus, pressed, selected, disabled, animations)
-    /// is managed externally via [`InteractionContext`] - it persists across
+    /// is managed externally via [`InteractionContext`](super::InteractionContext) - it persists across
     /// rebuilds automatically since it's keyed by stable strings, not `ViewId`s.
     ///
     /// Pointer capture state is preserved for drag operations across rebuilds.

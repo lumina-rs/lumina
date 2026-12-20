@@ -97,7 +97,7 @@ impl WebFontFallback {
     /// reshape with the new coverage.
     pub fn apply_arrived(&mut self, compositor: &mut Compositor) -> bool {
         let now = Instant::now();
-        let arrived: Vec<_> = self.state.borrow_mut().arrived.drain(..).collect();
+        let arrived = std::mem::take(&mut self.state.borrow_mut().arrived);
         let mut any_loaded = false;
         for arrival in arrived {
             match arrival {

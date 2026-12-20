@@ -1,7 +1,7 @@
 //! Style buffer for deduplicated instance appearance data.
 //!
 //! Extracts shared appearance fields from
-//! [`QuadInstance`](crate::backend::buffers::QuadInstance) into a GPU storage
+//! [`QuadInstance`] into a GPU storage
 //! buffer, reducing per-instance vertex data from 168 bytes to 68 bytes for
 //! repeated-style UIs.
 //!
@@ -198,7 +198,7 @@ impl StyleBuffer {
     /// new style once the table is as long as the device binds.
     ///
     /// When a frame has high style cardinality (>= 75% unique over the first
-    /// [`DEDUP_SAMPLE_THRESHOLD`](Self::DEDUP_SAMPLE_THRESHOLD) quads) and
+    /// `DEDUP_SAMPLE_THRESHOLD` quads) and
     /// ample headroom under `max_rows`, deduplication is bypassed so unique
     /// animated quads do not pay per-quad 160-byte hashing and hash-table
     /// growth. If the table ever fills while bypassed, the dedup map is

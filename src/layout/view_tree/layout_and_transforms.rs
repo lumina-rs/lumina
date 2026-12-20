@@ -557,9 +557,9 @@ impl ViewTree {
 
     /// Sets a transform to apply when generating render data.
     ///
-    /// The transform affects all output from [`generate_quads`], [`generate_positioned_text`],
-    /// [`generate_clipped_quads`], and their animated variants. It also affects hit testing
-    /// via [`node_at`] (pointer coordinates are inverse-transformed).
+    /// The transform affects all output from [`generate_quads`](Self::generate_quads), [`generate_positioned_text`](Self::generate_positioned_text),
+    /// [`generate_clipped_quads`](Self::generate_clipped_quads), and their animated variants. It also affects hit testing
+    /// via [`node_at`](Self::node_at) (pointer coordinates are inverse-transformed).
     ///
     /// # Example
     ///
@@ -796,7 +796,7 @@ impl ViewTree {
 
     /// Updates only the `current` scroll offset without advancing `prev`.
     ///
-    /// Use this during physics ticks after calling [`tick_scroll_offsets`] once
+    /// Use this during physics ticks after calling [`tick_scroll_offsets`](Self::tick_scroll_offsets) once
     /// at frame start. This ensures correct interpolation:
     /// - `prev` stays at frame-start position (set by `tick_scroll_offsets`)
     /// - `current` updates with each physics tick
@@ -828,7 +828,7 @@ impl ViewTree {
 
     /// Updates only the `current` scroll offset by stable key.
     ///
-    /// See [`set_scroll_offset_current`] for usage details.
+    /// See [`set_scroll_offset_current`](Self::set_scroll_offset_current) for usage details.
     pub fn set_scroll_offset_current_by_key(&mut self, key: &str, x: f32, y: f32) -> bool {
         if let Some(&id) = self.key_to_id.get(key) {
             if self.set_scroll_offset_current_raw(id, x, y) {
@@ -1009,7 +1009,7 @@ impl ViewTree {
     /// Advances all scroll offsets: `prev = current` for each.
     ///
     /// Call this **once at frame start**, before the physics loop. This captures
-    /// the starting position for interpolation. Then use [`set_scroll_offset_current`]
+    /// the starting position for interpolation. Then use [`set_scroll_offset_current`](Self::set_scroll_offset_current)
     /// during physics ticks to update only `current`.
     ///
     /// # Correct Pattern

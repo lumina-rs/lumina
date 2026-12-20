@@ -173,7 +173,7 @@ fn create_blur_arrays(
 ///
 /// # Sizes
 ///
-/// Sides and the layer count are bucketed (see the [module docs](self)); a
+/// Sides and the layer count are bucketed; a
 /// change of bucket replaces the arrays, and the old ones are freed.
 ///
 /// # Temporal History

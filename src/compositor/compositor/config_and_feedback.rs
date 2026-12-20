@@ -403,8 +403,7 @@ impl Compositor {
     /// pass has no slot to draw.
     ///
     /// Frames that ask for more regions than this render the excess without
-    /// blur rather than failing; see
-    /// [`CompositorState::budget_backdrop_regions`](crate::compositor::CompositorState::budget_backdrop_regions).
+    /// blur rather than failing; see `CompositorState::budget_backdrop_regions`.
     ///
     /// Call this between frames — it invalidates every [`RegionIndex`] and
     /// cached blur result held from the current one.

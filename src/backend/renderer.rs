@@ -720,7 +720,10 @@ impl<'window> Renderer<'window> {
             })
             .await?;
 
-        Ok((std::sync::Arc::new(device), std::sync::Arc::new(queue)))
+        // wgpu::Device is !Send + !Sync on wasm32; shared cross-platform signature keeps Arc.
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let device = std::sync::Arc::new(device);
+        Ok((device, std::sync::Arc::new(queue)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1034,7 +1037,7 @@ impl<'window> Renderer<'window> {
     /// Window regions obscured by platform UI, in logical pixels.
     ///
     /// On web this tracks the on-screen keyboard through `visualViewport`
-    /// (see [`web::viewport`](crate::web::viewport)); on Android this queries
+    /// (see `crate::web::viewport` on `wasm32`); on Android this queries
     /// `DecorView.getRootWindowInsets()` for `systemBars() | displayCutout() |
     /// ime()` (falling back to `NativeActivity`'s `content_rect()` before the
     /// root view attaches); runners use it to keep content clear of
@@ -2862,7 +2865,7 @@ impl<'window> Renderer<'window> {
     /// Resolves every image source in the tree to a texture and writes it
     /// into the view's style: [`View::raster_image`](crate::View::raster_image)
     /// bytes are decoded once at native size, and
-    /// [`View::svg_image`](crate::View::svg_image) sources are rasterized at
+    /// `View::svg_image` sources (requires the `svg` feature) are rasterized at
     /// their laid-out physical size.
     ///
     /// Call after [`layout_view_tree`](Self::layout_view_tree) each frame,
@@ -2914,7 +2917,7 @@ impl<'window> Renderer<'window> {
 
     /// Loads a texture from encoded image bytes with options.
     ///
-    /// Like [`load_image`](Self::load_image), but accepts [`TextureOptions`] for
+    /// Like [`load_image`](Self::load_image), but accepts [`TextureOptions`](crate::backend::textures::TextureOptions) for
     /// mipmapping and other settings.
     ///
     /// Returns `None` if the compositor hasn't been initialized.
@@ -3095,7 +3098,7 @@ impl<'window> Renderer<'window> {
 
     /// Queues text for rendering in the next frame.
     ///
-    /// Returns a [`TextBuilder`] for configuring the text. Call `.queue()` to
+    /// Returns a [`TextBuilder`](crate::compositor::TextBuilder) for configuring the text. Call `.queue()` to
     /// add the text to the render queue, which will be automatically rendered
     /// when `frame().present()` is called.
     ///
@@ -3154,7 +3157,7 @@ impl<'window> Renderer<'window> {
     /// transitions in flight (their springs advance by `dt`, the seconds this
     /// frame advances), the overlays, then interaction springs for new views
     /// and presence. Without the `text` feature, measurement uses the measurer
-    /// installed via [`set_text_measurer`](Self::set_text_measurer), or
+    /// installed via `set_text_measurer` (available when `text` is disabled), or
     /// measures text as zero-size if none is installed.
     ///
     /// # Example
@@ -3242,7 +3245,7 @@ impl<'window> Renderer<'window> {
     /// - **Warp**: Radial, swirl, and wave distortions
     ///
     /// Requires the renderer to be created with feedback support.
-    /// Use [`RendererBuilder::with_feedback()`] or [`Renderer::new_with_feedback()`].
+    /// Use [`RendererConfig::with_feedback()`](crate::backend::RendererConfig::with_feedback) or [`Renderer::new_with_feedback()`].
     ///
     /// # Example
     ///
@@ -3645,7 +3648,7 @@ impl Renderer<'static> {
         Ok(window)
     }
 
-    /// Creates a new renderer from an existing Arc<Window>.
+    /// Creates a new renderer from an existing `Arc<Window>`.
     ///
     /// Prefer [`create_window`](Self::create_window) for new code — it handles
     /// window creation and accessibility setup in the correct order.

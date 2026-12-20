@@ -158,7 +158,9 @@ impl LayerFilterCache {
                 }
                 // The plan fitted the layer to the device; a refusal falls back
                 // to uncached scratch like an over-budget layer.
-                Arc::new(ViewTreeTarget::new(device, format, width, height).ok()?)
+                #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+                let target = Arc::new(ViewTreeTarget::new(device, format, width, height).ok()?);
+                target
             }
         };
         self.texels += target.texels();

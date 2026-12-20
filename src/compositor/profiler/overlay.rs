@@ -351,8 +351,8 @@ fn quantize_ms(ms: f64) -> f64 {
     }
 }
 
-/// Like [`overlay_quads`], but returns public [`Quad`] objects for use
-/// with [`Frame::quads`](crate::backend::renderer::Frame::quads).
+/// Like [`overlay_quads`], but returns public [`Quad`](crate::Quad) objects for use
+/// with [`Frame::quads`](crate::backend::Frame::quads).
 ///
 /// Use this when rendering through the [`Renderer`](crate::Renderer)
 /// API (examples, apps). Use [`overlay_quads`] when working directly

@@ -206,7 +206,7 @@ enum WarmedPipeline {
 
 /// Lightweight render statistics collected each frame.
 ///
-/// Updated by render methods, read by the profiler for [`FrameProfile`].
+/// Updated by render methods, read by the profiler for [`FrameProfile`](crate::compositor::profiler::FrameProfile).
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct RenderStats {

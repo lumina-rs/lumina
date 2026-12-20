@@ -584,7 +584,7 @@ fn gaussian_pdf(x: f32, sigma: f32) -> f32 {
 /// exceed half the box, so arcs may cross the horizontal midline. Every
 /// horizontal row of the (convex) shape is an interval whose two ends are
 /// each governed by exactly one feature selected by `y` alone (see
-/// [`rounded_box_row_extent`]), so the per-row extent — and therefore this
+/// `rounded_box_row_extent`), so the per-row extent — and therefore this
 /// coverage — is exact for any legal radii, uniform or not, over-half or not.
 ///
 /// This is the exact path the renderer uses for rounded rects, where the

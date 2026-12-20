@@ -32,10 +32,10 @@ pub struct VibrantTextUniforms {
     /// Secondary text color (for light backgrounds)
     pub secondary_color: [f32; 4],
     /// Vibrancy parameters:
-    /// [0]: min luminance threshold
-    /// [1]: max luminance threshold
-    /// [2]: contrast boost
-    /// [3]: reserved
+    /// - `[0]`: min luminance threshold
+    /// - `[1]`: max luminance threshold
+    /// - `[2]`: contrast boost
+    /// - `[3]`: reserved
     pub vibrancy_params: [f32; 4],
     /// Content-space origin of the render target in pixels [x, y].
     ///

@@ -16,7 +16,7 @@
 //! # Inspector
 //!
 //! Built with the `devtools` feature, the runner owns an F12
-//! [`Inspector`](crate::Inspector) overlay: element bounds, padding and
+//! `Inspector` overlay: element bounds, padding and
 //! margin on hover, click to select and print. An app opts in by returning
 //! its tree from [`App::view_tree`] — the toggle, the hit-testing, and
 //! drawing the overlay above the app's own frame are all the runner's, so
@@ -44,7 +44,7 @@
 //! # Platform scope
 //!
 //! Native only. The web target does not drive a winit event loop — it runs
-//! on `requestAnimationFrame` through [`LuminaApp`](crate::web) — and the
+//! on `requestAnimationFrame` through `web::LuminaApp` — and the
 //! browser already throttles a hidden tab's frame callbacks. The
 //! cross-platform pacing primitive is [`FramePacer`]; this convenience
 //! runner around it is native.
@@ -283,7 +283,7 @@ pub trait App {
     ///
     /// Returning `Some` is the whole opt-in for runner-level developer
     /// tooling: with the `devtools` feature on, the runner then owns the
-    /// F12 [`Inspector`](crate::Inspector) — the toggle, hover and click
+    /// F12 `Inspector` — the toggle, hover and click
     /// hit-testing, and drawing the overlay above the app's own frame —
     /// and the app writes none of it. The default returns `None`, and
     /// without `devtools` nothing reads this at all.

@@ -77,9 +77,9 @@ pub struct Quad {
     /// Render layer for compositing order.
     ///
     /// Controls when this quad renders relative to backdrop blur passes:
-    /// - [`RenderLayer::Background`] — before backdrop blur (default)
-    /// - [`RenderLayer::Foreground`] — after backdrop blur
-    /// - [`RenderLayer::Overlay`] — always on top (inspector, tooltips, dropdowns)
+    /// - [`RenderLayer::Background`](crate::backend::buffers::RenderLayer::Background) — before backdrop blur (default)
+    /// - [`RenderLayer::Foreground`](crate::backend::buffers::RenderLayer::Foreground) — after backdrop blur
+    /// - [`RenderLayer::Overlay`](crate::backend::buffers::RenderLayer::Overlay) — always on top (inspector, tooltips, dropdowns)
     pub render_layer: crate::backend::buffers::RenderLayer,
 
     /// Perspective camera this quad is projected through, if an ancestor
@@ -166,9 +166,9 @@ impl Quad {
     /// Sets the render layer for compositing order.
     ///
     /// Controls when this quad renders relative to backdrop blur passes:
-    /// - [`RenderLayer::Background`] — before backdrop blur (default)
-    /// - [`RenderLayer::Foreground`] — after backdrop blur
-    /// - [`RenderLayer::Overlay`] — always on top (inspector, tooltips, dropdowns)
+    /// - [`RenderLayer::Background`](crate::backend::buffers::RenderLayer::Background) — before backdrop blur (default)
+    /// - [`RenderLayer::Foreground`](crate::backend::buffers::RenderLayer::Foreground) — after backdrop blur
+    /// - [`RenderLayer::Overlay`](crate::backend::buffers::RenderLayer::Overlay) — always on top (inspector, tooltips, dropdowns)
     #[inline]
     pub fn layer(mut self, layer: crate::backend::buffers::RenderLayer) -> Self {
         self.render_layer = layer;
@@ -473,7 +473,7 @@ impl Quad {
         self
     }
 
-    /// Sets the texture array layer index for use with [`TextureArray`].
+    /// Sets the texture array layer index for use with [`TextureArray`](crate::backend::TextureArray).
     ///
     /// When using a texture array (multiple same-sized textures packed into layers),
     /// this specifies which layer to sample. All quads using the same TextureArray
@@ -481,7 +481,7 @@ impl Quad {
     ///
     /// # Arguments
     ///
-    /// * `layer` - The layer index returned by [`TextureArray::add()`]
+    /// * `layer` - The layer index returned by [`TextureArray::add()`](crate::backend::TextureArray::add)
     /// * `mix` - Blend factor (0.0 = pure color, 1.0 = pure texture)
     ///
     /// # Example
@@ -924,7 +924,7 @@ impl Quad {
     ///
     /// An outline is a band `outline_offset` outside the element's own SDF,
     /// so it follows every shape, transform and material the element has.
-    /// The clone is this quad with [`StyleEffects::outline_only`] set and its z
+    /// The clone is this quad with [`StyleEffects::outline_only`](crate::api::style::StyleEffects::outline_only) set and its z
     /// lifted by a hair, so the band paints above later siblings the way CSS
     /// paints outlines after the content of their stacking context. Emit it
     /// beside the element; whether the element itself paints anything is

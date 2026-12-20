@@ -7,7 +7,7 @@
 //!
 //! This module is deliberately DOM-free and platform-free so the
 //! translations are plain functions, unit-tested on the host. The wasm
-//! driver ([`web::ime`](crate::web) on `wasm32`) is the first consumer; a
+//! driver (`web::ime` on `wasm32`) is the first consumer; a
 //! future Android driver shares the same vocabulary.
 
 use super::events::{KeyEvent, Modifiers};

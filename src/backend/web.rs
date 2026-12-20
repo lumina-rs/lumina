@@ -138,9 +138,12 @@ impl WebContext {
         };
         surface.configure(&device, &surface_config);
 
+        // wgpu::Device is !Send + !Sync on wasm32; shared cross-platform compositor signature uses Arc.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let device = Arc::new(device);
         Ok(Self {
             canvas,
-            device: Arc::new(device),
+            device,
             queue: Arc::new(queue),
             surface,
             surface_config,

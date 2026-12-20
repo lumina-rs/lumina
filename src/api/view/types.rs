@@ -13,7 +13,7 @@ use crate::api::transition::{StateTransitions, Transition};
 /// morphs geometrically. This chooses what happens to what is *inside* it —
 /// text and children — as the box travels between its two laid-out geometries.
 ///
-/// Declared per endpoint with [`View::transition_content`]; the two endpoints
+/// Declared per endpoint with [`View::transition_content`](crate::View::transition_content); the two endpoints
 /// of one morph may differ (see the variants). Default: [`CrossFade`](Self::CrossFade).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransitionContent {
@@ -268,7 +268,7 @@ pub struct InteractiveStyles {
     pub value_transition: Option<Transition>,
 
     /// The states this view takes from its interaction group instead of from
-    /// itself. Added to by [`View::follow_group`].
+    /// itself. Added to by [`View::follow_group`](crate::View::follow_group).
     pub group_states: InteractionStateSet,
 }
 
@@ -395,13 +395,13 @@ pub type EventFilterHandler = Box<dyn for<'a> Fn(&Event<'a>) -> FilterResult>;
 /// Event handlers for interactive views.
 ///
 /// Handlers return [`EventResult`] to control propagation and capture.
-/// This struct is boxed and optional in [`View`] to minimize memory overhead
+/// This struct is boxed and optional in [`View`](crate::View) to minimize memory overhead
 /// for non-interactive views.
 ///
 /// # Example
 ///
 /// Most users won't create `EventHandlers` directly. Instead, use the builder
-/// methods on [`View`]:
+/// methods on [`View`](crate::View):
 ///
 /// ```ignore
 /// View::new()

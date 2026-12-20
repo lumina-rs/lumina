@@ -1195,7 +1195,7 @@ pub struct TextContent {
     /// Line height in logical pixels, resolved from the tier and overrides.
     pub line_height: f32,
     /// Text color. When `None`, inherits from the nearest ancestor with a
-    /// `text_color` set (via [`Style::text_color`] or [`View::text_color`]),
+    /// `text_color` set (via [`Style::text_color`](crate::Style::text_color) or [`View::text_color`](crate::View::text_color)),
     /// including hover/pressed style overrides. Falls back to [`Color::BLACK`]
     /// if no ancestor provides a color.
     pub color: Option<Color>,

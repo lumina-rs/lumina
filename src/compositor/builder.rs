@@ -43,7 +43,7 @@ use crate::compositor::{Compositor, CompositorError};
 ///
 /// - Size: 800x600
 /// - Scale: 1.0
-/// - Pre-warm: [`PipelineSet::STANDARD`]
+/// - Pre-warm: [`PipelineSet::standard()`]
 ///
 /// # Example
 ///
@@ -108,7 +108,7 @@ impl CompositorBuilder {
     /// Defaults:
     /// - Size: 800x600
     /// - Scale: 1.0
-    /// - Pre-warm: [`PipelineSet::STANDARD`]
+    /// - Pre-warm: [`PipelineSet::standard()`]
     /// - Buffer capacity: 1024 quads
     /// - Text: disabled (use `with_text()` to enable)
     /// - Glyph atlas size: 1024 (auto-doubled on HiDPI when scale >= 1.5)
@@ -186,7 +186,7 @@ impl CompositorBuilder {
     /// A pipeline outside the set is built by the first frame that needs it;
     /// prewarming it moves that cost to build time, so no frame waits on it.
     ///
-    /// Use preset constants like [`PipelineSet::STANDARD`] or build
+    /// Use preset constructors like [`PipelineSet::standard()`] or build
     /// a custom set with [`PipelineSet::builder()`].
     ///
     /// # Example

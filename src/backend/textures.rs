@@ -543,14 +543,14 @@ impl TextureManager {
 
     /// Loads a texture from PNG bytes.
     ///
-    /// Returns a [`TextureId`] that can be used in [`QuadInstance::with_texture`]
+    /// Returns a [`TextureId`] that can be used in [`Quad::with_texture`](crate::Quad::with_texture)
     /// or via the style builder.
     ///
     /// # Arguments
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
     /// * `bytes` - PNG image data
     /// * `label` - Optional debug label for the texture
     ///
@@ -690,7 +690,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `pixels` - RGBA pixel data (4 bytes per pixel, row-major order)
@@ -860,7 +860,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `generator` - Function that returns RGBA values for each pixel coordinate
@@ -923,7 +923,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
     /// * `svg_data` - Raw SVG file content (UTF-8 XML)
     /// * `width` - Desired width in logical pixels
     /// * `height` - Desired height in logical pixels
@@ -1640,8 +1640,8 @@ impl TextureManager {
     /// Gets the bind group for a texture.
     ///
     /// Returns `None` if the texture ID is invalid or is `TextureId::NONE`.
-    /// Use the returned bind group with [`Compositor::render`] or
-    /// [`Compositor::render_with_backdrop`].
+    /// Use the returned bind group with [`Compositor::render`](crate::Compositor::render)
+    /// (passing it via [`RenderRequest`](crate::compositor::RenderRequest)).
     pub fn bind_group(&self, id: TextureId) -> Option<&wgpu::BindGroup> {
         self.bind_groups.get(&id.0)
     }

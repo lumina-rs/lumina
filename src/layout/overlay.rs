@@ -291,7 +291,7 @@ pub struct OverlayLayer {
 
     /// Current animation progress (0.0 = hidden, 1.0 = fully visible).
     ///
-    /// This is updated by [`ViewTree::update_animations`].
+    /// This is updated by [`ViewTree::update_overlay_animations`](crate::ViewTree::update_overlay_animations).
     pub animation_progress: f32,
 
     /// Whether this overlay is closing (animating out).

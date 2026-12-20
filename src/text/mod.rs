@@ -61,7 +61,7 @@
 //!
 //! When the `text-sdf` feature is enabled, this module also provides SDF-based
 //! text rendering for resolution-independent text that scales without blur.
-//! See [`SdfAtlas`] for details.
+//! See `SdfAtlas` for details.
 
 mod atlas;
 pub(crate) mod bidi;

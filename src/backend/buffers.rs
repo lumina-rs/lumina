@@ -64,14 +64,12 @@ impl RenderLayer {
 
     /// Z-threshold that separates this layer from the layer below.
     ///
-    /// Used by [`ContentSelector`] to filter batches by layer. Content with
+    /// Used by the compositor render plan to filter batches by layer. Content with
     /// z-index below this threshold belongs to the previous layer.
     ///
     /// - Background: 0.0 (nothing is below background)
     /// - Foreground: 25.0 (between background and foreground)
     /// - Overlay: 75.0 (between foreground and overlay)
-    ///
-    /// [`ContentSelector`]: crate::compositor::render::plan::ContentSelector
     #[inline]
     pub const fn z_threshold(self) -> f32 {
         match self {
@@ -649,7 +647,7 @@ pub struct QuadInstance {
     pub flags: u32,
 
     // === Texture Array Support ===
-    /// Texture array layer index for use with [`TextureArray`].
+    /// Texture array layer index for use with [`TextureArray`](crate::TextureArray).
     ///
     /// When using a texture array, this specifies which layer to sample.
     /// Ignored when using regular single textures.
@@ -1131,7 +1129,7 @@ impl QuadInstance {
     // Builder Methods - Texture Array
     // =========================================================================
 
-    /// Sets the texture array layer index for use with [`TextureArray`].
+    /// Sets the texture array layer index for use with [`TextureArray`](crate::TextureArray).
     ///
     /// When rendering with a texture array (many same-sized textures packed into layers),
     /// this specifies which layer to sample. All quads using the same TextureArray

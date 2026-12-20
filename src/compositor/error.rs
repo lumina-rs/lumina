@@ -8,7 +8,7 @@ use crate::backend::pipelines::Pipeline;
 pub enum CompositorError {
     /// The compositor has not been initialized.
     ///
-    /// Call [`Compositor::initialize`] before attempting to render.
+    /// Call [`Compositor::initialize`](super::Compositor::initialize) before attempting to render.
     #[error(
         "Compositor not initialized - call initialize(device, queue, width, height, format) first"
     )]
@@ -16,7 +16,7 @@ pub enum CompositorError {
 
     /// The compositor has zero physical size.
     ///
-    /// This typically means [`Compositor::initialize`] was not called, or
+    /// This typically means [`Compositor::initialize`](super::Compositor::initialize) was not called, or
     /// the window has been minimized to zero size.
     #[error("Compositor has zero size - call initialize() or check window is not minimized")]
     ZeroSize,
@@ -27,14 +27,14 @@ pub enum CompositorError {
 
     /// The text pipeline is not available.
     ///
-    /// Call [`Compositor::initialize`] to set up the text pipeline.
+    /// Call [`Compositor::initialize`](super::Compositor::initialize) to set up the text pipeline.
     #[error("Text pipeline not initialized - call initialize() first")]
     TextPipelineNotInitialized,
 
     /// High-level text support is not enabled.
     ///
-    /// Use [`CompositorBuilder::with_text()`] to enable the high-level text API,
-    /// or use [`Compositor::render_text()`] for manual text rendering.
+    /// Use [`CompositorBuilder::with_text()`](super::CompositorBuilder::with_text) to enable the high-level text API,
+    /// or use [`Compositor::render_text()`](super::Compositor::render_text) for manual text rendering.
     #[error(
         "High-level text support not enabled - use CompositorBuilder::with_text() or render_text() for manual control"
     )]
@@ -43,7 +43,7 @@ pub enum CompositorError {
     /// The vibrant text pipeline is not available.
     ///
     /// This usually means the compositor was not built with text support.
-    /// Use [`CompositorBuilder::with_text()`] to enable vibrant text.
+    /// Use [`CompositorBuilder::with_text()`](super::CompositorBuilder::with_text) to enable vibrant text.
     #[error("Vibrant text pipeline not initialized - use CompositorBuilder::with_text() to enable")]
     VibrantTextPipelineNotInitialized,
 
@@ -62,8 +62,8 @@ pub enum CompositorError {
 
     /// Backdrop rendering is not yet supported in the unified render API.
     ///
-    /// Use [`Compositor::render_with_backdrop_regions`] for backdrop effects
-    /// until the unified API is fully implemented.
+    /// Use [`Compositor::render`](super::Compositor::render) with backdrop regions
+    /// for backdrop effects.
     #[error(
         "Backdrop rendering not yet supported in render_unified(). Use render_with_backdrop_regions() instead"
     )]
@@ -83,7 +83,7 @@ pub enum CompositorError {
 
     /// Layout has not been computed for the ViewTree.
     ///
-    /// Call [`ViewTree::compute_layout`] before rendering.
+    /// Call [`ViewTree::compute_layout`](crate::ViewTree::compute_layout) before rendering.
     #[error("Layout not computed - call compute_layout() on the ViewTree first")]
     LayoutNotComputed,
 }

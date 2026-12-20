@@ -52,7 +52,7 @@ const IME_SURROUNDING_RADIUS: usize = 512;
 /// touch slop (8dp); iOS uses a similar ~10pt allowance.
 pub(super) const TOUCH_SLOP: f32 = 8.0;
 
-/// Hold duration before a stationary touch within [`TOUCH_SLOP`] fires
+/// Hold duration before a stationary touch within `TOUCH_SLOP` fires
 /// [`View::on_long_press`](crate::api::View::on_long_press). Matches the
 /// evdev touch recognizer's default (`500 ms`) and Android/iOS conventions.
 pub const LONG_PRESS_DURATION: Duration = Duration::from_millis(500);
@@ -679,7 +679,7 @@ impl ViewTree {
     /// - `Started` seats hover/hit state with a synthetic move, then presses
     ///   ([`PointerType::Touch`], button 0) — a tap focuses and clicks exactly
     ///   like a mouse press, and double-taps count like double-clicks.
-    /// - `Moved` within [`TOUCH_SLOP`] keeps delivering pointer moves
+    /// - `Moved` within `TOUCH_SLOP` keeps delivering pointer moves
     ///   (captured widgets like scrollbar thumbs track the finger). Past slop
     ///   the sequence resolves once: a gesture-owning widget keeps it, else a
     ///   scroll container that consumes the movement steals it — the pressed

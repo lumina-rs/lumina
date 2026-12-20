@@ -1072,7 +1072,7 @@ impl QueuedText {
 /// The laid-out grapheme boundaries of an edited text, for hit testing and
 /// caret placement.
 ///
-/// Recorded for the edited text ([`TextEditInfo`]) a frame shows: by the
+/// Recorded for the edited text ([`TextEditInfo`](crate::api::TextEditInfo)) a frame shows: by the
 /// edit-decoration pass for text it draws, and from a served content layer's
 /// records for text the layer's texture shows. Boundaries are stored per
 /// visual row — a line that

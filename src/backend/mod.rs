@@ -11,7 +11,7 @@
 //! # Platform Support
 //!
 //! - **Desktop**: Uses [`Renderer`] with winit window integration
-//! - **Web/WASM**: Uses [`WebContext`] with HTML canvas integration
+//! - **Web/WASM**: Uses `WebContext` (on `wasm32`) with HTML canvas integration
 
 /// Result of a buffer sync operation.
 ///

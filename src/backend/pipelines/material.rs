@@ -112,10 +112,10 @@ pub struct MaterialUniforms {
     /// y = pull at the edge; z, w unused.
     pub edge_band: [f32; 4],
     /// Glass fill color [r, g, b, a]. Blended over blurred backdrop before processing.
-    /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
+    /// Alpha controls blend strength. Default `[0,0,0,0]` = no fill.
     pub glass_fill_color: [f32; 4],
     /// Tint overlay [r, g, b, a] laid over the finished blur; alpha is the
-    /// overlay's opacity. Default [0,0,0,0] = no tint.
+    /// overlay's opacity. Default `[0,0,0,0]` = no tint.
     pub tint: [f32; 4],
     /// Fill of the colour stage's rim band [r, g, b, a], mixed over the
     /// blur in place of `glass_fill_color` inside the band.

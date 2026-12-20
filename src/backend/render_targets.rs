@@ -7,7 +7,7 @@
 //!
 //! The scene targets are the frame's size exactly: passes sample them pixel
 //! for pixel. The backdrop blur pool's slot arrays round their sides up to
-//! 64-pixel boundaries instead ([`round_to_bucket`]), so a resize within a
+//! 64-pixel boundaries instead (`round_to_bucket`), so a resize within a
 //! bucket keeps them; one that crosses a bucket allocates new arrays and
 //! frees the old.
 //!

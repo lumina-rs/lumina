@@ -868,7 +868,7 @@ impl View {
     /// in windowed apps, `HeadlessContext::resolve_images` in headless
     /// rendering. Without it the view renders no image. Bytes that fail to
     /// decode are logged and the view renders only its background. A view
-    /// shows one image source: this replaces any [`svg_image`](Self::svg_image),
+    /// shows one image source: this replaces any `svg_image` (requires the `svg` feature),
     /// and the resolved texture overwrites one set by [`image`](Self::image).
     ///
     /// # Example

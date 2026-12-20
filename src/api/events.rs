@@ -637,7 +637,7 @@ impl Modifiers {
 
 /// Result of an event filter check.
 ///
-/// Returned by [`View::event_filter`] callbacks to decide whether the event
+/// Returned by [`View::event_filter`](crate::View::event_filter) callbacks to decide whether the event
 /// should reach the view's normal handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterResult {

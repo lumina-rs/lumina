@@ -170,7 +170,7 @@ impl TextRenderer {
     /// # Large Text
     ///
     /// A glyph drawn larger than
-    /// [`MAX_RASTER_PX_PER_EM`](super::MAX_RASTER_PX_PER_EM) device pixels
+    /// [`MAX_RASTER_PX_PER_EM`](crate::text::MAX_RASTER_PX_PER_EM) device pixels
     /// per em is not rasterized at its size: its instance draws the raster of
     /// that size, stretched, so its `size` is larger than the texels its `uv`
     /// spans. The compositor counts it as
@@ -375,7 +375,7 @@ impl TextRenderer {
     /// Prepares styled text with outline and shadow effects.
     ///
     /// Returns [`StyledTextInstance`] quads for rendering with the
-    /// [`StyledTextPipeline`]. Use this for titles, menu text, and
+    /// [`StyledTextPipeline`](crate::StyledTextPipeline). Use this for titles, menu text, and
     /// other stylized text that needs outlines or shadows. They come a layer
     /// at a time in the order the run paints them, every glyph in each
     /// ([`GlyphLayer`]), so drawn in order every shadow lies under every ring

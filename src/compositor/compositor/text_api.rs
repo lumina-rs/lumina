@@ -224,7 +224,7 @@ impl Compositor {
     /// Requires the `text` feature.
     ///
     /// # Arguments
-    /// * `text_items` - Positioned text items from [`ViewTree::generate_positioned_text`]
+    /// * `text_items` - Positioned text items from [`ViewTree::generate_positioned_text`](crate::ViewTree::generate_positioned_text)
     /// * `offset_x` - X offset to apply to all positions
     /// * `offset_y` - Y offset to apply to all positions
     ///

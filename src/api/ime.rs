@@ -311,7 +311,7 @@ impl ImeEvent {
     /// Converts a winit IME event to a Lumina ImeEvent.
     ///
     /// This method is only available on non-WASM targets where winit
-    /// provides native IME support. On web, use [`WebIme`](crate::web::WebIme)
+    /// provides native IME support. On web, use `crate::web::WebIme`
     /// which handles browser CompositionEvent.
     ///
     /// # Example

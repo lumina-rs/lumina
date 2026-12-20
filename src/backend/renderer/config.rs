@@ -179,7 +179,7 @@ impl PresentationMode {
     }
 }
 
-/// Configuration for creating a [`Renderer`].
+/// Configuration for creating a [`Renderer`](super::Renderer).
 ///
 /// All fields are optional and default to sensible values. Use this when you
 /// need to customize atlas sizes or presentation mode.

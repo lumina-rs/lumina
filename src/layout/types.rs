@@ -110,7 +110,7 @@ pub struct FilterRegion {
 impl FilterRegion {
     /// A filter layer: `chain` over the element box `element`, composited
     /// opaque. The layer starts as the box; the scene walk grows it to
-    /// everything the element paints ([`grown_to`](Self::grown_to)).
+    /// everything the element paints (the grown box).
     pub fn new(chain: FilterChain, element: [f32; 4]) -> Self {
         Self::build(chain, element, element, 1.0, FilterAncestorClip::FromGroup)
     }
@@ -465,7 +465,7 @@ impl ClippedQuadGroup {
 /// one renders source-over into its own layer, that layer is scaled by
 /// [`weight`](Self::weight) and added into a shared accumulation buffer, and
 /// the group's last layer composites the accumulated sum into the scene
-/// source-over through the rounded [`clip_rect`](Self::clip_rect).
+/// source-over through the rounded [`bounds`](Self::bounds).
 ///
 /// This is the web's `mix-blend-mode: plus-lighter` inside an
 /// `isolation: isolate` group, and the isolation is what makes the addition
@@ -971,7 +971,7 @@ pub struct PositionedText {
     /// so widgets can look up click-to-position results by their view key.
     pub view_key: Option<std::sync::Arc<str>>,
     /// Text editing decorations (caret, selection).
-    /// Propagated from [`TextContent::edit_info`] unchanged — geometry is
+    /// Propagated from [`TextContent::edit_info`](crate::api::text_content::TextContent::edit_info) unchanged — geometry is
     /// computed by the compositor using the shaped text buffer.
     pub edit_info: Option<crate::api::text_content::TextEditInfo>,
     /// Resolution-independent SDF rendering. Propagated from
@@ -1077,7 +1077,7 @@ impl PositionedText {
 
 /// Direction for spatial focus navigation within focus groups.
 ///
-/// Used with [`ViewTree::navigate_in_group`](super::ViewTree::navigate_in_group)
+/// Used with spatial focus navigation in `ViewTree`
 /// to move focus based on visual position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusDirection {

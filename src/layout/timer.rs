@@ -64,7 +64,7 @@ use std::time::Duration;
 ///
 /// `TimerHandle` is cheaply cloneable and designed to be captured by event
 /// handler closures. Timer requests are buffered internally and processed
-/// during the next [`InteractionContext::tick_timers()`] call.
+/// during the next [`InteractionContext::tick_timers()`](super::InteractionContext::tick_timers) call.
 ///
 /// # Thread Safety
 ///

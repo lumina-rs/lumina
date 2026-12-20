@@ -252,7 +252,7 @@ fn layout_tree_with_sizes<M: TextMeasurer>(
 
 impl InteractionContext {
     /// Lays out one frame of `tree`: the main tree as written, then any size
-    /// transitions in flight (see the [module docs](self)), then the overlays
+    /// transitions in flight, then the overlays
     /// against the bounds that will be painted. Initializes interaction
     /// springs for new views and reconciles presence, for the main tree and
     /// every overlay tree.

@@ -1054,9 +1054,9 @@ impl Scroller {
     /// Whether a vertical `event` can still move this scroller, i.e. it is not
     /// already pinned at the bound the event pushes toward.
     ///
-    /// This is the honest answer for an `on_scroll` handler's [`EventResult`]:
+    /// This is the honest answer for an `on_scroll` handler's [`EventResult`](crate::EventResult):
     /// a scroller that cannot move should return
-    /// [`Propagate`](EventResult::Propagate) rather than claim the gesture, so
+    /// [`Propagate`](crate::EventResult::Propagate) rather than claim the gesture, so
     /// an outer recognizer — a sheet's dismiss pan, an ancestor scroller — can
     /// take the drag over at the content edge the way iOS and Android do. The
     /// engine's touch layer arbitrates on exactly that signal.

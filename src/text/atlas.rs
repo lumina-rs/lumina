@@ -150,7 +150,7 @@ pub(super) struct Bearing {
 /// Statistics for a glyph atlas (raster or SDF).
 ///
 /// Use this to monitor atlas health at runtime. Available via
-/// [`GlyphAtlas::stats()`] and [`SdfAtlas::stats()`](super::SdfAtlas::stats).
+/// [`GlyphAtlas::stats()`] and `SdfAtlas::stats()` (requires `text-sdf`).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct AtlasStats {
@@ -300,7 +300,7 @@ pub(crate) fn clear_rows(
 
 /// Glyph atlas for caching rasterized glyphs on the GPU.
 ///
-/// See the [module docs](self) for how it grows and evicts.
+/// Grows automatically and evicts glyphs not used by the active frame.
 ///
 /// # Monitoring
 ///

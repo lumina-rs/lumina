@@ -327,7 +327,7 @@ impl Style {
 
     /// Sets the texture array layer index.
     ///
-    /// When using [`TextureArray`] for batched rendering of many same-sized textures,
+    /// When using [`TextureArray`](crate::backend::TextureArray) for batched rendering of many same-sized textures,
     /// this specifies which layer (texture) to sample.
     ///
     /// # Example
@@ -576,7 +576,7 @@ impl Style {
     /// HDR views can contain color values > 1.0 that flow through the
     /// Rgba16Float compositor intermediate and are tone-mapped at the
     /// final output stage. Standard UI views (widgets, text, panels)
-    /// don't need this — their values stay in [0,1].
+    /// don't need this — their values stay in `[0,1]`.
     ///
     /// # Example
     ///

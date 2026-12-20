@@ -774,10 +774,17 @@ impl Compositor {
                         .map(|idx| self.recycled_scroll_targets.swap_remove(idx));
                     let target = match sibling {
                         Some(target) => target,
-                        None => Arc::new(
-                            ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
-                                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
-                        ),
+                        None => {
+                            #[cfg_attr(
+                                target_arch = "wasm32",
+                                allow(clippy::arc_with_non_send_sync)
+                            )]
+                            let target = Arc::new(
+                                ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
+                                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
+                            );
+                            target
+                        }
                     };
                     strip_plans.insert(key.clone(), plan);
                     target
@@ -796,10 +803,17 @@ impl Compositor {
                         });
                     match target {
                         Some(target) => target,
-                        None => Arc::new(
-                            ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
-                                .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
-                        ),
+                        None => {
+                            #[cfg_attr(
+                                target_arch = "wasm32",
+                                allow(clippy::arc_with_non_send_sync)
+                            )]
+                            let target = Arc::new(
+                                ViewTreeTarget::new(&prepared.device, surface_format, tex_w, tex_h)
+                                    .map_err(|e| CompositorError::RenderFailed(e.to_string()))?,
+                            );
+                            target
+                        }
                     }
                 };
                 scroll_rtt_targets.push((key.clone(), target, origin));
@@ -935,7 +949,9 @@ impl Compositor {
                     allocated_any = true;
                     let target = ViewTreeTarget::new(device, surface_format, tex_w, tex_h)
                         .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
-                    (Arc::new(target), false)
+                    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+                    let target = Arc::new(target);
+                    (target, false)
                 }
             };
             screen_targets.push((composite, origin, (tex_w, tex_h), target, rendered, key));

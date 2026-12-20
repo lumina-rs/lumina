@@ -900,7 +900,7 @@ impl Compositor {
 
     /// Returns the set of scroll container keys with valid content layer caches.
     ///
-    /// Pass this to [`ViewTree::generate_clipped_scene_with_cache`] to skip
+    /// Pass this to [`ViewTree::generate_clipped_scene_with_cache`](crate::ViewTree::generate_clipped_scene_with_cache) to skip
     /// generating quads/text for containers that will be blitted from cache.
     pub fn valid_content_layer_keys(
         &self,
@@ -915,7 +915,7 @@ impl Compositor {
     /// descendant offsets and the nesting rule accounted for.
     ///
     /// This is the renderer's per-frame decision; pass the result to
-    /// [`ViewTree::generate_clipped_scene_with_cache`].
+    /// [`ViewTree::generate_clipped_scene_with_cache`](crate::ViewTree::generate_clipped_scene_with_cache).
     pub fn valid_content_layer_keys_for_frame(
         &self,
         tree: &crate::layout::ViewTree,

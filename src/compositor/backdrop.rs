@@ -419,7 +419,7 @@ impl ProgressiveBackdrop {
     }
 }
 
-/// ```
+/// Partitions quad instances into background, foreground, and overlay layers.
 pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
     let mut background = Vec::new();
     let mut foreground = Vec::new();

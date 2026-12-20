@@ -627,7 +627,7 @@ impl<'c> TextBuilder<'c> {
     /// The text will be rendered when [`Compositor::render()`] is called.
     /// Queued text is automatically cleared after rendering.
     ///
-    /// If high-level text support is not enabled (via [`CompositorBuilder::with_text()`]),
+    /// If high-level text support is not enabled (via [`CompositorBuilder::with_text()`](super::CompositorBuilder::with_text)),
     /// the text is silently ignored during rendering. Use [`Compositor::has_text_support()`]
     /// to check if text support is available.
     pub fn queue(mut self) {

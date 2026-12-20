@@ -5,12 +5,12 @@
 //!
 //! # Module Structure
 //!
-//! - [`types`]: Core types (Rect, ClippedQuadGroup, PositionedText, LayoutError)
-//! - [`text_measurer`]: TextMeasurer trait for text measurement integration
-//! - [`focus`]: Standalone focus state management
-//! - [`taffy_layout`]: Taffy layout engine wrapper
-//! - [`style_convert`]: Style conversion utilities
-//! - [`view_tree`]: ViewTree struct with layout and event handling
+//! - `types`: Core types (Rect, ClippedQuadGroup, PositionedText, LayoutError)
+//! - `text_measurer`: TextMeasurer trait for text measurement integration
+//! - `focus`: Standalone focus state management
+//! - `taffy_layout`: Taffy layout engine wrapper
+//! - `style_convert`: Style conversion utilities
+//! - `view_tree`: ViewTree struct with layout and event handling
 //!
 //! # Text Content Integration
 //!

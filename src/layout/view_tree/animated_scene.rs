@@ -28,7 +28,7 @@ impl ViewTree {
     /// Updates overlay entry/exit animations.
     ///
     /// Call this once per frame. Interaction state animations are managed by
-    /// [`InteractionContext::update_animations`] - this only handles overlay
+    /// [`InteractionContext::update_animations`](crate::layout::InteractionContext::update_animations) - this only handles overlay
     /// spring animations.
     ///
     /// Returns `true` if any overlay animations are in progress.
@@ -358,7 +358,7 @@ impl ViewTree {
     /// Scroll position belongs to whoever drives it: an app's own signals, or
     /// lumina-ui's scroll registry. So a reveal is a request rather than
     /// something the tree does, and the frame loop performs it — the geometry
-    /// is [`reveal_delta`](super::reveal_delta) and the containers to adjust
+    /// is [`reveal_delta`](crate::layout::reveal_delta) and the containers to adjust
     /// are [`scroll_ancestors_of_key`](Self::scroll_ancestors_of_key).
     /// Drain it once per frame; a request nobody takes is dropped on the next.
     pub fn take_reveal_request(&mut self) -> Option<std::borrow::Cow<'static, str>> {
@@ -387,7 +387,7 @@ impl ViewTree {
             .max(self.global_content_epoch)
     }
 
-    /// Returns true if any view in the current tree has a [`ContinuousAnimation`].
+    /// Returns true if any view in the current tree has a [`ContinuousAnimation`](crate::api::ContinuousAnimation).
     ///
     /// Used by the renderer to bypass content layer caches when time-dependent
     /// animations (rotation, pulse, breathe) are present — these change every
@@ -470,20 +470,20 @@ impl ViewTree {
     /// cache, combining every signal that changes effective styles or
     /// positions without a tree rebuild:
     ///
-    /// * interaction springs in motion ([`InteractionContext::is_animating`])
+    /// * interaction springs in motion ([`InteractionContext::is_animating`](crate::layout::InteractionContext::is_animating))
     /// * a size transition moving the layout
     ///   ([`ViewTree::has_animating_sizes`])
     /// * an interaction state flip this frame
-    ///   ([`InteractionContext::state_changed`]) — the only observable signal
+    ///   ([`InteractionContext::state_changed`](crate::layout::InteractionContext::state_changed)) — the only observable signal
     ///   for instant transitions, which snap before any spring is seen moving
     /// * ripples or reveals in flight
-    ///   ([`InteractionContext::has_active_ripples_or_reveals`]) — time-driven,
+    ///   ([`InteractionContext::has_active_ripples_or_reveals`](crate::layout::InteractionContext::has_active_ripples_or_reveals)) — time-driven,
     ///   never reported by `is_animating`
     /// * time-driven continuous animations (rotate/pulse/breathe) anywhere in
     ///   the tree
     /// * presence (enter/exit/FLIP) animations in progress
     /// * a content change made after the rebuild
-    ///   ([`ViewTree::record_content_change_after_rebuild`]) — a resolved
+    ///   (`ViewTree::record_content_change_after_rebuild`) — a resolved
     ///   image texture, a node transform, a scroll-timeline progress flip
     ///
     /// Scroll motion is deliberately absent: cache validity is per container

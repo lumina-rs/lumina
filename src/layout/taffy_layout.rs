@@ -333,7 +333,7 @@ impl Layout {
     ///
     /// Total over node existence: a node that is no longer in the tree reads
     /// as having no parent rather than panicking inside taffy's slotmap. See
-    /// the [`live`](Self::live) field for why this matters.
+    /// the `live` field for why this matters.
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
         if !self.live.contains(&node) {
             return None;

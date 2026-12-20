@@ -1,7 +1,7 @@
 //! Winit integration for Lumina.
 //!
 //! This module provides helpers for integrating Lumina with winit-based applications.
-//! It applies platform-specific side effects (cursor changes, etc.) from [`PlatformOutput`].
+//! It applies platform-specific side effects (cursor changes, etc.) from [`PlatformOutput`](crate::api::PlatformOutput).
 //!
 //! # Example
 //!

@@ -116,7 +116,7 @@ pub(crate) fn srgb_premul_to_linear_premul_srgb(premul_rgba: &[u8]) -> Vec<u8> {
 
 /// GPU texture atlas for caching RGBA color glyphs.
 ///
-/// See the [module docs](self) for lazy allocation and premultiplication rules.
+/// Allocates its backing texture lazily on first insert and stores premultiplied RGBA texels.
 pub struct ColorGlyphAtlas {
     /// Kept to allocate the texture lazily and replace it on mid-frame growth.
     device: wgpu::Device,
@@ -253,9 +253,8 @@ impl ColorGlyphAtlas {
     /// Inserts a color glyph rasterized at `placement` into the atlas.
     ///
     /// `data` must be RGBA8 bytes (`4 * width * height`), already encoded as
-    /// sRGB linear-premultiplied texels (see
-    /// [`straight_srgb_to_linear_premul_srgb`] and
-    /// [`srgb_premul_to_linear_premul_srgb`]).
+    /// sRGB linear-premultiplied texels (`straight_srgb_to_linear_premul_srgb` and
+    /// `srgb_premul_to_linear_premul_srgb`).
     ///
     /// # Errors
     ///

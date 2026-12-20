@@ -3,7 +3,7 @@
 //! Records named duration measurements during a frame. Each span is a
 //! flat (label, duration) pair — no nesting, no heap allocation per span.
 //!
-//! All types and the [`profile_scope!`] macro compile to nothing when
+//! All types and the [`profile_scope!`](crate::profile_scope) macro compile to nothing when
 //! the `profiler` feature is disabled.
 
 use std::cell::RefCell;
@@ -25,7 +25,7 @@ const MAX_SPANS: usize = 32;
 
 /// Accumulates [`CpuSpan`]s for the current frame.
 ///
-/// Pre-allocates storage for [`MAX_SPANS`] entries to avoid per-frame
+/// Pre-allocates storage for `MAX_SPANS` entries to avoid per-frame
 /// heap allocation. Spans beyond the capacity are silently dropped.
 ///
 /// Wrapped in `RefCell` by the [`Profiler`](super::Profiler) so that
@@ -82,7 +82,7 @@ impl SpanCollector {
 
 /// RAII guard that records a [`CpuSpan`] on drop.
 ///
-/// Created by the [`profile_scope!`] macro. Measures elapsed time
+/// Created by the [`profile_scope!`](crate::profile_scope) macro. Measures elapsed time
 /// between creation and drop, then records it into the [`SpanCollector`]
 /// via interior mutability (`RefCell`).
 pub struct SpanGuard<'a> {

@@ -193,7 +193,7 @@ impl DisplacementShape {
     }
 }
 
-/// Which of the reference's measured glass surfaces a [`Material::glass`]
+/// Which of the reference's measured glass surfaces a [`Material::glass`](super::Material::glass)
 /// draws. Each variant has a light and a dark fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -416,7 +416,7 @@ pub enum MaterialError {
     ///
     /// `QuadMaterial` has no shadow representation — shadows are interned into
     /// a separate buffer keyed by `material_id`, which only
-    /// [`MaterialCache::get_or_insert`] can do. Route shadowed materials through
+    /// [`MaterialCache::get_or_insert`](super::MaterialCache::get_or_insert) can do. Route shadowed materials through
     /// the cache instead of `build()`.
     #[error("Material::build() cannot carry box-shadows; intern via MaterialCache::get_or_insert")]
     ShadowsRequireCache,

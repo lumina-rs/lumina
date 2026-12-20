@@ -940,7 +940,7 @@ impl View {
 
     /// Attaches arbitrary typed data to this view.
     ///
-    /// The data can be retrieved via [`ViewTree::query_user_data`] during
+    /// The data can be retrieved via [`ViewTree::query_user_data`](crate::ViewTree::query_user_data) during
     /// rendering. Entries are keyed by type: attaching a value of a type
     /// already present replaces that entry, while values of different types
     /// coexist — independent subsystems can each attach their own
@@ -994,7 +994,7 @@ impl View {
     /// Marks this view as a drag source with the given payload.
     ///
     /// When the user presses and drags on this view (past a 5px threshold),
-    /// a drag operation starts carrying the provided [`DragData`].
+    /// a drag operation starts carrying the provided [`DragData`](crate::api::drag::DragData).
     ///
     /// # Example
     ///
@@ -1099,7 +1099,7 @@ impl View {
 
     /// Callback invoked when a payload is dropped on this target.
     ///
-    /// Receives the [`DragData`] payload and the drop position in window coordinates.
+    /// Receives the [`DragData`](crate::api::drag::DragData) payload and the drop position in window coordinates.
     /// Return [`EventResult::Consume`] to accept the drop.
     #[inline]
     pub fn on_drop<F: Fn(crate::api::drag::DragData, f32, f32) -> EventResult + 'static>(

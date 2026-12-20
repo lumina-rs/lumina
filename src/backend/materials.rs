@@ -314,7 +314,7 @@ pub struct QuadMaterial {
     // === Glass Fill & Tint (glass presets) ===
     /// Glass fill color [r, g, b, a] blended over blurred backdrop before processing.
     /// Provides the semi-opaque base for glass opacity control.
-    /// Alpha controls blend strength. Default [0,0,0,0] = no fill.
+    /// Alpha controls blend strength. Default `[0,0,0,0]` = no fill.
     pub backdrop_glass_fill_color: [f32; 4],
     /// `x` = `BackdropConfig::effect_strength`, valid when flags bit 6 is
     /// set; the rest is padding. Carried for `from_material`; the shader

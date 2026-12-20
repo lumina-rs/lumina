@@ -349,7 +349,7 @@ impl Engine {
 
     /// Updates interaction state animations using the engine's tick rate.
     ///
-    /// This is a convenience method that calls [`InteractionContext::update_animations`]
+    /// This is a convenience method that calls [`InteractionContext::update_animations`](crate::layout::InteractionContext::update_animations)
     /// with the correct delta time based on the engine's configured tick rate.
     ///
     /// # Returns
@@ -381,7 +381,7 @@ impl Engine {
     /// deadlines, not simulation: this loop's time is reset after an idle
     /// period to avoid a burst of catch-up ticks, and a timer that lost its
     /// elapsed seconds to that reset would never come due. Drive them with
-    /// [`InteractionContext::tick_timers`] once per frame using real elapsed
+    /// [`InteractionContext::tick_timers`](crate::layout::InteractionContext::tick_timers) once per frame using real elapsed
     /// time instead.
     #[inline]
     pub fn tick_animations(&self, state: &mut crate::layout::InteractionContext) -> bool {
