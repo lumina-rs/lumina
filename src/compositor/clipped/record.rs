@@ -851,6 +851,7 @@ impl Compositor {
                     entry.rtt_items.clear();
                     entry.texture_stamps.clear();
                     entry.has_dynamic_texture = false;
+                    entry.fidelity = crate::compositor::FidelityReport::default();
                     #[cfg(feature = "text")]
                     {
                         entry.edit_text.clear();
@@ -1008,6 +1009,7 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let mut targets_changed = false;
         for (key, target, origin) in scroll_rtt_targets {
+            let fidelity_before_rtt = self.state.fidelity;
             let strip_plan = scroll_strip_plans.get(key.as_str());
             let in_place_dirty = if strip_plan.is_some() {
                 None
@@ -1389,9 +1391,19 @@ impl Compositor {
                 (stamps, has_dynamic)
             };
 
+            let rtt_fidelity_delta = self.state.fidelity.saturating_sub(&fidelity_before_rtt);
             let container_epoch = self.content_layer_cache.epoch_for(key, rebuild_counter);
             let container_quiescent = self.content_layer_cache.is_frame_quiescent(key, quiescent);
             let entry = self.content_layer_cache.get_or_create(key);
+            if !skip_gpu_render {
+                let mut container_fidelity = prepared
+                    .scroll_fidelity
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                container_fidelity.merge(&rtt_fidelity_delta);
+                entry.fidelity = container_fidelity;
+            }
             entry.texture_stamps = texture_stamps;
             entry.has_dynamic_texture = has_dynamic_texture;
             if !entry
@@ -1461,6 +1473,7 @@ impl Compositor {
             entry.rtt_items.clear();
             entry.texture_stamps.clear();
             entry.has_dynamic_texture = false;
+            entry.fidelity = crate::compositor::FidelityReport::default();
             #[cfg(feature = "text")]
             {
                 entry.edit_text.clear();
@@ -1468,9 +1481,10 @@ impl Compositor {
             }
         }
 
-        // Re-file edited text records for cache-served scroll containers so
-        // click-to-position, IME anchors, and accessibility see current positions.
-        #[cfg(feature = "text")]
+        // For cache-served scroll containers, replay their recorded fidelity
+        // drops/degradations into this frame's report and (with `text`) re-file
+        // edited text records so click-to-position, IME anchors, and
+        // accessibility see current positions.
         for key in scroll_keys {
             if scroll_rtt_targets
                 .iter()
@@ -1490,17 +1504,22 @@ impl Compositor {
             if entry.target.is_none() {
                 continue;
             }
-            let (dx, dy) = entry.served_shift(
-                info.offset,
-                (info.bounds[0], info.bounds[1]),
-                prepared.scale,
-            );
-            for record in &entry.edit_text {
-                record.moved(dx, dy).file(&mut self.state);
+            let served_fidelity = entry.fidelity;
+            self.state.fidelity.merge(&served_fidelity);
+            #[cfg(feature = "text")]
+            {
+                let (dx, dy) = entry.served_shift(
+                    info.offset,
+                    (info.bounds[0], info.bounds[1]),
+                    prepared.scale,
+                );
+                for record in &entry.edit_text {
+                    record.moved(dx, dy).file(&mut self.state);
+                }
             }
+            #[cfg(not(feature = "text"))]
+            let _ = info;
         }
-        #[cfg(not(feature = "text"))]
-        let _ = scroll_keys;
 
         // Clear blit bind group cache after replacing/dropping RTT targets.
         if (targets_changed || dropped_direct_targets)

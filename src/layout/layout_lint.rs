@@ -81,6 +81,11 @@ pub(super) enum Finding {
     Unfilled(Axis),
     /// A zero-min-size item shrank below its content with overflow visible.
     Compressed(Axis),
+    /// The `ViewTree` root declared insets or margins that Taffy ignores.
+    RootInsets,
+    /// An unsized text view laid out to zero because `compute_layout` ran
+    /// without a `TextMeasurer`.
+    UnmeasuredText,
 }
 
 /// Why a child asked its parent for space on an axis.
@@ -198,10 +203,27 @@ struct Frame<'a> {
 }
 
 impl ViewTree {
-    /// Reports unmet fill requests and zero-min-size items compressed below
-    /// their content, once per node path for the life of this tree.
+    /// Reports unmet fill requests, zero-min-size items compressed below their
+    /// content, ignored root insets, and (when `check_unmeasured_text` is set)
+    /// unsized text views laid out to zero without a `TextMeasurer`, once per
+    /// node path for the life of this tree.
     pub(super) fn lint_layout(&mut self) {
+        self.lint_layout_inner(false);
+    }
+
+    /// Like [`lint_layout`](Self::lint_layout), also warning on unsized text
+    /// views that laid out to `0 px` because `compute_layout` ran without a
+    /// [`TextMeasurer`](super::TextMeasurer).
+    pub(super) fn lint_layout_without_text_measurer(&mut self) {
+        self.lint_layout_inner(true);
+    }
+
+    fn lint_layout_inner(&mut self, check_unmeasured_text: bool) {
         let mut findings: Vec<(Vec<usize>, Finding)> = Vec::new();
+        self.lint_root_insets(&mut findings);
+        if check_unmeasured_text {
+            self.lint_unmeasured_text_node(&self.root, &[], &mut findings);
+        }
         self.lint_children(
             Frame {
                 parent: &self.root,
@@ -209,10 +231,65 @@ impl ViewTree {
                 path: Vec::new(),
                 reported_above: false,
             },
+            check_unmeasured_text,
             &mut findings,
         );
         for (path, finding) in findings {
             self.reported_layout_findings.insert((path, finding));
+        }
+    }
+
+    fn lint_root_insets(&self, findings: &mut Vec<(Vec<usize>, Finding)>) {
+        let style = &self.root.style;
+        let dir = self.root_direction();
+        let has_insets = style
+            .insets_for(dir)
+            .iter()
+            .any(|d| !matches!(d, Dimension::Auto));
+        let has_margin = style.margin_px_for(dir).iter().any(|&px| px != 0.0);
+        if has_insets || has_margin {
+            let finding = Finding::RootInsets;
+            if self.is_new_finding(&[], finding) {
+                let root = describe_view(&self.root, &[]);
+                tracing::warn!(
+                    "layout: {root} sets insets or margins, which Taffy ignores on the \
+                     ViewTree root (the root is always placed at (0, 0)). Move the offset \
+                     onto a child view or wrap the content in a container with padding."
+                );
+            }
+            findings.push((Vec::new(), finding));
+        }
+    }
+
+    fn lint_unmeasured_text_node(
+        &self,
+        view: &View,
+        path: &[usize],
+        findings: &mut Vec<(Vec<usize>, Finding)>,
+    ) {
+        if view
+            .text_content
+            .as_deref()
+            .is_some_and(|tc| !tc.text.is_empty())
+            && let Some(layout) = self.layout_of(view)
+        {
+            let zero_auto_w =
+                matches!(view.style.width, Dimension::Auto) && layout.size.width <= 0.0;
+            let zero_auto_h =
+                matches!(view.style.height, Dimension::Auto) && layout.size.height <= 0.0;
+            if zero_auto_w || zero_auto_h {
+                let finding = Finding::UnmeasuredText;
+                if self.is_new_finding(path, finding) {
+                    let who = describe_view(view, path);
+                    tracing::warn!(
+                        "layout: {who} has text with an auto dimension that laid out to 0 px \
+                         because ViewTree::compute_layout has no TextMeasurer. Call \
+                         ViewTree::compute_layout_with_text(...) or give the view an explicit \
+                         width and height."
+                    );
+                }
+                findings.push((path.to_vec(), finding));
+            }
         }
     }
 
@@ -221,7 +298,12 @@ impl ViewTree {
         self.layout.get_layout(*node).ok()
     }
 
-    fn lint_children(&self, frame: Frame<'_>, findings: &mut Vec<(Vec<usize>, Finding)>) {
+    fn lint_children(
+        &self,
+        frame: Frame<'_>,
+        check_unmeasured_text: bool,
+        findings: &mut Vec<(Vec<usize>, Finding)>,
+    ) {
         let Some(parent_layout) = self.layout_of(frame.parent) else {
             return;
         };
@@ -241,6 +323,9 @@ impl ViewTree {
                         findings.push((path.clone(), finding));
                     }
                 }
+                if !reported && check_unmeasured_text {
+                    self.lint_unmeasured_text_node(child, &path, findings);
+                }
             }
             self.lint_children(
                 Frame {
@@ -249,6 +334,7 @@ impl ViewTree {
                     path,
                     reported_above: reported,
                 },
+                check_unmeasured_text,
                 findings,
             );
         }
@@ -466,7 +552,7 @@ mod tests {
         View::new()
             .key("empty-state")
             .style(Style::new().width_percent(100.0).height_percent(100.0))
-            .child(View::new().text("Nothing here"))
+            .child(View::new().style(Style::new().column()))
     }
 
     fn form() -> View {
@@ -740,5 +826,62 @@ mod tests {
             .child(View::new().style(Style::new().height(2000.0)));
         let warnings = warnings_for(window(scroll));
         assert!(warnings.is_empty(), "{warnings:#?}");
+    }
+
+    #[test]
+    fn root_insets_warn_once() {
+        let root = View::new().style(Style::new().width(200.0).height(100.0).left(40.0));
+        let warnings = warnings_for(root);
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("Taffy ignores on the ViewTree root"),
+            "{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn unmeasured_text_in_compute_layout_warns_once() {
+        let warnings = warnings_for(window(View::new().key("title").text("hello")));
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(warnings[0].contains("'title'"), "{}", warnings[0]);
+        assert!(
+            warnings[0].contains("compute_layout_with_text"),
+            "{}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn explicitly_sized_text_in_compute_layout_is_silent() {
+        let warnings = warnings_for(window(
+            View::new()
+                .style(Style::new().width(120.0).height(24.0))
+                .text("hello"),
+        ));
+        assert!(warnings.is_empty(), "{warnings:#?}");
+    }
+
+    #[test]
+    fn text_in_compute_layout_with_text_is_silent() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::WARN)
+            .without_time()
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut tree =
+                ViewTree::new(window(View::new().key("title").text("hello"))).expect("tree");
+            tree.compute_layout_with_text(800.0, 600.0, &mut FixedMeasurer)
+                .expect("layout");
+        });
+        let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let layout_warnings: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains("layout:"))
+            .collect();
+        assert!(layout_warnings.is_empty(), "{layout_warnings:#?}");
     }
 }

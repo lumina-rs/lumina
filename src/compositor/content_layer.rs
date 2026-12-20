@@ -115,6 +115,10 @@ pub struct ContentLayerEntry {
     /// frame target, missing ID, or custom bind group) that cannot be reused
     /// across frames.
     pub(crate) has_dynamic_texture: bool,
+    /// Drops and degradations recorded when `target` was rendered, replayed
+    /// into the frame's [`FidelityReport`](crate::compositor::FidelityReport)
+    /// whenever this cached texture is blitted without re-walking its subtree.
+    pub(crate) fidelity: crate::compositor::FidelityReport,
 }
 
 /// Default overscan per scrolled axis, as a fraction of the viewport on each
@@ -256,6 +260,7 @@ impl ContentLayerEntry {
             last_drawn_frame: 0,
             texture_stamps: Vec::new(),
             has_dynamic_texture: false,
+            fidelity: crate::compositor::FidelityReport::default(),
         }
     }
 
@@ -1719,6 +1724,7 @@ mod tests {
             overscan,
             z: 0.0,
             clip_rounded_rect: None,
+            nested_filters: 0,
         }
     }
 

@@ -383,6 +383,9 @@ pub struct ScrollContainerInfo {
     /// into the overscanned RTT (where a fixed window-space mask would erase
     /// overscan and scroll with the content).
     pub clip_rounded_rect: Option<([f32; 4], [f32; 4])>,
+    /// Nested filters encountered while walking this container's children, so
+    /// the compositor can preserve `Dropped::NestedFilter` on cached blit hits.
+    pub(crate) nested_filters: usize,
 }
 
 /// A group of quads sharing a clip region.

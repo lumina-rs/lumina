@@ -2455,6 +2455,7 @@ mod tests {
             overscan: [0.0, 200.0, 0.0, 200.0],
             z: 0.0,
             clip_rounded_rect: None,
+            nested_filters: 0,
         };
         let scroll_targets = vec![(
             "scroller".to_string(),
@@ -2692,6 +2693,7 @@ mod tests {
             overscan: [0.0; 4],
             z: 0.0,
             clip_rounded_rect: None,
+            nested_filters: 0,
         };
         let scroll_targets = vec![(
             "scroller".to_string(),

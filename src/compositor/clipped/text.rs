@@ -35,6 +35,7 @@ impl Compositor {
         direct_scroll_keys: &std::collections::HashSet<String>,
         scroll_containers: &[crate::layout::ScrollContainerInfo],
         group_ranges: &mut [ClippedGroupRange],
+        scroll_fidelity: &mut std::collections::HashMap<String, crate::compositor::FidelityReport>,
     ) -> Result<ClippedTextPlan, CompositorError> {
         // Overlay and screen-transition counts were computed from group
         // metadata before quad conversion (the z-band cut computation needs
@@ -65,6 +66,14 @@ impl Compositor {
                 crate::compositor::Dropped::VibrantTextFilter,
                 unfiltered_vibrant,
             );
+            for t in all_text.iter().filter(|t| t.filter_layer.is_some()) {
+                if let Some(ref key) = t.scroll_container_key {
+                    scroll_fidelity
+                        .entry(key.as_ref().to_owned())
+                        .or_default()
+                        .note_dropped(crate::compositor::Dropped::VibrantTextFilter, 1);
+                }
+            }
         }
 
         // Isolated-layer text carves out the same way and for the same reason:
@@ -278,6 +287,12 @@ impl Compositor {
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let mut bands = Vec::with_capacity(cuts.len() + 1);
+                let fidelity_before = self.state.fidelity;
+                let (skipped_before, degraded_before) = self
+                    .resources
+                    .as_ref()
+                    .and_then(|r| r.text.text_renderer.as_ref())
+                    .map_or((0, 0), |tr| (tr.skipped_glyphs(), tr.degraded_glyphs()));
                 for band_text in band_partition(items, cuts) {
                     bands.push(accumulate_phase(
                         &band_text,
@@ -288,6 +303,27 @@ impl Compositor {
                         queue,
                         scale,
                     )?);
+                }
+                let mut delta = self.state.fidelity.saturating_sub(&fidelity_before);
+                if let Some(tr) = self
+                    .resources
+                    .as_ref()
+                    .and_then(|r| r.text.text_renderer.as_ref())
+                {
+                    delta.note_dropped(
+                        crate::compositor::Dropped::Glyph,
+                        tr.skipped_glyphs().saturating_sub(skipped_before),
+                    );
+                    delta.note_degraded(
+                        crate::compositor::Degraded::Glyph,
+                        tr.degraded_glyphs().saturating_sub(degraded_before),
+                    );
+                }
+                if !delta.is_empty() {
+                    scroll_fidelity
+                        .entry(key.clone())
+                        .or_default()
+                        .merge(&delta);
                 }
                 scroll_text_phases.push((key, bands));
             }
@@ -384,6 +420,12 @@ impl Compositor {
                         .unwrap_or(head_gi);
                     by_group.entry(target_gi).or_default().push(t);
                 }
+                let fidelity_before = self.state.fidelity;
+                let (skipped_before, degraded_before) = self
+                    .resources
+                    .as_ref()
+                    .and_then(|r| r.text.text_renderer.as_ref())
+                    .map_or((0, 0), |tr| (tr.skipped_glyphs(), tr.degraded_glyphs()));
                 for (target_gi, group_items) in by_group {
                     let band = accumulate_phase(
                         &group_items,
@@ -395,6 +437,29 @@ impl Compositor {
                         scale,
                     )?;
                     group_ranges[target_gi].filter_text = band.into_glyph_runs();
+                }
+                if let Some(key) = scroll_key.as_deref() {
+                    let mut delta = self.state.fidelity.saturating_sub(&fidelity_before);
+                    if let Some(tr) = self
+                        .resources
+                        .as_ref()
+                        .and_then(|r| r.text.text_renderer.as_ref())
+                    {
+                        delta.note_dropped(
+                            crate::compositor::Dropped::Glyph,
+                            tr.skipped_glyphs().saturating_sub(skipped_before),
+                        );
+                        delta.note_degraded(
+                            crate::compositor::Degraded::Glyph,
+                            tr.degraded_glyphs().saturating_sub(degraded_before),
+                        );
+                    }
+                    if !delta.is_empty() {
+                        scroll_fidelity
+                            .entry(key.to_owned())
+                            .or_default()
+                            .merge(&delta);
+                    }
                 }
             }
         }

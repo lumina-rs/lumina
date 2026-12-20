@@ -2533,3 +2533,120 @@ fn removing_identity_presence_control_in_cached_scroll_leaves_no_stale_pixels() 
         "replacement row's right-aligned button must render at (156, 56), got {green_px:?}"
     );
 }
+
+/// A cached scroll container that drops or degrades content during its RTT
+/// render (`Degraded::Glyph` past `MAX_RASTER_PX_PER_EM` and
+/// `Dropped::NestedFilter` from the scene walk) must replay those counts into
+/// the frame's `FidelityReport` on subsequent cache-hit blit frames.
+#[test]
+#[ignore = "requires GPU backend"]
+fn cached_scroll_container_replays_fidelity_report_on_blit_hit() {
+    use lumina::api::{Filter, Style};
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::{Degraded, Dropped};
+
+    const FW: u32 = 256;
+    const FH: u32 = 256;
+
+    let mut ctx = pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(FW, FH).with_text().bundled_fonts_only(),
+    ))
+    .expect("headless context");
+
+    let inner_filtered = View::new().style(
+        Style::new()
+            .width(40.0)
+            .height(40.0)
+            .background(Color::rgb(200, 80, 80))
+            .filter(Filter::Blur(2.0)),
+    );
+    let outer_filtered = View::new()
+        .style(
+            Style::new()
+                .width(80.0)
+                .height(80.0)
+                .background(Color::rgb(80, 120, 200))
+                .filter(Filter::Blur(2.0)),
+        )
+        .child(inner_filtered);
+
+    let giant_text = View::new()
+        .style(Style::new().width(200.0).height(120.0))
+        .text("A")
+        .font_size(lumina::text::MAX_RASTER_PX_PER_EM + 64.0)
+        .text_color(Color::WHITE);
+
+    let scroller = View::new()
+        .key("fidelity-scroller")
+        .style(
+            Style::new()
+                .width(FW as f32)
+                .height(FH as f32)
+                .column()
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true),
+        )
+        .child(outer_filtered)
+        .child(giant_text);
+
+    let mut tree = ViewTree::new(scroller).expect("tree");
+    tree.compute_layout(FW as f32, FH as f32).expect("layout");
+    let state = InteractionContext::new();
+
+    let render_once = |ctx: &mut HeadlessContext,
+                       tree: &mut ViewTree|
+     -> (bool, lumina::FidelityReport) {
+        let valid =
+            ctx.compositor()
+                .valid_content_layer_keys_for_frame(tree, 1.0, tree.rebuild_counter());
+        let hit = valid.contains("fidelity-scroller");
+        let scene = tree.generate_clipped_scene_with_cache(&state, 0.0, &valid);
+        ctx.compositor_mut().clear_text_queue();
+        ctx.compositor_mut().queue_positioned_text(scene.text);
+        let device = ctx.device().clone();
+        let queue = ctx.queue().clone();
+        let target_view = ctx.render_target().view.clone();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("cached_scroll_fidelity"),
+        });
+        ctx.compositor_mut()
+            .render_clipped_quads(
+                &mut encoder,
+                &target_view,
+                &scene.quad_groups,
+                Some(Color::BLACK),
+                0.0,
+                None,
+                scene.rebuild_counter,
+                &scene.scroll_containers,
+                &[],
+                true,
+                None,
+            )
+            .expect("render");
+        queue.submit(std::iter::once(encoder.finish()));
+        let report = ctx.compositor_mut().take_fidelity_report();
+        (hit, report)
+    };
+
+    let (hit1, report1) = render_once(&mut ctx, &mut tree);
+    assert!(!hit1, "frame 1 must render the scroll RTT (cache miss)");
+    assert_eq!(
+        report1.degraded(Degraded::Glyph),
+        1,
+        "frame 1 must report 1 degraded large glyph: {report1}"
+    );
+
+    let (hit2, report2) = render_once(&mut ctx, &mut tree);
+    assert!(hit2, "frame 2 must serve the cached scroll RTT (blit hit)");
+    assert_eq!(
+        report2.degraded(Degraded::Glyph),
+        1,
+        "frame 2 blit hit must replay Degraded::Glyph: {report2}"
+    );
+    assert_eq!(
+        report2.dropped(Dropped::NestedFilter),
+        1,
+        "frame 2 blit hit must replay Dropped::NestedFilter: {report2}"
+    );
+}

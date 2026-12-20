@@ -269,6 +269,39 @@ impl FidelityReport {
         *slot = slot.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
     }
 
+    /// Adds every count in `other` into `self` with saturating arithmetic.
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for (dst, src) in self.dropped.iter_mut().zip(other.dropped) {
+            *dst = dst.saturating_add(src);
+        }
+        for (dst, src) in self.degraded.iter_mut().zip(other.degraded) {
+            *dst = dst.saturating_add(src);
+        }
+    }
+
+    /// Per-kind difference `self - earlier` (clamped at zero), used to isolate
+    /// what a single sub-pass or cached scroll container added to a frame's report.
+    pub(crate) fn saturating_sub(&self, earlier: &Self) -> Self {
+        let mut delta = Self::default();
+        for ((dst, a), b) in delta
+            .dropped
+            .iter_mut()
+            .zip(self.dropped)
+            .zip(earlier.dropped)
+        {
+            *dst = a.saturating_sub(b);
+        }
+        for ((dst, a), b) in delta
+            .degraded
+            .iter_mut()
+            .zip(self.degraded)
+            .zip(earlier.degraded)
+        {
+            *dst = a.saturating_sub(b);
+        }
+        delta
+    }
+
     /// The kinds present here and absent from `previous`: what started this
     /// frame, for logging once rather than every frame.
     pub(crate) fn started_since(&self, previous: &Self) -> Self {
@@ -444,5 +477,28 @@ mod tests {
 
         policy.tolerate_all();
         assert_eq!(policy.check(&report), Ok(()));
+    }
+
+    #[test]
+    fn merge_and_saturating_sub_preserve_every_kind() {
+        let mut before = FidelityReport::default();
+        before.note_dropped(Dropped::Glyph, 2);
+        before.note_degraded(Degraded::Glyph, 3);
+
+        let mut after = before;
+        after.note_dropped(Dropped::Glyph, 4);
+        after.note_dropped(Dropped::NestedFilter, 1);
+        after.note_degraded(Degraded::Glyph, 5);
+        after.note_degraded(Degraded::BlurReach, 2);
+
+        let delta = after.saturating_sub(&before);
+        assert_eq!(delta.dropped(Dropped::Glyph), 4);
+        assert_eq!(delta.dropped(Dropped::NestedFilter), 1);
+        assert_eq!(delta.degraded(Degraded::Glyph), 5);
+        assert_eq!(delta.degraded(Degraded::BlurReach), 2);
+
+        let mut replayed = FidelityReport::default();
+        replayed.merge(&delta);
+        assert_eq!(replayed, delta);
     }
 }

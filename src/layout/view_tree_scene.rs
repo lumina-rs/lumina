@@ -884,6 +884,11 @@ fn generate_clipped_scene_recursive<'a>(
         return true;
     }
 
+    let scroll_info_idx = entered
+        .child_scroll_key
+        .as_ref()
+        .and_then(|_| scroll_containers.len().checked_sub(1));
+    let nested_filters_before = drops.nested_filters;
     let mut skipped_cached_scroll = entered.suppressed_overscan;
     for child in &view.children {
         if entered.child_pos.camera.is_none()
@@ -930,6 +935,15 @@ fn generate_clipped_scene_recursive<'a>(
             },
             entered.child_scope,
         );
+    }
+
+    if let Some(idx) = scroll_info_idx {
+        let inner_nested: usize = scroll_containers[idx + 1..]
+            .iter()
+            .map(|sc| sc.nested_filters)
+            .sum();
+        scroll_containers[idx].nested_filters =
+            (drops.nested_filters - nested_filters_before).saturating_sub(inner_nested);
     }
 
     exit_scene_node(
@@ -2076,6 +2090,7 @@ fn enter_cached_scroll_container(
         overscan,
         z: effective_z,
         clip_rounded_rect,
+        nested_filters: 0,
     });
 
     if cached_scroll_keys.contains(&key_str) {
@@ -2504,6 +2519,7 @@ fn walk_skipped_cached_scroll_subtree(
             ),
             z: effective_z,
             clip_rounded_rect,
+            nested_filters: 0,
         });
     }
 

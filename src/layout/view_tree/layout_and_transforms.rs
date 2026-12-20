@@ -8,7 +8,16 @@ impl ViewTree {
     // Layout Computation
     // ==========================================================================
 
-    /// Computes the layout for the given available space.
+    /// Computes the layout for the given available space without measuring text.
+    ///
+    /// Views containing text with `Dimension::Auto` width or height will lay
+    /// out to `0 px` on that axis unless given explicit dimensions (debug
+    /// builds emit a layout lint warning). Use
+    /// [`compute_layout_with_text`](Self::compute_layout_with_text) whenever
+    /// the tree contains text.
+    ///
+    /// Taffy always places the `ViewTree` root at `(0, 0)` and ignores insets
+    /// or margins set on the root view itself (debug builds warn once if set).
     ///
     /// # Errors
     ///
@@ -38,7 +47,7 @@ impl ViewTree {
         self.layout_computed_at = None;
         self.update_cached_bounds();
         #[cfg(debug_assertions)]
-        self.lint_layout();
+        self.lint_layout_without_text_measurer();
 
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist (text-free layout path).

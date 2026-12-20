@@ -53,10 +53,17 @@ render() {
     checkout=$1 label=$2 dir=$3
     shift 3
     echo "rendering $label ($(git -C "$checkout" rev-parse --short HEAD)$( [ "$label" = head ] && ! git -C "$checkout" diff --quiet HEAD && echo ' + working tree'))"
+    # Prefer cargo-nextest when installed: nextest runs each test in its own
+    # process, avoiding the Linux Vulkan loader multi-threaded instance crash.
     # $tests is a list of arguments, split on purpose.
-    (cd "$checkout" && env "$@" LUMINA_RENDER_DIR="$dir" cargo test --no-fail-fast \
-        --features "$features" $tests) > "$out/$label.log" 2>&1 || true
-    grep -E '^test .* FAILED$|^error(\[|:)' "$out/$label.log" | sed "s/^/  $label: /" || true
+    if cargo nextest --version >/dev/null 2>&1; then
+        (cd "$checkout" && env "$@" LUMINA_RENDER_DIR="$dir" cargo nextest run --no-fail-fast \
+            --features "$features" --test visual --test features --run-ignored only) > "$out/$label.log" 2>&1 || true
+    else
+        (cd "$checkout" && env "$@" LUMINA_RENDER_DIR="$dir" cargo test --no-fail-fast \
+            --features "$features" $tests) > "$out/$label.log" 2>&1 || true
+    fi
+    grep -E '^test .* FAILED$|^[[:space:]]*FAIL \[|^error(\[|:)' "$out/$label.log" | sed "s/^/  $label: /" || true
 }
 
 common_dir() {

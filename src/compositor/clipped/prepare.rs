@@ -97,6 +97,7 @@ pub(super) struct PreparedClippedFrame {
     pub edit_quad_start: u32,
     pub edit_quad_count: u32,
     pub scroll_decos: HashMap<String, Vec<DecoQuadRange>>,
+    pub scroll_fidelity: HashMap<String, crate::compositor::FidelityReport>,
     pub frame_uniforms: SdfFrameUniforms,
     pub frame_bind_group: wgpu::BindGroup,
     pub wgpu_clear_color: Option<wgpu::Color>,
@@ -222,6 +223,17 @@ impl Compositor {
                 .create_frame_bind_group(&device, &frame_uniforms, None)
         };
 
+        let mut scroll_fidelity: HashMap<String, crate::compositor::FidelityReport> =
+            HashMap::new();
+        for sc in &converted.fitted_scroll_infos {
+            if sc.nested_filters > 0 {
+                scroll_fidelity
+                    .entry(sc.key.clone())
+                    .or_default()
+                    .note_dropped(crate::compositor::Dropped::NestedFilter, sc.nested_filters);
+            }
+        }
+
         let PreparedBackdrops {
             scroll_rtt_geometry,
             screen_snapshot_hits,
@@ -234,6 +246,7 @@ impl Compositor {
             converted.scroll_coverage_geometry,
             &direct_scroll_keys,
             &mut converted.single_use_scroll,
+            &mut scroll_fidelity,
             scale,
             time,
             max_texture_dim,
@@ -267,6 +280,7 @@ impl Compositor {
             &direct_scroll_keys,
             scroll_containers,
             &mut group_ranges,
+            &mut scroll_fidelity,
         )?;
         #[cfg(not(feature = "text"))]
         let text_plan = ClippedTextPlan::empty(
@@ -295,6 +309,7 @@ impl Compositor {
             edit_quad_start,
             edit_quad_count,
             scroll_decos,
+            scroll_fidelity,
             frame_uniforms,
             frame_bind_group,
             wgpu_clear_color,
@@ -1337,6 +1352,7 @@ impl Compositor {
         scroll_coverage_geometry: HashMap<String, RttGeometry>,
         direct_scroll_keys: &HashSet<String>,
         single_use_scroll: &mut HashSet<String>,
+        scroll_fidelity: &mut HashMap<String, crate::compositor::FidelityReport>,
         scale: f32,
         time: f64,
         max_texture_dim: u32,
@@ -1610,6 +1626,21 @@ impl Compositor {
                         self.state
                             .fidelity
                             .note_dropped(crate::compositor::Dropped::BackdropBlur, e.requested);
+                        for gr in group_ranges.iter() {
+                            if let Some(key) = gr.scroll_container_key.as_deref() {
+                                let count: usize =
+                                    gr.strata.iter().map(|s| s.backdrop_regions.len()).sum();
+                                if count > 0 {
+                                    scroll_fidelity
+                                        .entry(key.to_owned())
+                                        .or_default()
+                                        .note_dropped(
+                                            crate::compositor::Dropped::BackdropBlur,
+                                            count,
+                                        );
+                                }
+                            }
+                        }
                         Vec::new()
                     });
 
