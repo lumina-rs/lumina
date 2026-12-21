@@ -497,6 +497,7 @@ path = "examples/basics/hello_lumina.rs"
 [[example]]
 name = "render_to_png"
 path = "examples/basics/render_to_png.rs"
+required-features = ["png"]
 
 [[example]]
 name = "starter"

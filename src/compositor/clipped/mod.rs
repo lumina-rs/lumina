@@ -550,7 +550,10 @@ impl Compositor {
         let mut pending_load = load_op;
         let mut rendered_coalesced: HashSet<usize> = HashSet::new();
         let mut open_sum: Option<OpenSum> = None;
+        #[cfg(feature = "text")]
         let mut consumed_text_runs = 0usize;
+        #[cfg(not(feature = "text"))]
+        let consumed_text_runs = 0usize;
         let mut gi = 0;
 
         while gi < group_ranges.len() {
@@ -910,7 +913,10 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
+        #[cfg(feature = "text")]
         let mut consumed_text_runs = 0usize;
+        #[cfg(not(feature = "text"))]
+        let consumed_text_runs = 0usize;
         let mut gi = 0;
         while gi < group_ranges.len() {
             let gr = &group_ranges[gi];

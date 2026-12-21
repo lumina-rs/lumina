@@ -515,8 +515,10 @@ impl AndroidIme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "text")]
     use crate::text::TextField;
 
+    #[cfg(feature = "text")]
     fn apply_all(field: &mut TextField, events: &[TextInputEvent]) {
         for ev in events {
             match ev {
@@ -535,6 +537,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn compose_and_commit_stream_matches_text_field() {
         let mut field = TextField::new("Ada ");
@@ -579,6 +582,7 @@ mod tests {
         assert!(!tr.is_composing());
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn compose_region_reedit_replaces_existing_committed_word_without_duplicating() {
         let mut field = TextField::new("Ada Lovelace");
@@ -616,6 +620,7 @@ mod tests {
         assert!(!field.is_composing());
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn autocorrect_batch_replaces_word_and_inserts_space() {
         let mut field = TextField::new("teh");
@@ -646,6 +651,7 @@ mod tests {
         assert_eq!(field.cursor(), 4);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn delete_surrounding_after_cursor_preserves_cursor_position() {
         let mut field = TextField::new("abcd");
@@ -669,6 +675,7 @@ mod tests {
         assert_eq!(field.cursor(), 1);
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn windowed_surrounding_text_offsets_round_trip() {
         let mut field = TextField::new("0123456789hello");
@@ -693,6 +700,7 @@ mod tests {
         assert_eq!(field.text(), "0123456789world");
     }
 
+    #[cfg(feature = "text")]
     #[test]
     fn sync_from_widget_skips_unchanged_and_pushes_after_backspace() {
         let mut field = TextField::new("abc");

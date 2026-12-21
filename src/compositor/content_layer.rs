@@ -879,6 +879,7 @@ impl ContentLayerCache {
     }
 
     /// Clears all cached entries. Call on viewport resize or swapchain recreation.
+    #[cfg(any(feature = "text", test))]
     pub fn clear(&mut self) {
         self.entries.clear();
     }

@@ -90,6 +90,7 @@ Run this per crate in publish order. For a large breaking minor (e.g. `0.2.0`), 
 
 ### 2. Version bump & changelog
 - Update `version` in `Cargo.toml` (and tighten sibling dependency version floors if the release depends on a newly added patch API).
+- On minor/breaking bumps (e.g. `0.1` → `0.2`), also bump sibling dependency version pins in any standalone `[workspace]` example manifests (e.g. `examples/*/Cargo.toml`) so they stay on the same minor series as the parent crate.
 - In `CHANGELOG.md`, move `## [Unreleased]` entries under `## [X.Y.Z] - YYYY-MM-DD` and leave a fresh `## [Unreleased]` heading at the top.
 
 ### 3. Inspect the package before publishing

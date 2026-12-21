@@ -387,7 +387,7 @@ impl SortedRenderData {
     ///
     /// Available without the `text` feature for embedded/minimal builds that
     /// need backdrop blur, feedback effects, and texture compositing.
-    #[cfg_attr(feature = "text", allow(dead_code))]
+    #[cfg(test)]
     pub fn from_quads(quads: &[QuadInstance]) -> Self {
         Self::from_quads_into(quads, Vec::with_capacity(quads.len()), true)
     }

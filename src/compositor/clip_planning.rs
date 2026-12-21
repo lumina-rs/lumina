@@ -74,6 +74,7 @@ pub(super) struct ClippedGroupRange {
     /// Minimum original (un-normalized) `z` across quads in this group, or
     /// `f32::NEG_INFINITY` for quadless groups. Used to place filtered text
     /// into the right paint-order slot within a multi-group filter layer span.
+    #[cfg(feature = "text")]
     pub(super) min_z: f32,
     /// Filtered subtree's text, as glyph runs in draw order — the glyphs the
     /// filter dispatch arm renders into this layer's RTT (after the quads,

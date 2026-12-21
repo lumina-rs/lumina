@@ -41,9 +41,10 @@ pub const KAWASE_VARIANCE_SCALE: f32 = 1.0;
 /// diagonal taps at `o` (`1.25 o²`). Every tap also carries the bilinear
 /// straddle of where it lands between source texel centres, which is what
 /// keeps a shallow chain at a small offset from collapsing to zero blur. The
-/// model sums those per pass in base texels; the constant absorbs what it
-/// leaves out and is pinned by the calibration test.
-pub const DUAL_FILTER_VARIANCE_SCALE: f32 = 0.98;
+/// model sums those per pass in base texels and matches the kernel's variance
+/// exactly (`1.0`); the constant is pinned by the `Rgba16Float` calibration
+/// test so 8-bit tail quantization cannot bias it per GPU.
+pub const DUAL_FILTER_VARIANCE_SCALE: f32 = 1.0;
 
 /// A Kawase run: `iterations` passes with every tap offset scaled by
 /// `offset_scale` (`1.0` is the classic `0.5, 1.5, 2.5, …` schedule).

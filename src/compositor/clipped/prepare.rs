@@ -932,6 +932,7 @@ impl Compositor {
                 .iter()
                 .map(|q| q.position[2])
                 .fold(f32::INFINITY, f32::min);
+            #[cfg(feature = "text")]
             let min_z = if raw_min_z.is_finite() {
                 raw_min_z
             } else {
@@ -966,6 +967,7 @@ impl Compositor {
                 isolated_layer: cg.isolated_layer,
                 scroll_container_key: cg.scroll_container_key,
                 z_band,
+                #[cfg(feature = "text")]
                 min_z,
                 #[cfg(feature = "text")]
                 filter_text: Vec::new(),

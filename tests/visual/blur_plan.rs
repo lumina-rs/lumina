@@ -10,7 +10,10 @@
 //!      every algorithm at `blur(8.0)` fits 8 within 8% at both capture scales,
 //!      and the same radius on a narrow and a wide region fits the same σ.
 //!
-//! Pass-level renders run at linear `Rgba8Unorm`, like the pyramid's tests.
+//! Pass-level calibration and sigma-planning checks run in `Rgba16Float` so
+//! they test the shader kernels and planner without linear 8-bit UNORM
+//! tail-quantization cliffs varying across GPUs; end-to-end checks run on the
+//! real sRGB backdrop path.
 
 use lumina::BlendSpace;
 use lumina::api::Color;
@@ -42,7 +45,7 @@ fn texture(device: &wgpu::Device, label: &str) -> (wgpu::Texture, wgpu::TextureV
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::COPY_SRC
@@ -53,18 +56,22 @@ fn texture(device: &wgpu::Device, label: &str) -> (wgpu::Texture, wgpu::TextureV
     (tex, view)
 }
 
-fn bar_image() -> Vec<u8> {
-    let mut img = vec![0u8; (W * H * 4) as usize];
+fn bar_image_f16() -> Vec<u8> {
+    let one = half::f16::ONE.to_le_bytes();
+    let white = [
+        one[0], one[1], one[0], one[1], one[0], one[1], one[0], one[1],
+    ];
+    let mut img = vec![0u8; (W * H * 8) as usize];
     for y in 0..H {
         for x in W / 2 - BAR / 2..W / 2 + BAR / 2 {
-            let i = ((y * W + x) * 4) as usize;
-            img[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            let i = ((y * W + x) * 8) as usize;
+            img[i..i + 8].copy_from_slice(&white);
         }
     }
     img
 }
 
-fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, data: &[u8]) {
+fn upload_f16(queue: &wgpu::Queue, tex: &wgpu::Texture, data: &[u8]) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: tex,
@@ -75,7 +82,7 @@ fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, data: &[u8]) {
         data,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(W * 4),
+            bytes_per_row: Some(W * 8),
             rows_per_image: Some(H),
         },
         wgpu::Extent3d {
@@ -97,7 +104,7 @@ fn kawase_profile(
     let queue = harness.queue();
     let (a_tex, a_view) = texture(device, "kawase a");
     let (b_tex, b_view) = texture(device, "kawase b");
-    upload(queue, &a_tex, bar);
+    upload_f16(queue, &a_tex, bar);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("kawase plan test"),
     });
@@ -111,14 +118,11 @@ fn kawase_profile(
         plan,
         BlendSpace::Linear,
     );
-    let readback = TextureReadback::new(device, W, H).expect("readback");
+    let readback = TextureReadback::with_bytes_per_pixel(device, W, H, 8).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, if in_a { &a_tex } else { &b_tex });
     queue.submit(Some(encoder.finish()));
-    row(
-        &readback.read_pixels_blocking(device).expect("readback"),
-        W,
-        3,
-    )
+    let buf = readback.read_pixels_blocking(device).expect("readback");
+    read_row_f16(&buf, W, 3)
 }
 
 /// Runs the DualFilter passes of `plan` over `bar` and returns the result row.
@@ -132,7 +136,7 @@ fn dual_filter_profile(
     let queue = harness.queue();
     let (a_tex, a_view) = texture(device, "dual a");
     let (b_tex, b_view) = texture(device, "dual b");
-    upload(queue, &a_tex, bar);
+    upload_f16(queue, &a_tex, bar);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("dual filter plan test"),
     });
@@ -150,21 +154,21 @@ fn dual_filter_profile(
         )
         .expect("pyramid within the device");
     assert!(ok, "pyramid should build for {W}x{H}");
-    let readback = TextureReadback::new(device, W, H).expect("readback");
+    let readback = TextureReadback::with_bytes_per_pixel(device, W, H, 8).expect("readback");
     readback.copy_texture_to_buffer(&mut encoder, &b_tex);
     queue.submit(Some(encoder.finish()));
-    row(
-        &readback.read_pixels_blocking(device).expect("readback"),
-        W,
-        3,
-    )
+    let buf = readback.read_pixels_blocking(device).expect("readback");
+    read_row_f16(&buf, W, 3)
 }
 
-/// Channel `c` of the middle row of a `width`-wide RGBA8 buffer.
-fn row(buf: &[u8], width: u32, c: usize) -> Vec<f64> {
+/// Channel `c` of the middle row of a `width`-wide RGBA16F buffer.
+fn read_row_f16(buf: &[u8], width: u32, c: usize) -> Vec<f64> {
     let y = H / 2;
     (0..width)
-        .map(|x| buf[((y * width + x) * 4) as usize + c] as f64)
+        .map(|x| {
+            let i = ((y * width + x) * 8) as usize + c * 2;
+            half::f16::from_le_bytes([buf[i], buf[i + 1]]).to_f64()
+        })
         .collect()
 }
 
@@ -196,9 +200,9 @@ fn fitted_sigma(profile: &[f64]) -> f64 {
 #[ignore = "requires GPU backend"]
 fn kawase_and_dual_filter_calibration_and_sigma_planning() {
     let harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    let kawase = KawasePipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
-    let dual = DualFilterPipeline::new(harness.device(), wgpu::TextureFormat::Rgba8Unorm);
-    let bar = bar_image();
+    let kawase = KawasePipeline::new(harness.device(), wgpu::TextureFormat::Rgba16Float);
+    let dual = DualFilterPipeline::new(harness.device(), wgpu::TextureFormat::Rgba16Float);
+    let bar = bar_image_f16();
 
     // Kawase calibration.
     let mut scales = Vec::new();

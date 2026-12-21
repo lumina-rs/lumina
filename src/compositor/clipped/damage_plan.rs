@@ -2132,6 +2132,7 @@ mod tests {
             isolated_layer: None,
             scroll_container_key: None,
             z_band: 0,
+            #[cfg(feature = "text")]
             min_z: 0.0,
             #[cfg(feature = "text")]
             filter_text: Vec::new(),

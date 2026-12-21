@@ -513,7 +513,7 @@ impl<T: 'static> Store<T> {
     }
 
     /// Test-only introspection: `(subtree_trigger_count, len_trigger_count)`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "macros"))]
     pub(super) fn trigger_counts(&self) -> (usize, usize) {
         let t = self.inner.triggers.borrow();
         (t.subtree.len(), t.len.len())
