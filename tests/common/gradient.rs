@@ -28,7 +28,28 @@ pub fn linear_t(gradient: &GradientDefinition, u: f32, v: f32, size: [f32; 2]) -
 pub fn radial_t(gradient: &GradientDefinition, u: f32, v: f32) -> f32 {
     assert_eq!(gradient.gradient_type, GradientType::Radial);
     let [cx, cy, rx, ry] = gradient.params0;
-    ((u - cx) / rx).hypot((v - cy) / ry)
+    let [fx, fy, _, _] = gradient.params1;
+    let rx = rx.max(0.001);
+    let ry = ry.max(0.001);
+    let px = (u - cx) / rx;
+    let py = (v - cy) / ry;
+    let mut f_x = (fx - cx) / rx;
+    let mut f_y = (fy - cy) / ry;
+    let f_len_sq = f_x * f_x + f_y * f_y;
+    if f_len_sq < 1e-10 {
+        return px.hypot(py);
+    }
+    if f_len_sq > 0.998_001 {
+        let s = 0.999 / f_len_sq.sqrt();
+        f_x *= s;
+        f_y *= s;
+    }
+    let a = 1.0 - (f_x * f_x + f_y * f_y);
+    let dx = px - f_x;
+    let dy = py - f_y;
+    let df = dx * f_x + dy * f_y;
+    let disc = (df * df + a * (dx * dx + dy * dy)).max(0.0);
+    (df + disc.sqrt()) / a
 }
 
 /// The `t` a conic gradient puts at `(u, v)` on a box of `size` `[width, height]`:

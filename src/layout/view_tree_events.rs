@@ -903,6 +903,22 @@ impl ViewTree {
             .any(|overlay| overlay.tree.leave_hover_path(state, path, event))
     }
 
+    /// Visits every descendant belonging to `group_view`'s interaction group,
+    /// stopping at nested `interaction_group()` boundaries (a child that is
+    /// itself a group still belongs to its parent's group, while its children
+    /// belong to the child's group — matching `for_each_view_with_group`).
+    fn for_each_group_descendant<'a>(
+        group_view: &'a crate::api::View,
+        f: &mut impl FnMut(&'a crate::api::View),
+    ) {
+        for child in &group_view.children {
+            f(child);
+            if !child.interaction_group {
+                Self::for_each_group_descendant(child, f);
+            }
+        }
+    }
+
     /// Fires `on_mouse_leave` for a keyed view in this tree and stands its
     /// reveal highlight down, as a hover transition within the tree does.
     fn leave_keyed_view(
@@ -918,6 +934,24 @@ impl ViewTree {
                 event,
                 PointerEventKind::Leave,
             );
+            if let Some(view) = self.view_at(id)
+                && view.interaction_group
+            {
+                let mut follower_keys: Vec<String> = Vec::new();
+                Self::for_each_group_descendant(view, &mut |desc| {
+                    if desc.interactive.as_ref().is_some_and(|i| {
+                        i.group_states.contains(crate::api::InteractionState::Hover)
+                    }) && let Some(desc_key) = desc.get_key()
+                    {
+                        follower_keys.push(desc_key.to_owned());
+                    }
+                });
+                for desc_key in follower_keys {
+                    if let Some(reveal) = state.get_reveal_mut(&desc_key) {
+                        reveal.active = false;
+                    }
+                }
+            }
         }
         if let Some(reveal) = state.get_reveal_mut(key) {
             reveal.active = false;
@@ -1111,6 +1145,37 @@ impl ViewTree {
                 ];
                 state.add_ripple(key.to_owned(), origin, ripple_color);
                 feedback.rippled.push(key.to_owned().into());
+            }
+
+            if view.interaction_group {
+                Self::for_each_group_descendant(view, &mut |desc| {
+                    if !desc.interactive.as_ref().is_some_and(|i| {
+                        i.group_states
+                            .contains(crate::api::InteractionState::Pressed)
+                    }) {
+                        return;
+                    }
+                    let Some(desc_key) = desc.get_key() else {
+                        return;
+                    };
+                    if feedback.rippled.iter().any(|k| k.as_ref() == desc_key) {
+                        return;
+                    }
+                    if let Some(ripple_color) = desc.style.ripple_color_val()
+                        && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, desc.id())
+                    {
+                        let origin = if bounds.contains(event.x, event.y) {
+                            [
+                                ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                                ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                            ]
+                        } else {
+                            [0.5, 0.5]
+                        };
+                        state.add_ripple(desc_key.to_owned(), origin, ripple_color);
+                        feedback.rippled.push(desc_key.to_owned().into());
+                    }
+                });
             }
         }
         feedback
@@ -1411,7 +1476,8 @@ impl ViewTree {
         };
 
         // Every hovered view on the path with a reveal highlight tracks the
-        // pointer, as its hover style does.
+        // pointer, as its hover style does. Interaction groups also drive
+        // reveal on descendants that follow their hover state.
         for view in path.iter().filter_map(|&id| self.view_at(id)) {
             if view.is_interactive()
                 && let Some(reveal_color) = view.style.reveal_color_val()
@@ -1424,6 +1490,26 @@ impl ViewTree {
                     ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
                 ];
                 reveal.active = true;
+            }
+            if view.interaction_group {
+                Self::for_each_group_descendant(view, &mut |desc| {
+                    if !desc.interactive.as_ref().is_some_and(|i| {
+                        i.group_states.contains(crate::api::InteractionState::Hover)
+                    }) {
+                        return;
+                    }
+                    if let Some(reveal_color) = desc.style.reveal_color_val()
+                        && let Some(desc_key) = desc.get_key()
+                        && let Some(bounds) = super::view_tree_hit_test::get_bounds(self, desc.id())
+                    {
+                        let reveal = state.get_or_create_reveal(desc_key.to_owned(), reveal_color);
+                        reveal.position = [
+                            ((event.x - bounds.x) / bounds.width).clamp(0.0, 1.0),
+                            ((event.y - bounds.y) / bounds.height).clamp(0.0, 1.0),
+                        ];
+                        reveal.active = true;
+                    }
+                });
             }
         }
 

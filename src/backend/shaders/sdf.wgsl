@@ -1281,14 +1281,15 @@ fn pixel_spans(px_dx: vec2<f32>, px_dy: vec2<f32>) -> vec2<f32> {
 // a thin shape or the end of a sweep, the differences add parts of two gradients
 // and overstate the step: a pixel-aligned 1x1 quad read 0.87 covered, and a shape
 // touching an edge of its quad reached into the pixel past it. Across a medial
-// axis they cancel, and a step near zero makes the edge a hard step. A unit
-// gradient's step lies between the pixel's shortest and longest spans, so the
-// estimate is held below the longest and above half the shortest. Half a pixel,
-// not half a unit of the shape's space: a floor in those units outgrows the
-// pixel on anything scaled past 2x and softens its edge to s/2 pixels.
+// axis or convex corner they cancel, and a step below `spans.x` makes the edge
+// vary by 2x2 block parity when an offscreen layer starts on an odd device pixel.
+// For any unit-gradient Euclidean SDF, the true step lies in [spans.x, spans.y],
+// so clamping to [spans.x, spans.y] makes isotropic transforms exact and
+// block-parity independent while preserving direction-dependent AA under
+// anisotropic or perspective transforms.
 fn coverage_footprint(dist_dx: f32, dist_dy: f32, px_dx: vec2<f32>, px_dy: vec2<f32>) -> f32 {
     let spans = pixel_spans(px_dx, px_dy);
-    return clamp(length(vec2<f32>(dist_dx, dist_dy)), 0.5 * spans.x, spans.y);
+    return clamp(length(vec2<f32>(dist_dx, dist_dy)), spans.x, spans.y);
 }
 
 // Fraction of this pixel covered by the shape shrunk inward by `inset` — the
@@ -1620,11 +1621,32 @@ fn gradient_compute_linear_t(local_pos: vec2<f32>, size: vec2<f32>, angle: f32) 
     return dot(local_pos, direction) / line_len + 0.5;
 }
 
-// Compute t for radial gradient from center
-fn gradient_compute_radial_t(local_uv: vec2<f32>, center: vec2<f32>, radius: vec2<f32>) -> f32 {
+// Compute t for radial gradient from center and focal point.
+// In normalized circle space (p = (uv - center) / radius, f = (focal - center) / radius),
+// circles C(t) have center (1 - t) * f and radius t (t = 0 at focal, t = 1 on unit circle).
+// Clamping ||f|| <= 0.999 matches SVG 1.1 / Skia so `a = 1 - ||f||^2 > 0` never degenerates.
+fn gradient_compute_radial_t(
+    local_uv: vec2<f32>,
+    center: vec2<f32>,
+    radius: vec2<f32>,
+    focal: vec2<f32>,
+) -> f32 {
     let normalized_uv = local_uv + vec2<f32>(0.5);
-    let delta = (normalized_uv - center) / max(radius, vec2<f32>(0.001));
-    return length(delta);
+    let safe_radius = max(radius, vec2<f32>(0.001));
+    let p = (normalized_uv - center) / safe_radius;
+    var f = (focal - center) / safe_radius;
+    let f_len_sq = dot(f, f);
+    if f_len_sq < 1e-10 {
+        return length(p);
+    }
+    if f_len_sq > 0.998001 {
+        f = f * (0.999 * inverseSqrt(f_len_sq));
+    }
+    let a = 1.0 - dot(f, f);
+    let d = p - f;
+    let df = dot(d, f);
+    let disc = max(df * df + a * dot(d, d), 0.0);
+    return (df + sqrt(disc)) / a;
 }
 
 // Apply tile mode to t value
@@ -1746,7 +1768,8 @@ fn gradient_evaluate(grad: GradientRecord, local_pos: vec2<f32>, size: vec2<f32>
     } else if grad.gradient_type == GRADIENT_RADIAL {
         let center = grad.params0.xy;
         let radius = grad.params0.zw;
-        t = gradient_compute_radial_t(local_uv, center, radius);
+        let focal = grad.params1.xy;
+        t = gradient_compute_radial_t(local_uv, center, radius, focal);
     } else { // GRADIENT_CONIC
         let center = grad.params0.xy;
         let start_angle = grad.params0.z;
@@ -2160,7 +2183,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
     // Isotropic (L2) footprint: the distance step per device pixel, whatever the
     // edge orientation.
     let spans = pixel_spans(px_dx, px_dy);
-    let aa_iso = clamp(length(vec2<f32>(dpdx(dist), dpdy(dist))), 0.5 * spans.x, spans.y);
+    let aa_iso = clamp(length(vec2<f32>(dpdx(dist), dpdy(dist))), spans.x, spans.y);
 
     let probe = ShapeProbe(
         skewed_pos,

@@ -1256,6 +1256,36 @@ fn a_weight_of_ascii_fits_the_atlas_at_the_largest_raster_and_draws_at_any_size_
     );
 }
 
+/// Drawing 512 px ASCII and then 640 px ASCII in the same atlas shares some
+/// glyph keys (pinning their shelves) while introducing new subpixel keys for
+/// the rest. Reclaiming dead glyph slots on pinned shelves must place every
+/// glyph of the second frame with zero drops.
+#[test]
+fn adjacent_large_sizes_in_same_atlas_reclaim_pinned_shelves() {
+    let ctx = gpu();
+    let mut renderer = TextRenderer::new();
+    let ascii = printable_ascii();
+    let mut atlas = GlyphAtlas::with_default_size(ctx.device());
+
+    let (drawn, skipped_512, stretched_512) = frame_at(
+        &mut renderer,
+        &mut atlas,
+        ctx.queue(),
+        &ascii,
+        MAX_RASTER_PX_PER_EM,
+    );
+    assert!(drawn >= 90, "{drawn} of the set have texels");
+    assert_eq!((skipped_512, stretched_512), (0, 0));
+
+    let (drawn_640, skipped_640, stretched_640) =
+        frame_at(&mut renderer, &mut atlas, ctx.queue(), &ascii, 640.0);
+    assert_eq!(
+        (drawn_640, skipped_640, stretched_640),
+        (drawn, 0, drawn),
+        "640 px after 512 px in the same atlas must drop zero glyphs"
+    );
+}
+
 /// A stretched glyph's raster is still a glyph the atlas needs room for:
 /// one it cannot hold is left out and counted dropped, not stretched, and
 /// is rasterized once.

@@ -26,7 +26,7 @@
 use cosmic_text::{CacheKey, Placement};
 
 use super::atlas::{
-    AtlasError, AtlasGlyph, AtlasStats, Bearing, atlas_extent, clear_rows, grow_texture,
+    AtlasError, AtlasGlyph, AtlasStats, Bearing, atlas_extent, clear_rect, clear_rows, grow_texture,
 };
 use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
 
@@ -299,9 +299,13 @@ impl ColorGlyphAtlas {
             for rows in self.packer.take_freed_rows() {
                 clear_rows(queue, texture, rows, BYTES_PER_TEXEL);
             }
+            for rect in self.packer.take_freed_rects() {
+                clear_rect(queue, texture, rect, BYTES_PER_TEXEL);
+            }
         } else {
-            // Drain any freed rows bookkeeping (none possible before first insert).
+            // Drain any freed rows/rects bookkeeping (none possible before first insert).
             let _ = self.packer.take_freed_rows();
+            let _ = self.packer.take_freed_rects();
         }
 
         let location = placed.map_err(|Full| AtlasError::Full {

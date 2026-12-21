@@ -341,7 +341,7 @@ pub struct Gradient {
     angle: f32,
     center: [f32; 2],
     radius: [f32; 2],
-    focal: [f32; 2],
+    focal: Option<[f32; 2]>,
     start_angle: f32,
     period_px: f32,
     phase_px: f32,
@@ -357,7 +357,7 @@ impl Default for Gradient {
             angle: 0.0,
             center: [0.5, 0.5],
             radius: [0.5, 0.5],
-            focal: [0.5, 0.5],
+            focal: None,
             start_angle: 0.0,
             period_px: 0.0,
             phase_px: 0.0,
@@ -410,7 +410,7 @@ impl Gradient {
             gradient_type: GradientType::Radial,
             center: [0.5, 0.5],
             radius: [0.5, 0.5],
-            focal: [0.5, 0.5],
+            focal: None,
             ..Self::default()
         }
     }
@@ -509,7 +509,7 @@ impl Gradient {
     ///
     /// Default: same as center (uniform radial gradient).
     pub fn focal(mut self, x: f32, y: f32) -> Self {
-        self.focal = [x, y];
+        self.focal = Some([x, y]);
         self
     }
 
@@ -710,15 +710,18 @@ impl Gradient {
 
         let (params0, params1) = match self.gradient_type {
             GradientType::Linear => ([self.angle, self.period_px, self.phase_px, 0.0], [0.0; 4]),
-            GradientType::Radial => (
-                [
-                    self.center[0],
-                    self.center[1],
-                    self.radius[0],
-                    self.radius[1],
-                ],
-                [self.focal[0], self.focal[1], 0.0, 0.0],
-            ),
+            GradientType::Radial => {
+                let focal = self.focal.unwrap_or(self.center);
+                (
+                    [
+                        self.center[0],
+                        self.center[1],
+                        self.radius[0],
+                        self.radius[1],
+                    ],
+                    [focal[0], focal[1], 0.0, 0.0],
+                )
+            }
             GradientType::Conic => (
                 [self.center[0], self.center[1], self.start_angle, 0.0],
                 [0.0; 4],
@@ -1556,5 +1559,27 @@ mod tests {
         gradients
             .sync(ctx.device(), ctx.queue())
             .expect("2000 stops fit");
+    }
+
+    #[test]
+    fn radial_focal_defaults_to_center_and_accepts_override() {
+        let uniform = Gradient::radial()
+            .center(0.3, 0.25)
+            .radius(0.7, 0.6)
+            .stop(Color::WHITE, 0.0)
+            .stop(Color::BLACK, 1.0)
+            .build();
+        assert_eq!(uniform.params0, [0.3, 0.25, 0.7, 0.6]);
+        assert_eq!(uniform.params1, [0.3, 0.25, 0.0, 0.0]);
+
+        let spotlight = Gradient::radial()
+            .center(0.5, 0.5)
+            .radius(0.5, 0.5)
+            .focal(0.3, 0.35)
+            .stop(Color::WHITE, 0.0)
+            .stop(Color::BLACK, 1.0)
+            .build();
+        assert_eq!(spotlight.params0, [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(spotlight.params1, [0.3, 0.35, 0.0, 0.0]);
     }
 }

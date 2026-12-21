@@ -371,16 +371,8 @@ fn a_fade_layer_crossing_its_clip_is_cut_by_it() {
 }
 
 /// A clip whose edges fall between pixels: the layer's composite keeps
-/// exactly the pixels the quad shader keeps for the same clip.
-///
-/// At 1× only. Scaled, the shifted panel starts the layer on an odd device
-/// pixel, and the card's inset puts a corner a fraction of a pixel inside
-/// it. The shader anti-aliases a corner by the derivative of its distance
-/// field, taken over 2×2 pixel blocks; a target starting on an odd pixel
-/// groups pixels differently from the window, so that corner pixel lands
-/// up to a dozen levels from the same corner drawn directly. Starting layers
-/// on even pixels removes it, but equal layers on odd and even pixels then
-/// stop sharing a cached render.
+/// exactly the pixels the quad shader keeps for the same clip across all
+/// scale factors, including when the shifted layer starts on an odd device pixel.
 #[test]
 #[ignore = "requires GPU backend"]
 fn a_fractional_clip_edge_cuts_the_layer_where_it_cuts_the_content() {
@@ -402,7 +394,7 @@ fn a_fractional_clip_edge_cuts_the_layer_where_it_cuts_the_content() {
                 .children(scene_children(with, vec![], card(), vec![]))
         };
         assert_fades_as_one_layer_at(
-            &[1.0],
+            &SCALES,
             &format!("the view shifted by {shift}"),
             false,
             |with| clipping_root().child(panel(with)),

@@ -27,7 +27,7 @@
 //! at any size without blur. The `screen_px_range` parameter in the shader
 //! ensures consistent anti-aliasing thickness regardless of render scale.
 
-use super::atlas::{GlyphLocation, atlas_extent, clear_rows, grow_texture};
+use super::atlas::{GlyphLocation, atlas_extent, clear_rect, clear_rows, grow_texture};
 use super::shelf_packer::{Full, ShelfPacker};
 
 /// Metrics for an SDF glyph, used to properly position and scale during rendering.
@@ -315,6 +315,9 @@ impl SdfAtlas {
         }
         for rows in self.packer.take_freed_rows() {
             clear_rows(queue, &self.texture, rows, 4);
+        }
+        for rect in self.packer.take_freed_rects() {
+            clear_rect(queue, &self.texture, rect, 4);
         }
         let location = placed.map_err(|Full| SdfAtlasError::Full {
             cached_glyphs: self.packer.len(),

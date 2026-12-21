@@ -41,6 +41,10 @@ struct Shelf {
     x_cursor: u32,
     /// The last frame that used a glyph on this shelf.
     last_used: u64,
+    /// The last frame that pinned the whole shelf via [`ShelfPacker::keep`]
+    /// (cached instance runs do not name individual keys, so a kept shelf is
+    /// never reclaimed mid-frame).
+    kept_frame: Option<u64>,
 }
 
 impl Shelf {
@@ -52,6 +56,8 @@ impl Shelf {
 struct Entry<V> {
     location: GlyphLocation,
     value: V,
+    /// The last frame that inserted or looked up this entry.
+    last_used: u64,
 }
 
 /// No room for a glyph: the glyphs the current frame uses fill the largest
@@ -105,6 +111,9 @@ pub(crate) struct ShelfPacker<K, V> {
     refused: HashMap<K, Refusal>,
     /// Rows of evicted shelves the atlas has not cleared yet.
     freed_rows: Vec<Range<u32>>,
+    /// Individual glyph rectangles reclaimed from pinned shelves that the atlas
+    /// has not cleared yet.
+    freed_rects: Vec<GlyphLocation>,
     frame: u64,
     texels_used: u64,
     generation: u64,
@@ -125,6 +134,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             entries: HashMap::new(),
             refused: HashMap::new(),
             freed_rows: Vec::new(),
+            freed_rects: Vec::new(),
             frame: 0,
             texels_used: 0,
             generation: 0,
@@ -162,9 +172,12 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
 
     /// A placed glyph and its value, its shelf pinned for the current frame.
     pub(crate) fn get(&mut self, key: &K) -> Option<(GlyphLocation, &V)> {
-        let entry = self.entries.get(key)?;
-        pin(&mut self.shelves, entry.location, self.frame);
-        Some((entry.location, &entry.value))
+        let frame = self.frame;
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = frame;
+        let location = entry.location;
+        pin(&mut self.shelves, location, frame);
+        Some((location, &entry.value))
     }
 
     /// Pins the shelves under `rows` for the current frame.
@@ -178,6 +191,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
                 && !shelf.is_empty()
             {
                 shelf.last_used = self.frame;
+                shelf.kept_frame = Some(self.frame);
             }
         }
     }
@@ -205,7 +219,14 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         if width == 0 || height == 0 {
             // No texels to hold: a zero-sized glyph sits on no shelf.
             let location = GlyphLocation::empty();
-            self.entries.insert(key, Entry { location, value });
+            self.entries.insert(
+                key,
+                Entry {
+                    location,
+                    value,
+                    last_used: self.frame,
+                },
+            );
             return Ok(location);
         }
         let padded = (
@@ -224,7 +245,14 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             if self.side < self.max_side {
                 self.side = grown_size(self.side, self.max_side);
                 self.growth_events += 1;
+            } else if let Some(location) =
+                self.reclaim_on_pinned_shelf(width, height, padded, u32::MAX)
+            {
+                break location;
             } else if !self.evict_least_recent() {
+                if let Some(location) = self.try_grow_shelf_downward(width, height, padded, false) {
+                    break location;
+                }
                 return Err(self.refuse(key, width, height));
             }
         };
@@ -232,7 +260,14 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         if !self.refused.is_empty() {
             self.refused.remove(&key);
         }
-        self.entries.insert(key, Entry { location, value });
+        self.entries.insert(
+            key,
+            Entry {
+                location,
+                value,
+                last_used: self.frame,
+            },
+        );
         Ok(location)
     }
 
@@ -274,6 +309,13 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
     /// land in them, and its padding must sample as blank.
     pub(crate) fn take_freed_rows(&mut self) -> Vec<Range<u32>> {
         std::mem::take(&mut self.freed_rows)
+    }
+
+    /// Individual glyph rectangles evicted from pinned shelves since the last
+    /// call. Clear each before writing the replacement glyph so its padding
+    /// samples as blank without touching live neighbours on the same shelf.
+    pub(crate) fn take_freed_rects(&mut self) -> Vec<GlyphLocation> {
+        std::mem::take(&mut self.freed_rects)
     }
 
     /// Ends the frame: from the next one on, what this frame used may be
@@ -365,7 +407,227 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
                 used_end = end;
             }
         }
-        used_end.saturating_add(padded_height) <= self.max_side
+        if used_end.saturating_add(padded_height) <= self.max_side {
+            return true;
+        }
+        if self
+            .find_pinned_shelf_gap(padded_width, padded_height, self.max_side, u32::MAX)
+            .is_some()
+        {
+            return true;
+        }
+        // Check if any pinned shelf with horizontal room can grow downward
+        // into contiguous free/unpinned space immediately below it.
+        for (i, shelf) in self.shelves.iter().enumerate() {
+            if shelf.is_empty()
+                || shelf.last_used < self.frame
+                || shelf.height >= padded_height
+                || self
+                    .padding
+                    .saturating_add(shelf.x_cursor)
+                    .saturating_add(padded_width)
+                    > self.max_side
+            {
+                continue;
+            }
+            let mut free_end = shelf.y.saturating_add(shelf.height);
+            let mut reached_bottom = true;
+            for next in &self.shelves[i + 1..] {
+                if next.is_empty() || next.last_used < self.frame {
+                    free_end = next.y.saturating_add(next.height);
+                } else {
+                    reached_bottom = false;
+                    break;
+                }
+            }
+            if reached_bottom {
+                free_end = self.max_side;
+            }
+            if free_end.saturating_sub(shelf.y) >= padded_height {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Grows an existing current-frame shelf downward into an immediately
+    /// following empty shelf (or, when `!tight_only`, open bottom space) so a
+    /// slightly taller glyph joins the shelf instead of carving a redundant
+    /// nearly-empty shelf. Existing glyphs on the shelf are top-anchored at
+    /// `shelf.y` and never move.
+    fn try_grow_shelf_downward(
+        &mut self,
+        width: u32,
+        height: u32,
+        (padded_width, padded_height): (u32, u32),
+        tight_only: bool,
+    ) -> Option<GlyphLocation> {
+        let side = self.side;
+        let padding = self.padding;
+        let frame = self.frame;
+        let mut best: Option<(u32, usize)> = None;
+        for (i, shelf) in self.shelves.iter().enumerate() {
+            if shelf.is_empty()
+                || shelf.last_used != frame
+                || shelf.height >= padded_height
+                || padding
+                    .saturating_add(shelf.x_cursor)
+                    .saturating_add(padded_width)
+                    > side
+            {
+                continue;
+            }
+            let delta = padded_height - shelf.height;
+            if tight_only && delta > shelf.height / 4 {
+                continue;
+            }
+            let available_below = if let Some(next) = self.shelves.get(i + 1) {
+                if next.is_empty() { next.height } else { 0 }
+            } else if !tight_only {
+                side.saturating_sub(shelf.y.saturating_add(shelf.height))
+            } else {
+                0
+            };
+            if delta <= available_below && best.is_none_or(|(best_d, _)| delta < best_d) {
+                best = Some((delta, i));
+            }
+        }
+        let (delta, index) = best?;
+        let y = self.shelves[index].y;
+        let x = padding + self.shelves[index].x_cursor;
+        self.shelves[index].height += delta;
+        self.shelves[index].x_cursor += padded_width;
+        self.shelves[index].last_used = frame;
+        if let Some(next) = self.shelves.get_mut(index + 1) {
+            if next.height == delta {
+                self.shelves.remove(index + 1);
+            } else {
+                next.y += delta;
+                next.height -= delta;
+            }
+        }
+        Some(GlyphLocation {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// Finds the best-fit horizontal gap of at least `padded_width` texels
+    /// between live (`last_used == self.frame`) glyphs on a pinned shelf that
+    /// is tall enough for `padded_height` and was not bulk-pinned by `keep()`.
+    fn find_pinned_shelf_gap(
+        &self,
+        padded_width: u32,
+        padded_height: u32,
+        limit: u32,
+        max_shelf_height: u32,
+    ) -> Option<(usize, u32)> {
+        let frame = self.frame;
+        let padding = self.padding;
+        let mut candidates: Vec<(u32, usize)> = self
+            .shelves
+            .iter()
+            .enumerate()
+            .filter(|(_, shelf)| {
+                !shelf.is_empty()
+                    && shelf.last_used == frame
+                    && shelf.kept_frame != Some(frame)
+                    && shelf.height >= padded_height
+                    && shelf.height <= max_shelf_height
+            })
+            .map(|(index, shelf)| (shelf.height - padded_height, index))
+            .collect();
+        candidates.sort_unstable();
+
+        let mut live: Vec<(u32, u32)> = Vec::new();
+        for (_, index) in candidates {
+            let y = self.shelves[index].y;
+            live.clear();
+            for entry in self.entries.values() {
+                let loc = entry.location;
+                if !loc.is_empty() && loc.y == y && entry.last_used == frame {
+                    live.push((
+                        loc.x,
+                        loc.x.saturating_add(loc.width).saturating_add(padding),
+                    ));
+                }
+            }
+            live.sort_unstable_by_key(|&(x, _)| x);
+            let mut cursor = padding;
+            for &(lx, lx_end) in &live {
+                if cursor.saturating_add(padded_width) <= lx {
+                    return Some((index, cursor));
+                }
+                cursor = cursor.max(lx_end);
+            }
+            if cursor.saturating_add(padded_width) <= limit {
+                return Some((index, cursor));
+            }
+        }
+        None
+    }
+
+    /// Reclaims dead (`last_used < self.frame`) entries overlapping a horizontal
+    /// gap on a pinned shelf when every shelf is pinned at `max_side`, so stale
+    /// glyphs from earlier frames sharing a shelf with live hits cannot exhaust
+    /// the atlas.
+    fn reclaim_on_pinned_shelf(
+        &mut self,
+        width: u32,
+        height: u32,
+        (padded_width, padded_height): (u32, u32),
+        max_shelf_height: u32,
+    ) -> Option<GlyphLocation> {
+        let (index, x) =
+            self.find_pinned_shelf_gap(padded_width, padded_height, self.side, max_shelf_height)?;
+        let frame = self.frame;
+        let padding = self.padding;
+        let y = self.shelves[index].y;
+        let slot_end = x.saturating_add(padded_width);
+
+        let mut evicted_glyphs = 0u64;
+        let mut evicted_texels = 0u64;
+        self.entries.retain(|_, entry| {
+            let loc = entry.location;
+            if loc.is_empty() || loc.y != y || entry.last_used == frame {
+                return true;
+            }
+            let entry_end = loc.x.saturating_add(loc.width).saturating_add(padding);
+            let overlaps = loc.x < slot_end && x < entry_end;
+            if overlaps {
+                evicted_glyphs += 1;
+                evicted_texels += u64::from(loc.width) * u64::from(loc.height);
+                self.freed_rects.push(loc);
+            }
+            !overlaps
+        });
+
+        self.texels_used = self.texels_used.saturating_sub(evicted_texels);
+        if evicted_glyphs > 0 {
+            self.generation += 1;
+            self.eviction_events += 1;
+            self.glyphs_evicted_total += evicted_glyphs;
+            tracing::debug!(
+                y,
+                x,
+                evicted_glyphs,
+                "Reclaimed stale glyph space on pinned atlas shelf"
+            );
+        }
+
+        let shelf = self.shelves.get_mut(index)?;
+        shelf.x_cursor = shelf
+            .x_cursor
+            .max(x.saturating_sub(padding).saturating_add(padded_width));
+        shelf.last_used = frame;
+        Some(GlyphLocation {
+            x,
+            y,
+            width,
+            height,
+        })
     }
 
     /// Room for a glyph without growing or evicting: on the shelf it wastes the
@@ -400,6 +662,28 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             .min_by_key(|(index, shelf)| (shelf.height - padded_height, *index))
             .map(|(index, _)| index);
 
+        // At max_side, before burning vertical space by splitting an empty
+        // shelf or opening a brand-new shelf, prefer (1) reclaiming dead glyph
+        // slots on an already-pinned shelf of matching height (within 2×), or
+        // (2) growing a pinned shelf slightly downward (+<=25%) into an
+        // adjacent empty shelf instead of carving a staircase of nearly-empty
+        // shelves (e.g. 447 -> 466 -> 490 px).
+        if !can_grow && fit.is_none_or(|idx| self.shelves[idx].is_empty()) {
+            if let Some(location) = self.reclaim_on_pinned_shelf(
+                width,
+                height,
+                (padded_width, padded_height),
+                padded_height.saturating_mul(2),
+            ) {
+                return Some(location);
+            }
+            if let Some(location) =
+                self.try_grow_shelf_downward(width, height, (padded_width, padded_height), true)
+            {
+                return Some(location);
+            }
+        }
+
         let index = match fit {
             Some(index) => {
                 self.split_if_empty(index, padded_height);
@@ -420,6 +704,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
                     height: padded_height,
                     x_cursor: 0,
                     last_used: self.frame,
+                    kept_frame: None,
                 });
                 self.shelves.len() - 1
             }
@@ -450,6 +735,7 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             height: shelf.height - height,
             x_cursor: 0,
             last_used: shelf.last_used,
+            kept_frame: None,
         };
         shelf.height = height;
         self.shelves.insert(index + 1, rest);
@@ -872,6 +1158,80 @@ mod tests {
         assert_eq!(stats.glyphs_evicted_total, 2);
         assert_eq!(stats.glyph_count, 3);
         assert_eq!(packer.texels_used(), 30 * 14 + 2 * 14 * 14);
+    }
+
+    #[test]
+    fn pinned_shelf_reclaims_dead_glyph_space_without_moving_live_glyphs() {
+        // 32x32 square (padding 1) holds two 14-tall shelves, each fitting two
+        // 14-wide glyphs (1+15+15 = 31 <= 32).
+        let mut packer = packer(32);
+        let live_top = place(&mut packer, 1, (14, 14));
+        let dead_top = place(&mut packer, 2, (14, 14));
+        let live_bot = place(&mut packer, 3, (14, 14));
+        let dead_bot = place(&mut packer, 4, (14, 14));
+        packer.end_frame();
+
+        // Next frame hits 1 glyph on EACH shelf, pinning both shelves even
+        // though keys 2 and 4 are dead.
+        assert_eq!(packer.get(&1).map(|(l, _)| l), Some(live_top));
+        assert_eq!(packer.get(&3).map(|(l, _)| l), Some(live_bot));
+
+        // New keys 5 and 6 reclaim keys 2 and 4's slots without evicting 1 or 3.
+        assert!(packer.has_room(14, 14));
+        let placed5 = place(&mut packer, 5, (14, 14));
+        assert_eq!(placed5, dead_top);
+        assert_eq!(packer.take_freed_rects(), vec![dead_top]);
+
+        assert!(packer.has_room(14, 14));
+        let placed6 = place(&mut packer, 6, (14, 14));
+        assert_eq!(placed6, dead_bot);
+        assert_eq!(packer.take_freed_rects(), vec![dead_bot]);
+
+        // Both live glyphs stayed put; now all four slots are live so key 7 fails.
+        assert_eq!(packer.get(&1).map(|(l, _)| l), Some(live_top));
+        assert_eq!(packer.get(&3).map(|(l, _)| l), Some(live_bot));
+        assert!(!packer.has_room(14, 14));
+        assert_eq!(packer.insert(7, 14, 14, ()), Err(Full));
+    }
+
+    #[test]
+    fn kept_shelf_is_not_reclaimed_mid_frame() {
+        let mut packer = packer(32);
+        let g1 = place(&mut packer, 1, (14, 14));
+        place(&mut packer, 2, (14, 14));
+        place(&mut packer, 3, (30, 14));
+        let rows = AtlasRows::of([[1.0, g1.y as f32, 15.0, 15.0]]);
+        packer.end_frame();
+
+        // Bulk-keeping the top shelf protects both key 1 and key 2 even without
+        // individual get() lookups, while pinning the bottom shelf via key 3.
+        packer.keep(&rows);
+        packer.get(&3);
+        assert!(!packer.has_room(14, 14));
+        assert_eq!(packer.insert(4, 14, 14, ()), Err(Full));
+        assert!(packer.get(&2).is_some());
+    }
+
+    #[test]
+    fn a_shelf_grows_downward_into_adjacent_empty_space_without_moving_glyphs() {
+        // 32x32 (padding 1) holds a 20-tall shelf (y=1..22) and a 9-tall shelf (y=22..32).
+        let mut packer = packer(32);
+        place(&mut packer, 1, (30, 20));
+        let pinned_bottom = place(&mut packer, 2, (30, 9));
+        packer.end_frame();
+        assert_eq!(packer.get(&2).map(|(l, _)| l), Some(pinned_bottom));
+
+        // Evict top 21-tall shelf via a 12-tall glyph (splits into 13 + 8 empty),
+        // then place a 15-tall glyph (within +25% of 13): extends shelf 0 from
+        // 13 -> 16 (+3 px) into the adjacent 8-tall empty shelf instead of opening
+        // a second shelf.
+        let g3 = place(&mut packer, 3, (10, 12));
+        assert_eq!(at(g3), (1, 1));
+        assert!(packer.has_room(10, 15));
+        let g4 = place(&mut packer, 4, (10, 15));
+        assert_eq!(at(g4), (12, 1));
+        assert_eq!(packer.get(&3).map(|(l, _)| l), Some(g3));
+        assert_eq!(packer.get(&2).map(|(l, _)| l), Some(pinned_bottom));
     }
 }
 

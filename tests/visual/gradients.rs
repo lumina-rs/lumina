@@ -217,6 +217,24 @@ fn core_gradients_and_tile_modes() {
         );
     }
 
+    // 7b. A radial gradient with an off-centre focal point emanates from the
+    // focal point while staying bounded by the circle around its centre.
+    {
+        let gradient = Gradient::radial()
+            .center(0.5, 0.5)
+            .radius(0.5, 0.5)
+            .focal(0.3, 0.35)
+            .stop(Color::srgb(1.0, 0.95, 0.4), 0.0)
+            .stop(Color::srgb(0.15, 0.25, 0.65), 1.0)
+            .build();
+        let frame = draw(&mut harness, &[(RADIAL, &gradient)]);
+        frame.capture("gradients/radial_focal");
+
+        assert_paints(&frame, &[RADIAL], "a focal radial gradient", |_, u, v| {
+            Some(sample(&gradient, radial_t(&gradient, u, v)))
+        });
+    }
+
     // 8. A conic gradient sweeps clockwise from 3 o'clock.
     {
         let gradient = Gradient::conic()

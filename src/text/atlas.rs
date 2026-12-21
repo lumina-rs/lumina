@@ -298,6 +298,44 @@ pub(crate) fn clear_rows(
     );
 }
 
+/// Writes zeros over `rect` of an atlas `texture` with `bytes_per_texel` bytes
+/// per texel: what an individual glyph reclaimed from a pinned shelf held, so
+/// its replacement pads onto blank texels without touching live neighbours.
+pub(crate) fn clear_rect(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    rect: GlyphLocation,
+    bytes_per_texel: u32,
+) {
+    if rect.is_empty() {
+        return;
+    }
+    let bytes_per_row = rect.width * bytes_per_texel;
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: rect.x,
+                y: rect.y,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &vec![0; bytes_per_row as usize * rect.height as usize],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: Some(rect.height),
+        },
+        wgpu::Extent3d {
+            width: rect.width,
+            height: rect.height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 /// Glyph atlas for caching rasterized glyphs on the GPU.
 ///
 /// Grows automatically and evicts glyphs not used by the active frame.
@@ -484,6 +522,9 @@ impl GlyphAtlas {
         }
         for rows in self.packer.take_freed_rows() {
             clear_rows(queue, &self.texture, rows, 1);
+        }
+        for rect in self.packer.take_freed_rects() {
+            clear_rect(queue, &self.texture, rect, 1);
         }
         let location = placed.map_err(|Full| AtlasError::Full {
             cached_glyphs: self.packer.len(),

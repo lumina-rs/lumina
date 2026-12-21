@@ -441,3 +441,102 @@ fn a_part_that_stops_following_takes_its_own_state_back() {
     assert!(!app.state.in_state("part", InteractionState::Focused));
     assert!(app.rings().is_empty());
 }
+
+#[test]
+fn pressing_group_label_spawns_and_releases_follower_ripple() {
+    let part = View::new()
+        .key("box")
+        .style(
+            Style::new()
+                .width(20.0)
+                .height(20.0)
+                .ripple(Color::WHITE.with_alpha(0.25)),
+        )
+        .follow_group(InteractionState::Pressed);
+    let label = View::new()
+        .key("label")
+        .style(Style::new().width(100.0).height(20.0));
+    let row = View::new()
+        .key("row")
+        .style(Style::new().row().width(120.0).height(20.0))
+        .interaction_group()
+        .on_click(|| {})
+        .children(vec![part, label]);
+    let mut app = App::new(row);
+
+    // Press on the label (x = 70 is outside the 0..20 box, inside the 0..120 row).
+    app.tree.handle_pointer_event(
+        &mut app.state,
+        crate::api::PointerEvent::new(70.0, 10.0),
+        crate::api::PointerEventKind::Down,
+    );
+    assert!(
+        app.state.has_ripples("box"),
+        "pressing the group's label must spawn a ripple on its Pressed follower"
+    );
+    let ripple = &app.state.get_ripples("box").expect("ripple").ripples[0];
+    assert_eq!(
+        ripple.origin,
+        [0.5, 0.5],
+        "off-part group press should center the follower ripple"
+    );
+
+    app.tree.handle_pointer_event(
+        &mut app.state,
+        crate::api::PointerEvent::new(70.0, 10.0),
+        crate::api::PointerEventKind::Up,
+    );
+    assert!(
+        app.state.get_ripples("box").expect("ripple").ripples[0].released,
+        "pointer release must release the follower ripple"
+    );
+}
+
+#[test]
+fn hovering_and_leaving_group_label_drives_follower_reveal() {
+    let part = View::new()
+        .key("box")
+        .style(
+            Style::new()
+                .width(20.0)
+                .height(20.0)
+                .reveal_highlight(Color::WHITE.with_alpha(0.2)),
+        )
+        .follow_group(InteractionState::Hover);
+    let label = View::new()
+        .key("label")
+        .style(Style::new().width(100.0).height(20.0));
+    let row = View::new()
+        .key("row")
+        .style(Style::new().row().width(120.0).height(20.0))
+        .interaction_group()
+        .children(vec![part, label]);
+    let mut app = App::new(row);
+
+    // Move onto the label (x = 70, y = 10): activates reveal on the Hover follower.
+    app.tree.handle_pointer_event(
+        &mut app.state,
+        crate::api::PointerEvent::new(70.0, 10.0),
+        crate::api::PointerEventKind::Move,
+    );
+    let reveal = app
+        .state
+        .get_reveal("box")
+        .expect("hovering group label must activate follower reveal");
+    assert!(reveal.active);
+    assert_eq!(reveal.position, [1.0, 0.5]);
+
+    // Move off the row entirely: deactivates the follower reveal.
+    app.tree.handle_pointer_event(
+        &mut app.state,
+        crate::api::PointerEvent::new(300.0, 200.0),
+        crate::api::PointerEventKind::Move,
+    );
+    assert!(
+        !app.state
+            .get_reveal("box")
+            .expect("reveal still fading")
+            .active,
+        "leaving the interaction group must deactivate follower reveal"
+    );
+}
