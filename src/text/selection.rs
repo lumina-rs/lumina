@@ -106,13 +106,17 @@ pub fn find_line_boundaries(text: &str, index: usize) -> (usize, usize) {
         start -= 1;
     }
 
-    // Find line end (search forwards for newline)
+    // Find line end (search forwards for newline, excluding a paired `\r` so
+    // `\r\n` is never split between CR and LF).
     let mut end = index.min(len);
     while end < len {
         if bytes[end] == b'\n' {
             break;
         }
         end += 1;
+    }
+    if end < len && bytes[end] == b'\n' && end > start && bytes[end - 1] == b'\r' {
+        end -= 1;
     }
 
     (start, end)
@@ -349,6 +353,16 @@ mod tests {
         let text = "Line 1\nLine 2";
         assert_eq!(line_start(text, 8), 7);
         assert_eq!(line_end(text, 8), 13);
+    }
+
+    #[test]
+    fn line_boundaries_crlf_do_not_split_grapheme() {
+        let text = "line1\r\nline2\r\n\r\nline3";
+        assert_eq!(find_line_boundaries(text, 0), (0, 5));
+        assert_eq!(find_line_boundaries(text, 5), (0, 5));
+        assert_eq!(find_line_boundaries(text, 7), (7, 12));
+        assert_eq!(find_line_boundaries(text, 14), (14, 14));
+        assert_eq!(find_line_boundaries(text, 16), (16, 21));
     }
 
     // =========================================================================
