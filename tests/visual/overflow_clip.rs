@@ -201,17 +201,25 @@ fn viewtree_overflow_clips_content_to_container_bounds() {
         frame.capture("overflow_clip/viewtree_overflow_rounded");
 
         let clip = Placed::rounded([10.0, 10.0, 180.0, 180.0], [24.0; 4]);
-        let (red, blue) = (linear_rgb(red), linear_rgb(blue));
+        let (red_lin, _blue_lin) = (linear_rgb(red), linear_rgb(blue));
         let distance = |p| clip.distance(p);
-        assert_clear_pixels(&frame, [0, 0, 200, 200], distance, red, BLACK, "the clip");
+        assert_clear_pixels(
+            &frame,
+            [0, 0, 200, 200],
+            distance,
+            red_lin,
+            BLACK,
+            "the clip",
+        );
 
-        // What a pixel the shape covers by `c` stores: the child over the
-        // container's background, each drawn at that coverage over black.
-        let conflated = |c: f32| over(over(BLACK, blue, c), red, c);
+        // The container's blue fill folds into the same rounded alpha mask as
+        // the red child, so every edge pixel blends red directly over black
+        // (`over(BLACK, red, c)`) with zero `c(1 - c)` blue container fringe.
+        let unfringed = |c: f32| over(BLACK, red_lin, c);
         let coverage_of = |x: u32, y: u32| {
             let pixel = frame.at(x, y);
             let off = |c: f32| -> f32 {
-                let blend = conflated(c).map(srgb_byte);
+                let blend = unfringed(c).map(srgb_byte);
                 (0..3)
                     .map(|i| f32::from(blend[i].abs_diff(pixel[i])).powi(2))
                     .sum()
@@ -227,14 +235,21 @@ fn viewtree_overflow_clips_content_to_container_bounds() {
         };
         frame.assert_stores(
             2,
-            "edge pixels: the child over its container's background",
+            "edge pixels: red child over black with zero blue container fringe",
             |x, y| {
-                (clip.at_pixel(x, y).abs() <= CLEAR_OF_EDGE).then(|| conflated(coverage_of(x, y)))
+                (clip.at_pixel(x, y).abs() <= CLEAR_OF_EDGE).then(|| unfringed(coverage_of(x, y)))
             },
         );
         let edge = pixels([0, 0, 200, 200])
             .filter(|&(x, y)| clip.at_pixel(x, y).abs() <= CLEAR_OF_EDGE)
             .collect::<Vec<_>>();
+        for &(x, y) in &edge {
+            let px = frame.at(x, y);
+            assert!(
+                px[2] <= 53,
+                "container blue background fringed into rounded edge at ({x},{y}): {px:?}"
+            );
+        }
         let inside = pixels([0, 0, 200, 200])
             .filter(|&(x, y)| clip.at_pixel(x, y) < -CLEAR_OF_EDGE)
             .count();
@@ -246,6 +261,99 @@ fn viewtree_overflow_clips_content_to_container_bounds() {
             "the clip covers {covered:.2} px², where its rounded rect's area is {area:.2} \
              (budget {budget:.2})"
         );
+
+        // Reftest: the clipped red child inside a blue rounded container must
+        // match a plain red rounded box with no child within ±1 sRGB level.
+        let plain_red = View::new().with_style(|s| {
+            s.width(180.0)
+                .height(180.0)
+                .corner_radius(Radius::Px(24.0))
+                .background(red)
+        });
+        let plain_root = View::new()
+            .with_style(|s| {
+                s.width(200.0)
+                    .height(200.0)
+                    .center()
+                    .background(Color::BLACK)
+            })
+            .child(plain_red);
+        let plain_frame = render(&mut harness, &scene(200, 200, plain_root));
+        // 1 sRGB level covers 8-bit RTT rounding vs direct SDF along the
+        // rounded corner arc (~160 perimeter pixels on r=24).
+        compare_renders(
+            "overflow_clip/viewtree_overflow_rounded",
+            &plain_frame.pixels,
+            &frame.pixels,
+            200,
+            200,
+            Fuzz {
+                max_difference: 1,
+                max_pixels: edge.len(),
+            },
+        )
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    }
+
+    // 1b. A shadowed rounded overflow:hidden card keeps its outer drop shadow
+    // while still eliminating the c(1 - c) container background fringe.
+    {
+        let (red, blue) = (Color::rgb(230, 51, 51), Color::rgb(51, 102, 230));
+        let bg_grey = Color::rgb(220, 220, 220);
+        let card = View::new()
+            .with_style(|s| {
+                s.width(140.0)
+                    .height(140.0)
+                    .overflow(Overflow::Hidden)
+                    .corner_radius(Radius::Px(24.0))
+                    .background(blue)
+                    .shadow(12.0, Color::rgba(0, 0, 0, 160), [0.0, 8.0])
+            })
+            .child(
+                View::new()
+                    .with_style(|s| s.width_percent(100.0).height_percent(100.0).background(red)),
+            );
+        let root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0).center().background(bg_grey))
+            .child(card);
+        let shadowed_frame = render(&mut harness, &scene(200, 200, root));
+        shadowed_frame.capture("overflow_clip/viewtree_overflow_rounded_shadow");
+
+        // Drop shadow below the card (card sits at y=30..170, shadow at y=174)
+        // must noticeably darken the light-grey background.
+        let shadow_px = shadowed_frame.at(100, 174);
+        assert!(
+            shadow_px[0] < 190 && shadow_px[1] < 190 && shadow_px[2] < 190,
+            "outer drop shadow must remain visible outside rounded overflow clip, got {shadow_px:?}"
+        );
+
+        // Reftest against a plain red rounded card with the identical shadow:
+        // zero blue container fringe anywhere around the corners.
+        let plain_card = View::new().with_style(|s| {
+            s.width(140.0)
+                .height(140.0)
+                .corner_radius(Radius::Px(24.0))
+                .background(red)
+                .shadow(12.0, Color::rgba(0, 0, 0, 160), [0.0, 8.0])
+        });
+        let plain_root = View::new()
+            .with_style(|s| s.width(200.0).height(200.0).center().background(bg_grey))
+            .child(plain_card);
+        let plain_shadowed = render(&mut harness, &scene(200, 200, plain_root));
+        // 1 sRGB level covers 8-bit RTT rounding vs direct SDF along the
+        // rounded corner arc and shadow boundary.
+        compare_renders(
+            "overflow_clip/viewtree_overflow_rounded_shadow",
+            &plain_shadowed.pixels,
+            &shadowed_frame.pixels,
+            200,
+            200,
+            Fuzz {
+                max_difference: 1,
+                max_pixels: 400,
+            },
+        )
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
     }
 
     // 2. A rounded clip whose group is the frame's first draw keeps the clear colour.

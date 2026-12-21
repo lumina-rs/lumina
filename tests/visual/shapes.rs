@@ -768,6 +768,51 @@ fn check_polyline_joins_distinguish_miter_round_and_bevel(scene: &mut Scene) {
     }
 }
 
+/// `Shape::polyline_px` renders a uniform logical-pixel stroke width on a 3:1
+/// non-square element (horizontal and vertical legs both measure `12 ± 1 px`),
+/// matching its CPU SDF silhouette.
+fn check_polyline_px_keeps_uniform_width_on_non_square_box(scene: &mut Scene) {
+    let rect = [40.0, 120.0, 240.0, 80.0];
+    let stroke_px = 12.0;
+    let color = Color::rgb(46, 134, 193);
+    let shape = Shape::polyline_px(
+        &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.85)],
+        stroke_px,
+        JoinStyle::Round,
+        rect[2],
+        rect[3],
+    )
+    .expect("valid polyline_px");
+    let placed = Placed::new(shape, rect);
+
+    let frame = draw(scene, [(&placed, color)]);
+    frame.capture("shapes/polyline_px_non_square");
+    assert_silhouette(&frame, &placed, linear_rgb(color), WHITE, "polyline_px 3:1");
+
+    let is_filled = |x: u32, y: u32| -> bool {
+        let [r, _, b, _] = frame.at(x, y);
+        u16::from(b) > u16::from(r) + 40
+    };
+
+    // Vertical scan across horizontal leg at x = 40 + 60 = 100 (center y = 160).
+    let horiz_leg_px = (120u32..200).filter(|&y| is_filled(100, y)).count();
+    // Horizontal scan across vertical leg at y = 120 + 58 = 178 (center x = 160).
+    let vert_leg_px = (120u32..200).filter(|&x| is_filled(x, 178)).count();
+
+    assert!(
+        (11..=13).contains(&horiz_leg_px),
+        "horizontal leg should be ~12 px thick, got {horiz_leg_px} px"
+    );
+    assert!(
+        (11..=13).contains(&vert_leg_px),
+        "vertical leg should be ~12 px thick (no 3:1 aspect stretch), got {vert_leg_px} px"
+    );
+    assert!(
+        horiz_leg_px.abs_diff(vert_leg_px) <= 1,
+        "horizontal ({horiz_leg_px} px) and vertical ({vert_leg_px} px) legs must match"
+    );
+}
+
 /// Every shape primitive (ellipses, triangles, regular polygons, stars, lines,
 /// callouts, rounded callouts, chevrons/arrows, polylines, and arcs) matches
 /// its documented geometry and area on one shared 600 × 400 harness.
@@ -785,6 +830,7 @@ fn shape_primitives_match_their_geometry() {
     check_chevrons_and_arrows_point_their_way(&mut scene);
     check_polylines_are_cut_by_their_bounds(&mut scene);
     check_polyline_joins_distinguish_miter_round_and_bevel(&mut scene);
+    check_polyline_px_keeps_uniform_width_on_non_square_box(&mut scene);
     check_arcs_sweep_clockwise_from_twelve(&mut scene);
 }
 

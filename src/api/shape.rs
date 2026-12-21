@@ -534,7 +534,17 @@ pub enum Shape {
     ///
     /// ## Per-Vertex Corner Radii
     ///
-    /// Each vertex can have an independent corner radius for rounded corners.
+    /// Each vertex can have an independent corner radius expressed as a
+    /// fraction of `min(width, height)`.
+    ///
+    /// ## Element Bounds Clipping
+    ///
+    /// Every polygon (including strokes built by [`Shape::polyline`] and
+    /// [`Shape::polyline_px`]) is intersected with the element's `[0, 1]²`
+    /// bounding box in the SDF shader. Any vertex or stroke half-width
+    /// extending past `0.0` or `1.0` is cleanly anti-aliased along the element
+    /// edge rather than overflowing the quad; inset centerline points by half
+    /// the stroke width when a full-width stroke near an edge is desired.
     Polygon(Box<PolygonShape>),
 
     /// Arc (annular sector) for progress rings, spinners, gauges, pie slices.
@@ -1811,7 +1821,11 @@ impl Shape {
 
     /// Create an arbitrary polygon from a slice of vertices.
     ///
-    /// All vertices get zero corner radius. Use `polygon_rounded` for rounded corners.
+    /// All vertices get zero corner radius. Use [`Shape::polygon_rounded`] for
+    /// rounded corners.
+    ///
+    /// Polygons are clipped to the element's `[0, 1]²` bounding box during SDF
+    /// evaluation; keep vertices inside `[0.0, 1.0]` to avoid edge clipping.
     ///
     /// # Errors
     ///
@@ -1843,6 +1857,10 @@ impl Shape {
 
     /// Create an arbitrary polygon with per-vertex corner radii.
     ///
+    /// Each radius is expressed as a fraction of `min(element_width, element_height)`.
+    /// Polygons are clipped to the element's `[0, 1]²` bounding box during SDF
+    /// evaluation; keep vertices inside `[0.0, 1.0]` to avoid edge clipping.
+    ///
     /// # Errors
     ///
     /// - `ShapeError::TooFewVertices` if fewer than 3 vertices
@@ -1856,7 +1874,7 @@ impl Shape {
     /// ```ignore
     /// let rounded_triangle = Shape::polygon_rounded(
     ///     &[(0.5, 0.0), (0.0, 1.0), (1.0, 1.0)],
-    ///     &[4.0, 8.0, 8.0],  // Different radius per vertex
+    ///     &[0.05, 0.1, 0.1],  // Fractions of min(width, height) per vertex
     /// )?;
     /// ```
     pub fn polygon_rounded(verts: &[(f32, f32)], corner_radii: &[f32]) -> Result<Self, ShapeError> {
@@ -1881,7 +1899,7 @@ impl Shape {
         })))
     }
 
-    /// Create a polyline from connected points.
+    /// Create a polyline from connected points in normalized `[0, 1]²` space.
     ///
     /// The polyline is rendered as a polygon with proper joins between segments:
     /// - [`JoinStyle::Miter`]: sharp outer corner at the exact offset-edge
@@ -1900,6 +1918,18 @@ impl Shape {
     /// vertices; beveled corners and miter-limit fallbacks consume one extra
     /// vertex per bend.
     ///
+    /// ## Aspect Ratio and Bounds Clipping
+    ///
+    /// Offsets are computed in normalized `[0, 1]²` space, so on non-square
+    /// elements `width` stretches differently along X and Y. Use
+    /// [`Shape::polyline_px`] when you want a uniform logical-pixel stroke
+    /// width across non-square elements.
+    ///
+    /// Because polylines compile to [`Shape::Polygon`] and polygons are clipped
+    /// to the element's `[0, 1]²` bounds, a centerline running directly along
+    /// `0.0` or `1.0` renders only its inner half. Inset centerline coordinates
+    /// by at least `width / 2` from the edges to show the full stroke width.
+    ///
     /// # Arguments
     ///
     /// * `points` - Sequence of points in normalized coordinates (0-1)
@@ -1915,9 +1945,9 @@ impl Shape {
     /// # Example
     ///
     /// ```ignore
-    /// // Simple connector with 3 segments
+    /// // Simple connector with 3 segments (inset by width / 2 to avoid edge clipping)
     /// let path = Shape::polyline(
-    ///     &[(0.0, 0.5), (0.3, 0.5), (0.3, 0.0), (1.0, 0.0)],
+    ///     &[(0.02, 0.5), (0.3, 0.5), (0.3, 0.02), (0.98, 0.02)],
     ///     0.02,  // 2% of element size
     ///     JoinStyle::Round,
     /// )?;
@@ -1927,6 +1957,87 @@ impl Shape {
         width: f32,
         join: JoinStyle,
     ) -> Result<Self, ShapeError> {
+        Self::build_polyline_outline(points, width, join, 1.0, 1.0)
+    }
+
+    /// Create a polyline with a uniform logical-pixel stroke width on an
+    /// element of size `(element_width, element_height)`.
+    ///
+    /// Unlike [`Shape::polyline`], which offsets segments in normalized
+    /// `[0, 1]²` space (stretching stroke widths unevenly on non-square
+    /// rectangles), `polyline_px` maps `points` into logical pixel space
+    /// `(x * element_width, y * element_height)`, computes perpendicular
+    /// offsets, miters, bevels, and round-join arcs at exact `width_px`, and
+    /// maps the resulting polygon vertices and corner radii back to normalized
+    /// coordinates.
+    ///
+    /// ## Bounds Clipping
+    ///
+    /// Like all [`Shape::Polygon`] values, the resulting stroke is clipped to
+    /// the element's `[0, 1]²` bounds. To keep the entire stroke inside the
+    /// element near an edge, inset centerline points by at least
+    /// `width_px / (2.0 * element_width)` in X and
+    /// `width_px / (2.0 * element_height)` in Y.
+    ///
+    /// # Arguments
+    ///
+    /// * `points` - Sequence of centerline points in normalized coordinates (0-1)
+    /// * `width_px` - Uniform stroke width in logical pixels (must be finite and `> 0`)
+    /// * `join` - Style for corners between segments
+    /// * `element_width` - Rendered element width in logical pixels (must be finite and `> 0`)
+    /// * `element_height` - Rendered element height in logical pixels (must be finite and `> 0`)
+    ///
+    /// # Errors
+    ///
+    /// - [`ShapeError::TooFewVertices`] if fewer than 2 points
+    /// - [`ShapeError::CollinearVertices`] if `width_px`, `element_width`, or
+    ///   `element_height` is not finite and strictly positive
+    /// - [`ShapeError::TooManyVertices`] if the resulting outline needs more than
+    ///   [`MAX_POLYGON_VERTICES`] vertices
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // 8 px uniform stroke on a 240×80 non-square element
+    /// let path = Shape::polyline_px(
+    ///     &[(0.05, 0.5), (0.5, 0.5), (0.5, 0.85)],
+    ///     8.0,
+    ///     JoinStyle::Round,
+    ///     240.0,
+    ///     80.0,
+    /// )?;
+    /// ```
+    pub fn polyline_px(
+        points: &[(f32, f32)],
+        width_px: f32,
+        join: JoinStyle,
+        element_width: f32,
+        element_height: f32,
+    ) -> Result<Self, ShapeError> {
+        if points.len() < 2 {
+            return Err(ShapeError::TooFewVertices {
+                count: points.len(),
+            });
+        }
+        if !width_px.is_finite()
+            || width_px <= 0.0
+            || !element_width.is_finite()
+            || element_width <= 0.0
+            || !element_height.is_finite()
+            || element_height <= 0.0
+        {
+            return Err(ShapeError::CollinearVertices);
+        }
+        Self::build_polyline_outline(points, width_px, join, element_width, element_height)
+    }
+
+    fn build_polyline_outline(
+        points: &[(f32, f32)],
+        width: f32,
+        join: JoinStyle,
+        scale_x: f32,
+        scale_y: f32,
+    ) -> Result<Self, ShapeError> {
         if points.len() < 2 {
             return Err(ShapeError::TooFewVertices {
                 count: points.len(),
@@ -1935,12 +2046,16 @@ impl Shape {
 
         let n = points.len();
         let half_width = width * 0.5;
+        let scaled: Vec<(f32, f32)> = points
+            .iter()
+            .map(|&(px, py)| (px * scale_x, py * scale_y))
+            .collect();
 
         // Unit direction and left normal (+90° in Y-down) for each segment.
         let mut dirs: Vec<(f32, f32)> = Vec::with_capacity(n - 1);
         for i in 0..(n - 1) {
-            let dx = points[i + 1].0 - points[i].0;
-            let dy = points[i + 1].1 - points[i].1;
+            let dx = scaled[i + 1].0 - scaled[i].0;
+            let dy = scaled[i + 1].1 - scaled[i].1;
             let len = dx.hypot(dy);
             if len > 1e-6 {
                 dirs.push((dx / len, dy / len));
@@ -1956,14 +2071,14 @@ impl Shape {
         let mut side_b: Vec<((f32, f32), f32)> = Vec::with_capacity(n);
 
         // Start cap (flat)
-        let p0 = points[0];
+        let p0 = scaled[0];
         let n0 = normals[0];
         side_a.push(((p0.0 + n0.0 * half_width, p0.1 + n0.1 * half_width), 0.0));
         side_b.push(((p0.0 - n0.0 * half_width, p0.1 - n0.1 * half_width), 0.0));
 
         // Interior joins
         for i in 1..(n - 1) {
-            let p = points[i];
+            let p = scaled[i];
             let d_in = dirs[i - 1];
             let d_out = dirs[i];
             let n_in = normals[i - 1];
@@ -2107,7 +2222,7 @@ impl Shape {
         }
 
         // End cap (flat)
-        let pn = points[n - 1];
+        let pn = scaled[n - 1];
         let nn = normals[n - 2];
         side_a.push(((pn.0 + nn.0 * half_width, pn.1 + nn.1 * half_width), 0.0));
         side_b.push(((pn.0 - nn.0 * half_width, pn.1 - nn.1 * half_width), 0.0));
@@ -2120,6 +2235,8 @@ impl Shape {
             });
         }
 
+        // Polygon corner radii scale by `min(width, height)` in the shader.
+        let radius_scale = scale_x.min(scale_y);
         let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
         let mut radii = [0.0f32; MAX_POLYGON_VERTICES];
         for (idx, (v, r)) in side_a
@@ -2127,8 +2244,8 @@ impl Shape {
             .chain(side_b.into_iter().rev())
             .enumerate()
         {
-            vertices[idx] = v;
-            radii[idx] = r;
+            vertices[idx] = (v.0 / scale_x, v.1 / scale_y);
+            radii[idx] = r / radius_scale;
         }
 
         Ok(Self::Polygon(Box::new(PolygonShape {
@@ -2691,6 +2808,100 @@ mod tests {
                 count: 28,
                 max: MAX_POLYGON_VERTICES
             })
+        );
+    }
+
+    #[test]
+    fn polyline_px_keeps_uniform_pixel_width_on_non_square_box() {
+        // 3:1 element (240 × 80) with 12 px L-bend: horizontal and vertical
+        // legs must both span exactly 12 px after scaling by (240, 80).
+        let (w, h, stroke) = (240.0_f32, 80.0_f32, 12.0_f32);
+        let Shape::Polygon(poly) = Shape::polyline_px(
+            &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.9)],
+            stroke,
+            JoinStyle::Miter,
+            w,
+            h,
+        )
+        .expect("valid polyline_px") else {
+            panic!("polyline_px produces a polygon");
+        };
+        assert_eq!(poly.count, 6);
+        let px: Vec<(f32, f32)> = poly.vertices[..6]
+            .iter()
+            .map(|&(vx, vy)| (vx * w, vy * h))
+            .collect();
+        // Start cap at (24, 40) -> Y spans 34..=46 (12 px)
+        assert!((px[0].0 - 24.0).abs() < 1e-4 && (px[0].1 - 46.0).abs() < 1e-4);
+        assert!((px[5].0 - 24.0).abs() < 1e-4 && (px[5].1 - 34.0).abs() < 1e-4);
+        // End cap at (120, 72) -> X spans 114..=126 (12 px)
+        assert!((px[2].0 - 114.0).abs() < 1e-4 && (px[2].1 - 72.0).abs() < 1e-4);
+        assert!((px[3].0 - 126.0).abs() < 1e-4 && (px[3].1 - 72.0).abs() < 1e-4);
+        // Inner/outer miter at (120, 40) ± 6 px
+        assert!((px[1].0 - 114.0).abs() < 1e-4 && (px[1].1 - 46.0).abs() < 1e-4);
+        assert!((px[4].0 - 126.0).abs() < 1e-4 && (px[4].1 - 34.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn polyline_px_round_join_scales_radius_by_min_dimension() {
+        let (w, h, stroke) = (240.0_f32, 80.0_f32, 12.0_f32);
+        let Shape::Polygon(poly) = Shape::polyline_px(
+            &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.9)],
+            stroke,
+            JoinStyle::Round,
+            w,
+            h,
+        )
+        .expect("valid round polyline_px") else {
+            panic!("polyline_px produces a polygon");
+        };
+        // Outer miter at index 4 gets radius = (stroke / 2) / min(w, h) = 6 / 80 = 0.075,
+        // which multiplies by min(w, h) = 80 in sdf.wgsl back to an exact 6 px arc.
+        let expected_r = (stroke * 0.5) / w.min(h);
+        assert!((poly.radii[4] - expected_r).abs() < 1e-5);
+        for &i in &[0usize, 1, 2, 3, 5] {
+            assert_eq!(poly.radii[i], 0.0);
+        }
+    }
+
+    #[test]
+    fn polyline_px_matches_normalized_polyline_on_square_box() {
+        let pts = &[(0.1, 0.2), (0.5, 0.8), (0.9, 0.3)];
+        let Shape::Polygon(norm) = Shape::polyline(pts, 0.1, JoinStyle::Round).expect("normalized")
+        else {
+            panic!("polygon");
+        };
+        let Shape::Polygon(px) =
+            Shape::polyline_px(pts, 10.0, JoinStyle::Round, 100.0, 100.0).expect("pixel")
+        else {
+            panic!("polygon");
+        };
+        assert_eq!(norm.count, px.count);
+        for i in 0..usize::from(norm.count) {
+            assert!((norm.vertices[i].0 - px.vertices[i].0).abs() < 1e-5);
+            assert!((norm.vertices[i].1 - px.vertices[i].1).abs() < 1e-5);
+            assert!((norm.radii[i] - px.radii[i]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn polyline_px_validates_inputs() {
+        let pts = &[(0.1, 0.5), (0.9, 0.5)];
+        assert_eq!(
+            Shape::polyline_px(&[(0.5, 0.5)], 4.0, JoinStyle::Miter, 100.0, 50.0),
+            Err(ShapeError::TooFewVertices { count: 1 })
+        );
+        assert_eq!(
+            Shape::polyline_px(pts, 0.0, JoinStyle::Miter, 100.0, 50.0),
+            Err(ShapeError::CollinearVertices)
+        );
+        assert_eq!(
+            Shape::polyline_px(pts, 4.0, JoinStyle::Miter, 0.0, 50.0),
+            Err(ShapeError::CollinearVertices)
+        );
+        assert_eq!(
+            Shape::polyline_px(pts, 4.0, JoinStyle::Miter, 100.0, f32::NAN),
+            Err(ShapeError::CollinearVertices)
         );
     }
 

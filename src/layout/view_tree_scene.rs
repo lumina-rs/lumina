@@ -8,7 +8,7 @@
 #![allow(clippy::type_complexity)]
 
 use crate::api::text_content::{TextAlign, TextOverflow, TextValign};
-use crate::api::{Color, Quad, Shape, View};
+use crate::api::{Color, Quad, Shape, Style, View};
 
 use super::interaction_state::InteractionContext;
 use crate::api::Overflow;
@@ -1436,7 +1436,48 @@ fn enter_scene_node<'a>(
         (x, y)
     };
 
-    let main_quad = Quad {
+    let (skipped_cached, child_scroll_key, cached_container_overscan_margins, suppressed_overscan) =
+        match enter_cached_scroll_container(
+            tree,
+            view,
+            ctx,
+            effective_filter.is_some(),
+            layout,
+            (x, y, width, height),
+            padding_box,
+            padding_corner_radii,
+            effective_z,
+            cached_scroll_keys,
+            scroll_containers,
+        ) {
+            ScrollEntryOutcome::SkippedCached => (true, None, None, false),
+            ScrollEntryOutcome::Continue {
+                child_scroll_key,
+                overscan_margins,
+                suppressed_overscan,
+            } => (
+                false,
+                child_scroll_key,
+                overscan_margins,
+                suppressed_overscan,
+            ),
+        };
+
+    let (child_clip, child_viewport_clip, child_clip_shapes_owned, child_alpha_mask_owned) =
+        build_child_clip_and_mask(
+            view,
+            ctx.flat,
+            current_clip,
+            ctx.viewport_clip,
+            current_clip_shapes,
+            [x, y, width, height],
+            clip_corner_radii,
+            padding_box,
+            padding_corner_radii,
+            cached_container_overscan_margins,
+        );
+
+    let mut main_quad = Quad {
         position: [quad_x, quad_y, effective_z],
         size: [width, height],
         style: effective_style,
@@ -1448,16 +1489,73 @@ fn enter_scene_node<'a>(
     let outline_quad = main_quad.outline_clone();
 
     if paints {
-        quads.push((
-            effective_z,
-            current_clip,
-            current_clip_shapes.to_vec(),
-            current_alpha_mask.cloned(),
-            effective_filter.cloned(),
-            main_quad,
-            current_scroll_key.cloned(),
-            None,
-        ));
+        let has_auto_rounded_mask = !skipped_cached
+            && child_alpha_mask_owned.is_some()
+            && view.style.alpha_mask_ref().is_none()
+            && view.style.clip_shape_ref().is_none()
+            && view.style.overflow.clips()
+            && padding_corner_radii.iter().any(|&r| r > 0.0);
+        if can_fold_fill_into_rounded_mask(
+            view,
+            &main_quad,
+            [bt, br, bb, bl],
+            total_rot,
+            current_alpha_mask.is_some(),
+            has_auto_rounded_mask,
+        ) {
+            if !main_quad.style.box_shadows().is_empty() {
+                let mut shadow_style = Style::new();
+                shadow_style.set_corner_radii_px(main_quad.style.corner_radii_px());
+                shadow_style.opacity = main_quad.style.opacity;
+                shadow_style = shadow_style.box_shadow(main_quad.style.box_shadows().to_vec());
+                if main_quad.style.exposure_val() != 0.0 {
+                    shadow_style = shadow_style.exposure(main_quad.style.exposure_val());
+                }
+                let shadow_quad = Quad {
+                    position: main_quad.position,
+                    size: main_quad.size,
+                    style: shadow_style,
+                    render_layer: main_quad.render_layer,
+                    camera: main_quad.camera,
+                };
+                quads.push((
+                    effective_z,
+                    current_clip,
+                    current_clip_shapes.to_vec(),
+                    current_alpha_mask.cloned(),
+                    effective_filter.cloned(),
+                    shadow_quad,
+                    current_scroll_key.cloned(),
+                    None,
+                ));
+                main_quad.style.clear_box_shadows();
+            }
+            main_quad.style.set_corner_radii_px([0.0; 4]);
+            if main_quad.style.outline_width_val() > 0.0 {
+                main_quad.style = main_quad.style.outline(0.0, Color::TRANSPARENT);
+            }
+            quads.push((
+                effective_z,
+                child_clip,
+                current_clip_shapes.to_vec(),
+                child_alpha_mask_owned.as_deref().cloned(),
+                effective_filter.cloned(),
+                main_quad,
+                current_scroll_key.cloned(),
+                None,
+            ));
+        } else {
+            quads.push((
+                effective_z,
+                current_clip,
+                current_clip_shapes.to_vec(),
+                current_alpha_mask.cloned(),
+                effective_filter.cloned(),
+                main_quad,
+                current_scroll_key.cloned(),
+                None,
+            ));
+        }
     }
 
     if let Some(outline_quad) = outline_quad {
@@ -1510,47 +1608,6 @@ fn enter_scene_node<'a>(
             text_items,
         );
     }
-
-    let (skipped_cached, child_scroll_key, cached_container_overscan_margins, suppressed_overscan) =
-        match enter_cached_scroll_container(
-            tree,
-            view,
-            ctx,
-            effective_filter.is_some(),
-            layout,
-            (x, y, width, height),
-            padding_box,
-            padding_corner_radii,
-            effective_z,
-            cached_scroll_keys,
-            scroll_containers,
-        ) {
-            ScrollEntryOutcome::SkippedCached => (true, None, None, false),
-            ScrollEntryOutcome::Continue {
-                child_scroll_key,
-                overscan_margins,
-                suppressed_overscan,
-            } => (
-                false,
-                child_scroll_key,
-                overscan_margins,
-                suppressed_overscan,
-            ),
-        };
-
-    let (child_clip, child_viewport_clip, child_clip_shapes_owned, child_alpha_mask_owned) =
-        build_child_clip_and_mask(
-            view,
-            ctx.flat,
-            current_clip,
-            ctx.viewport_clip,
-            current_clip_shapes,
-            [x, y, width, height],
-            clip_corner_radii,
-            padding_box,
-            padding_corner_radii,
-            cached_container_overscan_margins,
-        );
 
     // Inherited text color for children
     // Priority: effective_style.text_color > view.style.text_color > parent inherited
@@ -2210,6 +2267,50 @@ fn enter_cached_scroll_container(
         overscan_margins: Some(overscan),
         suppressed_overscan,
     }
+}
+
+/// Whether a container's own fill quad can fold into its auto-promoted rounded
+/// `overflow: hidden` alpha mask to eliminate the `c(1 - c)` container-background
+/// fringe along clipped corners.
+///
+/// Folding draws the container fill square inside the same `AlphaMaskRegion` as
+/// its children so corner AA coverage `c` is applied once to the flattened
+/// surface. When no child touches a corner, `plan_analytical_rounded_clips`
+/// promotes the lone fill back to single-pass analytical clipping with zero RTT
+/// cost; when a child overlaps a corner, both share the 2-pass analytical
+/// rounded-rect RTT.
+fn can_fold_fill_into_rounded_mask(
+    view: &View,
+    main_quad: &Quad,
+    borders: [f32; 4],
+    total_rot: f32,
+    has_ancestor_mask: bool,
+    has_auto_rounded_mask: bool,
+) -> bool {
+    if !has_auto_rounded_mask
+        || has_ancestor_mask
+        || view.children.is_empty()
+        || main_quad.camera.is_some()
+        || total_rot != 0.0
+    {
+        return false;
+    }
+    let s = &main_quad.style;
+    let has_border = borders.iter().any(|&w| w > 0.0) || s.border_gradient_def().is_some();
+    if has_border
+        || s.backdrop
+        || s.material_id > 0
+        || s.inline_material.is_some()
+        || !matches!(s.shape_ref(), Shape::RoundedRect)
+        || s.skew_x != 0.0
+        || !s.rotation_3d_val().is_identity()
+        || s.scale_3d_val() != [1.0, 1.0, 1.0]
+        || s.distortion_val() != 0.0
+    {
+        return false;
+    }
+    let shadows = s.box_shadows();
+    shadows.is_empty() || (!shadows.iter().any(|sh| sh.inset) && (s.opacity - 1.0).abs() <= 1e-6)
 }
 
 /// Derives the clip rect, stencil clip-shape stack, and alpha mask passed to
