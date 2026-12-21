@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7f8107706ece2a53dac0901e4ef1195bda23c4dcdc287d6fb68484366c65dd23 # shrinks to ops = [Insert(0, 33, 1)]
+cc f3e35071d1ebe85fe9b3969e051cf683afa1cb51173510d1d96f0ef4a2d05e2c # shrinks to ops = [Insert(7, 11, 13), Insert(0, 0, 0), Insert(6, 1, 1), Insert(1, 1, 24), Insert(0, 0, 0), Insert(0, 0, 0), Get(0), Insert(0, 0, 0), Insert(36, 1, 14), Insert(8, 31, 14), EndFrame, Insert(0, 0, 0), Get(36), Insert(2, 27, 25), Insert(2, 1, 25)]

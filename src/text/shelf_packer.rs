@@ -416,18 +416,22 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         {
             return true;
         }
-        // Check if any pinned shelf with horizontal room can grow downward
-        // into contiguous free/unpinned space immediately below it.
+        // Check if any pinned shelf with horizontal room (either past
+        // `x_cursor` or in a reclaimable dead gap when not bulk-kept) can grow
+        // downward into contiguous free/unpinned space immediately below it.
         for (i, shelf) in self.shelves.iter().enumerate() {
-            if shelf.is_empty()
-                || shelf.last_used < self.frame
-                || shelf.height >= padded_height
+            if shelf.is_empty() || shelf.last_used < self.frame || shelf.height >= padded_height {
+                continue;
+            }
+            let fits_horizontally = self
+                .padding
+                .saturating_add(shelf.x_cursor)
+                .saturating_add(padded_width)
+                <= self.max_side
                 || self
-                    .padding
-                    .saturating_add(shelf.x_cursor)
-                    .saturating_add(padded_width)
-                    > self.max_side
-            {
+                    .find_gap_on_shelf(i, padded_width, self.max_side)
+                    .is_some();
+            if !fits_horizontally {
                 continue;
             }
             let mut free_end = shelf.y.saturating_add(shelf.height);
@@ -455,6 +459,11 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
     /// slightly taller glyph joins the shelf instead of carving a redundant
     /// nearly-empty shelf. Existing glyphs on the shelf are top-anchored at
     /// `shelf.y` and never move.
+    ///
+    /// When `!tight_only` (after all unpinned shelves have been evicted), a
+    /// non-bulk-kept shelf whose tail lacks room may also reclaim a dead
+    /// horizontal gap while growing downward; this keeps `has_room` monotonic
+    /// within a frame when a narrower tall glyph later grows the same shelf.
     fn try_grow_shelf_downward(
         &mut self,
         width: u32,
@@ -465,16 +474,9 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         let side = self.side;
         let padding = self.padding;
         let frame = self.frame;
-        let mut best: Option<(u32, usize)> = None;
+        let mut best: Option<(u32, bool, usize, u32)> = None;
         for (i, shelf) in self.shelves.iter().enumerate() {
-            if shelf.is_empty()
-                || shelf.last_used != frame
-                || shelf.height >= padded_height
-                || padding
-                    .saturating_add(shelf.x_cursor)
-                    .saturating_add(padded_width)
-                    > side
-            {
+            if shelf.is_empty() || shelf.last_used != frame || shelf.height >= padded_height {
                 continue;
             }
             let delta = padded_height - shelf.height;
@@ -488,16 +490,29 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             } else {
                 0
             };
-            if delta <= available_below && best.is_none_or(|(best_d, _)| delta < best_d) {
-                best = Some((delta, i));
+            if delta > available_below {
+                continue;
+            }
+            let tail_x = padding.saturating_add(shelf.x_cursor);
+            let placement = if tail_x.saturating_add(padded_width) <= side {
+                Some((false, tail_x))
+            } else if !tight_only {
+                self.find_gap_on_shelf(i, padded_width, side)
+                    .map(|gap_x| (true, gap_x))
+            } else {
+                None
+            };
+            let Some((needs_reclaim, x)) = placement else {
+                continue;
+            };
+            if best.is_none_or(|(best_d, best_reclaim, _, _)| {
+                (delta, needs_reclaim) < (best_d, best_reclaim)
+            }) {
+                best = Some((delta, needs_reclaim, i, x));
             }
         }
-        let (delta, index) = best?;
-        let y = self.shelves[index].y;
-        let x = padding + self.shelves[index].x_cursor;
+        let (delta, needs_reclaim, index, x) = best?;
         self.shelves[index].height += delta;
-        self.shelves[index].x_cursor += padded_width;
-        self.shelves[index].last_used = frame;
         if let Some(next) = self.shelves.get_mut(index + 1) {
             if next.height == delta {
                 self.shelves.remove(index + 1);
@@ -506,12 +521,51 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
                 next.height -= delta;
             }
         }
+        if needs_reclaim {
+            return self.place_in_pinned_shelf_gap(index, x, width, height, padded_width);
+        }
+        let y = self.shelves[index].y;
+        self.shelves[index].x_cursor += padded_width;
+        self.shelves[index].last_used = frame;
         Some(GlyphLocation {
             x,
             y,
             width,
             height,
         })
+    }
+
+    /// Finds the leftmost horizontal position `x` of at least `padded_width`
+    /// texels between live (`last_used == self.frame`) glyphs on `index` (up to
+    /// `limit`), returning `None` if the shelf is empty, unpinned, or bulk-kept.
+    fn find_gap_on_shelf(&self, index: usize, padded_width: u32, limit: u32) -> Option<u32> {
+        let frame = self.frame;
+        let padding = self.padding;
+        let shelf = self.shelves.get(index)?;
+        if shelf.is_empty() || shelf.last_used != frame || shelf.kept_frame == Some(frame) {
+            return None;
+        }
+        let y = shelf.y;
+        let mut live: Vec<(u32, u32)> = self
+            .entries
+            .values()
+            .filter_map(|entry| {
+                let loc = entry.location;
+                (!loc.is_empty() && loc.y == y && entry.last_used == frame).then_some((
+                    loc.x,
+                    loc.x.saturating_add(loc.width).saturating_add(padding),
+                ))
+            })
+            .collect();
+        live.sort_unstable_by_key(|&(x, _)| x);
+        let mut cursor = padding;
+        for &(lx, lx_end) in &live {
+            if cursor.saturating_add(padded_width) <= lx {
+                return Some(cursor);
+            }
+            cursor = cursor.max(lx_end);
+        }
+        (cursor.saturating_add(padded_width) <= limit).then_some(cursor)
     }
 
     /// Finds the best-fit horizontal gap of at least `padded_width` texels
@@ -525,7 +579,6 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
         max_shelf_height: u32,
     ) -> Option<(usize, u32)> {
         let frame = self.frame;
-        let padding = self.padding;
         let mut candidates: Vec<(u32, usize)> = self
             .shelves
             .iter()
@@ -541,29 +594,9 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
             .collect();
         candidates.sort_unstable();
 
-        let mut live: Vec<(u32, u32)> = Vec::new();
         for (_, index) in candidates {
-            let y = self.shelves[index].y;
-            live.clear();
-            for entry in self.entries.values() {
-                let loc = entry.location;
-                if !loc.is_empty() && loc.y == y && entry.last_used == frame {
-                    live.push((
-                        loc.x,
-                        loc.x.saturating_add(loc.width).saturating_add(padding),
-                    ));
-                }
-            }
-            live.sort_unstable_by_key(|&(x, _)| x);
-            let mut cursor = padding;
-            for &(lx, lx_end) in &live {
-                if cursor.saturating_add(padded_width) <= lx {
-                    return Some((index, cursor));
-                }
-                cursor = cursor.max(lx_end);
-            }
-            if cursor.saturating_add(padded_width) <= limit {
-                return Some((index, cursor));
+            if let Some(x) = self.find_gap_on_shelf(index, padded_width, limit) {
+                return Some((index, x));
             }
         }
         None
@@ -582,9 +615,23 @@ impl<K: Eq + Hash, V> ShelfPacker<K, V> {
     ) -> Option<GlyphLocation> {
         let (index, x) =
             self.find_pinned_shelf_gap(padded_width, padded_height, self.side, max_shelf_height)?;
+        self.place_in_pinned_shelf_gap(index, x, width, height, padded_width)
+    }
+
+    /// Places a glyph at `(x, self.shelves[index].y)`, evicting any dead
+    /// (`last_used < self.frame`) entries on that shelf overlapping
+    /// `[x, x + padded_width)`.
+    fn place_in_pinned_shelf_gap(
+        &mut self,
+        index: usize,
+        x: u32,
+        width: u32,
+        height: u32,
+        padded_width: u32,
+    ) -> Option<GlyphLocation> {
         let frame = self.frame;
         let padding = self.padding;
-        let y = self.shelves[index].y;
+        let y = self.shelves.get(index)?.y;
         let slot_end = x.saturating_add(padded_width);
 
         let mut evicted_glyphs = 0u64;
@@ -1232,6 +1279,30 @@ mod tests {
         assert_eq!(at(g4), (12, 1));
         assert_eq!(packer.get(&3).map(|(l, _)| l), Some(g3));
         assert_eq!(packer.get(&2).map(|(l, _)| l), Some(pinned_bottom));
+    }
+
+    #[test]
+    fn a_pinned_shelf_grows_downward_and_reclaims_a_dead_gap() {
+        // Minimal regression for proptest seed f3e35071: shelf 1 (y=15..40,
+        // h=25, x_cursor=36) holds live key 36 plus dead keys 1 and 8, with 24
+        // free rows below it. A 27x25 glyph (padded 28x26) is too wide for the
+        // tail (1+36+28=65 > 64) and 1 px too tall for the shelf, so it must
+        // both grow shelf 1 downward and reclaim dead key 8's gap.
+        let mut packer: ShelfPacker<u32, ()> = ShelfPacker::new(16, 64, 1);
+        place(&mut packer, 7, (11, 13));
+        place(&mut packer, 6, (1, 1));
+        place(&mut packer, 1, (1, 24));
+        let live = place(&mut packer, 36, (1, 14));
+        let dead = place(&mut packer, 8, (31, 14));
+        packer.end_frame();
+
+        assert_eq!(packer.get(&36).map(|(l, _)| l), Some(live));
+        assert!(packer.has_room(27, 25));
+        let placed = place(&mut packer, 2, (27, 25));
+        assert_eq!(at(placed), (dead.x, live.y));
+        assert_eq!(packer.get(&36).map(|(l, _)| l), Some(live));
+        assert!(packer.get(&8).is_none());
+        assert!(packer.take_freed_rects().contains(&dead));
     }
 }
 
