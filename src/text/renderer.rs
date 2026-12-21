@@ -1236,9 +1236,9 @@ impl TextRenderer {
     /// Sets how many bytes of shaped buffers are kept for runs a frame did
     /// not use; past it they are evicted at [`end_frame`](Self::end_frame).
     ///
-    /// The default holds a screen of glyphs: 548 columns of 135 lines, a
-    /// 3840 × 2160 display at scale 1 filled with 12 px text. Evicted runs
-    /// are shaped again when next used.
+    /// The default holds a screen of glyphs: 274 columns of 67 lines, a
+    /// 1920 × 1080 logical viewport (4K at 2× HiDPI) filled with 12 px text.
+    /// Evicted runs are shaped again when next used.
     pub fn set_unused_buffer_budget(&mut self, bytes: u64) {
         self.unused_buffer_budget = bytes;
     }

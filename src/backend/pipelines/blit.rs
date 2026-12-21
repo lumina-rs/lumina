@@ -223,6 +223,7 @@ pub struct BlitPipeline {
     /// on persistent render targets without wiping undamaged pixels.
     solid_clear_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
+    last_uniform_bytes: std::cell::RefCell<Vec<u8>>,
     uniform_bind_group: wgpu::BindGroup,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
@@ -353,6 +354,7 @@ impl BlitPipeline {
             opaque_copy_pipeline_raw,
             solid_clear_pipeline,
             uniform_buffer,
+            last_uniform_bytes: std::cell::RefCell::new(Vec::new()),
             uniform_bind_group,
             uniform_bind_group_layout,
             texture_bind_group_layout,
@@ -414,9 +416,15 @@ impl BlitPipeline {
         self.cached_bind_groups.len()
     }
 
-    /// Updates the uniform buffer.
+    /// Updates the uniform buffer when `uniforms` differs from the last write.
     pub fn update_uniforms(&self, queue: &wgpu::Queue, uniforms: &BlitUniforms) {
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+        let bytes = bytemuck::bytes_of(uniforms);
+        let mut last = self.last_uniform_bytes.borrow_mut();
+        if last.as_slice() != bytes {
+            queue.write_buffer(&self.uniform_buffer, 0, bytes);
+            last.clear();
+            last.extend_from_slice(bytes);
+        }
     }
 
     /// Returns a reference to the copy pipeline.

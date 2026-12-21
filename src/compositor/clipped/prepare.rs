@@ -127,6 +127,7 @@ impl Compositor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_clipped_frame(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         groups: &[ClippedQuadGroup],
         clear_color: Option<Color>,
         time: f64,
@@ -202,6 +203,7 @@ impl Compositor {
         } = self.append_decoration_quads_and_upload(
             &device,
             &queue,
+            encoder,
             group_ranges.len() as u32,
             &converted.fitted_scroll_infos,
             &direct_scroll_keys,
@@ -216,11 +218,15 @@ impl Compositor {
         let frame_bind_group = {
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .create_frame_bind_group(&device, &frame_uniforms, None)
+            resources.sdf_pipeline.create_frame_bind_group_staged(
+                &device,
+                encoder,
+                &mut resources.staging_uploader,
+                &frame_uniforms,
+                None,
+            )
         };
 
         let mut scroll_fidelity: HashMap<String, crate::compositor::FidelityReport> =
@@ -272,6 +278,7 @@ impl Compositor {
         #[cfg(feature = "text")]
         let text_plan = self.accumulate_clipped_text(
             &queue,
+            encoder,
             scale,
             phases.num_screen_layers,
             phases.has_shared_phase,
@@ -1144,6 +1151,7 @@ impl Compositor {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         group_count: u32,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))]
         scroll_containers: &[ScrollContainerInfo],
@@ -1308,9 +1316,11 @@ impl Compositor {
 
         if !self.state.compact_instance_buffer.is_empty() {
             trace_quad_upload(&self.state.scaled_quad_buffer, group_count, "background");
-            let (_count, stats, _sync) = resources.background_buffer.upload_delta(
+            let (_count, stats, _sync) = resources.background_buffer.upload_delta_staged(
                 device,
                 queue,
+                encoder,
+                &mut resources.staging_uploader,
                 &self.state.compact_instance_buffer,
             );
             self.state.delta_tracker.stats = stats;
@@ -1318,7 +1328,7 @@ impl Compositor {
 
         let style_sync = resources
             .styles
-            .sync(device, queue)
+            .sync_staged(device, queue, encoder, &mut resources.staging_uploader)
             .map_err(|e| CompositorError::RenderFailed(e.to_string()))?;
         if style_sync.needs_bind_group_rebuild() {
             resources.materials_gradients_bind_group = resources
@@ -1462,6 +1472,12 @@ impl Compositor {
             .collect();
         if !frame_regions.is_empty() {
             self.ensure_backdrop_pipelines(device, queue, &frame_regions)?;
+            let format = self
+                .state
+                .surface_format
+                .ok_or(CompositorError::NotInitialized)?;
+            let max_regions = self.state.max_backdrop_regions;
+            self.note_blur_pool_used();
             if let Some(resources) = self.resources.as_mut()
                 && crate::compositor::render::backdrop_subpass::prepare_pool_for_regions(
                     resources,
@@ -1469,6 +1485,8 @@ impl Compositor {
                     &frame_regions,
                     self.state.backdrop_config.effective_capture_scale(),
                     self.state.physical_size,
+                    max_regions,
+                    format,
                 )?
             {
                 self.state.blur_cache.clear();

@@ -68,6 +68,7 @@ impl Compositor {
     ) -> Result<(), CompositorError> {
         let recorded =
             self.record_to_view(encoder, target, quads, clear_color, time, textures, cursor);
+        self.finish_staging(encoder);
         self.end_render_call();
         recorded
     }
@@ -164,11 +165,15 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?;
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .sdf_pipeline
-                .create_frame_bind_group(device, &frame_uniforms, None)
+            resources.sdf_pipeline.create_frame_bind_group_staged(
+                device,
+                encoder,
+                &mut resources.staging_uploader,
+                &frame_uniforms,
+                None,
+            )
         };
 
         // =========================================================================
@@ -217,7 +222,7 @@ impl Compositor {
                     .resources
                     .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                resources.sync_styles(&device, &queue)?;
+                resources.sync_styles_staged(&device, &queue, encoder)?;
             }
 
             // Every batch's glyphs are written before any pass is recorded:
@@ -231,6 +236,7 @@ impl Compositor {
                     .ok_or(CompositorError::NotInitialized)?,
                 &device,
                 &queue,
+                encoder,
                 &render_data,
                 scale,
             )?;

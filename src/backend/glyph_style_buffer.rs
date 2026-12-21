@@ -84,13 +84,14 @@ impl GlyphStyle {
 /// row 0's and is counted for the frame's fidelity report.
 pub struct GlyphStyleBuffer {
     rows: Vec<GlyphStyle>,
+    /// Mirror of rows currently resident in `gpu_buffer` so unchanged frames
+    /// skip GPU uploads after `begin_frame()`.
+    uploaded_rows: Vec<GlyphStyle>,
     dedup: crate::hash::FastHashMap<u64, u32>,
     gpu_buffer: wgpu::Buffer,
     capacity: usize,
     /// The most rows the device binds.
     max_rows: usize,
-    /// How many of `rows` the GPU buffer holds.
-    uploaded: usize,
     /// Texts given no row of their own since the last
     /// [`take_dropped`](Self::take_dropped).
     dropped: usize,
@@ -111,11 +112,11 @@ impl GlyphStyleBuffer {
         let capacity = Self::INITIAL_CAPACITY.min(max_rows);
         Ok(Self {
             rows: Vec::with_capacity(capacity),
+            uploaded_rows: Vec::with_capacity(capacity),
             dedup: crate::hash::FastHashMap::with_capacity_and_hasher(capacity, Default::default()),
             gpu_buffer: Self::create_table(device, capacity)?,
             capacity,
             max_rows,
-            uploaded: 0,
             dropped: 0,
         })
     }
@@ -131,7 +132,6 @@ impl GlyphStyleBuffer {
     pub fn begin_frame(&mut self) {
         self.rows.clear();
         self.dedup.clear();
-        self.uploaded = 0;
     }
 
     /// The row holding `style`, added if no row holds it yet.
@@ -179,21 +179,58 @@ impl GlyphStyleBuffer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<bool, super::OverDeviceLimit> {
+        self.sync_with(device, |gpu_buffer, offset, data| {
+            queue.write_buffer(gpu_buffer, offset, data);
+        })
+    }
+
+    /// Like [`sync`](Self::sync), routing changed rows through `uploader` onto
+    /// `encoder`.
+    #[cfg(feature = "text")]
+    pub(crate) fn sync_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut super::staging::StagingUploader,
+    ) -> Result<bool, super::OverDeviceLimit> {
+        self.sync_with(device, |gpu_buffer, offset, data| {
+            uploader.write(encoder, queue, gpu_buffer, offset, data);
+        })
+    }
+
+    fn sync_with(
+        &mut self,
+        device: &wgpu::Device,
+        write_fn: impl FnOnce(&wgpu::Buffer, u64, &[u8]),
+    ) -> Result<bool, super::OverDeviceLimit> {
         let replaced = self.rows.len() > self.capacity;
         if replaced {
             let capacity = (self.rows.len() * 2).min(self.max_rows);
             self.gpu_buffer = Self::create_table(device, capacity)?;
             self.capacity = capacity;
-            self.uploaded = 0;
+            self.uploaded_rows.clear();
         }
-        if let Some(new) = self.rows.get(self.uploaded..)
+        let first_diff = self.first_diff_index();
+        if let Some(new) = self.rows.get(first_diff..)
             && !new.is_empty()
         {
-            let offset = (self.uploaded * std::mem::size_of::<GlyphStyle>()) as u64;
-            queue.write_buffer(&self.gpu_buffer, offset, bytemuck::cast_slice(new));
-            self.uploaded = self.rows.len();
+            let offset = (first_diff * std::mem::size_of::<GlyphStyle>()) as u64;
+            write_fn(&self.gpu_buffer, offset, bytemuck::cast_slice(new));
+            self.uploaded_rows.truncate(first_diff);
+            self.uploaded_rows.extend_from_slice(new);
         }
         Ok(replaced)
+    }
+
+    fn first_diff_index(&self) -> usize {
+        let common = self.rows.len().min(self.uploaded_rows.len());
+        for i in 0..common {
+            if bytemuck::bytes_of(&self.rows[i]) != bytemuck::bytes_of(&self.uploaded_rows[i]) {
+                return i;
+            }
+        }
+        common
     }
 
     /// The GPU buffer the rows are uploaded to.
@@ -328,17 +365,17 @@ mod tests {
         }
         let replaced = table.sync(ctx.device(), ctx.queue()).expect("sync");
         assert!(!replaced, "64 rows fit the table it started with");
-        assert_eq!(table.uploaded, 64);
+        assert_eq!(table.uploaded_rows.len(), 64);
 
         table.intern(tinted(1000));
         let replaced = table.sync(ctx.device(), ctx.queue()).expect("sync");
         assert!(replaced, "a 65th row needs a larger table");
-        assert_eq!(table.uploaded, 65, "which is given every row");
+        assert_eq!(table.uploaded_rows.len(), 65, "which is given every row");
 
         table.intern(tinted(1001));
         let replaced = table.sync(ctx.device(), ctx.queue()).expect("sync");
         assert!(!replaced);
-        assert_eq!(table.uploaded, 66);
+        assert_eq!(table.uploaded_rows.len(), 66);
         assert!(!table.sync(ctx.device(), ctx.queue()).expect("sync"));
     }
 

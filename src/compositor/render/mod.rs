@@ -154,12 +154,13 @@ impl Compositor {
                 None,
                 cursor,
             );
+            self.finish_staging(encoder);
             self.state.scene_damage.invalidate_persistent_targets();
             return result;
         }
 
         let persistent_scene_view = self.ensure_persistent_scene_target(device, width, height)?;
-        self.render_with_instances_inner(
+        let inner = self.render_with_instances_inner(
             device,
             queue,
             encoder,
@@ -172,7 +173,9 @@ impl Compositor {
             textures,
             backdrop,
             cursor,
-        )?;
+        );
+        self.finish_staging(encoder);
+        inner?;
         self.finalize_scene_to_target(
             encoder,
             device,
@@ -700,6 +703,7 @@ impl Compositor {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         time: f64,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
         instances: &[QuadInstance],
@@ -718,11 +722,18 @@ impl Compositor {
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
             resources.render_targets.ensure_scene_sized(device)?;
-            let sdf = &resources.sdf_pipeline;
-            let frame_bg = sdf.create_frame_bind_group(device, &frame_uniforms, None);
+            let frame_bg = resources.sdf_pipeline.create_frame_bind_group_staged(
+                device,
+                encoder,
+                &mut resources.staging_uploader,
+                &frame_uniforms,
+                None,
+            );
             let scene_bg = with_scene_frame.then(|| {
                 let scene = &resources.render_targets.scene.view;
-                sdf.create_frame_bind_group(device, &frame_uniforms, Some(scene))
+                resources
+                    .sdf_pipeline
+                    .create_frame_bind_group(device, &frame_uniforms, Some(scene))
             });
             (frame_bg, scene_bg)
         };
@@ -741,9 +752,11 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state.compact_and_upload_to_buffer_with_z_range(
+            self.state.compact_and_upload_to_buffer_with_z_range_staged(
                 device,
                 queue,
+                encoder,
+                &mut resources.staging_uploader,
                 &mut resources.background_buffer,
                 &mut resources.styles,
                 &render_data.sorted_quads,
@@ -757,9 +770,11 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            self.state.compact_and_upload_to_buffer_with_z_range(
+            self.state.compact_and_upload_to_buffer_with_z_range_staged(
                 device,
                 queue,
+                encoder,
+                &mut resources.staging_uploader,
                 &mut resources.solid_region_buffer,
                 &mut resources.styles,
                 solid_quads,
@@ -773,7 +788,7 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources.sync_styles(device, queue)?;
+            resources.sync_styles_staged(device, queue, encoder)?;
         }
 
         #[cfg(feature = "text")]
@@ -784,6 +799,7 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?,
             device,
             queue,
+            encoder,
             &render_data,
             scale,
         )?;
@@ -826,6 +842,7 @@ impl Compositor {
         } = self.prepare_flat_frame(
             device,
             queue,
+            request.encoder,
             request.time,
             request.cursor,
             instances,
@@ -930,6 +947,7 @@ impl Compositor {
         } = self.prepare_flat_frame(
             device,
             queue,
+            request.encoder,
             request.time,
             request.cursor,
             instances,
@@ -992,8 +1010,14 @@ impl Compositor {
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
+        let format = self
+            .state
+            .surface_format
+            .ok_or(CompositorError::NotInitialized)?;
+        let max_regions = self.state.max_backdrop_regions;
         let default_capture = self.state.backdrop_config.effective_capture_scale();
         let physical = self.state.physical_size;
+        self.note_blur_pool_used();
         let resources = self
             .resources
             .as_mut()
@@ -1004,6 +1028,8 @@ impl Compositor {
             regions,
             default_capture,
             physical,
+            max_regions,
+            format,
         )? {
             self.state.blur_cache.clear();
         }
@@ -1049,6 +1075,7 @@ impl Compositor {
         }
         if !blurred.is_empty() {
             self.ensure_backdrop_pipelines(device, queue, &blurred)?;
+            self.prepare_backdrop_pool(&blurred)?;
         }
 
         let (width, height) = self.state.physical_size;
@@ -1099,6 +1126,7 @@ impl Compositor {
         } = self.prepare_flat_frame(
             device,
             queue,
+            request.encoder,
             time,
             request.cursor,
             instances,
@@ -1372,6 +1400,7 @@ impl Compositor {
         } = self.prepare_flat_frame(
             device,
             queue,
+            request.encoder,
             request.time,
             request.cursor,
             instances,

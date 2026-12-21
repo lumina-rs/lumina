@@ -2255,7 +2255,18 @@ mod tests {
         let device = ctx.device().clone();
         let comp = ctx.compositor_mut();
         comp.set_max_backdrop_regions(&device, 4)
-            .expect("init region blur pool");
+            .expect("set backdrop region budget");
+        let format = comp.state.surface_format.expect("surface format");
+        crate::compositor::render::backdrop_subpass::prepare_pool_for_regions(
+            comp.resources.as_mut().expect("resources"),
+            &device,
+            &[region],
+            comp.state.backdrop_config.effective_capture_scale(),
+            comp.state.physical_size,
+            comp.state.max_backdrop_regions,
+            format,
+        )
+        .expect("init lazy region blur pool");
         let placement = slot_placement(
             comp.resources.as_ref().expect("resources"),
             comp.state.scale_factor,

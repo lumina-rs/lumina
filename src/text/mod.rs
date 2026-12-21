@@ -92,14 +92,16 @@ mod undo;
 #[cfg(feature = "text-sdf")]
 mod sdf_atlas;
 
-/// The most glyphs one screen shows: a 3840 × 2160 display at scale 1 filled
-/// with 12 px text, whose advance averages 7 px and whose lines are 16 px
-/// apart, holds 548 columns of 135 lines.
+/// The most glyphs one logical desktop screen shows: a 1920 × 1080 logical
+/// viewport (e.g. a 4K display at 2× HiDPI or 1080p at 1×) filled with 12 px
+/// text, whose advance averages 7 px and whose lines are 16 px apart, holds
+/// 274 columns of 67 lines (18,358 glyphs).
 ///
 /// The text caches keep this many glyphs' worth of runs the frame no longer
 /// draws, so a screen of text that leaves (a page scrolled past, a closed
 /// panel, the route navigated away from) draws again without being remade.
-const SCREEN_GLYPHS: usize = (3840 / 7) * (2160 / 16);
+/// Runs the current frame draws are always kept regardless of this budget.
+const SCREEN_GLYPHS: usize = (1920 / 7) * (1080 / 16);
 
 #[cfg(feature = "text-sdf")]
 mod sdf_generator;

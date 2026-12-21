@@ -2210,6 +2210,7 @@ impl CompositorState {
     /// `scaled_quad_buffer`. Past [`DELTA_UPLOAD_MAX_INSTANCES`], uploads
     /// directly via [`InstanceBuffer::upload`] instead of byte-diffing and
     /// cloning a previous-frame mirror.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compact_and_upload_to_buffer_with_z_range(
         &mut self,
@@ -2285,6 +2286,102 @@ impl CompositorState {
         } else {
             let (count, stats, sync) =
                 buffer.upload_delta(device, queue, &self.compact_instance_buffer);
+            self.delta_tracker.stats = stats;
+            (count, sync)
+        }
+    }
+
+    /// Like [`compact_and_upload_to_buffer_with_z_range`](Self::compact_and_upload_to_buffer_with_z_range),
+    /// staging changed bytes through `uploader` onto `encoder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compact_and_upload_to_buffer_with_z_range_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        buffer: &mut InstanceBuffer,
+        styles: &mut crate::backend::style_buffer::StyleBuffer,
+        quads: &[QuadInstance],
+        global_min_z: Option<f32>,
+        global_max_z: Option<f32>,
+    ) -> (usize, crate::backend::SyncResult) {
+        if quads.is_empty() {
+            let (count, stats, sync) =
+                buffer.upload_delta_staged(device, queue, encoder, uploader, &[]);
+            self.delta_tracker.stats = stats;
+            return (count, sync);
+        }
+
+        let (min_z, max_z) = match (global_min_z, global_max_z) {
+            (Some(lo), Some(hi)) => (lo, hi),
+            _ => {
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for q in quads {
+                    lo = lo.min(q.position[2]);
+                    hi = hi.max(q.position[2]);
+                }
+                (
+                    global_min_z.unwrap_or(if lo.is_infinite() { 0.0 } else { lo }),
+                    global_max_z.unwrap_or(if hi.is_infinite() { 0.0 } else { hi }),
+                )
+            }
+        };
+
+        let needs_scaling = self.needs_scaling();
+        let scale_factor = self.scale_factor;
+        let z_range = max_z - min_z;
+        let inv_z_range = if z_range > 0.0 { 0.999 / z_range } else { 0.0 };
+
+        self.compact_instance_buffer.clear();
+        self.compact_instance_buffer.reserve(quads.len());
+        if needs_scaling {
+            for q in quads {
+                let mut scaled = q.scaled(scale_factor);
+                scaled.position[2] = if inv_z_range > 0.0 {
+                    (q.position[2] - min_z) * inv_z_range + 0.0005
+                } else {
+                    0.5
+                };
+                self.compact_instance_buffer.push(styles.compact(&scaled));
+            }
+        } else {
+            for q in quads {
+                let norm_z = if inv_z_range > 0.0 {
+                    (q.position[2] - min_z) * inv_z_range + 0.0005
+                } else {
+                    0.5
+                };
+                self.compact_instance_buffer
+                    .push(styles.compact_with_z(q, norm_z));
+            }
+        }
+
+        if self.compact_instance_buffer.len() > DELTA_UPLOAD_MAX_INSTANCES {
+            let (count, sync) = buffer.upload_staged(
+                device,
+                queue,
+                encoder,
+                uploader,
+                &self.compact_instance_buffer,
+            );
+            let bytes = count as u64 * std::mem::size_of::<CompactInstance>() as u64;
+            self.delta_tracker.stats = DeltaUploadStats {
+                total_instances: count as u32,
+                dirty_instances: count as u32,
+                bytes_uploaded: bytes,
+                full_upload: true,
+            };
+            (count, sync)
+        } else {
+            let (count, stats, sync) = buffer.upload_delta_staged(
+                device,
+                queue,
+                encoder,
+                uploader,
+                &self.compact_instance_buffer,
+            );
             self.delta_tracker.stats = stats;
             (count, sync)
         }

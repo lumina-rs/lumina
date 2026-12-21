@@ -385,6 +385,8 @@ pub(crate) fn prepare_pool_for_regions(
     regions: &[BackdropRegion],
     default_capture_scale: f32,
     scene_physical: (u32, u32),
+    max_regions: usize,
+    surface_format: wgpu::TextureFormat,
 ) -> Result<bool, crate::backend::OverDeviceLimit> {
     let capture = regions
         .iter()
@@ -394,11 +396,24 @@ pub(crate) fn prepare_pool_for_regions(
     if ramped {
         resources.ensure_backdrop_pyramid(device);
     }
-    let Some(pool) = resources.region_blur_pool.as_mut() else {
-        return Ok(false);
-    };
     let (w, h) = crate::compositor::region_blur_pool::slot_size_for(scene_physical, capture);
-    let mut swapped = pool.resize(device, w, h)?;
+    let mut swapped = if resources.region_blur_pool.is_none() {
+        resources.region_blur_pool =
+            Some(crate::compositor::region_blur_pool::RegionBlurPool::new(
+                device,
+                max_regions,
+                w,
+                h,
+                surface_format,
+            )?);
+        true
+    } else {
+        false
+    };
+    let Some(pool) = resources.region_blur_pool.as_mut() else {
+        return Ok(swapped);
+    };
+    swapped |= pool.resize(device, w, h)?;
     if ramped {
         let (w, h) = pool.size();
         swapped |=

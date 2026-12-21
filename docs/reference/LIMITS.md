@@ -33,6 +33,22 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ## Instance buffers
 
+### `STAGING_BELT_CHUNK_SIZE`
+
+`src/backend/staging.rs`
+
+- **Value:** `256 * 1024`
+- **Unit:** bytes (size of one reused mapped staging chunk in `StagingUploader`)
+- **Bounds:** maximum single buffer upload routed through the pooled `wgpu::util::StagingBelt`
+  rather than falling back to `queue.write_buffer`
+- **Derived from:** 256 KiB holds ~3,700 `CompactInstance` rows (68 B) or ~2,000 `InstanceStyle`
+  rows (128 B) plus every per-frame uniform update in one pooled `MAP_WRITE | COPY_SRC` chunk
+  (~512–768 KiB total with 2–3 frames in flight), eliminating per-write transient staging buffers
+  while preventing a one-off multi-megabyte upload from pinning a giant chunk in the free list
+- **Past it:** aligned writes larger than 256 KiB fall back to `queue.write_buffer` directly;
+  nothing drawn changes
+- **Tested by:** `staging_threshold_accepts_aligned_writes_up_to_chunk_size`
+
 ### `DEFAULT_BUFFER_CAPACITY`
 
 `src/compositor/builder.rs`
@@ -178,13 +194,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/compositor/compositor.rs`
 
-- **Value:** `3`
+- **Value:** `2`
 - **Unit:** screens of texels (physical window width × height)
 - **Bounds:** total texels of recently unmounted cached scroll-container RTTs that
   `ContentLayerCache::retain_drawn_with_grace` keeps warm across workspace/panel switches
-- **Derived from:** three full-window screens of texels covers an outgoing workspace's 2–3
-  `3×`-overscanned, 256 px bucket-rounded scroll panels (inspector, palette, canvas) so switching
-  back skips texture allocation and full Phase 0b redraws without unbounded VRAM retention
+- **Derived from:** two full-window screens of texels covers an outgoing workspace's `2×`-overscanned
+  scroll panels (`DEFAULT_OVERSCAN_FACTOR = 0.5`) so switching back skips texture allocation and
+  full Phase 0b redraws without retaining excessive idle VRAM on 4K/5K displays
 - **Past it:** undrawn entries are evicted least-recently-drawn first until inactive texels fit
   within the budget; active containers drawn on the current frame are never evicted
 - **Tested by:** `retain_drawn_with_grace_keeps_recent_entries_and_evicts_past_texels_and_age`,
@@ -204,6 +220,21 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   address-keyed blit bind groups are cleared; if the container later returns it renders afresh
 - **Tested by:** `retain_drawn_with_grace_keeps_recent_entries_and_evicts_past_texels_and_age`,
   `removing_last_cached_container_empties_cache`
+
+### `IDLE_BLUR_POOL_FRAMES`
+
+`src/compositor/compositor.rs`
+
+- **Value:** `300`
+- **Unit:** frames
+- **Bounds:** consecutive render calls with zero backdrop-blur regions after which the lazily
+  allocated `RegionBlurPool` drops its GPU texture arrays
+- **Derived from:** matches `IDLE_SCROLL_CACHE_FRAMES` (~2.5 s at 120 Hz / 5 s at 60 Hz), keeping
+  rapid modal open/close transitions warm while releasing 80–224 MiB of half-res blur arrays once
+  a blurred overlay has been dismissed
+- **Past it:** `RegionBlurPool` and its blur bind-group caches are dropped and lazily recreated on
+  the next frame that blurs a backdrop region; nothing drawn changes
+- **Tested by:** `idle_region_blur_pool_releases_after_idle_blur_pool_frames`
 
 ### `TARGETS_PER_SUM`
 
@@ -292,15 +323,15 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/compositor/content_layer.rs`
 
-- **Value:** `1.0`
+- **Value:** `0.5`
 - **Unit:** viewports (per side of a scrolled axis)
 - **Bounds:** how far a cached scroll container's texture reaches past its visible window, clamped
   to the content that exists
-- **Derived from:** one full viewport on each side keeps a single `PageUp`/`PageDown` jump (1
-  viewport) or a `MAX_MOMENTUM_VELOCITY` fling (~600 px) inside the cached RTT with zero
-  mid-scroll re-render, while bounding worst-case single-axis height to `3×` the viewport (at 4K,
-  `3 × 2160 = 6480 ≤ 8192` WebGPU texture side)
-- **Past it:** scrolling past the coverage re-renders the container. The texture, up to three times
+- **Derived from:** half a viewport on each side (540–720 logical px on 1080p–1440p logical desktop
+  viewports) absorbs a `MAX_MOMENTUM_VELOCITY` fling (~600 px) inside the cached RTT with zero
+  mid-scroll re-render, while bounding worst-case single-axis height to `2×` the viewport (saving
+  33% scroll RTT VRAM on 4K/5K HiDPI displays)
+- **Past it:** scrolling past the coverage re-renders the container. The texture, up to twice
   the container per scrolled axis, is fitted to the device's `max_texture_dimension_2d`
   (`content_layer::fit_to_device`): the overscan shrinks first, and a container longer than the
   device allows renders only what shows of it, re-rendered every frame
@@ -1076,9 +1107,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   are kept however many there are
 - **Derived from:** a screen of the densest text, so a screen that leaves (a page scrolled past, a
   closed panel, the route navigated away from) draws again without regenerating:
-  `SCREEN_GLYPHS` = 548 columns × 135 lines = 73,980 glyphs, a 3840 × 2160 display at scale 1
-  filled with 12 px text (7 px advance, 16 px lines), at the larger cost per glyph: styled, an
-  instance of 120 bytes for each of its three layers (shadow, outline ring, fill): 25.4 MiB
+  `SCREEN_GLYPHS` = 274 columns × 67 lines = 18,358 glyphs, a 1920 × 1080 logical viewport (4K at
+  2× HiDPI or 1080p at 1×) filled with 12 px text (7 px advance, 16 px lines), at the larger cost
+  per glyph: styled, an instance of 120 bytes for each of its three layers (shadow, outline ring,
+  fill): 6.3 MiB
 - **Past it:** at the start of each frame's text, runs the previous frame did not draw are evicted,
   least recently drawn first, until their bytes fit; an evicted run regenerates its instances
   (glyph iteration and atlas lookups) when next drawn. Nothing drawn changes
@@ -1096,8 +1128,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** bytes (CPU memory: each run's text, shaped and laid-out glyphs, and cache slot)
 - **Bounds:** shaped buffers kept for runs the last frame did not shape, measure or draw; runs it
   used are kept however many there are. `TextRenderer::set_unused_buffer_budget` changes it
-- **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 73,980 glyphs, each
-  shaped (96 bytes) and laid out (88 bytes) on 64-bit targets: 13.0 MiB
+- **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 18,358 glyphs, each
+  shaped (96 bytes) and laid out (88 bytes) on 64-bit targets: 3.2 MiB
 - **Past it:** at the end of each render call (`Compositor::end_render_call`), runs the frame did not
   use are evicted, least recently used first, until their bytes fit; an evicted run is shaped
   again when next measured or drawn. Nothing drawn changes

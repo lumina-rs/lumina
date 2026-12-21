@@ -27,6 +27,7 @@ impl Compositor {
     pub(super) fn accumulate_clipped_text(
         &mut self,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         scale: f32,
         num_screen_layers: usize,
         has_shared_phase: bool,
@@ -694,25 +695,55 @@ impl Compositor {
                 .ok_or(CompositorError::NotInitialized)?;
             let state = &self.state;
             if let Some(buf) = resources.text.text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.text.scaled_text_buffer);
+                let _ = buf.upload_delta_staged(
+                    &device,
+                    queue,
+                    encoder,
+                    &mut resources.staging_uploader,
+                    &state.text.scaled_text_buffer,
+                );
             }
             if let Some(buf) = resources.text.styled_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.text.scaled_styled_text_buffer);
+                let _ = buf.upload_delta_staged(
+                    &device,
+                    queue,
+                    encoder,
+                    &mut resources.staging_uploader,
+                    &state.text.scaled_styled_text_buffer,
+                );
             }
             if let Some(buf) = resources.text.vibrant_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.text.scaled_vibrant_text_buffer);
+                let _ = buf.upload_delta_staged(
+                    &device,
+                    queue,
+                    encoder,
+                    &mut resources.staging_uploader,
+                    &state.text.scaled_vibrant_text_buffer,
+                );
             }
             if !state.text.scaled_color_text_buffer.is_empty() {
                 resources.ensure_color_text_pipeline(&device, queue);
             }
             if let Some(buf) = resources.text.color_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.text.scaled_color_text_buffer);
+                let _ = buf.upload_delta_staged(
+                    &device,
+                    queue,
+                    encoder,
+                    &mut resources.staging_uploader,
+                    &state.text.scaled_color_text_buffer,
+                );
             }
             #[cfg(feature = "text-sdf")]
             if let Some(buf) = resources.text.sdf_text_instance_buffer.as_mut() {
-                let _ = buf.upload_delta(&device, queue, &state.text.scaled_sdf_text_buffer);
+                let _ = buf.upload_delta_staged(
+                    &device,
+                    queue,
+                    encoder,
+                    &mut resources.staging_uploader,
+                    &state.text.scaled_sdf_text_buffer,
+                );
             }
-            resources.sync_glyph_styles(&device, queue)?;
+            resources.sync_glyph_styles_staged(&device, queue, encoder)?;
         }
 
         Ok(ClippedTextPlan {

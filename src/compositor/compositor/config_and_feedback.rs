@@ -51,20 +51,6 @@ impl Compositor {
         ));
         resources.text_pipeline = Some(TextPipeline::new(device, queue, surface_format));
 
-        // Material pipeline is always created here, so the region blur
-        // pool must be too — they're paired.
-        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
-            (width, height),
-            self.state.backdrop_config.effective_capture_scale(),
-        );
-        resources.region_blur_pool = Some(RegionBlurPool::new(
-            device,
-            self.state.max_backdrop_regions,
-            blur_w,
-            blur_h,
-            surface_format,
-        )?);
-
         self.resources = Some(resources);
 
         Ok(())
@@ -434,18 +420,20 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
-            self.state.physical_size,
-            self.state.backdrop_config.effective_capture_scale(),
-        );
-
-        resources.region_blur_pool = Some(RegionBlurPool::new(
-            device,
-            max_regions,
-            blur_w,
-            blur_h,
-            format,
-        )?);
+        if resources.region_blur_pool.is_some() {
+            let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
+                self.state.physical_size,
+                self.state.backdrop_config.effective_capture_scale(),
+            );
+            resources.region_blur_pool = Some(crate::compositor::RegionBlurPool::new(
+                device,
+                max_regions,
+                blur_w,
+                blur_h,
+                format,
+            )?);
+            resources.clear_blur_bind_group_caches();
+        }
 
         if let Some(ref mut material_pipeline) = resources.material_pipeline {
             material_pipeline.set_max_regions(max_regions);
@@ -467,11 +455,15 @@ impl Compositor {
     /// [`set_max_backdrop_regions`](Self::set_max_backdrop_regions).
     pub fn max_backdrop_regions(&self) -> Option<usize> {
         let resources = self.resources.as_ref()?;
-        Some(if resources.material_pipeline.is_some() {
-            resources.backdrop_region_capacity()
-        } else {
-            self.state.max_backdrop_regions
-        })
+        Some(
+            match (&resources.region_blur_pool, &resources.material_pipeline) {
+                (Some(_), Some(_)) => resources.backdrop_region_capacity(),
+                (None, Some(pipeline)) => {
+                    pipeline.max_regions().min(self.state.max_backdrop_regions)
+                }
+                _ => self.state.max_backdrop_regions,
+            },
+        )
     }
 
     // ========================================================================

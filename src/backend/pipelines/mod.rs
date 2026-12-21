@@ -186,13 +186,14 @@ pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(
 /// Per-frame pool of `(Buffer, BindGroup)` uniform slots.
 ///
 /// Each pass within a single submission acquires its own disjoint slot (so
-/// `queue.write_buffer` calls never overwrite an earlier pass's uniforms in the
-/// same submit), and [`reset`](Self::reset) rewinds the cursor at the start of
-/// the next frame so buffers and bind groups are reused with zero GPU
-/// allocations in steady state.
+/// writes never overwrite an earlier pass's uniforms in the same submit), and
+/// [`reset`](Self::reset) rewinds the cursor at the start of the next frame so
+/// buffers and bind groups are reused with zero GPU allocations in steady
+/// state. Each slot remembers the bytes last uploaded so unchanged uniforms
+/// across frames skip GPU uploads altogether.
 #[derive(Default)]
 pub(crate) struct UniformSlotPool {
-    slots: std::cell::RefCell<Vec<(wgpu::Buffer, wgpu::BindGroup)>>,
+    slots: std::cell::RefCell<Vec<(wgpu::Buffer, wgpu::BindGroup, Vec<u8>)>>,
     cursor: std::cell::Cell<usize>,
 }
 
@@ -202,9 +203,10 @@ impl UniformSlotPool {
         self.cursor.set(0);
     }
 
-    /// Acquires the next slot, writes `uniforms` into its buffer via `queue`,
-    /// and returns a clone of its bind group (creating a new slot only when the
-    /// frame exceeds the pool's high-water mark).
+    /// Acquires the next slot, writes `uniforms` into its buffer via `queue`
+    /// only when its bytes differ from the slot's last upload, and returns a
+    /// clone of its bind group (creating a new slot only when the frame exceeds
+    /// the pool's high-water mark).
     pub(crate) fn acquire<T: bytemuck::Pod>(
         &self,
         device: &wgpu::Device,
@@ -213,11 +215,16 @@ impl UniformSlotPool {
         uniforms: &T,
         build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
     ) -> wgpu::BindGroup {
+        let bytes = bytemuck::bytes_of(uniforms);
         let idx = self.cursor.get();
         self.cursor.set(idx + 1);
         let mut slots = self.slots.borrow_mut();
-        if let Some((buffer, bind_group)) = slots.get(idx) {
-            queue.write_buffer(buffer, 0, bytemuck::bytes_of(uniforms));
+        if let Some((buffer, bind_group, last_bytes)) = slots.get_mut(idx) {
+            if last_bytes.as_slice() != bytes {
+                queue.write_buffer(buffer, 0, bytes);
+                last_bytes.clear();
+                last_bytes.extend_from_slice(bytes);
+            }
             return bind_group.clone();
         }
         let buffer = allocate::buffer_for::<T>(
@@ -225,9 +232,46 @@ impl UniformSlotPool {
             label,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(uniforms));
+        queue.write_buffer(&buffer, 0, bytes);
         let bind_group = build_bind_group(&buffer);
-        slots.push((buffer, bind_group.clone()));
+        slots.push((buffer, bind_group.clone(), bytes.to_vec()));
+        bind_group
+    }
+
+    /// Like [`acquire`](Self::acquire), staging changed bytes through
+    /// `uploader` onto `encoder` instead of allocating a transient staging
+    /// buffer per call via `queue.write_buffer`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn acquire_staged<T: bytemuck::Pod>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        label: &str,
+        uniforms: &T,
+        build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
+    ) -> wgpu::BindGroup {
+        let bytes = bytemuck::bytes_of(uniforms);
+        let idx = self.cursor.get();
+        self.cursor.set(idx + 1);
+        let mut slots = self.slots.borrow_mut();
+        if let Some((buffer, bind_group, last_bytes)) = slots.get_mut(idx) {
+            if last_bytes.as_slice() != bytes {
+                uploader.write(encoder, queue, buffer, 0, bytes);
+                last_bytes.clear();
+                last_bytes.extend_from_slice(bytes);
+            }
+            return bind_group.clone();
+        }
+        let buffer = allocate::buffer_for::<T>(
+            device,
+            label,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        uploader.write(encoder, queue, &buffer, 0, bytes);
+        let bind_group = build_bind_group(&buffer);
+        slots.push((buffer, bind_group.clone(), bytes.to_vec()));
         bind_group
     }
 }

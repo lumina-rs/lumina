@@ -527,6 +527,7 @@ fn upload_text_instances(
     resources: &mut CompositorResources,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
     min_z: f32,
     max_z: f32,
 ) -> Result<u64, CompositorError> {
@@ -549,26 +550,35 @@ fn upload_text_instances(
         resources.ensure_color_text_pipeline(device, queue);
     }
 
-    resources.sync_glyph_styles(device, queue)?;
+    resources.sync_glyph_styles_staged(device, queue, encoder)?;
+    let uploader = &mut resources.staging_uploader;
     let raster = upload_glyphs(
         resources.text.text_instance_buffer.as_mut(),
         device,
         queue,
+        encoder,
+        uploader,
         &state.text.scaled_text_buffer,
     )? + upload_glyphs(
         resources.text.styled_text_instance_buffer.as_mut(),
         device,
         queue,
+        encoder,
+        uploader,
         &state.text.scaled_styled_text_buffer,
     )? + upload_glyphs(
         resources.text.vibrant_text_instance_buffer.as_mut(),
         device,
         queue,
+        encoder,
+        uploader,
         &state.text.scaled_vibrant_text_buffer,
     )? + upload_glyphs(
         resources.text.color_text_instance_buffer.as_mut(),
         device,
         queue,
+        encoder,
+        uploader,
         &state.text.scaled_color_text_buffer,
     )?;
 
@@ -582,6 +592,8 @@ fn upload_text_instances(
                 resources.text.sdf_text_instance_buffer.as_mut(),
                 device,
                 queue,
+                encoder,
+                uploader,
                 &state.text.scaled_sdf_text_buffer,
             )?)
     }
@@ -597,13 +609,15 @@ fn upload_glyphs<T: bytemuck::Pod>(
     buffer: Option<&mut crate::compositor::resources::InstanceBuffer<T>>,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    uploader: &mut crate::backend::staging::StagingUploader,
     instances: &[T],
 ) -> Result<u64, CompositorError> {
     if instances.is_empty() {
         return Ok(0);
     }
     let buffer = buffer.ok_or(CompositorError::TextNotEnabled)?;
-    let (_, stats, _) = buffer.upload_delta(device, queue, instances);
+    let (_, stats, _) = buffer.upload_delta_staged(device, queue, encoder, uploader, instances);
     Ok(stats.bytes_uploaded)
 }
 
@@ -1558,6 +1572,7 @@ pub(crate) fn prepare_batch_text(
     resources: &mut CompositorResources,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
     render_data: &SortedRenderData,
     scale: f32,
 ) -> Result<HashMap<usize, TextBatchRange>, CompositorError> {
@@ -1618,6 +1633,7 @@ pub(crate) fn prepare_batch_text(
         resources,
         device,
         queue,
+        encoder,
         render_data.min_z,
         render_data.max_z,
     )?;

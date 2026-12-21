@@ -607,6 +607,14 @@ impl Compositor {
     /// The style table still holds the call's appearances here (the next
     /// epoch clears it), so its polygon IDs are the rows the call drew,
     /// instances a caller converted in an earlier frame included.
+    /// Unmaps every staging belt chunk written during this render call and
+    /// schedules automatic re-mapping once `encoder` is submitted.
+    pub(crate) fn finish_staging(&mut self, encoder: &wgpu::CommandEncoder) {
+        if let Some(resources) = self.resources.as_mut() {
+            resources.staging_uploader.finish(encoder);
+        }
+    }
+
     pub(crate) fn end_render_call(&mut self) {
         self.state.flat_quad_orders.clear();
         let Some(resources) = self.resources.as_mut() else {
@@ -627,6 +635,7 @@ impl Compositor {
             .fidelity
             .note_dropped(crate::compositor::Dropped::TableFull, dropped);
         resources.text.end_render_call(&mut self.state.fidelity);
+        self.tick_idle_blur_pool();
     }
 
     /// Clears all pipeline bind group caches.

@@ -314,16 +314,87 @@ fn compositor_region_capacity_is_the_lesser_of_pool_and_pipeline() {
         .as_ref()
         .expect("initialized");
     assert!(
-        resources.region_blur_pool.as_ref().unwrap().capacity() >= 12,
-        "pool should hold at least the requested capacity"
+        resources.region_blur_pool.is_none(),
+        "blur pool stays unallocated until a frame actually blurs a backdrop region"
     );
     assert_eq!(harness.compositor().max_backdrop_regions(), Some(12));
 
     let region = crate::compositor::BackdropRegion::default_at(40.0, 40.0, 100.0, 80.0);
     harness
         .render_with_backdrop(&[], &[region], &[], wgpu::Color::BLACK)
-        .expect("a backdrop frame builds the material pipeline");
+        .expect("a backdrop frame builds the material pipeline and lazy blur pool");
+    let resources = harness
+        .compositor()
+        .resources
+        .as_ref()
+        .expect("initialized");
+    assert!(
+        resources.region_blur_pool.as_ref().unwrap().capacity() >= 12,
+        "pool should hold at least the requested capacity once allocated"
+    );
     assert_eq!(harness.compositor().max_backdrop_regions(), Some(12));
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn idle_region_blur_pool_releases_after_idle_blur_pool_frames() {
+    use crate::compositor::compositor::IDLE_BLUR_POOL_FRAMES;
+    use crate::testing::CompositorTestHarness;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 150)).expect("create harness");
+    assert!(
+        harness
+            .compositor()
+            .resources
+            .as_ref()
+            .expect("initialized")
+            .region_blur_pool
+            .is_none(),
+        "blur pool starts unallocated before any backdrop frame"
+    );
+
+    let region = crate::compositor::BackdropRegion::default_at(20.0, 20.0, 80.0, 60.0);
+    harness
+        .render_with_backdrop(&[], &[region], &[], wgpu::Color::BLACK)
+        .expect("backdrop frame allocates pool lazily");
+    assert!(
+        harness
+            .compositor()
+            .resources
+            .as_ref()
+            .expect("initialized")
+            .region_blur_pool
+            .is_some()
+    );
+
+    // Pool stays warm up to IDLE_BLUR_POOL_FRAMES consecutive non-backdrop calls.
+    for _ in 0..IDLE_BLUR_POOL_FRAMES {
+        harness.compositor_mut().end_render_call();
+    }
+    assert!(
+        harness
+            .compositor()
+            .resources
+            .as_ref()
+            .expect("initialized")
+            .region_blur_pool
+            .is_some(),
+        "pool should stay warm within IDLE_BLUR_POOL_FRAMES"
+    );
+
+    // One call past IDLE_BLUR_POOL_FRAMES drops the pool.
+    harness.compositor_mut().end_render_call();
+    assert!(
+        harness
+            .compositor()
+            .resources
+            .as_ref()
+            .expect("initialized")
+            .region_blur_pool
+            .is_none(),
+        "pool should release once idle past IDLE_BLUR_POOL_FRAMES"
+    );
 }
 
 #[test]

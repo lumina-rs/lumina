@@ -353,6 +353,7 @@ impl Compositor {
             quiescent,
             cursor,
         );
+        self.finish_staging(encoder);
         self.content_layer_cache.clear_frame_epochs();
         self.end_render_call();
         recorded
@@ -397,6 +398,7 @@ impl Compositor {
         #[cfg(feature = "profiler")]
         let t_prep = web_time::Instant::now();
         let prepared = self.prepare_clipped_frame(
+            encoder,
             groups,
             clear_color,
             time,
@@ -1052,13 +1054,15 @@ impl Compositor {
                     let rtt_frame_bind_group = {
                         let resources = self
                             .resources
-                            .as_ref()
+                            .as_mut()
                             .ok_or(CompositorError::NotInitialized)?;
                         let rtt_uniforms = prepared
                             .frame_uniforms
                             .for_rtt([target.width as f32, target.height as f32], *origin);
-                        resources.sdf_pipeline.create_frame_bind_group(
+                        resources.sdf_pipeline.create_frame_bind_group_staged(
                             &prepared.device,
+                            encoder,
+                            &mut resources.staging_uploader,
                             &rtt_uniforms,
                             None,
                         )
@@ -1186,13 +1190,15 @@ impl Compositor {
                 let rtt_frame_bind_group = {
                     let resources = self
                         .resources
-                        .as_ref()
+                        .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
                     let rtt_uniforms = prepared
                         .frame_uniforms
                         .for_rtt([target.width as f32, target.height as f32], *origin);
-                    resources.sdf_pipeline.create_frame_bind_group(
+                    resources.sdf_pipeline.create_frame_bind_group_staged(
                         &prepared.device,
+                        encoder,
+                        &mut resources.staging_uploader,
                         &rtt_uniforms,
                         None,
                     )
@@ -1810,14 +1816,18 @@ impl Compositor {
             let screen_frame_bind_group = {
                 let resources = self
                     .resources
-                    .as_ref()
+                    .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
                 let uniforms = prepared
                     .frame_uniforms
                     .for_rtt([tex_w as f32, tex_h as f32], origin);
-                resources
-                    .sdf_pipeline
-                    .create_frame_bind_group(&prepared.device, &uniforms, None)
+                resources.sdf_pipeline.create_frame_bind_group_staged(
+                    &prepared.device,
+                    encoder,
+                    &mut resources.staging_uploader,
+                    &uniforms,
+                    None,
+                )
             };
 
             let layer_marker = composite.layer;

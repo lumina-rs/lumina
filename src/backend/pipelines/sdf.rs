@@ -948,6 +948,54 @@ impl SdfPipeline {
         })
     }
 
+    /// Like [`create_frame_bind_group`](Self::create_frame_bind_group), staging
+    /// changed uniform bytes through `uploader` onto `encoder` when `scene` is
+    /// `None` so animated frames avoid per-frame staging-buffer allocations.
+    pub(crate) fn create_frame_bind_group_staged(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        uniforms: &SdfFrameUniforms,
+        scene: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
+        if scene.is_none() {
+            return self.frame_uniform_pool.acquire_staged(
+                device,
+                &self.queue,
+                encoder,
+                uploader,
+                "SDF Frame Uniforms (Pooled)",
+                uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("SDF Frame Data Bind Group (Pooled)"),
+                        layout: &self.frame_data_bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(
+                                    &self.dummy_scene_view,
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Sampler(
+                                    &self.scene_capture_sampler,
+                                ),
+                            },
+                        ],
+                    })
+                },
+            );
+        }
+        self.create_frame_bind_group(device, uniforms, scene)
+    }
+
     /// Rewinds the per-frame uniform slot pool at the start of a new frame.
     pub(crate) fn reset_uniform_pool(&self) {
         self.frame_uniform_pool.reset();

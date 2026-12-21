@@ -2428,10 +2428,10 @@ mod tests {
         // to clip `inner-bars` at the top viewport edge.
         let steps: &[(&str, f32, f32, f32, bool)] = &[
             ("seed", -60.0, 0.0, 1.0, false),
-            ("inner_scroll_1_fade", -60.0, -30.0, 0.8, true),
-            ("inner_scroll_2_fade", -60.0, -70.0, 0.5, true),
-            ("inner_scroll_3_fade", -60.0, -110.0, 1.0, true),
-            ("outer_scroll_top_clip", -180.0, -110.0, 0.7, true),
+            ("inner_scroll_1_fade", -60.0, -25.0, 0.8, true),
+            ("inner_scroll_2_fade", -60.0, -50.0, 0.5, true),
+            ("inner_scroll_3_fade", -60.0, -75.0, 1.0, true),
+            ("outer_scroll_top_clip", -180.0, -75.0, 0.7, true),
             ("outer_scroll_return", -60.0, -40.0, 0.4, true),
         ];
 

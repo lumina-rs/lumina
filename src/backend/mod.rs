@@ -183,6 +183,7 @@ mod runs;
 pub mod screenshot;
 #[doc(hidden)]
 pub mod shaders;
+pub(crate) mod staging;
 pub mod style_buffer;
 mod table_rows;
 pub mod textures;

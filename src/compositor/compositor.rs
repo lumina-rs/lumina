@@ -35,7 +35,7 @@ use crate::compositor::config::{BackdropConfig, BlurAlgorithm};
 use crate::compositor::error::CompositorError;
 use crate::compositor::feedback::FeedbackConfig;
 use crate::compositor::occlusion::OcclusionTracker;
-use crate::compositor::region_blur_pool::{DEFAULT_MAX_REGIONS, RegionBlurPool};
+use crate::compositor::region_blur_pool::DEFAULT_MAX_REGIONS;
 #[cfg(feature = "text")]
 use crate::compositor::resources::InstanceBuffer;
 use crate::compositor::resources::{CompositorResources, TextResources};
@@ -68,11 +68,16 @@ pub(super) const IDLE_SCRATCH_SCREENS: u64 = 1;
 /// `ContentLayerCache` retains in its grace LRU so workspace/tab switches back
 /// to a prior panel reuse warm textures without GPU reallocation or full
 /// Phase 0b redraws.
-pub(super) const IDLE_SCROLL_CACHE_SCREENS: u64 = 3;
+pub(super) const IDLE_SCROLL_CACHE_SCREENS: u64 = 2;
 
 /// Frames an unmounted cached scroll-container RTT may stay in the grace LRU
 /// before aging out even when below [`IDLE_SCROLL_CACHE_SCREENS`].
 pub(super) const IDLE_SCROLL_CACHE_FRAMES: u64 = 300;
+
+/// Consecutive frames with no backdrop-blur regions after which the lazily
+/// allocated `RegionBlurPool` releases its GPU texture arrays back to the OS.
+/// Matches [`IDLE_SCROLL_CACHE_FRAMES`] (~2.5 s at 120 Hz / 5 s at 60 Hz).
+pub(super) const IDLE_BLUR_POOL_FRAMES: u64 = 300;
 
 /// The instance buffers a text draw reads its glyphs from.
 #[cfg(feature = "text")]
@@ -173,6 +178,11 @@ pub struct Compositor {
     /// [`profiler()`](Self::profiler) and [`profiler_mut()`](Self::profiler_mut).
     #[cfg(feature = "profiler")]
     pub(crate) profiler: super::profiler::Profiler,
+
+    /// Whether the current render call used `RegionBlurPool`.
+    blur_pool_used_this_frame: bool,
+    /// Consecutive render calls with no backdrop blur while `RegionBlurPool` is allocated.
+    blur_pool_idle_frames: u64,
 
     /// Post-frame-1 background pipeline warmup receiver (native only).
     /// Eliminates first-interaction shader compilation stalls without delaying cold start.
@@ -336,8 +346,41 @@ impl Compositor {
             frame_tracker: None,
             #[cfg(feature = "profiler")]
             profiler: super::profiler::Profiler::new(),
+            blur_pool_used_this_frame: false,
+            blur_pool_idle_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             background_warmup: BackgroundWarmup::Idle,
+        }
+    }
+
+    /// Marks the blur pool as active in the current render call so it is not
+    /// aged out at [`end_render_call`](Self::end_render_call).
+    pub(crate) fn note_blur_pool_used(&mut self) {
+        self.blur_pool_used_this_frame = true;
+        self.blur_pool_idle_frames = 0;
+    }
+
+    /// Releases the lazily allocated `RegionBlurPool` after
+    /// [`IDLE_BLUR_POOL_FRAMES`] consecutive render calls with no backdrop
+    /// blur, reclaiming its GPU texture arrays while keeping rapid modal
+    /// open/close transitions warm.
+    pub(crate) fn tick_idle_blur_pool(&mut self) {
+        if std::mem::take(&mut self.blur_pool_used_this_frame) {
+            return;
+        }
+        let Some(resources) = self.resources.as_mut() else {
+            return;
+        };
+        if resources.region_blur_pool.is_none() {
+            self.blur_pool_idle_frames = 0;
+            return;
+        }
+        self.blur_pool_idle_frames += 1;
+        if self.blur_pool_idle_frames > IDLE_BLUR_POOL_FRAMES {
+            resources.region_blur_pool = None;
+            resources.clear_blur_bind_group_caches();
+            self.state.blur_cache.clear();
+            self.blur_pool_idle_frames = 0;
         }
     }
 
@@ -535,25 +578,6 @@ impl Compositor {
             resources.color_text_pipeline = color_text_pipeline;
             resources.styled_text_pipeline = styled_text_pipeline;
             resources.vibrant_text_pipeline = vibrant_text_pipeline;
-            // Pre-create region blur pool whenever the material pipeline is
-            // present. These two are paired: the material pipeline consumes
-            // per-region uniforms from the pool, and every clipped-path
-            // backdrop pass assumes the pool exists. Keeping them tied at
-            // creation time avoids mid-frame lazy init skew with the
-            // current viewport (see: pool dims vs physical_size).
-            if resources.material_pipeline.is_some() {
-                let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
-                    (width, height),
-                    state.backdrop_config.effective_capture_scale(),
-                );
-                resources.region_blur_pool = Some(RegionBlurPool::new(
-                    &device,
-                    state.max_backdrop_regions,
-                    blur_w,
-                    blur_h,
-                    surface_format,
-                )?);
-            }
 
             // High-level text resources (if enabled and text feature available)
             #[cfg(feature = "text")]
@@ -689,6 +713,8 @@ impl Compositor {
             frame_tracker: None,
             #[cfg(feature = "profiler")]
             profiler: super::profiler::Profiler::new(),
+            blur_pool_used_this_frame: false,
+            blur_pool_idle_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             background_warmup: BackgroundWarmup::Idle,
         })
@@ -883,10 +909,6 @@ impl Compositor {
             };
             let mut disconnected = false;
             let device = self.state.stored_device.clone();
-            let format = self.state.surface_format;
-            let max_regions = self.state.max_backdrop_regions;
-            let phys = self.state.physical_size;
-            let capture_scale = self.state.backdrop_config.effective_capture_scale();
 
             if let Some(resources) = self.resources.as_mut() {
                 loop {
@@ -929,20 +951,6 @@ impl Compositor {
                                             dev,
                                             resources.polygons.gpu_buffer(),
                                         );
-                                        if resources.region_blur_pool.is_none()
-                                            && let Some(fmt) = format
-                                        {
-                                            let (bw, bh) =
-                                                crate::compositor::region_blur_pool::slot_size_for(
-                                                    phys,
-                                                    capture_scale,
-                                                );
-                                            if let Ok(pool) =
-                                                RegionBlurPool::new(dev, max_regions, bw, bh, fmt)
-                                            {
-                                                resources.region_blur_pool = Some(pool);
-                                            }
-                                        }
                                     }
                                     resources.material_pipeline = Some(*p);
                                 }
@@ -1109,18 +1117,6 @@ impl Compositor {
                     // would composite nothing.
                     pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
                     resources.material_pipeline = Some(pipeline);
-                    // Pair the pool with the pipeline so downstream
-                    // render paths never see a material pipeline without
-                    // a matching pool.
-                    if resources.region_blur_pool.is_none() {
-                        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
-                            self.state.physical_size,
-                            self.state.backdrop_config.effective_capture_scale(),
-                        );
-                        resources.region_blur_pool = Some(RegionBlurPool::new(
-                            device, regions, blur_w, blur_h, format,
-                        )?);
-                    }
                 }
             }
             Pipeline::VibrantText => {
@@ -1253,20 +1249,6 @@ impl Compositor {
         ));
         resources.text_pipeline = Some(TextPipeline::new(&device, &queue, format));
 
-        // Material pipeline is always created here, so the region blur
-        // pool must be too — they're paired.
-        let (blur_w, blur_h) = crate::compositor::region_blur_pool::slot_size_for(
-            (width, height),
-            state.backdrop_config.effective_capture_scale(),
-        );
-        resources.region_blur_pool = Some(RegionBlurPool::new(
-            &device,
-            state.max_backdrop_regions,
-            blur_w,
-            blur_h,
-            format,
-        )?);
-
         let gpu_timestamps =
             super::gpu_timestamps::GpuTimestamps::try_new(&device, &queue, "from_device");
 
@@ -1284,6 +1266,8 @@ impl Compositor {
             frame_tracker: None,
             #[cfg(feature = "profiler")]
             profiler: super::profiler::Profiler::new(),
+            blur_pool_used_this_frame: false,
+            blur_pool_idle_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             background_warmup: BackgroundWarmup::Idle,
         })

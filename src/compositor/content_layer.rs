@@ -1,8 +1,8 @@
 //! Content layer caching for scroll containers.
 //!
 //! A `cache_scroll_content` container renders once at a **canonical offset**
-//! into a texture sized to its clip rect plus **overscan margins** (up to one
-//! viewport per scrolled axis, clamped to the content that exists beyond the
+//! into a texture sized to its clip rect plus **overscan margins** (up to half
+//! a viewport per scrolled axis, clamped to the content that exists beyond the
 //! current offset). Scrolling is then served by **moving the blit source
 //! window** across that texture — zero re-rendering while the offset stays
 //! within the recorded coverage. The blit delta snaps to whole physical
@@ -122,8 +122,9 @@ pub struct ContentLayerEntry {
 }
 
 /// Default overscan per scrolled axis, as a fraction of the viewport on each
-/// side (1.0 = up to one full viewport before and after the visible window).
-pub const DEFAULT_OVERSCAN_FACTOR: f32 = 1.0;
+/// side (0.5 = up to half a viewport before and after the visible window,
+/// bounding single-axis RTT height to `2×` the viewport).
+pub const DEFAULT_OVERSCAN_FACTOR: f32 = 0.5;
 
 /// A cached container's render this frame, fitted to the device by
 /// [`fit_to_device`].
@@ -1230,18 +1231,19 @@ mod tests {
             let rebuild = tree.rebuild_counter();
 
             // Frame 1: initial render — canonical offset (0,0); at the top of
-            // the list coverage extends one viewport downward only.
+            // the list coverage extends half a viewport downward only.
+            let margin = 100.0 * DEFAULT_OVERSCAN_FACTOR;
             let f1 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
             assert!(f1.quiescent && f1.fresh == vec![("scroller".to_owned(), (0.0, 0.0))]);
             assert_eq!(
                 cache.get("scroller").expect("entry").coverage,
-                [0.0, 0.0, 0.0, 100.0]
+                [0.0, 0.0, 0.0, margin]
             );
 
-            // Scroll within coverage (window rows [60,160) ⊆ covered [0,200)):
+            // Scroll within coverage (window rows [30,130) ⊆ covered [0,150)):
             // scroll motion is not a bypass, the container stays valid, and
             // nothing re-renders — the blit serves the frame.
-            tree.set_scroll_offset_by_key("scroller", 0.0, -60.0);
+            tree.set_scroll_offset_by_key("scroller", 0.0, -30.0);
             let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
             assert!(f2.quiescent, "scroll motion alone must not bypass");
             assert!(
@@ -1249,7 +1251,7 @@ mod tests {
                 "scroll within coverage must produce zero fresh quad groups"
             );
 
-            // Past coverage (window rows [150,250) ⊄ [0,200)): this container
+            // Past coverage (window rows [150,250) ⊄ [0,150)): this container
             // — alone — re-renders at the new canonical offset, with full
             // coverage both ways now that content exists on both sides.
             tree.tick_scroll_offsets();
@@ -1263,7 +1265,7 @@ mod tests {
             );
             assert_eq!(
                 cache.get("scroller").expect("entry").coverage,
-                [0.0, 100.0, 0.0, 100.0]
+                [0.0, margin, 0.0, margin]
             );
 
             // Steady state — and scrolling back within the new coverage —
@@ -1271,7 +1273,7 @@ mod tests {
             tree.tick_scroll_offsets();
             let f4 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
             assert!(f4.quiescent && f4.fresh.is_empty());
-            tree.set_scroll_offset_by_key("scroller", 0.0, -90.0);
+            tree.set_scroll_offset_by_key("scroller", 0.0, -120.0);
             let f5 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
             assert!(
                 f5.fresh.is_empty(),
@@ -1652,13 +1654,13 @@ mod tests {
             );
 
             // Frame 2: first quiescent settle frame at steady scale 0.6 validates the
-            // entry and restores full scaled overscan (60px).
+            // entry and restores full scaled overscan (60px * DEFAULT_OVERSCAN_FACTOR = 30px).
             let f2 = drive_frame(&mut tree, &mut state, &mut cache, &target, 1.0, rebuild);
             assert!(f2.quiescent);
             assert_eq!(f2.fresh.len(), 1);
             let cov2 = cache.get("scroller").expect("entry").coverage;
             assert!(
-                cov2[3] > 50.0,
+                (cov2[3] - 60.0 * DEFAULT_OVERSCAN_FACTOR).abs() < 1.0,
                 "settle frame must restore full scaled overscan, got {cov2:?}"
             );
 

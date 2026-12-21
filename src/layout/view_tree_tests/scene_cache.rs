@@ -1165,33 +1165,34 @@ fn scroller_info(tree: &mut ViewTree) -> crate::layout::ScrollContainerInfo {
 
 #[test]
 fn overscan_clamps_to_content_edges() {
-    // Viewport 100 tall, content 600, factor 1.0 → each vertical margin
-    // wants 100px but is clamped to the content that exists on that side.
+    // Viewport 100 tall, content 600, factor 0.5 → each vertical margin
+    // wants 50px but is clamped to the content that exists on that side.
     // The horizontal axis can't scroll → zero coverage.
+    let margin = 100.0 * crate::compositor::content_layer::DEFAULT_OVERSCAN_FACTOR;
 
     // Top of the list: nothing above, a full margin below.
     let mut tree = overscan_tree();
     let info = scroller_info(&mut tree);
-    assert_eq!(info.overscan, [0.0, 0.0, 0.0, 100.0]);
+    assert_eq!(info.overscan, [0.0, 0.0, 0.0, margin]);
 
     // Mid-list: full margins both ways.
     let mut tree = overscan_tree();
     tree.set_scroll_offset_by_key("scroller", 0.0, -250.0);
     let info = scroller_info(&mut tree);
-    assert_eq!(info.overscan, [0.0, 100.0, 0.0, 100.0]);
+    assert_eq!(info.overscan, [0.0, margin, 0.0, margin]);
 
     // Bottom of the list (offset -500 shows rows [500, 600)): a full margin
     // above, nothing below.
     let mut tree = overscan_tree();
     tree.set_scroll_offset_by_key("scroller", 0.0, -500.0);
     let info = scroller_info(&mut tree);
-    assert_eq!(info.overscan, [0.0, 100.0, 0.0, 0.0]);
+    assert_eq!(info.overscan, [0.0, margin, 0.0, 0.0]);
 
     // Near the top (offset -30): only 30px of content exists above.
     let mut tree = overscan_tree();
     tree.set_scroll_offset_by_key("scroller", 0.0, -30.0);
     let info = scroller_info(&mut tree);
-    assert_eq!(info.overscan, [0.0, 30.0, 0.0, 100.0]);
+    assert_eq!(info.overscan, [0.0, 30.0, 0.0, margin]);
 }
 
 #[test]
@@ -1275,13 +1276,14 @@ fn overscan_content_survives_culling_and_clip() {
 
     // The group's clip is the coverage window (viewport + bottom margin),
     // not the viewport, and not intersected with ancestors.
+    let margin = 100.0 * crate::compositor::content_layer::DEFAULT_OVERSCAN_FACTOR;
     let group_clip = scene
         .quad_groups
         .iter()
         .find(|g| g.scroll_container_key.as_deref() == Some("scroller"))
         .and_then(|g| g.clip_rect)
         .expect("scroll group has a clip");
-    assert_eq!(group_clip, [0.0, 0.0, 200.0, 200.0]);
+    assert_eq!(group_clip, [0.0, 0.0, 200.0, 100.0 + margin]);
 
     // The info's blit window stays the visible viewport.
     let info = scene
@@ -1290,7 +1292,7 @@ fn overscan_content_survives_culling_and_clip() {
         .find(|sc| sc.key == "scroller")
         .unwrap();
     assert_eq!(info.clip, [0.0, 0.0, 200.0, 100.0]);
-    assert_eq!(info.overscan, [0.0, 0.0, 0.0, 100.0]);
+    assert_eq!(info.overscan, [0.0, 0.0, 0.0, margin]);
 }
 
 #[test]

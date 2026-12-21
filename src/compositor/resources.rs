@@ -700,12 +700,33 @@ impl TrackedBuffer {
     /// time — see the type-level docs. In release builds this forwards directly
     /// to `queue.write_buffer`.
     pub fn write(&mut self, queue: &wgpu::Queue, offset: u64, data: &[u8]) {
+        self.record_write_range(offset, data.len());
+        queue.write_buffer(&self.inner, offset, data);
+    }
+
+    /// Writes `data` at `offset` through `uploader` onto `encoder`, preserving
+    /// the debug overlapping-write check while avoiding per-call staging buffer
+    /// allocations.
+    pub(crate) fn write_staged(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        queue: &wgpu::Queue,
+        offset: u64,
+        data: &[u8],
+    ) {
+        self.record_write_range(offset, data.len());
+        uploader.write(encoder, queue, &self.inner, offset, data);
+    }
+
+    #[inline]
+    fn record_write_range(&mut self, offset: u64, len: usize) {
         #[cfg(debug_assertions)]
         {
-            let new_range = offset..offset + data.len() as u64;
+            let new_range = offset..offset + len as u64;
             // Empty writes touch no bytes and can't clobber anything; skip both
             // the check and the log so adjacent zero-length writes never alias.
-            if !data.is_empty() {
+            if len > 0 {
                 let clobbered = self
                     .writes_this_frame
                     .iter()
@@ -724,7 +745,8 @@ impl TrackedBuffer {
                 self.writes_this_frame.push(new_range);
             }
         }
-        queue.write_buffer(&self.inner, offset, data);
+        #[cfg(not(debug_assertions))]
+        let _ = (offset, len);
     }
 
     /// Returns a slice of the underlying buffer for binding to a render pass.
@@ -883,6 +905,63 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
             index += now.len();
             rest = later;
         }
+    }
+
+    /// Writes `instances` from instance `start` on through `uploader`.
+    fn write_at_staged(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        queue: &wgpu::Queue,
+        start: usize,
+        instances: &[T],
+    ) {
+        let (mut index, mut rest) = (start, instances);
+        while !rest.is_empty() {
+            let local = index % self.per_chunk;
+            let (now, later) = rest.split_at((self.per_chunk - local).min(rest.len()));
+            if let Some(chunk) = self.chunks.get_mut(index / self.per_chunk) {
+                chunk.write_staged(
+                    encoder,
+                    uploader,
+                    queue,
+                    (local * std::mem::size_of::<T>()) as u64,
+                    bytemuck::cast_slice(now),
+                );
+            }
+            index += now.len();
+            rest = later;
+        }
+    }
+
+    /// Like [`upload`](Self::upload), staging writes through `uploader` onto
+    /// `encoder`.
+    pub(crate) fn upload_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        instances: &[T],
+    ) -> (usize, SyncResult) {
+        let reallocated = if instances.len() > self.capacity {
+            self.grow_buffer(device, instances.len());
+            true
+        } else {
+            false
+        };
+
+        let count = instances.len();
+        self.write_at_staged(encoder, uploader, queue, 0, instances);
+        self.previous.clear();
+
+        self.len = count;
+        let sync = if reallocated {
+            SyncResult::Reallocated
+        } else {
+            SyncResult::Updated
+        };
+        (count, sync)
     }
 
     /// Uploads compact instances to the buffer, auto-growing capacity as needed.
@@ -1106,6 +1185,103 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
         } else {
             // Structural change — full re-upload (no capacity overflow, so no realloc).
             let (count, sync) = self.upload(device, queue, instances);
+            self.previous.extend_from_slice(instances);
+            debug_assert_eq!(sync, SyncResult::Updated);
+
+            (
+                count,
+                DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: count as u32,
+                    bytes_uploaded: count as u64 * instance_size,
+                    full_upload: true,
+                },
+                sync,
+            )
+        }
+    }
+
+    /// Like [`upload_delta`](Self::upload_delta), routing dirty range writes
+    /// through `uploader` onto `encoder`.
+    pub(crate) fn upload_delta_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut crate::backend::staging::StagingUploader,
+        instances: &[T],
+    ) -> (usize, DeltaUploadStats, SyncResult) {
+        if instances.is_empty() {
+            self.previous.clear();
+            self.len = 0;
+            return (0, DeltaUploadStats::default(), SyncResult::NoChanges);
+        }
+
+        let instance_size = std::mem::size_of::<T>() as u64;
+
+        if instances.len() > self.capacity {
+            let (count, sync) = self.upload_staged(device, queue, encoder, uploader, instances);
+            self.previous.extend_from_slice(instances);
+            debug_assert_eq!(sync, SyncResult::Reallocated);
+            return (
+                count,
+                DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: count as u32,
+                    bytes_uploaded: count as u64 * instance_size,
+                    full_upload: true,
+                },
+                sync,
+            );
+        }
+
+        let count = instances.len();
+
+        if count == self.previous.len() {
+            let dirty_ranges = compute_dirty_ranges(&self.previous, instances);
+
+            if dirty_ranges.is_empty() {
+                return (
+                    count,
+                    DeltaUploadStats {
+                        total_instances: count as u32,
+                        dirty_instances: 0,
+                        bytes_uploaded: 0,
+                        full_upload: false,
+                    },
+                    SyncResult::NoChanges,
+                );
+            }
+
+            let mut dirty_count = 0u32;
+            let mut bytes = 0u64;
+            for &(start, range_count) in &dirty_ranges {
+                self.write_at_staged(
+                    encoder,
+                    uploader,
+                    queue,
+                    start,
+                    &instances[start..start + range_count],
+                );
+                dirty_count += range_count as u32;
+                bytes += range_count as u64 * instance_size;
+            }
+
+            self.previous.clear();
+            self.previous.extend_from_slice(instances);
+
+            (
+                count,
+                DeltaUploadStats {
+                    total_instances: count as u32,
+                    dirty_instances: dirty_count,
+                    bytes_uploaded: bytes,
+                    full_upload: false,
+                },
+                SyncResult::Updated,
+            )
+        } else {
+            let (count, sync) = self.upload_staged(device, queue, encoder, uploader, instances);
             self.previous.extend_from_slice(instances);
             debug_assert_eq!(sync, SyncResult::Updated);
 
@@ -1536,6 +1712,9 @@ pub struct CompositorResources {
     /// storage buffer, indexed by `style_id` from [`CompactInstance`].
     pub styles: crate::backend::style_buffer::StyleBuffer,
 
+    /// Pooled staging belt for per-frame uniform, style, and instance uploads.
+    pub(crate) staging_uploader: crate::backend::staging::StagingUploader,
+
     /// Combined materials + gradients + polygons + styles bind group (group 1).
     ///
     /// This bind group contains materials, gradients, polygons, and styles storage
@@ -1798,6 +1977,7 @@ impl CompositorResources {
             gradients,
             polygons,
             styles,
+            staging_uploader: crate::backend::staging::StagingUploader::new(device),
             materials_gradients_bind_group,
             sdf_stencil_write: None,
             sdf_stencil_test: None,
@@ -1902,18 +2082,40 @@ impl CompositorResources {
             .sync(device, queue)
             .map_err(|e| crate::CompositorError::RenderFailed(e.to_string()))?;
         if style_sync.needs_bind_group_rebuild() {
-            self.materials_gradients_bind_group =
-                self.sdf_pipeline.create_materials_gradients_bind_group(
-                    device,
-                    self.materials.gpu_buffer(),
-                    self.gradients.gpu_buffer(),
-                    self.gradients.stops_gpu_buffer(),
-                    self.polygons.gpu_buffer(),
-                    self.styles.gpu_buffer(),
-                    self.materials.shadow_gpu_buffer(),
-                );
+            self.rebuild_materials_gradients_bind_group(device);
         }
         Ok(())
+    }
+
+    /// Like [`sync_styles`](Self::sync_styles), staging changed style rows
+    /// through `staging_uploader` onto `encoder`.
+    pub(crate) fn sync_styles_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), crate::CompositorError> {
+        let style_sync = self
+            .styles
+            .sync_staged(device, queue, encoder, &mut self.staging_uploader)
+            .map_err(|e| crate::CompositorError::RenderFailed(e.to_string()))?;
+        if style_sync.needs_bind_group_rebuild() {
+            self.rebuild_materials_gradients_bind_group(device);
+        }
+        Ok(())
+    }
+
+    fn rebuild_materials_gradients_bind_group(&mut self, device: &wgpu::Device) {
+        self.materials_gradients_bind_group =
+            self.sdf_pipeline.create_materials_gradients_bind_group(
+                device,
+                self.materials.gpu_buffer(),
+                self.gradients.gpu_buffer(),
+                self.gradients.stops_gpu_buffer(),
+                self.polygons.gpu_buffer(),
+                self.styles.gpu_buffer(),
+                self.materials.shadow_gpu_buffer(),
+            );
     }
 
     /// The color glyph pipeline, created on first color glyph or when
@@ -1991,6 +2193,21 @@ impl CompositorResources {
     ) -> Result<(), crate::backend::OverDeviceLimit> {
         if let Some(table) = self.text.glyph_styles.as_mut() {
             table.sync(device, queue)?;
+        }
+        Ok(())
+    }
+
+    /// Like [`sync_glyph_styles`](Self::sync_glyph_styles), staging changed
+    /// rows through `staging_uploader` onto `encoder`.
+    #[cfg(feature = "text")]
+    pub(crate) fn sync_glyph_styles_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        if let Some(table) = self.text.glyph_styles.as_mut() {
+            table.sync_staged(device, queue, encoder, &mut self.staging_uploader)?;
         }
         Ok(())
     }

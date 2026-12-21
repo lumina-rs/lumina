@@ -74,6 +74,9 @@ pub enum StyleError {
 /// is not drawn, and is counted for the frame's fidelity report.
 pub struct StyleBuffer {
     styles: Vec<InstanceStyle>,
+    /// Mirror of the rows currently resident in `gpu_buffer` so frames with
+    /// unchanged styles skip GPU uploads after `clear()`.
+    uploaded: Vec<InstanceStyle>,
     dedup_map: crate::hash::FastHashMap<u64, u32>,
     gpu_buffer: wgpu::Buffer,
     capacity: usize,
@@ -116,6 +119,7 @@ impl StyleBuffer {
         let capacity = Self::INITIAL_CAPACITY.min(max_rows);
         Ok(Self {
             styles: Vec::with_capacity(capacity),
+            uploaded: Vec::with_capacity(capacity),
             dedup_map: crate::hash::FastHashMap::with_capacity_and_hasher(
                 capacity,
                 Default::default(),
@@ -262,6 +266,10 @@ impl StyleBuffer {
 
     /// Uploads changes to GPU if dirty.
     ///
+    /// Compares the current table against the rows already resident in
+    /// `gpu_buffer` so frames whose deduplicated style table is identical to
+    /// the previous frame issue zero GPU writes.
+    ///
     /// # Returns
     ///
     /// - `SyncResult::NoChanges` if buffer was already up-to-date
@@ -272,29 +280,77 @@ impl StyleBuffer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<super::SyncResult, StyleError> {
+        self.sync_with(device, |gpu_buffer, offset, data| {
+            queue.write_buffer(gpu_buffer, offset, data);
+        })
+    }
+
+    /// Like [`sync`](Self::sync), routing changed rows through `uploader` onto
+    /// `encoder`.
+    pub(crate) fn sync_staged(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        uploader: &mut super::staging::StagingUploader,
+    ) -> Result<super::SyncResult, StyleError> {
+        self.sync_with(device, |gpu_buffer, offset, data| {
+            uploader.write(encoder, queue, gpu_buffer, offset, data);
+        })
+    }
+
+    fn sync_with(
+        &mut self,
+        device: &wgpu::Device,
+        write_fn: impl FnOnce(&wgpu::Buffer, u64, &[u8]),
+    ) -> Result<super::SyncResult, StyleError> {
         if !self.dirty {
             return Ok(super::SyncResult::NoChanges);
         }
 
         let reallocated = if self.styles.len() > self.capacity {
             self.grow_buffer(device)?;
+            self.uploaded.clear();
             true
         } else {
             false
         };
 
-        if !self.styles.is_empty() {
-            let data = bytemuck::cast_slice(&self.styles);
-            queue.write_buffer(&self.gpu_buffer, 0, data);
+        let first_diff = self.first_diff_index();
+        self.dirty = false;
+
+        if first_diff == self.styles.len() {
+            return Ok(if reallocated {
+                super::SyncResult::Reallocated
+            } else {
+                super::SyncResult::NoChanges
+            });
         }
 
-        self.dirty = false;
+        let changed = &self.styles[first_diff..];
+        let offset = (first_diff * std::mem::size_of::<InstanceStyle>()) as u64;
+        write_fn(&self.gpu_buffer, offset, bytemuck::cast_slice(changed));
+
+        self.uploaded.truncate(first_diff);
+        self.uploaded.extend_from_slice(changed);
 
         Ok(if reallocated {
             super::SyncResult::Reallocated
         } else {
             super::SyncResult::Updated
         })
+    }
+
+    /// Index of the first row where `self.styles` differs byte-for-byte from
+    /// what is currently resident in `self.gpu_buffer`.
+    fn first_diff_index(&self) -> usize {
+        let common = self.styles.len().min(self.uploaded.len());
+        for i in 0..common {
+            if bytemuck::bytes_of(&self.styles[i]) != bytemuck::bytes_of(&self.uploaded[i]) {
+                return i;
+            }
+        }
+        common
     }
 
     /// Grows the GPU buffer to accommodate more styles: twice the rows, no
