@@ -45,9 +45,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   rows (128 B) plus every per-frame uniform update in one pooled `MAP_WRITE | COPY_SRC` chunk
   (~512–768 KiB total with 2–3 frames in flight), eliminating per-write transient staging buffers
   while preventing a one-off multi-megabyte upload from pinning a giant chunk in the free list
-- **Past it:** aligned writes larger than 256 KiB fall back to `queue.write_buffer` directly;
-  nothing drawn changes
-- **Tested by:** `staging_threshold_accepts_aligned_writes_up_to_chunk_size`
+- **Past it:** aligned writes larger than the active chunk size (`min(256 KiB, device.limits().max_buffer_size)`)
+  fall back to `queue.write_buffer` directly; nothing drawn changes
+- **Tested by:** `staging_threshold_accepts_aligned_writes_up_to_chunk_size`,
+  `chunk_size_clamps_to_device_max_buffer_size`
 
 ### `DEFAULT_BUFFER_CAPACITY`
 
@@ -194,13 +195,14 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/compositor/compositor.rs`
 
-- **Value:** `2`
+- **Value:** `3`
 - **Unit:** screens of texels (physical window width × height)
 - **Bounds:** total texels of recently unmounted cached scroll-container RTTs that
   `ContentLayerCache::retain_drawn_with_grace` keeps warm across workspace/panel switches
-- **Derived from:** two full-window screens of texels covers an outgoing workspace's `2×`-overscanned
-  scroll panels (`DEFAULT_OVERSCAN_FACTOR = 0.5`) so switching back skips texture allocation and
-  full Phase 0b redraws without retaining excessive idle VRAM on 4K/5K displays
+- **Derived from:** a single full-viewport scrolled container with `DEFAULT_OVERSCAN_FACTOR = 0.5`
+  spans `2×` viewport height plus 64 px bucket rounding (just over two screens of texels), so three
+  screens of headroom guarantees at least one outgoing full-screen scroll container stays warm for
+  immediate tab switches before `IDLE_SCROLL_CACHE_FRAMES` evicts it
 - **Past it:** undrawn entries are evicted least-recently-drawn first until inactive texels fit
   within the budget; active containers drawn on the current frame are never evicted
 - **Tested by:** `retain_drawn_with_grace_keeps_recent_entries_and_evicts_past_texels_and_age`,

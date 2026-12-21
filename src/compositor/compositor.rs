@@ -67,8 +67,9 @@ pub(super) const IDLE_SCRATCH_SCREENS: u64 = 1;
 /// Screens of texels of recently unmounted cached scroll-container RTTs that
 /// `ContentLayerCache` retains in its grace LRU so workspace/tab switches back
 /// to a prior panel reuse warm textures without GPU reallocation or full
-/// Phase 0b redraws.
-pub(super) const IDLE_SCROLL_CACHE_SCREENS: u64 = 2;
+/// Phase 0b redraws. Three screens holds one full-viewport `2×`-overscanned
+/// container (`DEFAULT_OVERSCAN_FACTOR = 0.5`) including 64 px bucket rounding.
+pub(super) const IDLE_SCROLL_CACHE_SCREENS: u64 = 3;
 
 /// Frames an unmounted cached scroll-container RTT may stay in the grace LRU
 /// before aging out even when below [`IDLE_SCROLL_CACHE_SCREENS`].

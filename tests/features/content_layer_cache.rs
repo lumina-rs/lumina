@@ -769,7 +769,7 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
         pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("cached harness");
     let mut tree = striped_tree();
 
-    // Initial render at 0: canonical (0,0), coverage one viewport below.
+    // Initial render at 0: canonical (0,0), coverage half a viewport (50 px) below.
     let scene = tree.generate_clipped_scene_with_cache(&state, 1.0, &empty);
     harness
         .compositor_mut()
@@ -778,12 +778,12 @@ fn scroll_across_coverage_boundary_matches_fresh_render_every_frame() {
         .render_clipped_groups_cached(&scene.quad_groups, CLEAR, 1, &scene.scroll_containers, true)
         .expect("initial frame");
 
-    // Sweep downward in integer steps across the coverage boundary at 200:
-    // -40/-80 are blit-served, -120 crosses (window [120,220) exceeds
-    // covered [0,200)) and re-renders at a new canonical, -160/-200 are
-    // served from the re-centred coverage.
+    // Sweep downward in integer steps across the coverage boundary at 150:
+    // -20/-40 are blit-served within [0,150), -60 crosses (window [60,160)
+    // exceeds covered [0,150)) and re-renders at a new canonical covering
+    // [10,210), and -80/-100 are served from the re-centred coverage.
     let mut rerenders = 0;
-    for offset in [-40.0f32, -80.0, -120.0, -160.0, -200.0] {
+    for offset in [-20.0f32, -40.0, -60.0, -80.0, -100.0] {
         tree.tick_scroll_offsets();
         tree.set_scroll_offset_by_key("scroller", 0.0, offset);
         let cached = harness

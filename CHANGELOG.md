@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **`GlyphHinting::platform()` on iOS and iPadOS:** broadened `GlyphHinting::platform()` from `host_is_macos()` to `host_is_apple()`, so 2x/3x Retina text on iOS and iPadOS (native and Mobile Safari) draws unhinted to match Core Text and WebKit while `GlyphDilation::platform()` stays `Undilated` on iOS/iPadOS.
-- **Lowered idle text & scroll cache retention for 4K/5K HiDPI memory efficiency:** sized `SCREEN_GLYPHS` to a 1920×1080 logical viewport (4K at 2× HiDPI, cutting unused text cache retention from ~38.4 MiB to ~9.5 MiB while still retaining 100% of active-frame runs), lowered `DEFAULT_OVERSCAN_FACTOR` from `1.0` to `0.5` (`2×` vs `3×` scroll RTT height, -33% scroll VRAM), and lowered `IDLE_SCROLL_CACHE_SCREENS` from `3` to `2`.
+- **Lowered idle text & scroll cache retention for 4K/5K HiDPI memory efficiency:** sized `SCREEN_GLYPHS` to a 1920×1080 logical viewport (4K at 2× HiDPI, cutting unused text cache retention from ~38.4 MiB to ~9.5 MiB while still retaining 100% of active-frame runs) and lowered `DEFAULT_OVERSCAN_FACTOR` from `1.0` to `0.5` (`2×` vs `3×` scroll RTT height, -33% scroll VRAM).
 
 ### Fixed
 - **iOS Metal inter-stage shader variable limit (`sdf.wgsl`, `backend::device_limits`):** packed `VertexOutput`'s `shape_type`, `polygon_id`, and `vertex_count` into a single flat `vec3<u32>` (`shape_geometry`, bringing `VertexOutput` from 16 to 14 locations `0..=13`) and clamped `device_limits` `max_inter_stage_shader_variables` to the adapter ceiling (15 on iOS Metal).
