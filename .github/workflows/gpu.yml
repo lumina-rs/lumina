@@ -58,7 +58,7 @@ jobs:
       - run: >-
           cargo nextest run --features testing,hdr,text-sdf,svg,color-fonts
           --run-ignored only --no-fail-fast
-          -E 'not binary(wgsl_web_validation) and not binary(performance) and not test(/^platform::desktop::clipboard::/)'
+          -E 'not binary(wgsl_web_validation) and not (binary(testing_suite) and test(/^performance::/)) and not test(/^platform::desktop::clipboard::/)'
         env:
           LUMINA_ADAPTER: llvmpipe
       # A failing reftest writes its reference, its render and their
