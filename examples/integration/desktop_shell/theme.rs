@@ -134,17 +134,34 @@ impl DesktopTheme {
         }
     }
 
-    /// Measured glass material for the Inspector window (or `None` in solid fallback).
-    pub fn inspector_material(&self) -> Option<Material> {
+    /// Analytical SDF drop-shadow parameters `(softness, color, offset)` for
+    /// desktop windows — rendered directly in the SDF quad pass with zero
+    /// offscreen `FilterLayer` RTT or Gaussian blur passes.
+    pub fn window_shadow_params(&self, focus_t: f32) -> (f32, Color, [f32; 2]) {
+        let t = focus_t.clamp(0.0, 1.0);
+        let y_off = 6.0 + t * 10.0;
+        let blur = 16.0 + t * 18.0;
+        let alpha = match self.scheme {
+            ColorScheme::Dark => 0.34 + t * 0.24,
+            ColorScheme::Light => 0.14 + t * 0.14,
+        };
+        (blur, Color::BLACK.with_alpha(alpha), [0.0, y_off])
+    }
+
+    /// Measured glass material for the Inspector window with its focus-interpolated
+    /// analytical SDF shadow attached directly (zero extra offscreen RTT passes).
+    pub fn inspector_material_with_shadow(&self, focus_t: f32) -> Option<Material> {
         if self.solid_fallback {
             return None;
         }
-        match self.glass_preset {
-            GlassPreset::Regular => Some(Material::glass(GlassVariant::Regular, self.scheme)),
-            GlassPreset::Clear => Some(Material::glass(GlassVariant::Clear, self.scheme)),
-            GlassPreset::Subtle => Some(Material::glass_subtle()),
-            GlassPreset::Solid => None,
-        }
+        let mat = match self.glass_preset {
+            GlassPreset::Regular => Material::glass(GlassVariant::Regular, self.scheme),
+            GlassPreset::Clear => Material::glass(GlassVariant::Clear, self.scheme),
+            GlassPreset::Subtle => Material::glass_subtle(),
+            GlassPreset::Solid => return None,
+        };
+        let (blur, color, offset) = self.window_shadow_params(focus_t);
+        Some(mat.shadow(blur, color, offset))
     }
 
     /// Measured glass material for the top Menu Bar and Switcher/Compositor overlays.
@@ -175,24 +192,8 @@ impl DesktopTheme {
         Some(Material::glass(GlassVariant::Tooltip, self.scheme))
     }
 
-    /// Focus-interpolated `Filter::DropShadow` for desktop window elevation.
-    /// Tightens and softens smoothly as focus shifts between windows.
-    pub fn window_shadow(&self, focus_t: f32) -> FilterChain {
-        let t = focus_t.clamp(0.0, 1.0);
-        let y_off = 6.0 + t * 10.0;
-        let blur = 16.0 + t * 18.0;
-        let alpha = match self.scheme {
-            ColorScheme::Dark => 0.34 + t * 0.24,
-            ColorScheme::Light => 0.14 + t * 0.14,
-        };
-        FilterChain::new(Filter::DropShadow {
-            offset: [0.0, y_off],
-            blur,
-            color: Color::BLACK.with_alpha(alpha),
-        })
-    }
-
-    /// Elevation shadow for the floating Dock and modal HUDs.
+    /// Elevation shadow for the compact Floating Dock and modal HUDs
+    /// (exercises `Filter::DropShadow` with cross-frame `LayerFilterCache` hits).
     pub fn chrome_shadow(&self) -> FilterChain {
         let alpha = match self.scheme {
             ColorScheme::Dark => 0.46,
@@ -215,8 +216,9 @@ impl DesktopTheme {
 }
 
 /// Three stacked procedural gradients forming one atmospheric wallpaper:
-/// base linear wash, off-center focal radial glow, and a subtle periodic
-/// architectural ribbon exercising `Gradient::period_px` + `phase_px`.
+/// base linear wash and two off-center focal radial glows. The periodic
+/// architectural ribbon is built separately by [`wallpaper_periodic_gradient`]
+/// so `ambient_drift` can patch only `"wp-periodic"`.
 pub struct WallpaperLayers {
     /// Base backdrop wash.
     pub base: GradientDefinition,
@@ -224,16 +226,77 @@ pub struct WallpaperLayers {
     pub glow_primary: GradientDefinition,
     /// Secondary counter-glow for color contrast behind moving glass.
     pub glow_secondary: GradientDefinition,
-    /// Periodic linear or conic architectural ribbon (`period_px` + `phase_px`).
-    pub periodic_band: GradientDefinition,
 }
 
-/// Builds the three curated procedural wallpapers in Light or Dark polarity.
-pub fn wallpaper_layers(
+/// Builds only the periodic architectural band gradient (`Gradient::period_px`
+/// + `phase_px`) for fast surgical `patch_subtree("wp-periodic", ...)` frames.
+pub fn wallpaper_periodic_gradient(
     preset: WallpaperPreset,
     scheme: ColorScheme,
     phase_px: f32,
-) -> WallpaperLayers {
+) -> GradientDefinition {
+    match (preset, scheme) {
+        (WallpaperPreset::Solstice, ColorScheme::Dark) => Gradient::conic()
+            .center(0.46, 0.52)
+            .period_px(360.0)
+            .phase_px(phase_px)
+            .stop(Color::WHITE.with_alpha(0.00), 0.0)
+            .stop(Color::hex(0x93C5FD).with_alpha(0.08), 0.25)
+            .stop(Color::WHITE.with_alpha(0.00), 0.52)
+            .stop(Color::hex(0xC4B5FD).with_alpha(0.06), 0.78)
+            .stop(Color::WHITE.with_alpha(0.00), 1.0)
+            .build(),
+        (WallpaperPreset::Solstice, ColorScheme::Light) => Gradient::conic()
+            .center(0.46, 0.52)
+            .period_px(360.0)
+            .phase_px(phase_px)
+            .stop(Color::WHITE.with_alpha(0.0), 0.0)
+            .stop(Color::WHITE.with_alpha(0.32), 0.25)
+            .stop(Color::WHITE.with_alpha(0.0), 0.55)
+            .stop(Color::hex(0x3B82F6).with_alpha(0.16), 0.80)
+            .stop(Color::WHITE.with_alpha(0.0), 1.0)
+            .build(),
+        (WallpaperPreset::Meridian, ColorScheme::Dark) => Gradient::linear(32.0)
+            .period_px(210.0)
+            .phase_px(phase_px)
+            .stop(Color::TRANSPARENT, 0.0)
+            .stop(Color::hex(0x5EEAD4).with_alpha(0.075), 0.45)
+            .stop(Color::hex(0x38BDF8).with_alpha(0.045), 0.55)
+            .stop(Color::TRANSPARENT, 1.0)
+            .build(),
+        (WallpaperPreset::Meridian, ColorScheme::Light) => Gradient::linear(32.0)
+            .period_px(210.0)
+            .phase_px(phase_px)
+            .stop(Color::TRANSPARENT, 0.0)
+            .stop(Color::WHITE.with_alpha(0.24), 0.48)
+            .stop(Color::hex(0x0EA5E9).with_alpha(0.10), 0.56)
+            .stop(Color::TRANSPARENT, 1.0)
+            .build(),
+        (WallpaperPreset::DuskStudio, ColorScheme::Dark) => Gradient::conic()
+            .center(0.52, 0.48)
+            .period_px(300.0)
+            .phase_px(phase_px)
+            .stop(Color::TRANSPARENT, 0.0)
+            .stop(Color::hex(0xFDBA74).with_alpha(0.085), 0.30)
+            .stop(Color::TRANSPARENT, 0.62)
+            .stop(Color::hex(0xF472B6).with_alpha(0.06), 0.85)
+            .stop(Color::TRANSPARENT, 1.0)
+            .build(),
+        (WallpaperPreset::DuskStudio, ColorScheme::Light) => Gradient::conic()
+            .center(0.52, 0.48)
+            .period_px(300.0)
+            .phase_px(phase_px)
+            .stop(Color::TRANSPARENT, 0.0)
+            .stop(Color::WHITE.with_alpha(0.26), 0.30)
+            .stop(Color::TRANSPARENT, 0.62)
+            .stop(Color::hex(0xFB7185).with_alpha(0.12), 0.85)
+            .stop(Color::TRANSPARENT, 1.0)
+            .build(),
+    }
+}
+
+/// Builds the three curated procedural wallpapers in Light or Dark polarity.
+pub fn wallpaper_layers(preset: WallpaperPreset, scheme: ColorScheme) -> WallpaperLayers {
     match (preset, scheme) {
         (WallpaperPreset::Solstice, ColorScheme::Dark) => WallpaperLayers {
             base: Gradient::linear(138.0)
@@ -256,16 +319,6 @@ pub fn wallpaper_layers(
                 .stop(Color::hex(0xEC4899).with_alpha(0.28), 0.0)
                 .stop(Color::hex(0xF59E0B).with_alpha(0.11), 0.52)
                 .stop(Color::TRANSPARENT, 1.0)
-                .build(),
-            periodic_band: Gradient::conic()
-                .center(0.46, 0.52)
-                .period_px(360.0)
-                .phase_px(phase_px)
-                .stop(Color::WHITE.with_alpha(0.00), 0.0)
-                .stop(Color::hex(0x93C5FD).with_alpha(0.08), 0.25)
-                .stop(Color::WHITE.with_alpha(0.00), 0.52)
-                .stop(Color::hex(0xC4B5FD).with_alpha(0.06), 0.78)
-                .stop(Color::WHITE.with_alpha(0.00), 1.0)
                 .build(),
         },
         (WallpaperPreset::Solstice, ColorScheme::Light) => WallpaperLayers {
@@ -290,16 +343,6 @@ pub fn wallpaper_layers(
                 .stop(Color::hex(0xF59E0B).with_alpha(0.18), 0.55)
                 .stop(Color::TRANSPARENT, 1.0)
                 .build(),
-            periodic_band: Gradient::conic()
-                .center(0.46, 0.52)
-                .period_px(360.0)
-                .phase_px(phase_px)
-                .stop(Color::WHITE.with_alpha(0.0), 0.0)
-                .stop(Color::WHITE.with_alpha(0.32), 0.25)
-                .stop(Color::WHITE.with_alpha(0.0), 0.55)
-                .stop(Color::hex(0x3B82F6).with_alpha(0.16), 0.80)
-                .stop(Color::WHITE.with_alpha(0.0), 1.0)
-                .build(),
         },
         (WallpaperPreset::Meridian, ColorScheme::Dark) => WallpaperLayers {
             base: Gradient::linear(145.0)
@@ -320,14 +363,6 @@ pub fn wallpaper_layers(
                 .focal(0.82, 0.72)
                 .radius(0.50, 0.50)
                 .stop(Color::hex(0x38BDF8).with_alpha(0.25), 0.0)
-                .stop(Color::TRANSPARENT, 1.0)
-                .build(),
-            periodic_band: Gradient::linear(32.0)
-                .period_px(210.0)
-                .phase_px(phase_px)
-                .stop(Color::TRANSPARENT, 0.0)
-                .stop(Color::hex(0x5EEAD4).with_alpha(0.075), 0.45)
-                .stop(Color::hex(0x38BDF8).with_alpha(0.045), 0.55)
                 .stop(Color::TRANSPARENT, 1.0)
                 .build(),
         },
@@ -352,14 +387,6 @@ pub fn wallpaper_layers(
                 .stop(Color::hex(0x38BDF8).with_alpha(0.24), 0.0)
                 .stop(Color::TRANSPARENT, 1.0)
                 .build(),
-            periodic_band: Gradient::linear(32.0)
-                .period_px(210.0)
-                .phase_px(phase_px)
-                .stop(Color::TRANSPARENT, 0.0)
-                .stop(Color::WHITE.with_alpha(0.24), 0.48)
-                .stop(Color::hex(0x0EA5E9).with_alpha(0.10), 0.56)
-                .stop(Color::TRANSPARENT, 1.0)
-                .build(),
         },
         (WallpaperPreset::DuskStudio, ColorScheme::Dark) => WallpaperLayers {
             base: Gradient::linear(130.0)
@@ -382,16 +409,6 @@ pub fn wallpaper_layers(
                 .stop(Color::hex(0xA855F7).with_alpha(0.30), 0.0)
                 .stop(Color::TRANSPARENT, 1.0)
                 .build(),
-            periodic_band: Gradient::conic()
-                .center(0.52, 0.48)
-                .period_px(300.0)
-                .phase_px(phase_px)
-                .stop(Color::TRANSPARENT, 0.0)
-                .stop(Color::hex(0xFDBA74).with_alpha(0.085), 0.30)
-                .stop(Color::TRANSPARENT, 0.62)
-                .stop(Color::hex(0xF472B6).with_alpha(0.06), 0.85)
-                .stop(Color::TRANSPARENT, 1.0)
-                .build(),
         },
         (WallpaperPreset::DuskStudio, ColorScheme::Light) => WallpaperLayers {
             base: Gradient::linear(130.0)
@@ -412,16 +429,6 @@ pub fn wallpaper_layers(
                 .focal(0.84, 0.78)
                 .radius(0.55, 0.52)
                 .stop(Color::hex(0x8B5CF6).with_alpha(0.24), 0.0)
-                .stop(Color::TRANSPARENT, 1.0)
-                .build(),
-            periodic_band: Gradient::conic()
-                .center(0.52, 0.48)
-                .period_px(300.0)
-                .phase_px(phase_px)
-                .stop(Color::TRANSPARENT, 0.0)
-                .stop(Color::WHITE.with_alpha(0.26), 0.30)
-                .stop(Color::TRANSPARENT, 0.62)
-                .stop(Color::hex(0xFB7185).with_alpha(0.12), 0.85)
                 .stop(Color::TRANSPARENT, 1.0)
                 .build(),
         },

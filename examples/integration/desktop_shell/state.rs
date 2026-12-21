@@ -31,6 +31,101 @@ pub const TITLEBAR_HEIGHT: f32 = 38.0;
 /// Maximum number of entries retained in the Activity log stream.
 pub const MAX_ACTIVITY_ENTRIES: usize = 250;
 
+/// Granular dirty bitmask so `main.rs` can patch only the subtrees that
+/// actually changed (`ViewTree::patch_subtree`) or apply pure GPU-path
+/// `NodeTransform` updates without rebuilding the 250-row Activity list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirtyMask(u32);
+
+impl DirtyMask {
+    /// No structural or visual changes pending.
+    pub const NONE: Self = Self(0);
+    /// Full tree rebuild required (theme/scheme/glass/wallpaper preset, viewport resize, z-order change).
+    pub const FULL: Self = Self(1 << 0);
+    /// Only the periodic wallpaper band (`wp-periodic`) changed (`phase_px` drift).
+    pub const WALLPAPER_PERIODIC: Self = Self(1 << 1);
+    /// Top menu bar (`desktop-menubar`) changed.
+    pub const MENUBAR: Self = Self(1 << 2);
+    /// Floating dock hover tooltip (`dock-tooltip-slot`) changed.
+    pub const DOCK_TOOLTIP: Self = Self(1 << 3);
+    /// Under-the-Hood Compositor HUD (`compositor-hud-slot`) changed.
+    pub const HUD: Self = Self(1 << 4);
+    /// Snap-zone ghost preview (`snap-preview-slot`) changed.
+    pub const SNAP_PREVIEW: Self = Self(1 << 5);
+    /// MRU Window Switcher HUD (`switcher-hud-slot`) changed.
+    pub const SWITCHER: Self = Self(1 << 6);
+    /// Window background shadow/border (`{key}-bg`) changed.
+    pub const WIN_CHROME_LIVE_GPU: Self = Self(1 << 7);
+    /// Window background shadow/border (`{key}-bg`) changed.
+    pub const WIN_CHROME_ACTIVITY: Self = Self(1 << 8);
+    /// Window background shadow/border (`{key}-bg`) changed.
+    pub const WIN_CHROME_INSPECTOR: Self = Self(1 << 9);
+    /// Window rect or body content changed (`{key}`).
+    pub const WIN_FULL_LIVE_GPU: Self = Self(1 << 10);
+    /// Window rect or body content changed (`{key}`).
+    pub const WIN_FULL_ACTIVITY: Self = Self(1 << 11);
+    /// Window rect or body content changed (`{key}`).
+    pub const WIN_FULL_INSPECTOR: Self = Self(1 << 12);
+    /// Dock tile hover lift/scale `NodeTransform` changed (zero rebuild, zero layout).
+    pub const DOCK_TRANSFORMS: Self = Self(1 << 13);
+    /// Window/overlay scale or opacity `NodeTransform` changed (zero rebuild, zero layout).
+    pub const WIN_TRANSFORMS: Self = Self(1 << 14);
+
+    /// Returns the window-chrome dirty bit for `id`.
+    pub const fn win_chrome(id: WindowId) -> Self {
+        match id {
+            WindowId::LiveGpu => Self::WIN_CHROME_LIVE_GPU,
+            WindowId::Activity => Self::WIN_CHROME_ACTIVITY,
+            WindowId::Inspector => Self::WIN_CHROME_INSPECTOR,
+        }
+    }
+
+    /// Returns the full-window dirty bit for `id`.
+    pub const fn win_full(id: WindowId) -> Self {
+        match id {
+            WindowId::LiveGpu => Self::WIN_FULL_LIVE_GPU,
+            WindowId::Activity => Self::WIN_FULL_ACTIVITY,
+            WindowId::Inspector => Self::WIN_FULL_INSPECTOR,
+        }
+    }
+
+    /// Returns `true` when no bits are set.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` when all bits in `other` are set in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Sets all bits in `other`.
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    /// Returns the current mask and resets `self` to [`Self::NONE`].
+    pub fn take(&mut self) -> Self {
+        let out = *self;
+        self.0 = 0;
+        out
+    }
+
+    /// Returns `true` when any bit requiring a tree rebuild or `patch_subtree` is set.
+    pub const fn needs_tree_patch(self) -> bool {
+        const PATCH_BITS: u32 = !(DirtyMask::DOCK_TRANSFORMS.0 | DirtyMask::WIN_TRANSFORMS.0);
+        (self.0 & PATCH_BITS) != 0
+    }
+}
+
+/// Stable `View::key` for each of the 4 dock tiles (`0..4`).
+pub const DOCK_TILE_KEYS: [&str; 4] = [
+    "dock-live-gpu",
+    "dock-activity",
+    "dock-inspector",
+    "dock-switcher",
+];
+
 /// Identifier for each of the three windows in the desktop shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WindowId {
@@ -61,6 +156,15 @@ impl WindowId {
             Self::LiveGpu => "win-live-gpu",
             Self::Activity => "win-activity",
             Self::Inspector => "win-inspector",
+        }
+    }
+
+    /// Stable `View::key` for the window's background/shadow/border leaf view.
+    pub const fn bg_key(self) -> &'static str {
+        match self {
+            Self::LiveGpu => "win-live-gpu-bg",
+            Self::Activity => "win-activity-bg",
+            Self::Inspector => "win-inspector-bg",
         }
     }
 
@@ -404,16 +508,36 @@ pub enum EntryAccent {
 /// One row in the Activity window's scrollable event stream.
 #[derive(Debug, Clone)]
 pub struct ActivityEntry {
-    /// Monotonic sequence number.
-    pub seq: u64,
-    /// Short subsystem tag (`WM`, `GPU`, `COMP`, `STYLE`).
-    pub tag: &'static str,
-    /// Primary event description.
-    pub message: String,
+    /// Stable `View::key` pre-formatted once at creation.
+    pub row_key: String,
+    /// Pre-formatted `"{tag:<5}  {message}"` display line.
+    pub display_line: String,
+    /// Byte length of the colored subsystem tag prefix inside `display_line`.
+    pub tag_len: usize,
     /// Right-aligned metric or detail string.
     pub detail: String,
     /// Semantic color category.
     pub accent: EntryAccent,
+}
+
+impl ActivityEntry {
+    fn new(
+        seq: u64,
+        tag: &'static str,
+        message: String,
+        detail: String,
+        accent: EntryAccent,
+    ) -> Self {
+        let display_line = format!("{tag:<5}  {message}");
+        let tag_len = tag.len().min(display_line.len());
+        Self {
+            row_key: format!("act-{seq}"),
+            display_line,
+            tag_len,
+            detail,
+            accent,
+        }
+    }
 }
 
 /// Active pointer gesture on a window.
@@ -644,8 +768,8 @@ pub struct DesktopState {
     next_seq: u64,
     /// Active pointer move/resize gesture, if any.
     pub active_drag: Option<ActiveDrag>,
-    /// Generation counter incremented on every structural state mutation.
-    pub revision: u64,
+    /// Granular dirty bitmask consumed by `main.rs` on each frame.
+    pub dirty: DirtyMask,
 }
 
 impl DesktopState {
@@ -720,7 +844,7 @@ impl DesktopState {
             activity_log,
             next_seq,
             active_drag: None,
-            revision: 1,
+            dirty: DirtyMask::FULL,
         }
     }
 
@@ -766,7 +890,7 @@ impl DesktopState {
         self.system_reduced_transparency = reduced_transparency;
         self.system_reduced_motion = reduced_motion;
         self.apply_spring_transitions();
-        self.bump();
+        self.mark(DirtyMask::FULL);
         true
     }
 
@@ -782,7 +906,7 @@ impl DesktopState {
             let target = win.target_rect(vp);
             win.springs.snap_rect(target);
         }
-        self.bump();
+        self.mark(DirtyMask::FULL);
     }
 
     /// Immutable reference to a window's state.
@@ -846,6 +970,17 @@ impl DesktopState {
             .count()
     }
 
+    /// Whether `id` is currently changing size (active edge resize drag or
+    /// size spring in motion). Used to keep `Activity` on a fast inline
+    /// virtualized path during interactive sizing and re-enable
+    /// `cache_scroll_content(true)` across all 250 rows once settled.
+    pub fn is_window_sizing(&self, id: WindowId) -> bool {
+        matches!(
+            self.active_drag,
+            Some(ActiveDrag::Resize { id: drag_id, .. }) if drag_id == id
+        ) || self.window(id).springs.size.is_animating()
+    }
+
     /// Whether the Live GPU foreign texture is actually visible on screen.
     pub fn is_live_gpu_visible(&self) -> bool {
         self.window(WindowId::LiveGpu).should_render() && !self.is_fully_occluded(WindowId::LiveGpu)
@@ -874,6 +1009,7 @@ impl DesktopState {
                 "spring 1.0×".to_string(),
                 EntryAccent::Window,
             );
+            self.mark(DirtyMask::FULL);
         } else if !already_top {
             self.push_log(
                 "WM",
@@ -881,8 +1017,8 @@ impl DesktopState {
                 "z-order promoted".to_string(),
                 EntryAccent::Window,
             );
+            self.mark(DirtyMask::FULL);
         }
-        self.bump();
     }
 
     /// Minimizes `id` toward its dock slot, or restores it if already minimized.
@@ -981,16 +1117,19 @@ impl DesktopState {
         for (idx, spring) in self.dock_hover.iter_mut().enumerate() {
             spring.set_target(if hovered == Some(idx) { 1.0 } else { 0.0 });
         }
-        self.bump();
+        self.mark(DirtyMask::DOCK_TOOLTIP);
+        self.mark(DirtyMask::DOCK_TRANSFORMS);
     }
 
     /// Starts a zero-relayout titlebar move gesture (`NodeTransform`).
     pub fn begin_move(&mut self, id: WindowId, cursor: [f32; 2]) {
         self.focus(id);
         let vp = self.viewport;
+        let mut was_maximized = false;
         let origin_rect = {
             let win = self.window_mut(id);
             if win.maximized {
+                was_maximized = true;
                 // Unmaximize around the pointer horizontally so dragging out of
                 // maximize feels immediate and anchored under the cursor.
                 win.maximized = false;
@@ -1018,7 +1157,9 @@ impl DesktopState {
         });
         self.snap_preview = None;
         self.snap_preview_spring.set_target(0.0);
-        self.bump();
+        if was_maximized {
+            self.mark(DirtyMask::FULL);
+        }
     }
 
     /// Starts a live 8-way edge/corner resize gesture.
@@ -1040,7 +1181,6 @@ impl DesktopState {
             start_cursor: cursor,
             start_rect,
         });
-        self.bump();
     }
 
     /// Advances an active move or resize gesture with a new pointer position.
@@ -1073,7 +1213,8 @@ impl DesktopState {
                     } else {
                         0.0
                     });
-                    self.bump();
+                    self.mark(DirtyMask::SNAP_PREVIEW);
+                    self.mark(DirtyMask::WIN_TRANSFORMS);
                 }
                 DragUpdate::MoveTransform {
                     id,
@@ -1093,7 +1234,7 @@ impl DesktopState {
                 let win = self.window_mut(id);
                 win.restored_rect = next;
                 win.springs.snap_rect(next);
-                self.bump();
+                self.mark(DirtyMask::win_full(id));
                 DragUpdate::Resized
             }
         }
@@ -1142,6 +1283,7 @@ impl DesktopState {
                         format!("{:.0}×{:.0}", target.width, target.height),
                         EntryAccent::Window,
                     );
+                    self.mark(DirtyMask::FULL);
                 } else {
                     {
                         let win = self.window_mut(id);
@@ -1155,9 +1297,11 @@ impl DesktopState {
                             format!("({:.0}, {:.0})", moved_rect.x, moved_rect.y),
                             EntryAccent::Window,
                         );
+                        self.mark(DirtyMask::WIN_FULL_ACTIVITY);
                     }
+                    self.mark(DirtyMask::win_full(id));
+                    self.mark(DirtyMask::SNAP_PREVIEW);
                 }
-                self.bump();
                 Some(id)
             }
             ActiveDrag::Resize { id, .. } => {
@@ -1168,7 +1312,8 @@ impl DesktopState {
                     format!("{:.0}×{:.0}", rect.width, rect.height),
                     EntryAccent::Window,
                 );
-                self.bump();
+                self.mark(DirtyMask::win_full(id));
+                self.mark(DirtyMask::WIN_FULL_ACTIVITY);
                 None
             }
         }
@@ -1290,7 +1435,8 @@ impl DesktopState {
         } else if !self.mru.is_empty() {
             self.switcher_index = (self.switcher_index + 1) % self.mru.len();
         }
-        self.bump();
+        self.mark(DirtyMask::SWITCHER);
+        self.mark(DirtyMask::WIN_TRANSFORMS);
     }
 
     /// Commits the highlighted MRU window and closes the switcher HUD.
@@ -1301,10 +1447,10 @@ impl DesktopState {
         let picked = self.mru.get(self.switcher_index).copied();
         self.switcher_open = false;
         self.switcher_spring.set_target(0.0);
+        self.mark(DirtyMask::SWITCHER);
+        self.mark(DirtyMask::WIN_TRANSFORMS);
         if let Some(id) = picked {
             self.focus(id);
-        } else {
-            self.bump();
         }
     }
 
@@ -1315,7 +1461,8 @@ impl DesktopState {
         }
         self.switcher_open = false;
         self.switcher_spring.set_target(0.0);
-        self.bump();
+        self.mark(DirtyMask::SWITCHER);
+        self.mark(DirtyMask::WIN_TRANSFORMS);
     }
 
     /// Toggles the Under-the-Hood Compositor HUD (`O`).
@@ -1331,7 +1478,9 @@ impl DesktopState {
             "damage + pacing".to_string(),
             EntryAccent::Compositor,
         );
-        self.bump();
+        self.mark(DirtyMask::HUD);
+        self.mark(DirtyMask::MENUBAR);
+        self.mark(DirtyMask::WIN_FULL_ACTIVITY);
     }
 
     /// Sets the color scheme override.
@@ -1346,7 +1495,7 @@ impl DesktopState {
             format!("{:?}", self.effective_scheme()),
             EntryAccent::Theme,
         );
-        self.bump();
+        self.mark(DirtyMask::FULL);
     }
 
     /// Cycles color scheme override (`T`).
@@ -1367,7 +1516,7 @@ impl DesktopState {
             "measured fit".to_string(),
             EntryAccent::Theme,
         );
-        self.bump();
+        self.mark(DirtyMask::FULL);
     }
 
     /// Sets the procedural wallpaper preset.
@@ -1382,7 +1531,7 @@ impl DesktopState {
             "Gradient::period_px".to_string(),
             EntryAccent::Theme,
         );
-        self.bump();
+        self.mark(DirtyMask::FULL);
     }
 
     /// Toggles ambient wallpaper drift.
@@ -1402,7 +1551,9 @@ impl DesktopState {
             .to_string(),
             EntryAccent::Compositor,
         );
-        self.bump();
+        self.mark(DirtyMask::WIN_FULL_INSPECTOR);
+        self.mark(DirtyMask::WIN_FULL_ACTIVITY);
+        self.mark(DirtyMask::MENUBAR);
     }
 
     /// Sets the spring feel preset and updates every spring track's transition.
@@ -1418,7 +1569,8 @@ impl DesktopState {
             "closed-form exact".to_string(),
             EntryAccent::Window,
         );
-        self.bump();
+        self.mark(DirtyMask::WIN_FULL_INSPECTOR);
+        self.mark(DirtyMask::WIN_FULL_ACTIVITY);
     }
 
     /// Toggles Play/Pause on the Live GPU foreign texture.
@@ -1439,7 +1591,10 @@ impl DesktopState {
             .to_string(),
             EntryAccent::Gpu,
         );
-        self.bump();
+        self.mark(DirtyMask::WIN_FULL_LIVE_GPU);
+        self.mark(DirtyMask::WIN_FULL_INSPECTOR);
+        self.mark(DirtyMask::WIN_FULL_ACTIVITY);
+        self.mark(DirtyMask::MENUBAR);
     }
 
     /// Records the latest compositor damage stats for the HUD readout.
@@ -1454,37 +1609,78 @@ impl DesktopState {
                 self.smoothed_frame_ms * 0.85 + ms * 0.15
             };
         }
+        if self.hud_open {
+            self.mark(DirtyMask::HUD);
+        }
     }
 
-    /// Steps every spring track by `dt` seconds. Returns `true` if any spring
-    /// changed value this frame (meaning the view tree should reconcile).
+    /// Steps every spring track by `dt` seconds and marks only the exact
+    /// minimal [`DirtyMask`] bits affected by springs still in flight.
     pub fn step(&mut self, dt: f32) -> bool {
         if dt <= 0.0 || !dt.is_finite() {
             return false;
         }
         let mut moved = false;
+        let mut new_dirty = DirtyMask::NONE;
+
         for win in &mut self.windows {
-            if win.springs.is_animating() {
-                win.springs.update(dt);
-                moved = true;
+            let geom_anim = win.springs.pos.is_animating() || win.springs.size.is_animating();
+            let xform_anim = win.springs.scale.is_animating() || win.springs.opacity.is_animating();
+            let focus_anim = win.springs.focus.is_animating();
+
+            if !(geom_anim || xform_anim || focus_anim) {
+                continue;
+            }
+            let was_rendering = win.should_render();
+            win.springs.update(dt);
+            moved = true;
+
+            let now_rendering = win.should_render();
+            if was_rendering != now_rendering {
+                new_dirty.insert(DirtyMask::FULL);
+            } else {
+                if geom_anim {
+                    new_dirty.insert(DirtyMask::win_full(win.id));
+                }
+                if xform_anim {
+                    new_dirty.insert(DirtyMask::WIN_TRANSFORMS);
+                }
+                if focus_anim && !geom_anim {
+                    new_dirty.insert(DirtyMask::win_chrome(win.id));
+                }
             }
         }
+
+        let mut dock_moved = false;
         for s in &mut self.dock_hover {
             if s.is_animating() {
                 s.update(dt);
-                moved = true;
+                dock_moved = true;
             }
         }
-        if self.switcher_spring.is_animating() {
-            self.switcher_spring.update(dt);
+        if dock_moved {
             moved = true;
+            new_dirty.insert(DirtyMask::DOCK_TRANSFORMS);
+        }
+
+        if self.switcher_spring.is_animating() {
+            let was_vis = self.switcher_open || self.switcher_spring.position() > 0.02;
+            self.switcher_spring.update(dt);
+            let now_vis = self.switcher_open || self.switcher_spring.position() > 0.02;
+            moved = true;
+            new_dirty.insert(DirtyMask::WIN_TRANSFORMS);
+            if was_vis != now_vis {
+                new_dirty.insert(DirtyMask::SWITCHER);
+            }
         }
         if self.snap_preview_spring.is_animating() {
             self.snap_preview_spring.update(dt);
             moved = true;
+            new_dirty.insert(DirtyMask::WIN_TRANSFORMS);
         }
-        if moved {
-            self.bump();
+
+        if !new_dirty.is_empty() {
+            self.dirty.insert(new_dirty);
         }
         moved
     }
@@ -1551,49 +1747,51 @@ impl DesktopState {
     ) {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        self.activity_log.insert(
-            0,
-            ActivityEntry {
-                seq,
-                tag,
-                message,
-                detail,
-                accent,
-            },
-        );
+        self.activity_log
+            .insert(0, ActivityEntry::new(seq, tag, message, detail, accent));
         if self.activity_log.len() > MAX_ACTIVITY_ENTRIES {
             self.activity_log.truncate(MAX_ACTIVITY_ENTRIES);
         }
     }
 
+    /// Marks `mask` dirty for the next frame's surgical update pass.
+    pub fn mark(&mut self, mask: DirtyMask) {
+        self.dirty.insert(mask);
+    }
+
     fn bump(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
+        self.dirty.insert(DirtyMask::FULL);
     }
 }
 
 /// Editorial triad layout: Live GPU top-left, Activity right, Inspector
-/// bottom-left intentionally overlapping both edges so Liquid Glass refracts
-/// live GPU content and blurred text immediately on frame 1.
+/// bottom-center intentionally overlapping both edges so Liquid Glass refracts
+/// live GPU content and blurred text immediately on frame 1 while keeping
+/// `Live GPU`'s foreign texture and `Inspector` cleanly disjoint from the
+/// Menu Bar and Floating Dock backdrop-capture halos.
 pub fn default_triad_rects(viewport: (f32, f32)) -> [WindowRect; 3] {
     let work = work_area(viewport);
-    let live_w = (work.width * 0.44).clamp(MIN_WINDOW_WIDTH, 520.0);
-    let live_h = (work.height * 0.54).clamp(MIN_WINDOW_HEIGHT, 370.0);
-    let live = WindowRect::new(work.x + 28.0, work.y + 18.0, live_w, live_h).clamped_to(viewport);
+    // Live GPU starts at `work.y + 34` (y = 78, so its foreign texture starts
+    // at y = 116, cleanly below Menu Bar's 111.5px edge-band + blur halo).
+    let live_w = (work.width * 0.38).clamp(MIN_WINDOW_WIDTH, 470.0);
+    let live_h = (work.height * 0.50).clamp(MIN_WINDOW_HEIGHT, 330.0);
+    let live = WindowRect::new(work.x + 48.0, work.y + 34.0, live_w, live_h).clamped_to(viewport);
 
-    let act_w = (work.width * 0.42).clamp(MIN_WINDOW_WIDTH, 490.0);
-    let act_h = (work.height * 0.84).clamp(MIN_WINDOW_HEIGHT, 560.0);
-    let act_x = (work.right() - act_w - 28.0).max(work.x + 120.0);
+    let act_w = (work.width * 0.39).clamp(MIN_WINDOW_WIDTH, 490.0);
+    let act_h = (work.height * 0.83).clamp(MIN_WINDOW_HEIGHT, 556.0);
+    let act_x = (work.right() - act_w - 40.0).max(work.x + 120.0);
     let act = WindowRect::new(act_x, work.y + 26.0, act_w, act_h).clamped_to(viewport);
 
     // Positioned to straddle BOTH the bottom-right of Live GPU AND the left
     // edge of Activity so frame 1 shows Liquid Glass refracting live GPU
-    // shader pixels and blurred Activity text simultaneously.
-    let insp_w = (work.width * 0.35).clamp(MIN_WINDOW_WIDTH, 430.0);
-    let insp_h = (work.height * 0.57).clamp(MIN_WINDOW_HEIGHT, 396.0);
-    let insp_x = (act.x - insp_w + 88.0)
+    // shader pixels and blurred Activity text simultaneously, while ending
+    // cleanly above the Floating Dock's upward backdrop-capture halo.
+    let insp_w = (work.width * 0.32).clamp(MIN_WINDOW_WIDTH, 396.0);
+    let insp_h = (work.height * 0.54).clamp(MIN_WINDOW_HEIGHT, 360.0);
+    let insp_x = (act.x - insp_w + 80.0)
         .max(live.x + live.width * 0.48)
         .min(work.right() - insp_w - 20.0);
-    let insp_y = (work.bottom() - insp_h - 14.0).max(work.y + 110.0);
+    let insp_y = (work.bottom() - insp_h - 110.0).max(work.y + 180.0);
     let insp = WindowRect::new(insp_x, insp_y, insp_w, insp_h).clamped_to(viewport);
 
     [live, act, insp]
@@ -1707,13 +1905,13 @@ fn seed_activity_log() -> (Vec<ActivityEntry>, u64) {
         } else {
             format!("#{seq:04} · {detail}")
         };
-        entries.push(ActivityEntry {
+        entries.push(ActivityEntry::new(
             seq,
             tag,
-            message: msg.to_string(),
+            msg.to_string(),
             detail,
             accent,
-        });
+        ));
     }
     (entries, total + 1)
 }

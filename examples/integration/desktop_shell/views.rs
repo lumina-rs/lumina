@@ -3,6 +3,12 @@
 //! Uses design tokens exclusively (`TextTier`, `Radius`, `Space`) with zero
 //! raw pixel font sizes and zero `lumina-ui` dependency, keeping the
 //! entire scene portable between native `AppLoop` and WebGPU.
+//!
+//! Exposes surgical subtree builders (`build_wallpaper_periodic`,
+//! `build_window_bg`, `build_window`, `build_menu_bar`, and fixed overlay
+//! wrapper slots) so `main.rs` can apply O(1) `ViewTree::patch_subtree` and
+//! zero-relayout `NodeTransform` updates without rebuilding the 250-row
+//! Activity stream.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,15 +16,15 @@ use std::rc::Rc;
 use lumina::api::{AlignItems, JustifyContent, StyledSpan};
 use lumina::backend::gradients::Gradient;
 use lumina::{
-    Color, ColorScheme, CursorStyle, EventResult, FontWeight, ForeignTextureId, Overflow, Position,
-    Radius, Role, Shape, Space, Style, StyleOverride, TextTier, View,
+    Color, CursorStyle, EventResult, FontWeight, ForeignTextureId, Overflow, Position, Radius,
+    Role, Shape, Space, Style, StyleOverride, TextTier, View,
 };
 
 use crate::state::{
-    DesktopState, GlassPreset, MENU_BAR_HEIGHT, ResizeEdge, SchemeOverride, SpringFeel,
-    TITLEBAR_HEIGHT, WallpaperPreset, WindowId, WindowRect, WindowState, snap_rect,
+    DOCK_TILE_KEYS, DesktopState, GlassPreset, MENU_BAR_HEIGHT, ResizeEdge, SchemeOverride,
+    SpringFeel, TITLEBAR_HEIGHT, WallpaperPreset, WindowId, WindowRect, WindowState, snap_rect,
 };
-use crate::theme::{DesktopTheme, wallpaper_layers};
+use crate::theme::{DesktopTheme, wallpaper_layers, wallpaper_periodic_gradient};
 
 /// Strongly typed actions emitted by interactive views and drained by the
 /// runner after `dispatch_to_tree`.
@@ -86,27 +92,42 @@ pub enum ShellAction {
 /// Shared per-frame action sink drained by the host after input dispatch.
 pub type ActionQueue = Rc<RefCell<Vec<ShellAction>>>;
 
-/// Emits a `ShellAction` into `queue`.
 fn emit(queue: &ActionQueue, action: ShellAction) {
     queue.borrow_mut().push(action);
+}
+
+/// Foreign GPU viewport descriptor passed into window tree builders.
+#[derive(Clone, Copy, Debug)]
+pub struct ForeignViewport {
+    /// Registered shared-device foreign texture handle, if available.
+    pub texture: Option<ForeignTextureId>,
+    /// Physical backing dimensions of the foreign texture.
+    pub size: (u32, u32),
+}
+
+/// Resolves the active [`DesktopTheme`] from `state`.
+pub fn resolve_theme(state: &DesktopState) -> DesktopTheme {
+    DesktopTheme::resolve(
+        state.effective_scheme(),
+        state.effective_reduced_transparency(),
+        state.glass_preset,
+    )
 }
 
 /// Builds the complete desktop shell `View` tree for the current `DesktopState`.
 pub fn build_desktop_tree(
     state: &DesktopState,
-    foreign_texture: Option<ForeignTextureId>,
-    foreign_size: (u32, u32),
+    foreign: ForeignViewport,
     wallpaper_phase_px: f32,
+    activity_scroll_y: f32,
     actions: &ActionQueue,
 ) -> View {
-    let scheme = state.effective_scheme();
-    let theme = DesktopTheme::resolve(
-        scheme,
-        state.effective_reduced_transparency(),
-        state.glass_preset,
-    );
+    let theme = resolve_theme(state);
+    let layers = wallpaper_layers(state.wallpaper, theme.scheme);
     let (vw, vh) = state.viewport;
 
+    // Base wallpaper gradient lives directly on `desktop-root`, eliminating one
+    // full-viewport 2560×1600 overdraw pass on every full redraw.
     let mut root = View::new()
         .key("desktop-root")
         .role(Role::GenericContainer)
@@ -116,16 +137,40 @@ pub fn build_desktop_tree(
                 .width(vw)
                 .height(vh)
                 .overflow(Overflow::Hidden)
-                .background(match scheme {
-                    ColorScheme::Dark => Color::hex(0x0B1020),
-                    ColorScheme::Light => Color::hex(0xE2EAF6),
-                }),
+                .inline_gradient(layers.base),
         );
 
-    // 1. Procedural multi-layer wallpaper (`z = 0..3`).
-    root = attach_wallpaper(root, state, &theme, wallpaper_phase_px);
+    // Bounded off-center radial glows + periodic architectural band (`z = 1..3`).
+    // Bounding glows to their non-transparent quadrants cuts wallpaper fragment
+    // overdraw without altering the visible color ramp.
+    root = root
+        .child(
+            View::new().key("wp-glow-1").style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(0.0)
+                    .top(0.0)
+                    .width(vw * 0.78)
+                    .height(vh * 0.78)
+                    .z_index(1.0)
+                    .inline_gradient(layers.glow_primary),
+            ),
+        )
+        .child(
+            View::new().key("wp-glow-2").style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(vw * 0.24)
+                    .top(vh * 0.22)
+                    .width(vw * 0.76)
+                    .height(vh * 0.78)
+                    .z_index(2.0)
+                    .inline_gradient(layers.glow_secondary),
+            ),
+        )
+        .child(build_wallpaper_periodic(state, &theme, wallpaper_phase_px));
 
-    // 2. Desktop windows in strict paint order (`z = 20, 30, 40`).
+    // Desktop windows in strict paint order (`z = 20, 30, 40`).
     for (id, z) in state.paint_order() {
         let win = state.window(id);
         if !win.should_render() || state.is_fully_occluded(id) {
@@ -136,70 +181,44 @@ pub fn build_desktop_tree(
             win,
             z,
             &theme,
-            foreign_texture,
-            foreign_size,
+            foreign,
+            activity_scroll_y,
             actions,
         ));
     }
 
-    // 3. Top Menu Bar (`z = 90`).
-    root = root.child(build_menu_bar(state, &theme, actions));
-
-    // 4. Floating Dock (`z = 92`) + hover tooltip (`z = 94`).
-    root = root.child(build_dock(state, &theme, actions));
-    if let Some(tooltip) = build_dock_tooltip(state, &theme) {
-        root = root.child(tooltip);
-    }
-
-    // 5. Snap-zone ghost preview (`z = 95`).
-    if let Some(snap_view) = build_snap_preview(state, &theme) {
-        root = root.child(snap_view);
-    }
-
-    // 6. MRU Window Switcher HUD (`z = 110`).
-    if state.switcher_open || state.switcher_spring.position() > 0.02 {
-        root = root.child(build_switcher_hud(state, &theme, actions));
-    }
-
-    // 7. Under-the-Hood Compositor HUD (`z = 120`).
-    if state.hud_open {
-        root = root.child(build_compositor_hud(state, &theme, actions));
-    }
-
-    root
-}
-
-fn attach_wallpaper(
-    mut root: View,
-    state: &DesktopState,
-    theme: &DesktopTheme,
-    phase_px: f32,
-) -> View {
-    let layers = wallpaper_layers(state.wallpaper, theme.scheme, phase_px);
-    let (vw, vh) = state.viewport;
-
-    let layer_view = |key: &'static str, z: f32, grad| {
-        View::new().key(key).style(
-            Style::new()
-                .position(Position::Absolute)
-                .left(0.0)
-                .top(0.0)
-                .width(vw)
-                .height(vh)
-                .z_index(z)
-                .inline_gradient(grad),
-        )
-    };
-
+    // Top Menu Bar (`z = 90`), Floating Dock (`z = 92`), and fixed overlay slots
+    // so surgical `patch_subtree` updates never require a full `set_root`.
     root = root
-        .child(layer_view("wp-base", 0.0, layers.base))
-        .child(layer_view("wp-glow-1", 1.0, layers.glow_primary))
-        .child(layer_view("wp-glow-2", 2.0, layers.glow_secondary))
-        .child(layer_view("wp-periodic", 3.0, layers.periodic_band));
+        .child(build_menu_bar(state, &theme, actions))
+        .child(build_dock(state, &theme, actions))
+        .child(build_dock_tooltip_slot(state, &theme))
+        .child(build_snap_preview_slot(state, &theme))
+        .child(build_switcher_hud_slot(state, &theme, actions))
+        .child(build_compositor_hud_slot(state, &theme, actions));
+
     root
 }
 
-fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue) -> View {
+/// Builds only the periodic architectural wallpaper band (`wp-periodic`) for
+/// O(1) `ViewTree::patch_subtree` updates during ambient drift.
+pub fn build_wallpaper_periodic(state: &DesktopState, theme: &DesktopTheme, phase_px: f32) -> View {
+    let (vw, vh) = state.viewport;
+    let grad = wallpaper_periodic_gradient(state.wallpaper, theme.scheme, phase_px);
+    View::new().key("wp-periodic").style(
+        Style::new()
+            .position(Position::Absolute)
+            .left(0.0)
+            .top(0.0)
+            .width(vw)
+            .height(vh)
+            .z_index(3.0)
+            .inline_gradient(grad),
+    )
+}
+
+/// Builds the top Menu Bar (`desktop-menubar`, `z = 90`).
+pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue) -> View {
     let mut bar_style = Style::new()
         .position(Position::Absolute)
         .left(0.0)
@@ -224,7 +243,6 @@ fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQu
         .map(WindowId::title)
         .unwrap_or("Desktop");
 
-    // Left cluster: procedural Lumina emblem, active window title, layout actions.
     let emblem = View::new()
         .key("menubar-emblem")
         .style(
@@ -299,7 +317,6 @@ fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQu
             ShellAction::ResetLayout,
         ));
 
-    // Right cluster: live frame-pacing status dot, scheme toggle, HUD button.
     let active = state.needs_animation();
     let pacing_pill = View::new()
         .key("mb-pacing")
@@ -335,8 +352,8 @@ fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQu
 
     let scheme_label = match state.scheme_override {
         SchemeOverride::System => match theme.scheme {
-            ColorScheme::Dark => "Auto · Dark",
-            ColorScheme::Light => "Auto · Light",
+            lumina::ColorScheme::Dark => "Auto · Dark",
+            lumina::ColorScheme::Light => "Auto · Light",
         },
         SchemeOverride::Light => "Light",
         SchemeOverride::Dark => "Dark",
@@ -417,16 +434,11 @@ fn menu_chip(
         )
 }
 
-fn build_window(
-    state: &DesktopState,
-    win: &WindowState,
-    z: f32,
-    theme: &DesktopTheme,
-    foreign_texture: Option<ForeignTextureId>,
-    foreign_size: (u32, u32),
-    actions: &ActionQueue,
-) -> View {
-    let rect = win.springs.current_rect();
+/// Builds the background, border, and analytical SDF drop shadow leaf (`{key}-bg`)
+/// for a window. Separated from the window body so focus-elevation spring ticks
+/// can `patch_subtree(id.bg_key(), ...)` in O(1) without touching the 250-row
+/// Activity list or Inspector controls.
+pub fn build_window_bg(state: &DesktopState, win: &WindowState, theme: &DesktopTheme) -> View {
     let focus_t = win.springs.focus.position();
     let is_focused = state.focused_window() == Some(win.id);
     let border_col = if is_focused {
@@ -435,30 +447,63 @@ fn build_window(
         theme.border_inactive
     };
 
-    let mut frame_style = Style::new()
+    let mut bg_style = Style::new()
+        .position(Position::Absolute)
+        .left(0.0)
+        .top(0.0)
+        .width_percent(100.0)
+        .height_percent(100.0)
+        .z_index(0.0)
+        .corner_radius(Radius::Lg)
+        .border(1.0, border_col);
+
+    if win.id == WindowId::Inspector {
+        if let Some(mat) = theme.inspector_material_with_shadow(focus_t) {
+            bg_style = bg_style.with_material(mat);
+        } else {
+            let (blur, color, offset) = theme.window_shadow_params(focus_t);
+            bg_style = bg_style
+                .background(theme.chrome_solid)
+                .shadow(blur, color, offset);
+        }
+    } else {
+        let (blur, color, offset) = theme.window_shadow_params(focus_t);
+        bg_style = bg_style
+            .background(theme.window_surface)
+            .shadow(blur, color, offset);
+    }
+
+    View::new().key(win.id.bg_key()).style(bg_style)
+}
+
+/// Builds one desktop window (`win-live-gpu`, `win-activity`, or `win-inspector`).
+///
+/// Uses analytical SDF shadows on `{key}-bg` instead of `Filter::DropShadow`
+/// and avoids redundant outer `Overflow::Hidden` alpha-mask RTTs — keeping
+/// `Activity`'s `cache_scroll_content(true)` on the fast scroll-RTT blit path
+/// and letting Menu Bar & Dock reuse their cached backdrop blur slots.
+pub fn build_window(
+    state: &DesktopState,
+    win: &WindowState,
+    z: f32,
+    theme: &DesktopTheme,
+    foreign: ForeignViewport,
+    activity_scroll_y: f32,
+    actions: &ActionQueue,
+) -> View {
+    let rect = win.springs.current_rect();
+    let is_focused = state.focused_window() == Some(win.id);
+
+    // Scale, opacity, and active drag offset are applied via `NodeTransform`
+    // in `main.rs::sync_node_transforms` so minimize/restore/drag never rebuild.
+    let frame_style = Style::new()
         .position(Position::Absolute)
         .left(rect.x)
         .top(rect.y)
         .width(rect.width)
         .height(rect.height)
         .z_index(z)
-        .column()
-        .overflow(Overflow::Hidden)
-        .corner_radius(Radius::Lg)
-        .border(1.0, border_col)
-        .subtree_scale(win.springs.scale.position())
-        .opacity(win.springs.opacity.position())
-        .filter(theme.window_shadow(focus_t));
-
-    if win.id == WindowId::Inspector {
-        if let Some(mat) = theme.inspector_material() {
-            frame_style = frame_style.with_material(mat);
-        } else {
-            frame_style = frame_style.background(theme.chrome_solid);
-        }
-    } else {
-        frame_style = frame_style.background(theme.window_surface);
-    }
+        .column();
 
     let id = win.id;
     let q_focus = Rc::clone(actions);
@@ -470,19 +515,18 @@ fn build_window(
             EventResult::Propagate
         })
         .style(frame_style)
+        .child(build_window_bg(state, win, theme))
         .child(build_titlebar(state, win, is_focused, theme, actions));
 
-    // Window body content.
     let body = match win.id {
         WindowId::LiveGpu => {
-            build_live_gpu_body(state, rect, foreign_texture, foreign_size, theme, actions)
+            build_live_gpu_body(state, rect, foreign.texture, foreign.size, theme, actions)
         }
-        WindowId::Activity => build_activity_body(state, theme),
+        WindowId::Activity => build_activity_body(state, rect, theme, activity_scroll_y),
         WindowId::Inspector => build_inspector_body(state, theme, actions),
     };
     window_view = window_view.child(body);
 
-    // 8-way edge/corner resize strips when floating.
     if !win.maximized {
         window_view = attach_resize_handles(window_view, id, actions);
     }
@@ -605,6 +649,7 @@ fn build_titlebar(
             Style::new()
                 .width_percent(100.0)
                 .height(TITLEBAR_HEIGHT)
+                .z_index(1.0)
                 .flex_shrink(0.0)
                 .row()
                 .align(AlignItems::Center)
@@ -731,6 +776,8 @@ fn build_live_gpu_body(
             Style::new()
                 .width_percent(100.0)
                 .flex_grow(1.0)
+                .min_height(0.0)
+                .z_index(1.0)
                 .column()
                 .padding(Space::Md)
                 .gap(Space::Sm),
@@ -739,7 +786,15 @@ fn build_live_gpu_body(
         .child(footer)
 }
 
-fn build_activity_body(state: &DesktopState, theme: &DesktopTheme) -> View {
+fn build_activity_body(
+    state: &DesktopState,
+    rect: WindowRect,
+    theme: &DesktopTheme,
+    scroll_y: f32,
+) -> View {
+    const ROW_H: f32 = 30.0;
+    let sizing = state.is_window_sizing(WindowId::Activity);
+
     let header = View::new()
         .style(
             Style::new()
@@ -775,25 +830,47 @@ fn build_activity_body(state: &DesktopState, theme: &DesktopTheme) -> View {
             Style::new()
                 .width_percent(100.0)
                 .flex_grow(1.0)
+                .min_height(0.0)
                 .column()
                 .overflow(Overflow::Scroll)
-                .cache_scroll_content(true)
+                .cache_scroll_content(!sizing)
                 .padding_inline(Space::Md)
                 .padding_block(Space::Xs),
         );
 
-    for entry in &state.activity_log {
-        let tag_color = theme.entry_accent(entry.accent);
-        let line = format!("{:<5}  {}", entry.tag, entry.message);
-        let tag_len = entry.tag.len().min(line.len());
+    let total = state.activity_log.len();
+    let (first, last) = if sizing {
+        let viewport_h = (rect.height - TITLEBAR_HEIGHT - 36.0).max(ROW_H);
+        let scroll_top = (-scroll_y).max(0.0);
+        let start = ((scroll_top / ROW_H).floor() as usize)
+            .saturating_sub(3)
+            .min(total);
+        let visible = (viewport_h / ROW_H).ceil() as usize + 6;
+        (start, (start + visible).min(total))
+    } else {
+        (0, total)
+    };
 
+    if first > 0 {
+        scroll_list = scroll_list.child(
+            View::new().key("activity-top-spacer").style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height(first as f32 * ROW_H)
+                    .flex_shrink(0.0),
+            ),
+        );
+    }
+
+    for entry in &state.activity_log[first..last] {
+        let tag_color = theme.entry_accent(entry.accent);
         let row = View::new()
-            .key(format!("act-{}", entry.seq))
+            .key(entry.row_key.clone())
             .role(Role::ListItem)
             .style(
                 Style::new()
                     .width_percent(100.0)
-                    .height(30.0)
+                    .height(ROW_H)
                     .flex_shrink(0.0)
                     .row()
                     .align(AlignItems::Center)
@@ -803,10 +880,10 @@ fn build_activity_body(state: &DesktopState, theme: &DesktopTheme) -> View {
             )
             .child(
                 View::new()
-                    .text(line)
+                    .text(&entry.display_line)
                     .text_tier(TextTier::Callout)
                     .text_color(theme.text_primary)
-                    .text_spans([StyledSpan::color(0..tag_len, tag_color)]),
+                    .text_spans([StyledSpan::color(0..entry.tag_len, tag_color)]),
             )
             .child(
                 View::new()
@@ -817,8 +894,27 @@ fn build_activity_body(state: &DesktopState, theme: &DesktopTheme) -> View {
         scroll_list = scroll_list.child(row);
     }
 
+    if last < total {
+        scroll_list = scroll_list.child(
+            View::new().key("activity-bot-spacer").style(
+                Style::new()
+                    .width_percent(100.0)
+                    .height((total - last) as f32 * ROW_H)
+                    .flex_shrink(0.0),
+            ),
+        );
+    }
+
     View::new()
-        .style(Style::new().width_percent(100.0).flex_grow(1.0).column())
+        .style(
+            Style::new()
+                .width_percent(100.0)
+                .flex_grow(1.0)
+                .min_height(0.0)
+                .z_index(1.0)
+                .column()
+                .padding_bottom(Space::Sm),
+        )
         .child(header)
         .child(scroll_list)
 }
@@ -895,7 +991,6 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
             .child(control)
     };
 
-    // 1. Color scheme segmented control.
     let scheme_row = View::new()
         .style(segment_track())
         .child(segment_btn(
@@ -917,7 +1012,6 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
             ShellAction::SetScheme(SchemeOverride::Dark),
         ));
 
-    // 2. Glass material preset segmented control.
     let mut glass_row = View::new().style(segment_track());
     for preset in GlassPreset::ALL {
         glass_row = glass_row.child(segment_btn(
@@ -928,7 +1022,6 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         ));
     }
 
-    // 3. Wallpaper preset segmented control.
     let mut wp_row = View::new().style(segment_track());
     for preset in WallpaperPreset::ALL {
         wp_row = wp_row.child(segment_btn(
@@ -939,7 +1032,6 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         ));
     }
 
-    // 4. Spring feel segmented control.
     let mut spring_row = View::new().style(segment_track());
     for feel in SpringFeel::ALL {
         spring_row = spring_row.child(segment_btn(
@@ -950,7 +1042,6 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         ));
     }
 
-    // 5. Toggle row: Ambient Drift & Live GPU Canvas.
     let toggle_row = View::new()
         .style(segment_track())
         .child(segment_btn(
@@ -984,6 +1075,8 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
             Style::new()
                 .width_percent(100.0)
                 .flex_grow(1.0)
+                .min_height(0.0)
+                .z_index(1.0)
                 .column()
                 .padding(Space::Md)
                 .gap(Space::Sm),
@@ -1016,10 +1109,9 @@ fn attach_resize_handles(mut view: View, id: WindowId, actions: &ActionQueue) ->
                 );
                 EventResult::Consume
             })
-            .style(style)
+            .style(style.z_index(2.0))
     };
 
-    // Four edges.
     view = view
         .child(make_handle(
             "n",
@@ -1065,7 +1157,6 @@ fn attach_resize_handles(mut view: View, id: WindowId, actions: &ActionQueue) ->
                 .width(EDGE)
                 .cursor(CursorStyle::EwResize),
         ))
-        // Four corners.
         .child(make_handle(
             "nw",
             ResizeEdge::NW,
@@ -1141,37 +1232,28 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
         dock_style = dock_style.background(theme.chrome_solid);
     }
 
-    let items: [(&'static str, &'static str, Option<WindowId>, ShellAction); 4] = [
+    let items: [(&'static str, Option<WindowId>, ShellAction); 4] = [
         (
-            "dock-live-gpu",
             "Live GPU",
             Some(WindowId::LiveGpu),
             ShellAction::DockActivate(WindowId::LiveGpu),
         ),
         (
-            "dock-activity",
             "Activity",
             Some(WindowId::Activity),
             ShellAction::DockActivate(WindowId::Activity),
         ),
         (
-            "dock-inspector",
             "Inspector",
             Some(WindowId::Inspector),
             ShellAction::DockActivate(WindowId::Inspector),
         ),
-        (
-            "dock-switcher",
-            "Window Switcher (Tab)",
-            None,
-            ShellAction::ToggleSwitcher,
-        ),
+        ("Window Switcher (Tab)", None, ShellAction::ToggleSwitcher),
     ];
 
     let mut dock = View::new().key("desktop-dock").style(dock_style);
 
-    for (idx, (key, label, win_id, action)) in items.into_iter().enumerate() {
-        let lift = state.dock_hover[idx].position();
+    for (idx, (label, win_id, action)) in items.into_iter().enumerate() {
         let q_click = Rc::clone(actions);
         let q_enter = Rc::clone(actions);
         let q_leave = Rc::clone(actions);
@@ -1188,8 +1270,10 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
             Color::TRANSPARENT
         };
 
+        // Hover lift and scale are driven via `NodeTransform` on `DOCK_TILE_KEYS[idx]`
+        // so dock hover springs never trigger a ViewTree rebuild or layout pass.
         let tile = View::new()
-            .key(key)
+            .key(DOCK_TILE_KEYS[idx])
             .role(Role::Button)
             .label(label)
             .on_click(move || emit(&q_click, action))
@@ -1209,8 +1293,6 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
                     .align(AlignItems::Center)
                     .justify(JustifyContent::Center)
                     .gap(Space::Xs)
-                    .translation(0.0, -lift * 6.0)
-                    .subtree_scale(1.0 + lift * 0.08)
                     .cursor(CursorStyle::Pointer),
             )
             .pressed_style(StyleOverride::new().scale(0.94))
@@ -1233,7 +1315,6 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
 /// Procedural SDF dock icons (zero external bitmap assets).
 fn build_dock_icon(index: usize) -> View {
     match index {
-        // 0: Live GPU — deep teal-blue badge with concentric orbital ring.
         0 => View::new()
             .style(
                 Style::new()
@@ -1268,7 +1349,6 @@ fn build_dock_icon(index: usize) -> View {
                         ),
                     ),
             ),
-        // 1: Activity — emerald-slate badge with crisp signal bars.
         1 => View::new()
             .style(
                 Style::new()
@@ -1314,7 +1394,6 @@ fn build_dock_icon(index: usize) -> View {
                         .background(Color::WHITE.with_alpha(0.85)),
                 ),
             ),
-        // 2: Inspector — violet-indigo glass prism tile.
         2 => View::new()
             .style(
                 Style::new()
@@ -1339,7 +1418,6 @@ fn build_dock_icon(index: usize) -> View {
                         .background(Color::WHITE.with_alpha(0.24)),
                 ),
             ),
-        // 3: Window Switcher — warm amber-orange overlapping card glyph.
         _ => View::new()
             .style(
                 Style::new()
@@ -1380,99 +1458,129 @@ fn build_dock_icon(index: usize) -> View {
     }
 }
 
-fn build_dock_tooltip(state: &DesktopState, theme: &DesktopTheme) -> Option<View> {
-    let idx = state.hovered_dock?;
-    let label = match idx {
-        0 => "Live GPU",
-        1 => "Activity",
-        2 => "Inspector",
-        _ => "Switcher (Tab)",
-    };
+/// Fixed wrapper slot (`dock-tooltip-slot`) for O(1) `patch_subtree` tooltip updates.
+pub fn build_dock_tooltip_slot(state: &DesktopState, theme: &DesktopTheme) -> View {
+    let mut slot = View::new().key("dock-tooltip-slot").style(
+        Style::new()
+            .position(Position::Absolute)
+            .left(0.0)
+            .top(0.0)
+            .z_index(94.0),
+    );
+    if let Some(idx) = state.hovered_dock {
+        let label = match idx {
+            0 => "Live GPU",
+            1 => "Activity",
+            2 => "Inspector",
+            _ => "Switcher (Tab)",
+        };
 
-    const DOCK_W: f32 = 264.0;
-    const TIP_W: f32 = 120.0;
-    let dock_x = (state.viewport.0 - DOCK_W) * 0.5;
-    let item_cx = dock_x + 28.0 + idx as f32 * 60.0 + 14.0;
-    let tip_x = (item_cx - TIP_W * 0.5).clamp(12.0, state.viewport.0 - TIP_W - 12.0);
-    let tip_y = state.viewport.1 - 110.0;
+        const DOCK_W: f32 = 264.0;
+        const TIP_W: f32 = 120.0;
+        let dock_x = (state.viewport.0 - DOCK_W) * 0.5;
+        let item_cx = dock_x + 28.0 + idx as f32 * 60.0 + 14.0;
+        let tip_x = (item_cx - TIP_W * 0.5).clamp(12.0, state.viewport.0 - TIP_W - 12.0);
+        let tip_y = state.viewport.1 - 110.0;
 
-    let mut style = Style::new()
-        .position(Position::Absolute)
-        .left(tip_x)
-        .top(tip_y)
-        .width(TIP_W)
-        .height(26.0)
-        .z_index(94.0)
-        .corner_radius(Radius::Full)
-        .border(1.0, theme.border_inactive)
-        .center();
+        let mut style = Style::new()
+            .position(Position::Absolute)
+            .left(tip_x)
+            .top(tip_y)
+            .width(TIP_W)
+            .height(26.0)
+            .corner_radius(Radius::Full)
+            .border(1.0, theme.border_inactive)
+            .center();
 
-    if let Some(mat) = theme.tooltip_material() {
-        style = style.with_material(mat);
-    } else {
-        style = style.background(theme.chrome_solid);
+        if let Some(mat) = theme.tooltip_material() {
+            style = style.with_material(mat);
+        } else {
+            style = style.background(theme.chrome_solid);
+        }
+
+        slot = slot.child(
+            View::new().key("dock-tooltip").style(style).child(
+                View::new()
+                    .text(label)
+                    .text_tier(TextTier::Caption)
+                    .text_weight(FontWeight::Medium)
+                    .text_color(theme.text_primary),
+            ),
+        );
+    }
+    slot
+}
+
+/// Fixed wrapper slot (`snap-preview-slot`) for O(1) `patch_subtree` snap-ghost updates.
+pub fn build_snap_preview_slot(state: &DesktopState, theme: &DesktopTheme) -> View {
+    let mut slot = View::new().key("snap-preview-slot").style(
+        Style::new()
+            .position(Position::Absolute)
+            .left(0.0)
+            .top(0.0)
+            .z_index(95.0),
+    );
+    if let Some(zone) = state.snap_preview {
+        let r = snap_rect(zone, state.viewport);
+        slot = slot.child(
+            View::new()
+                .key("snap-preview")
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(r.x)
+                        .top(r.y)
+                        .width(r.width)
+                        .height(r.height)
+                        .corner_radius(Radius::Lg)
+                        .background(theme.snap_fill())
+                        .border(2.0, theme.accent.with_alpha(0.78))
+                        .center(),
+                )
+                .child(
+                    View::new()
+                        .style(
+                            Style::new()
+                                .padding_inline(Space::Md)
+                                .padding_block(Space::Sm)
+                                .corner_radius(Radius::Full)
+                                .background(theme.chrome_solid)
+                                .border(1.0, theme.border_active),
+                        )
+                        .child(
+                            View::new()
+                                .text(zone.label())
+                                .text_tier(TextTier::Subheading)
+                                .text_weight(FontWeight::SemiBold)
+                                .text_color(theme.text_primary),
+                        ),
+                ),
+        );
+    }
+    slot
+}
+
+/// Fixed wrapper slot (`switcher-hud-slot`) for O(1) `patch_subtree` MRU switcher updates.
+pub fn build_switcher_hud_slot(
+    state: &DesktopState,
+    theme: &DesktopTheme,
+    actions: &ActionQueue,
+) -> View {
+    let mut slot = View::new().key("switcher-hud-slot").style(
+        Style::new()
+            .position(Position::Absolute)
+            .left(0.0)
+            .top(0.0)
+            .z_index(110.0),
+    );
+    if !(state.switcher_open || state.switcher_spring.position() > 0.02) {
+        return slot;
     }
 
-    Some(
-        View::new().key("dock-tooltip").style(style).child(
-            View::new()
-                .text(label)
-                .text_tier(TextTier::Caption)
-                .text_weight(FontWeight::Medium)
-                .text_color(theme.text_primary),
-        ),
-    )
-}
-
-fn build_snap_preview(state: &DesktopState, theme: &DesktopTheme) -> Option<View> {
-    let zone = state.snap_preview?;
-    let opacity = state.snap_preview_spring.position().max(0.15);
-    let r = snap_rect(zone, state.viewport);
-
-    Some(
-        View::new()
-            .key("snap-preview")
-            .style(
-                Style::new()
-                    .position(Position::Absolute)
-                    .left(r.x)
-                    .top(r.y)
-                    .width(r.width)
-                    .height(r.height)
-                    .z_index(95.0)
-                    .corner_radius(Radius::Lg)
-                    .background(theme.snap_fill())
-                    .border(2.0, theme.accent.with_alpha(0.78))
-                    .opacity(opacity)
-                    .center(),
-            )
-            .child(
-                View::new()
-                    .style(
-                        Style::new()
-                            .padding_inline(Space::Md)
-                            .padding_block(Space::Sm)
-                            .corner_radius(Radius::Full)
-                            .background(theme.chrome_solid)
-                            .border(1.0, theme.border_active),
-                    )
-                    .child(
-                        View::new()
-                            .text(zone.label())
-                            .text_tier(TextTier::Subheading)
-                            .text_weight(FontWeight::SemiBold)
-                            .text_color(theme.text_primary),
-                    ),
-            ),
-    )
-}
-
-fn build_switcher_hud(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue) -> View {
     const HUD_W: f32 = 520.0;
     const HUD_H: f32 = 164.0;
     let x = (state.viewport.0 - HUD_W) * 0.5;
     let y = (state.viewport.1 - HUD_H) * 0.5 - 16.0;
-    let t = state.switcher_spring.position().clamp(0.0, 1.0);
 
     let mut style = Style::new()
         .position(Position::Absolute)
@@ -1480,14 +1588,11 @@ fn build_switcher_hud(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
         .top(y)
         .width(HUD_W)
         .height(HUD_H)
-        .z_index(110.0)
         .column()
         .padding(Space::Md)
         .gap(Space::Md)
         .corner_radius(Radius::Xl)
         .border(1.0, theme.border_active)
-        .opacity(t)
-        .subtree_scale(0.94 + t * 0.06)
         .filter(theme.chrome_shadow());
 
     if let Some(mat) = theme.menu_material() {
@@ -1566,19 +1671,38 @@ fn build_switcher_hud(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
         );
     }
 
-    View::new()
-        .key("switcher-hud")
-        .style(style)
-        .child(cards)
-        .child(
-            View::new()
-                .text("Tab: next window · Enter or Click: focus · Esc: dismiss")
-                .text_tier(TextTier::Caption)
-                .text_color(theme.text_muted),
-        )
+    slot = slot.child(
+        View::new()
+            .key("switcher-hud")
+            .style(style)
+            .child(cards)
+            .child(
+                View::new()
+                    .text("Tab: next window · Enter or Click: focus · Esc: dismiss")
+                    .text_tier(TextTier::Caption)
+                    .text_color(theme.text_muted),
+            ),
+    );
+    slot
 }
 
-fn build_compositor_hud(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue) -> View {
+/// Fixed wrapper slot (`compositor-hud-slot`) for O(1) `patch_subtree` HUD updates.
+pub fn build_compositor_hud_slot(
+    state: &DesktopState,
+    theme: &DesktopTheme,
+    actions: &ActionQueue,
+) -> View {
+    let mut slot = View::new().key("compositor-hud-slot").style(
+        Style::new()
+            .position(Position::Absolute)
+            .left(0.0)
+            .top(0.0)
+            .z_index(120.0),
+    );
+    if !state.hud_open {
+        return slot;
+    }
+
     const HUD_W: f32 = 252.0;
     let x = (state.viewport.0 - HUD_W - 14.0).max(12.0);
     let y = MENU_BAR_HEIGHT + 14.0;
@@ -1588,7 +1712,6 @@ fn build_compositor_hud(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         .left(x)
         .top(y)
         .width(HUD_W)
-        .z_index(120.0)
         .column()
         .padding(Space::Md)
         .gap(Space::Xs)
@@ -1705,5 +1828,6 @@ fn build_compositor_hud(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
     #[cfg(not(feature = "debug-overlay"))]
     let _ = actions;
 
-    hud
+    slot = slot.child(hud);
+    slot
 }
