@@ -361,16 +361,18 @@ fn cell_span(frame: &Frame) -> f32 {
 /// shows of the row through its centre.
 const PANEL_EDGE: f32 = 16.0;
 
-/// Text through the clipped backdrop path.
-///
-/// Known divergence from the auto path, pinned here as-is: the clipped
-/// path draws all main-phase text after the backdrop strata composite, so
-/// z-low text under a glass panel renders crisp on top instead of blurred
-/// beneath (`backdrop_text.rs` shows the auto path blurring it). Routing
-/// glyphs into the per-stratum backdrop interleave is a missing compositor
-/// capability; until it exists, this test asserts what must always hold —
-/// glyphs at any z render and are never silently dropped.
+/// Text through the clipped backdrop path: text at `z < glass_z` paints into
+/// the scene before the backdrop blur captures it (so it appears softly
+/// frosted beneath the glass, matching the auto-backdrop path in
+/// `backdrop_text.rs`), while text at `z > glass_z` draws crisp on top.
 fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
+    let panel = Rounded {
+        x: 140.0,
+        y: 60.0,
+        width: 200.0,
+        height: 160.0,
+        radius: 24.0,
+    };
     // Uniform dark background + one glass panel at (140, 60) 200x160.
     let scene_quads = || {
         vec![
@@ -380,11 +382,11 @@ fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
                 .size(400.0, 300.0)
                 .color(Color::srgb(0.1, 0.12, 0.18)),
             Quad::new()
-                .at(140.0, 60.0)
+                .at(panel.x, panel.y)
                 .z(1.0)
-                .size(200.0, 160.0)
-                .corner_radius(24.0)
-                .with_material(Material::glass(GlassVariant::Clear, ColorScheme::Light)),
+                .size(panel.width, panel.height)
+                .corner_radius(panel.radius)
+                .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Light)),
         ]
     };
     let group = |quads| {
@@ -429,6 +431,8 @@ fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
     let with_text = harness
         .render_clipped_groups(&group(scene_quads()), wgpu::Color::BLACK)
         .expect("render with text");
+    let with_text_frame = Frame::new(with_text.clone(), W, H);
+    with_text_frame.capture("clipped_backdrop/text_behind_glass");
 
     let without_text = harness
         .render_clipped_groups(&group(scene_quads()), wgpu::Color::BLACK)
@@ -438,6 +442,8 @@ fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
     let text_on_top = harness
         .render_clipped_groups(&group(scene_quads()), wgpu::Color::BLACK)
         .expect("render with text on top");
+    let text_on_top_frame = Frame::new(text_on_top.clone(), W, H);
+    text_on_top_frame.capture("clipped_backdrop/text_above_glass");
 
     // Control: the outside label renders through the clipped path at all.
     let outside = with_text
@@ -455,20 +461,22 @@ fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
         "text outside the glass must render: {outside} bright pixels"
     );
 
-    // The z-low text must appear in the panel interior: the region changes
-    // when the text exists. Catches glyphs silently dropped on this path.
-    // (Today it appears crisp — see the header on the compositing order.)
+    // The z-low text must appear in the panel interior (not dropped), AND be
+    // genuinely frosted by the glass rather than drawn crisp on top.
     let behind_contributes = region_pixels_differing(&with_text, &without_text);
     assert!(
         behind_contributes > 50,
         "z-low text under the glass must not be dropped: \
          only {behind_contributes} panel pixels changed"
     );
+    let behind_step = steepest_step(&with_text_frame, panel, PAST_EDGE_BAND);
+    assert!(
+        behind_step <= 24,
+        "z-low text under Regular glass must be blurred, but steps by \
+         {behind_step} levels between neighbours inside the panel"
+    );
 
     // The z-high glyphs must actually be there, crisp, on top of the glass.
-    // The clipped path once normalized depth against a quad-only max_z, so
-    // text above every quad (z 10 here, quads top out at 1) was pushed past
-    // the far plane and silently dropped.
     let on_top_crisp = text_on_top
         .as_chunks::<4>()
         .0
@@ -483,6 +491,317 @@ fn check_clipped_backdrop_text(harness: &mut CompositorTestHarness) {
         on_top_crisp > 30,
         "text with z above every quad must still render (crisp, over the \
          glass): {on_top_crisp} bright pixels"
+    );
+    let on_top_step = steepest_step(&text_on_top_frame, panel, PAST_EDGE_BAND);
+    assert!(
+        on_top_step > 60,
+        "text above the glass must stay crisp, got steepest_step {on_top_step}"
+    );
+}
+
+/// Stacked desktop windows: a background window with crisp text at `z = 10`
+/// partially covered by a `Filter::DropShadow` + `Material::glass` window at
+/// `z = 20` carrying its own crisp title text at `z = 20.5`.
+/// Text behind the foreground glass window must blur; text on the foreground
+/// window must remain crisp.
+fn check_stacked_filtered_glass_window_over_text(harness: &mut CompositorTestHarness) {
+    use lumina::api::{Filter, FilterChain};
+    use lumina::layout::FilterRegion;
+
+    let fg_panel = Rounded {
+        x: 130.0,
+        y: 50.0,
+        width: 220.0,
+        height: 190.0,
+        radius: 16.0,
+    };
+    let fg_filter = FilterRegion::new(
+        FilterChain::new(Filter::DropShadow {
+            offset: [0.0, 10.0],
+            blur: 20.0,
+            color: Color::BLACK.with_alpha(0.45),
+        }),
+        [fg_panel.x, fg_panel.y, fg_panel.width, fg_panel.height],
+    );
+
+    let build_groups = || {
+        let mut bg = ClippedQuadGroup::default();
+        bg.quads = vec![
+            Quad::new()
+                .at(0.0, 0.0)
+                .z(0.0)
+                .size(400.0, 300.0)
+                .color(Color::srgb(0.08, 0.1, 0.16)),
+            Quad::new()
+                .at(20.0, 40.0)
+                .z(10.0)
+                .size(240.0, 210.0)
+                .corner_radius(12.0)
+                .color(Color::srgb(0.12, 0.14, 0.2)),
+        ];
+        let mut fg = ClippedQuadGroup::default();
+        fg.filter = Some(fg_filter.clone());
+        fg.quads = vec![
+            Quad::new()
+                .at(fg_panel.x, fg_panel.y)
+                .z(20.0)
+                .size(fg_panel.width, fg_panel.height)
+                .corner_radius(fg_panel.radius)
+                .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Dark)),
+        ];
+        vec![bg, fg]
+    };
+
+    // Background window text in the lower half of the foreground panel (y=165),
+    // foreground window title in the top titlebar strip (y=68).
+    let queue_bg_text = |harness: &mut CompositorTestHarness| {
+        harness
+            .compositor_mut()
+            .text("Background log line")
+            .at(40.0, 165.0)
+            .size(22.0)
+            .color(Color::WHITE)
+            .z(10.0)
+            .queue();
+    };
+    let queue_fg_text = |harness: &mut CompositorTestHarness| {
+        harness
+            .compositor_mut()
+            .text("Inspector")
+            .at(150.0, 68.0)
+            .size(20.0)
+            .color(Color::WHITE)
+            .z(20.5)
+            .queue();
+    };
+
+    queue_bg_text(harness);
+    queue_fg_text(harness);
+    let full = Frame::new(
+        harness
+            .render_clipped_groups(&build_groups(), wgpu::Color::BLACK)
+            .expect("render stacked windows"),
+        W,
+        H,
+    );
+    full.capture("clipped_backdrop/stacked_glass_window_over_text");
+
+    queue_fg_text(harness);
+    let no_bg_text = Frame::new(
+        harness
+            .render_clipped_groups(&build_groups(), wgpu::Color::BLACK)
+            .expect("render without bg text"),
+        W,
+        H,
+    );
+
+    // Lower interior of fg_panel covers the background text (y in 150..210).
+    let lower_window = Rounded {
+        x: fg_panel.x,
+        y: 145.0,
+        width: fg_panel.width,
+        height: 75.0,
+        radius: 0.0,
+    };
+    let mut behind_changed = 0usize;
+    for y in 150..210usize {
+        for x in 148..260usize {
+            let a = full.at(x as u32, y as u32);
+            let b = no_bg_text.at(x as u32, y as u32);
+            if (0..3).any(|c| (a[c] as i32 - b[c] as i32).unsigned_abs() > 2) {
+                behind_changed += 1;
+            }
+        }
+    }
+    assert!(
+        behind_changed > 40,
+        "background window text must show through foreground glass window: \
+         only {behind_changed} pixels changed"
+    );
+    let behind_step = steepest_step(&full, lower_window, PAST_EDGE_BAND);
+    assert!(
+        behind_step <= 24,
+        "background window text under foreground DropShadow+Glass window must \
+         be frosted, got steepest_step {behind_step}"
+    );
+
+    // Foreground title text in the titlebar (y in 60..100) must stay crisp.
+    let titlebar = Rounded {
+        x: fg_panel.x,
+        y: fg_panel.y,
+        width: fg_panel.width,
+        height: 60.0,
+        radius: 0.0,
+    };
+    let title_step = steepest_step(&full, titlebar, PAST_EDGE_BAND);
+    assert!(
+        title_step > 60,
+        "foreground glass window title text must stay crisp, got steepest_step {title_step}"
+    );
+}
+
+/// Real `ViewTree` seam: a cached scroll window (`cache_scroll_content(true)`)
+/// at `z = 10` containing crisp white rows, overlapped by a `Filter::DropShadow`
+/// + `Material::glass` window at `z = 20` carrying its own child title text.
+fn check_viewtree_glass_window_over_scroll_text() {
+    use lumina::api::{Filter, FilterChain};
+    use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
+    use lumina::{Overflow, Position, Radius, Space, Style, TextTier, View, ViewTree};
+
+    let mut ctx = pollster::block_on(HeadlessContext::new(
+        HeadlessConfig::new(W, H).with_text().bundled_fonts_only(),
+    ))
+    .expect("headless context");
+
+    let fg_panel = Rounded {
+        x: 130.0,
+        y: 50.0,
+        width: 220.0,
+        height: 190.0,
+        radius: 16.0,
+    };
+
+    let build_tree = |ctx: &mut HeadlessContext, with_bg_text: bool| -> ViewTree {
+        let mut list = View::new().key("bg-scroll").style(
+            Style::new()
+                .width(220.0)
+                .height(170.0)
+                .overflow(Overflow::Scroll)
+                .cache_scroll_content(true)
+                .column()
+                .gap(Space::Sm)
+                .padding(Space::Sm),
+        );
+        if with_bg_text {
+            for i in 0..8 {
+                list = list.child(
+                    View::new()
+                        .key(format!("row-{i}"))
+                        .text(format!("Event stream entry #{i:02}"))
+                        .text_tier(TextTier::Subheading)
+                        .text_color(Color::WHITE),
+                );
+            }
+        }
+
+        let bg_window = View::new()
+            .key("bg-window")
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(20.0)
+                    .top(40.0)
+                    .width(240.0)
+                    .height(210.0)
+                    .z_index(10.0)
+                    .corner_radius(Radius::Lg)
+                    .background(Color::srgb(0.12, 0.14, 0.2))
+                    .padding(Space::Sm),
+            )
+            .child(list);
+
+        let fg_window = View::new()
+            .key("fg-window")
+            .style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(fg_panel.x)
+                    .top(fg_panel.y)
+                    .width(fg_panel.width)
+                    .height(fg_panel.height)
+                    .z_index(20.0)
+                    .column()
+                    .corner_radius(Radius::Px(fg_panel.radius))
+                    .with_material(Material::glass(GlassVariant::Regular, ColorScheme::Dark))
+                    .filter(FilterChain::new(Filter::DropShadow {
+                        offset: [0.0, 10.0],
+                        blur: 20.0,
+                        color: Color::BLACK.with_alpha(0.45),
+                    }))
+                    .padding(Space::Md),
+            )
+            .child(
+                View::new()
+                    .key("fg-title")
+                    .text("Inspector")
+                    .text_tier(TextTier::Heading)
+                    .text_color(Color::WHITE),
+            );
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(W as f32)
+                    .height(H as f32)
+                    .background(Color::srgb(0.08, 0.1, 0.16)),
+            )
+            .child(bg_window)
+            .child(fg_window);
+
+        let mut tree = ViewTree::new(root).expect("build view tree");
+        ctx.layout_view_tree(&mut tree, W as f32, H as f32, 1.0)
+            .expect("layout view tree");
+        tree
+    };
+
+    let full_tree = build_tree(&mut ctx, true);
+    let full = Frame::new(
+        ctx.render_clipped_view_tree(&full_tree, wgpu::Color::BLACK)
+            .expect("render full ViewTree"),
+        W,
+        H,
+    );
+    full.capture("clipped_backdrop/viewtree_glass_over_scroll_text");
+
+    let no_bg_tree = build_tree(&mut ctx, false);
+    let no_bg = Frame::new(
+        ctx.render_clipped_view_tree(&no_bg_tree, wgpu::Color::BLACK)
+            .expect("render no-bg ViewTree"),
+        W,
+        H,
+    );
+
+    // Lower interior of fg_panel covers the scrolled rows (y in 120..220).
+    let mut behind_changed = 0usize;
+    for y in 120..220usize {
+        for x in 148..255usize {
+            let a = full.at(x as u32, y as u32);
+            let b = no_bg.at(x as u32, y as u32);
+            if (0..3).any(|c| (a[c] as i32 - b[c] as i32).unsigned_abs() > 2) {
+                behind_changed += 1;
+            }
+        }
+    }
+    assert!(
+        behind_changed > 40,
+        "cached scroll text under DropShadow+Glass ViewTree window must show through: \
+         only {behind_changed} pixels changed"
+    );
+    let lower_window = Rounded {
+        x: fg_panel.x,
+        y: 120.0,
+        width: fg_panel.width,
+        height: 100.0,
+        radius: 0.0,
+    };
+    let behind_step = steepest_step(&full, lower_window, PAST_EDGE_BAND);
+    assert!(
+        behind_step <= 24,
+        "cached scroll text under foreground glass ViewTree window must be frosted, \
+         got steepest_step {behind_step}"
+    );
+
+    let titlebar = Rounded {
+        x: fg_panel.x,
+        y: fg_panel.y,
+        width: fg_panel.width,
+        height: 60.0,
+        radius: 0.0,
+    };
+    let title_step = steepest_step(&full, titlebar, PAST_EDGE_BAND);
+    assert!(
+        title_step > 60,
+        "foreground glass ViewTree window title must stay crisp, got steepest_step {title_step}"
     );
 }
 
@@ -514,6 +833,8 @@ fn clipped_backdrop_text_paths() {
         .expect("Failed to create harness");
 
     check_clipped_backdrop_text(&mut harness);
+    check_stacked_filtered_glass_window_over_text(&mut harness);
+    check_viewtree_glass_window_over_scroll_text();
     crate::clipped_backdrop_overlay::check_overlay_text(&mut harness);
     crate::clipped_backdrop_scroll::check_scroll_text(&mut harness);
 }
