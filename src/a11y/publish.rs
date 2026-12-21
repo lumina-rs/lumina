@@ -62,7 +62,7 @@ fn finalize_keyed_id(hash: u64) -> PublishedNodeId {
 /// covers a view that was never added to a tree.
 ///
 /// Hashed ids are domain-separated by family and passed through a full-avalanche
-/// 64-bit finalizer before setting `KEYED_NODE_BIT`, and [`PublishedTrees::of`]
+/// 64-bit finalizer before setting `KEYED_NODE_BIT`, and `PublishedTrees::of`
 /// additionally disambiguates any duplicate id within a walk (such as two views
 /// declaring the same explicit key) so a tree update can never emit duplicate
 /// child or node ids.

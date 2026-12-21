@@ -96,9 +96,7 @@ impl Compositor {
         tracing::debug!(width, height, "Compositor resized");
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
-            resources
-                .render_targets
-                .resize_deferred(device, width, height)?;
+            resources.resize_render_targets_deferred(device, width, height)?;
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
             let mut swapped_blur_pool = false;
@@ -588,9 +586,15 @@ impl Compositor {
         self.state.feedback_needs_clear = true;
     }
 
-    /// Returns a reference to the render target manager.
+    /// Returns a reference to the flat-path render target manager, if initialized
+    /// and allocated.
+    ///
+    /// Clipped-path frames render into their own scene target and leave this
+    /// `None` until a flat-path frame requiring an offscreen scene runs.
     pub fn render_targets(&self) -> Option<&RenderTargetManager> {
-        self.resources.as_ref().map(|r| &r.render_targets)
+        self.resources
+            .as_ref()
+            .and_then(|r| r.render_targets.as_ref())
     }
 
     /// Returns a reference to the material cache.

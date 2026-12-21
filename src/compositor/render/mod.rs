@@ -721,7 +721,12 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources.render_targets.ensure_scene_sized(device)?;
+            let scene_view = if with_scene_frame {
+                let render_targets = resources.ensure_render_targets(device)?;
+                Some(render_targets.scene.view.clone())
+            } else {
+                None
+            };
             let frame_bg = resources.sdf_pipeline.create_frame_bind_group_staged(
                 device,
                 encoder,
@@ -729,17 +734,11 @@ impl Compositor {
                 &frame_uniforms,
                 None,
             );
-            let scene_bg = if with_scene_frame {
-                resources.render_targets.scene().map(|scene| {
-                    resources.sdf_pipeline.create_frame_bind_group(
-                        device,
-                        &frame_uniforms,
-                        Some(&scene.view),
-                    )
-                })
-            } else {
-                None
-            };
+            let scene_bg = scene_view.as_ref().map(|view| {
+                resources
+                    .sdf_pipeline
+                    .create_frame_bind_group(device, &frame_uniforms, Some(view))
+            });
             (frame_bg, scene_bg)
         };
 

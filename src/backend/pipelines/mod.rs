@@ -183,6 +183,12 @@ pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(
     })
 }
 
+#[derive(Default)]
+struct UniformSlotPoolState {
+    slots: Vec<(wgpu::Buffer, wgpu::BindGroup, Vec<u8>)>,
+    cursor: usize,
+}
+
 /// Per-frame pool of `(Buffer, BindGroup)` uniform slots.
 ///
 /// Each pass within a single submission acquires its own disjoint slot (so
@@ -191,16 +197,21 @@ pub(crate) fn uniform_bind_group<T: bytemuck::Pod>(
 /// buffers and bind groups are reused with zero GPU allocations in steady
 /// state. Each slot remembers the bytes last uploaded so unchanged uniforms
 /// across frames skip GPU uploads altogether.
+///
+/// Backed by a [`std::sync::Mutex`] rather than `RefCell` so public pipeline
+/// types that embed this pool preserve their `Sync` auto-trait implementation.
 #[derive(Default)]
 pub(crate) struct UniformSlotPool {
-    slots: std::cell::RefCell<Vec<(wgpu::Buffer, wgpu::BindGroup, Vec<u8>)>>,
-    cursor: std::cell::Cell<usize>,
+    state: std::sync::Mutex<UniformSlotPoolState>,
 }
 
 impl UniformSlotPool {
     /// Rewinds the pool cursor to slot 0 for a new frame submission.
     pub(crate) fn reset(&self) {
-        self.cursor.set(0);
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cursor = 0;
     }
 
     /// Acquires the next slot, writes `uniforms` into its buffer via `queue`
@@ -216,10 +227,13 @@ impl UniformSlotPool {
         build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
     ) -> wgpu::BindGroup {
         let bytes = bytemuck::bytes_of(uniforms);
-        let idx = self.cursor.get();
-        self.cursor.set(idx + 1);
-        let mut slots = self.slots.borrow_mut();
-        if let Some((buffer, bind_group, last_bytes)) = slots.get_mut(idx) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = state.cursor;
+        state.cursor += 1;
+        if let Some((buffer, bind_group, last_bytes)) = state.slots.get_mut(idx) {
             if last_bytes.as_slice() != bytes {
                 queue.write_buffer(buffer, 0, bytes);
                 last_bytes.clear();
@@ -234,7 +248,9 @@ impl UniformSlotPool {
         );
         queue.write_buffer(&buffer, 0, bytes);
         let bind_group = build_bind_group(&buffer);
-        slots.push((buffer, bind_group.clone(), bytes.to_vec()));
+        state
+            .slots
+            .push((buffer, bind_group.clone(), bytes.to_vec()));
         bind_group
     }
 
@@ -253,10 +269,13 @@ impl UniformSlotPool {
         build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
     ) -> wgpu::BindGroup {
         let bytes = bytemuck::bytes_of(uniforms);
-        let idx = self.cursor.get();
-        self.cursor.set(idx + 1);
-        let mut slots = self.slots.borrow_mut();
-        if let Some((buffer, bind_group, last_bytes)) = slots.get_mut(idx) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = state.cursor;
+        state.cursor += 1;
+        if let Some((buffer, bind_group, last_bytes)) = state.slots.get_mut(idx) {
             if last_bytes.as_slice() != bytes {
                 uploader.write(encoder, queue, buffer, 0, bytes);
                 last_bytes.clear();
@@ -271,24 +290,37 @@ impl UniformSlotPool {
         );
         uploader.write(encoder, queue, &buffer, 0, bytes);
         let bind_group = build_bind_group(&buffer);
-        slots.push((buffer, bind_group.clone(), bytes.to_vec()));
+        state
+            .slots
+            .push((buffer, bind_group.clone(), bytes.to_vec()));
         bind_group
     }
+}
+
+#[derive(Default)]
+struct UniformBufferPoolState {
+    slots: Vec<(wgpu::Buffer, Vec<u8>)>,
+    cursor: usize,
 }
 
 /// Per-frame pool of reusable uniform [`wgpu::Buffer`] slots for bind groups
 /// that also reference dynamic texture views (so the bind group is built per
 /// pass while the GPU buffer is reused with zero allocations in steady state).
+///
+/// Backed by a [`std::sync::Mutex`] rather than `RefCell` so public pipeline
+/// types (`BloomPipeline`, `TonemapPipeline`, `HdrResolve`) preserve `Sync`.
 #[derive(Default)]
 pub(crate) struct UniformBufferPool {
-    slots: std::cell::RefCell<Vec<(wgpu::Buffer, Vec<u8>)>>,
-    cursor: std::cell::Cell<usize>,
+    state: std::sync::Mutex<UniformBufferPoolState>,
 }
 
 impl UniformBufferPool {
     /// Rewinds the pool cursor to slot 0 for a new frame submission.
     pub(crate) fn reset(&self) {
-        self.cursor.set(0);
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cursor = 0;
     }
 
     /// Acquires the next buffer slot, uploads `uniforms` via `queue` only when
@@ -303,10 +335,13 @@ impl UniformBufferPool {
         build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
     ) -> wgpu::BindGroup {
         let bytes = bytemuck::bytes_of(uniforms);
-        let idx = self.cursor.get();
-        self.cursor.set(idx + 1);
-        let mut slots = self.slots.borrow_mut();
-        if let Some((buffer, last_bytes)) = slots.get_mut(idx) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = state.cursor;
+        state.cursor += 1;
+        if let Some((buffer, last_bytes)) = state.slots.get_mut(idx) {
             if last_bytes.as_slice() != bytes {
                 queue.write_buffer(buffer, 0, bytes);
                 last_bytes.clear();
@@ -321,7 +356,7 @@ impl UniformBufferPool {
         );
         queue.write_buffer(&buffer, 0, bytes);
         let bind_group = build_bind_group(&buffer);
-        slots.push((buffer, bytes.to_vec()));
+        state.slots.push((buffer, bytes.to_vec()));
         bind_group
     }
 
@@ -339,10 +374,13 @@ impl UniformBufferPool {
         build_bind_group: impl FnOnce(&wgpu::Buffer) -> wgpu::BindGroup,
     ) -> wgpu::BindGroup {
         let bytes = bytemuck::bytes_of(uniforms);
-        let idx = self.cursor.get();
-        self.cursor.set(idx + 1);
-        let mut slots = self.slots.borrow_mut();
-        if let Some((buffer, last_bytes)) = slots.get_mut(idx) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = state.cursor;
+        state.cursor += 1;
+        if let Some((buffer, last_bytes)) = state.slots.get_mut(idx) {
             if last_bytes.as_slice() != bytes {
                 uploader.write(encoder, queue, buffer, 0, bytes);
                 last_bytes.clear();
@@ -357,7 +395,7 @@ impl UniformBufferPool {
         );
         uploader.write(encoder, queue, &buffer, 0, bytes);
         let bind_group = build_bind_group(&buffer);
-        slots.push((buffer, bytes.to_vec()));
+        state.slots.push((buffer, bytes.to_vec()));
         bind_group
     }
 }
@@ -787,5 +825,23 @@ mod tests {
         assert!((thin[2] - 50.5 / 1000.0).abs() < 1e-6);
         assert!((thin[1] - 20.5 / 500.0).abs() < 1e-6);
         assert!((thin[3] - 20.5 / 500.0).abs() < 1e-6);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn public_pipelines_remain_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<BlurPipeline>();
+        assert_send_sync::<ColorMatrixPipeline>();
+        assert_send_sync::<DropShadowPipeline>();
+        assert_send_sync::<MaskedBlitPipeline>();
+        assert_send_sync::<MipPyramidPipeline>();
+        assert_send_sync::<PremultCompositePipeline>();
+        #[cfg(feature = "hdr")]
+        {
+            assert_send_sync::<BloomPipeline>();
+            assert_send_sync::<TonemapPipeline>();
+            assert_send_sync::<crate::backend::HdrResolve>();
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! Uses [`lumina::backend::gpu_allocation_stats`] (counters on every buffer and
 //! texture created through `backend::allocate`) together with
 //! [`HeadlessFrame::submit`] (no readback staging buffer) to catch:
-//! - Eager flat-path `RenderTargetManager::scene` allocation on clipped apps
+//! - Eager flat-path `RenderTargetManager` allocation on clipped apps
 //! - Per-frame GPU buffer or texture allocations during continuous animations
 //!   (spinners, rounded `overflow: hidden` clips, layer filters, backdrop blur)
 //!
@@ -86,11 +86,7 @@ fn clipped_4k_startup_leaves_flat_scene_unallocated_and_has_zero_steady_churn() 
     // Warmup frame allocates clipped scene target + text atlas on first use.
     submit_clipped_frame(&mut ctx, &tree, 0.0);
     assert!(
-        ctx.compositor()
-            .render_targets()
-            .expect("render targets")
-            .scene()
-            .is_none(),
+        ctx.compositor().render_targets().is_none(),
         "clipped-path 4K app must never allocate the flat-path scene target"
     );
 
@@ -169,11 +165,7 @@ fn clipped_animated_spinner_allocates_zero_gpu_resources_per_frame() {
         "animated spinner allocated GPU resources across 12 frames: {delta:?}"
     );
     assert!(
-        ctx.compositor()
-            .render_targets()
-            .expect("render targets")
-            .scene()
-            .is_none(),
+        ctx.compositor().render_targets().is_none(),
         "clipped spinner path must leave flat-path scene target unallocated"
     );
 }

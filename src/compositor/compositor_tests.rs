@@ -282,6 +282,37 @@ fn compositor_render_targets_none_when_uninitialized() {
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
+fn compositor_render_targets_stays_lazy_until_flat_scene_frame() {
+    use crate::testing::CompositorTestHarness;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 150)).expect("create harness");
+    let device = harness.device().clone();
+
+    // Initialized compositor keeps flat-path RenderTargetManager unallocated.
+    assert!(harness.compositor().render_targets().is_none());
+
+    // Resizing while lazy updates tracked dimensions without allocating.
+    harness
+        .compositor_mut()
+        .resize(&device, 240, 160)
+        .expect("resize");
+    assert!(harness.compositor().render_targets().is_none());
+
+    // A flat-path backdrop frame allocates RenderTargetManager at the resized dimensions.
+    let region = crate::compositor::BackdropRegion::default_at(20.0, 20.0, 80.0, 60.0);
+    harness
+        .render_with_backdrop(&[], &[region], &[], wgpu::Color::BLACK)
+        .expect("backdrop frame allocates flat scene target");
+    let targets = harness
+        .compositor()
+        .render_targets()
+        .expect("flat render targets allocated");
+    assert_eq!((targets.scene.width, targets.scene.height), (240, 160));
+}
+
+#[test]
 fn compositor_max_backdrop_regions_none_when_uninitialized() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
     assert!(compositor.max_backdrop_regions().is_none());
@@ -412,8 +443,7 @@ fn idle_aux_targets_release_after_idle_aux_target_frames() {
         .resources
         .as_ref()
         .expect("initialized")
-        .render_targets
-        .format();
+        .surface_format;
 
     // Populate both auxiliary full-viewport targets and mark them active on frame 0.
     {

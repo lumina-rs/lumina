@@ -779,8 +779,8 @@ impl Compositor {
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
         resources.ensure_vibrant_text_pipeline(device, queue);
-        // The blit pipeline draws in the scene target's format.
-        let format = resources.render_targets.format();
+        // The blit pipeline draws in the compositor's surface format.
+        let format = resources.surface_format;
         let (held_width, held_height, held_format) = resources
             .text
             .vibrant_backdrop

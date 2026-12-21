@@ -423,8 +423,8 @@ impl Compositor {
             RenderTarget::Output => Ok(output.clone()),
             RenderTarget::Scene => resources
                 .render_targets
-                .scene()
-                .map(|scene| scene.view.clone())
+                .as_ref()
+                .map(|rt| rt.scene.view.clone())
                 .ok_or_else(|| {
                     CompositorError::RenderFailed("Scene target not initialized".to_string())
                 }),
@@ -459,7 +459,10 @@ impl Compositor {
     fn resolve_target_raw(&self, target: &RenderTarget) -> Option<wgpu::TextureView> {
         let resources = self.resources.as_ref()?;
         match target {
-            RenderTarget::Scene => resources.render_targets.scene_raw_view.clone(),
+            RenderTarget::Scene => resources
+                .render_targets
+                .as_ref()
+                .and_then(|rt| rt.scene_raw_view.clone()),
             RenderTarget::Feedback(buffer) => {
                 if *buffer == 0 {
                     resources.feedback_raw_view_a.clone()

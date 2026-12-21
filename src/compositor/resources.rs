@@ -1659,8 +1659,20 @@ pub struct CompositorResources {
     /// Blit/composite pipeline (required)
     pub blit_pipeline: BlitPipeline,
 
-    /// Render target manager for offscreen textures
-    pub render_targets: RenderTargetManager,
+    /// Render target manager for flat-path offscreen textures (lazy-created).
+    ///
+    /// Clipped-path frames render into [`clipped_scene_target`](Self::clipped_scene_target)
+    /// and leave this `None`, avoiding a 20–56 MB idle VRAM allocation at
+    /// Retina / 4K / 5K while preserving `RenderTargetManager`'s public
+    /// `scene: RenderTarget` field.
+    pub render_targets: Option<RenderTargetManager>,
+
+    /// Surface/compositor texture format configured at initialization.
+    pub(crate) surface_format: wgpu::TextureFormat,
+
+    /// Tracked physical dimensions for lazy flat-path [`render_targets`](Self::render_targets)
+    /// allocation and deferred resize.
+    pub(crate) render_target_size: (u32, u32),
 
     /// Instance buffer for background quads (Pass 1a/1b - scene rendering).
     ///
@@ -1945,7 +1957,9 @@ impl CompositorResources {
             InstanceBuffer::new(device, solid_region_capacity, "lumina_solid_regions");
         let rtt_buffer = InstanceBuffer::new(device, buffer_capacity, "lumina_rtt");
 
-        let render_targets = RenderTargetManager::new(device, width, height, surface_format)?;
+        // Validate initial dimensions up front without eagerly allocating the
+        // flat-path scene target texture; clipped-path frames never need it.
+        allocate::check_texture_side(device, Some("Scene Target"), width, height)?;
 
         fn init_err(e: impl std::fmt::Display) -> crate::CompositorError {
             crate::CompositorError::InitializationFailed(e.to_string())
@@ -1968,7 +1982,9 @@ impl CompositorResources {
         Ok(Self {
             sdf_pipeline,
             blit_pipeline,
-            render_targets,
+            render_targets: None,
+            surface_format,
+            render_target_size: (width, height),
             background_buffer,
             foreground_buffer,
             solid_region_buffer,
@@ -2016,6 +2032,41 @@ impl CompositorResources {
             color_matrix_pipeline: None,
             view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
         })
+    }
+
+    /// Updates tracked dimensions and resizes any active flat-path auxiliary
+    /// targets without eagerly allocating [`render_targets`](Self::render_targets)
+    /// or reallocating its scene target.
+    pub(crate) fn resize_render_targets_deferred(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> Result<(), OverDeviceLimit> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        allocate::check_texture_side(device, Some("Scene Target"), width, height)?;
+        self.render_target_size = (width, height);
+        if let Some(ref mut render_targets) = self.render_targets {
+            render_targets.resize_deferred(device, width, height)?;
+        }
+        Ok(())
+    }
+
+    /// Ensures the flat-path [`render_targets`](Self::render_targets) manager
+    /// exists and its `scene` target matches the current dimensions.
+    pub(crate) fn ensure_render_targets(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Result<&mut RenderTargetManager, OverDeviceLimit> {
+        let (width, height) = self.render_target_size;
+        if let Some(ref mut render_targets) = self.render_targets {
+            render_targets.ensure_scene_sized(device)?;
+            return Ok(render_targets);
+        }
+        let targets = RenderTargetManager::new(device, width, height, self.surface_format)?;
+        Ok(self.render_targets.insert(targets))
     }
 
     /// Uploads the material, gradient and polygon tables (and the style
