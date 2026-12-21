@@ -1688,6 +1688,12 @@ pub struct CompositorResources {
     /// View for feedback texture B.
     pub feedback_view_b: Option<wgpu::TextureView>,
 
+    /// Non-sRGB alias view for feedback texture A (for gamma-space backdrop capture).
+    pub(crate) feedback_raw_view_a: Option<wgpu::TextureView>,
+
+    /// Non-sRGB alias view for feedback texture B (for gamma-space backdrop capture).
+    pub(crate) feedback_raw_view_b: Option<wgpu::TextureView>,
+
     // === Post-processing filter resources ===
     /// Colour-matrix filter pipeline for whole-output / per-element colour
     /// filters (brightness, grayscale, sepia, hue-rotate, …). `None` until a
@@ -1820,6 +1826,8 @@ impl CompositorResources {
             feedback_texture_b: None,
             feedback_view_a: None,
             feedback_view_b: None,
+            feedback_raw_view_a: None,
+            feedback_raw_view_b: None,
             color_matrix_pipeline: None,
             view_tree_targets: ViewTreeTargetPool::unbounded(surface_format),
         })
@@ -2091,24 +2099,31 @@ impl CompositorResources {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> Result<(), OverDeviceLimit> {
-        let [(texture_a, view_a), (texture_b, view_b)] =
+        let [(texture_a, view_a, raw_a), (texture_b, view_b, raw_b)] =
             feedback_textures(device, width, height, format)?;
         self.feedback_texture_a = Some(texture_a);
         self.feedback_texture_b = Some(texture_b);
         self.feedback_view_a = Some(view_a);
         self.feedback_view_b = Some(view_b);
+        self.feedback_raw_view_a = raw_a;
+        self.feedback_raw_view_b = raw_b;
         Ok(())
     }
 }
 
-/// The feedback effect's ping-pong textures, A then B, each with its view, at
-/// the frame's `width` × `height`.
+/// The feedback effect's ping-pong textures, A then B, each with its view and
+/// optional non-sRGB alias view, at the frame's `width` × `height`.
 pub(crate) fn feedback_textures(
     device: &wgpu::Device,
     width: u32,
     height: u32,
     format: wgpu::TextureFormat,
-) -> Result<[(wgpu::Texture, wgpu::TextureView); 2], OverDeviceLimit> {
+) -> Result<[(wgpu::Texture, wgpu::TextureView, Option<wgpu::TextureView>); 2], OverDeviceLimit> {
+    let raw_format = allocate::non_srgb_view_format(device, format);
+    let view_formats: &[wgpu::TextureFormat] = match &raw_format {
+        Some(fmt) => std::slice::from_ref(fmt),
+        None => &[],
+    };
     let texture = |label| -> Result<_, OverDeviceLimit> {
         let texture = allocate::texture(
             device,
@@ -2125,11 +2140,18 @@ pub(crate) fn feedback_textures(
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+                view_formats,
             },
         )?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Ok((texture, view))
+        let raw_view = raw_format.map(|fmt| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("Lumina Feedback Texture (Raw)"),
+                format: Some(fmt),
+                ..Default::default()
+            })
+        });
+        Ok((texture, view, raw_view))
     };
     Ok([
         texture("Lumina Feedback Texture A")?,

@@ -453,6 +453,13 @@ impl Compositor {
         let resources = self.resources.as_ref()?;
         match target {
             RenderTarget::Scene => resources.render_targets.scene.raw_view.clone(),
+            RenderTarget::Feedback(buffer) => {
+                if *buffer == 0 {
+                    resources.feedback_raw_view_a.clone()
+                } else {
+                    resources.feedback_raw_view_b.clone()
+                }
+            }
             RenderTarget::RegionBlur { region, buffer } => {
                 let pool = resources.region_blur_pool.as_ref()?;
                 if *buffer == 0 {
@@ -461,7 +468,7 @@ impl Compositor {
                     pool.blur_b_raw_view(*region).cloned()
                 }
             }
-            RenderTarget::Output | RenderTarget::Feedback(_) => None,
+            RenderTarget::Output => None,
         }
     }
 

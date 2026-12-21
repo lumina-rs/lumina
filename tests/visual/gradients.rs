@@ -1029,4 +1029,141 @@ fn pixel_period_tiling() {
             );
         }
     }
+
+    // 6. Radial `period_px` + `phase_px`: concentric 16 px logical rings on a
+    // non-square box stay circular (equal horizontal and vertical radii), shift
+    // outward with positive `phase_px`, and scale cleanly at 2× HiDPI.
+    {
+        harness.context.compositor_mut().set_scale_factor(1.0);
+        let radial_rings = |phase_px: f32| {
+            Gradient::radial()
+                .center(0.5, 0.5)
+                .stop(Color::srgb(0.0, 0.0, 0.0), 0.0)
+                .stop(Color::srgb(0.0, 0.0, 0.0), 0.5)
+                .stop(Color::srgb(1.0, 1.0, 1.0), 0.5)
+                .stop(Color::srgb(1.0, 1.0, 1.0), 1.0)
+                .repeating()
+                .period_px(16.0)
+                .phase_px(phase_px)
+                .build()
+        };
+        let g0 = harness.add_gradient(radial_rings(0.0));
+        let m0 = harness.add_material(g0);
+        let g_shift = harness.add_gradient(radial_rings(8.0));
+        let m_shift = harness.add_material(g_shift);
+
+        // Non-square 160×96 box centered at (100, 68), and a phase-shifted twin below it.
+        let quads = [
+            QuadInstance::new()
+                .at(20.0, 20.0)
+                .size(160.0, 96.0)
+                .material(m0),
+            QuadInstance::new()
+                .at(20.0, 140.0)
+                .size(160.0, 96.0)
+                .material(m_shift),
+        ];
+        harness
+            .context
+            .render(&quads, STRIPE_TEST_CLEAR)
+            .expect("radial period_px renders");
+        let pixels = harness.context.read_pixels().expect("read pixels");
+
+        let lum = |x: u32, y: u32| pixel_luminance(pixel_at(&pixels, x, y, W).expect("in bounds"));
+        // Center of box 1 is (100, 68): r in [0, 8) is black, [8, 16) is white, [16, 24) is black, [24, 32) is white.
+        // Check BOTH horizontal (+x) and vertical (+y) axes at identical radii to verify circularity.
+        for (r, expect_white) in [(4u32, false), (12, true), (20, false), (28, true)] {
+            let lh = lum(100 + r, 68);
+            let lv = lum(100, 68 + r);
+            if expect_white {
+                assert!(
+                    lh > 0.9 && lv > 0.9,
+                    "radial r={r} should be white: h={lh:.3} v={lv:.3}"
+                );
+            } else {
+                assert!(
+                    lh < 0.1 && lv < 0.1,
+                    "radial r={r} should be black: h={lh:.3} v={lv:.3}"
+                );
+            }
+        }
+
+        // Phase-shifted box 2 centered at (100, 188) shifts by +8 px (half period), inverting each ring.
+        for (r, expect_white) in [(4u32, true), (12, false), (20, true), (28, false)] {
+            let lh = lum(100 + r, 188);
+            if expect_white {
+                assert!(
+                    lh > 0.9,
+                    "radial phase+8 r={r} should be white, got {lh:.3}"
+                );
+            } else {
+                assert!(
+                    lh < 0.1,
+                    "radial phase+8 r={r} should be black, got {lh:.3}"
+                );
+            }
+        }
+    }
+
+    // 7. Conic `period_px` + `phase_px`: on a 100×100 box, inscribed rim circumference
+    // is 100π, so `period_px = 25π` yields 4 repeating quadrants (alternating 45° black/white
+    // wedges), and `phase_px = 12.5π` rotates them by 45° (inverting each wedge).
+    {
+        harness.context.compositor_mut().set_scale_factor(1.0);
+        let quarter_rim = std::f32::consts::PI * 25.0;
+        let conic_wedges = |phase_px: f32| {
+            Gradient::conic()
+                .center(0.5, 0.5)
+                .start_angle(0.0)
+                .stop(Color::srgb(0.0, 0.0, 0.0), 0.0)
+                .stop(Color::srgb(0.0, 0.0, 0.0), 0.5)
+                .stop(Color::srgb(1.0, 1.0, 1.0), 0.5)
+                .stop(Color::srgb(1.0, 1.0, 1.0), 1.0)
+                .repeating()
+                .period_px(quarter_rim)
+                .phase_px(phase_px)
+                .build()
+        };
+        let c0 = harness.add_gradient(conic_wedges(0.0));
+        let cm0 = harness.add_material(c0);
+        let c_shift = harness.add_gradient(conic_wedges(quarter_rim * 0.5));
+        let cm_shift = harness.add_material(c_shift);
+
+        let quads = [
+            QuadInstance::new()
+                .at(20.0, 20.0)
+                .size(100.0, 100.0)
+                .material(cm0),
+            QuadInstance::new()
+                .at(130.0, 20.0)
+                .size(100.0, 100.0)
+                .material(cm_shift),
+        ];
+        harness
+            .context
+            .render(&quads, STRIPE_TEST_CLEAR)
+            .expect("conic period_px renders");
+        let pixels = harness.context.read_pixels().expect("read pixels");
+
+        let lum = |x: u32, y: u32| pixel_luminance(pixel_at(&pixels, x, y, W).expect("in bounds"));
+        // Box 1 center (70, 70): start_angle=0° (+x ray).
+        // 22.5° (+28, +12) is in first half of quadrant 0 → black;
+        // 67.5° (+12, +28) is in second half of quadrant 0 → white;
+        // 112.5° (-12, +28) is in first half of quadrant 1 → black;
+        // 157.5° (-28, +12) is in second half of quadrant 1 → white.
+        assert!(lum(70 + 28, 70 + 12) < 0.1, "conic 22.5° should be black");
+        assert!(lum(70 + 12, 70 + 28) > 0.9, "conic 67.5° should be white");
+        assert!(lum(70 - 12, 70 + 28) < 0.1, "conic 112.5° should be black");
+        assert!(lum(70 - 28, 70 + 12) > 0.9, "conic 157.5° should be white");
+
+        // Box 2 center (180, 70): phase +half-period inverts every wedge.
+        assert!(
+            lum(180 + 28, 70 + 12) > 0.9,
+            "conic shifted 22.5° should be white"
+        );
+        assert!(
+            lum(180 + 12, 70 + 28) < 0.1,
+            "conic shifted 67.5° should be black"
+        );
+    }
 }

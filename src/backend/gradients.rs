@@ -530,15 +530,21 @@ impl Gradient {
     /// mode decides what happens beyond the first period. `0.0` (the
     /// default) spans the box, today's behavior.
     ///
+    /// Geometry by gradient type:
+    /// - **Linear:** distance along the gradient line from its starting corner.
+    /// - **Radial:** distance outward from the center (true circular rings of
+    ///   `period` logical pixels when `focal` equals `center`, or scaled along
+    ///   the focal ellipse's mean radius when `focal` is offset).
+    /// - **Conic:** arc length along the inscribed circle (`π · min(width, height)`),
+    ///   keeping contours straight rays from the center at a DPI-invariant
+    ///   logical-pixel rim width.
+    ///
     /// Logical pixels: on a 2x display one period covers `2 * period` device
     /// pixels, consistent with every other style unit.
     ///
     /// Periods that give a visible band less than ~2 logical pixels render
     /// but shimmer under motion (stop edges are not yet antialiased); treat
     /// that as the supported floor.
-    ///
-    /// Linear gradients only in v1; ignored (debug assertion) for
-    /// radial/conic.
     ///
     /// # Example
     ///
@@ -554,10 +560,6 @@ impl Gradient {
     ///     .build();
     /// ```
     pub fn period_px(mut self, period: f32) -> Self {
-        debug_assert!(
-            self.gradient_type == GradientType::Linear,
-            "period_px only applies to linear gradients in v1"
-        );
         self.period_px = period.max(0.0);
         self
     }
@@ -565,15 +567,11 @@ impl Gradient {
     /// Shifts the pattern along its axis, in logical pixels.
     ///
     /// Only meaningful with a nonzero [`period_px`](Self::period_px); animate
-    /// this for marquee / barber-pole motion without rebuilding stop lists.
-    ///
-    /// Linear gradients only in v1; ignored (debug assertion) for
-    /// radial/conic.
+    /// this for marquee, expanding-ring, or spinning-wedge motion without
+    /// rebuilding stop lists. Positive values shift along increasing `t`
+    /// (gradient direction for linear, outward from center for radial,
+    /// clockwise along the inscribed rim for conic).
     pub fn phase_px(mut self, phase: f32) -> Self {
-        debug_assert!(
-            self.gradient_type == GradientType::Linear,
-            "phase_px only applies to linear gradients in v1"
-        );
         self.phase_px = phase;
         self
     }
@@ -719,12 +717,12 @@ impl Gradient {
                         self.radius[0],
                         self.radius[1],
                     ],
-                    [focal[0], focal[1], 0.0, 0.0],
+                    [focal[0], focal[1], self.period_px, self.phase_px],
                 )
             }
             GradientType::Conic => (
                 [self.center[0], self.center[1], self.start_angle, 0.0],
-                [0.0; 4],
+                [0.0, 0.0, self.period_px, self.phase_px],
             ),
         };
 
@@ -1289,17 +1287,32 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "period_px only applies to linear gradients")]
-    fn period_px_on_radial_asserts() {
-        let _ = Gradient::radial().period_px(8.0);
+    fn period_and_phase_pack_into_radial_params() {
+        let grad = Gradient::radial()
+            .center(0.5, 0.5)
+            .focal(0.4, 0.6)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .repeating()
+            .period_px(16.0)
+            .phase_px(4.0)
+            .build();
+
+        assert_eq!(grad.params1, [0.4, 0.6, 16.0, 4.0]);
     }
 
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "phase_px only applies to linear gradients")]
-    fn phase_px_on_conic_asserts() {
-        let _ = Gradient::conic().phase_px(4.0);
+    fn period_and_phase_pack_into_conic_params() {
+        let grad = Gradient::conic()
+            .center(0.5, 0.5)
+            .stop(RED, 0.0)
+            .stop(BLUE, 1.0)
+            .repeating()
+            .period_px(24.0)
+            .phase_px(-6.0)
+            .build();
+
+        assert_eq!(grad.params1, [0.0, 0.0, 24.0, -6.0]);
     }
 
     #[test]

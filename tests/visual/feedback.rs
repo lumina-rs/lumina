@@ -9,10 +9,8 @@
 
 use lumina::api::{Color, Quad, Style};
 use lumina::backend::buffers::{QuadInstance, RenderLayer};
-use lumina::compositor::{BackdropConfig, BackdropRegion, Dropped, FeedbackConfig, WarpMode};
-use lumina::testing::{
-    CompositorHarnessError, CompositorTestHarness, Fuzz, capture, compare_renders,
-};
+use lumina::compositor::{BackdropConfig, BackdropRegion, FeedbackConfig, WarpMode};
+use lumina::testing::{CompositorTestHarness, Fuzz, capture, compare_renders};
 use lumina::{ColorScheme, SystemPreferences, TransparencyPreference};
 
 const W: u32 = 400;
@@ -441,24 +439,69 @@ fn quads_and_instances_feed_back_alike() {
         .expect("quad frames = instance frames");
 }
 
-/// Feedback frames report the backdrop blur they cannot draw, and under the
-/// user's reduced-transparency preference draw its solid fallback instead and
-/// report nothing.
+/// Feedback frames blur backdrop regions over the live feedback trails with
+/// zero drops, keep foreground content crisp above the glass, and still honor
+/// reduced-transparency fallback when requested.
 #[test]
 #[ignore = "requires GPU backend"]
-fn feedback_backdrop_reporting_and_reduced_transparency_fallback() {
-    let mut harness = harness(FeedbackConfig::default());
+fn feedback_backdrop_blurs_trails_and_honors_reduced_transparency() {
+    let mut harness = harness(FeedbackConfig {
+        decay: 0.85,
+        zoom: 1.0,
+        rotation: 0.0,
+        translation: [0.0, 0.0],
+        warp: WarpMode::None,
+        additive_blend: false,
+    });
 
-    // 1. Without reduced transparency, feedback reports the dropped backdrop.
-    let region = BackdropRegion::new(100.0, 75.0, 200.0, 150.0, BackdropConfig::frosted_glass());
-    let refused = harness.render_with_backdrop(&scene(), &[region], &[], CLEAR);
-    match refused {
-        Err(CompositorHarnessError::ContentDropped(report)) => {
-            assert_eq!(report.dropped(Dropped::FeedbackBackdrop), 1, "{report}");
-        }
-        Ok(_) => panic!("the frame left the region out without reporting it"),
-        Err(other) => panic!("{other}"),
-    }
+    // 1. Without reduced transparency, feedback + backdrop blur succeeds with
+    // zero drops and blurs the previous frame's decayed feedback ghost!
+    // Frame 1 paints a bright white vertical bar in the center (x=180..220);
+    // Frame 2 removes the bar (leaving only its 0.85-decayed ghost in the
+    // feedback buffer) and places a pure-blur backdrop region across x=140..260.
+    // The blurred region must spread light from the ghost bar into x=165 (15 px
+    // outside the bar, where an unblurred feedback frame is pure black).
+    let bar = [QuadInstance::new()
+        .at(180.0, 60.0)
+        .size(40.0, 180.0)
+        .color(Color::WHITE)];
+    let pure_blur = BackdropConfig::default()
+        .blur_radius(20.0)
+        .vibrancy(1.0)
+        .brightness(0.0)
+        .noise_intensity(0.0);
+    let region = BackdropRegion::new(140.0, 75.0, 120.0, 150.0, pure_blur);
+    let fg_dot = [QuadInstance::new()
+        .at(195.0, 145.0)
+        .size(10.0, 10.0)
+        .color(Color::rgb(255, 0, 0))];
+
+    let _frame1 = harness
+        .render_with_backdrop(&bar, &[region], &fg_dot, CLEAR)
+        .expect("frame 1 feedback + backdrop renders with zero drops");
+    let frame2 = harness
+        .render_with_backdrop(&[], &[region], &fg_dot, CLEAR)
+        .expect("frame 2 feedback + backdrop renders with zero drops");
+
+    // Inside the blur region (x=165, y=150), 15 px left of the decayed bar:
+    // the blur must have spread significant light from the feedback ghost.
+    let blurred_halo = rgb(&frame2, 165, 150);
+    assert!(
+        blurred_halo[0] >= 25 && blurred_halo[1] >= 25 && blurred_halo[2] >= 25,
+        "backdrop region must blur the feedback trail ghost into (165, 150), got {blurred_halo:?}"
+    );
+    // Outside the blur region (x=100, y=150) stays dark clear.
+    let outside = rgb(&frame2, 100, 150);
+    assert!(
+        outside[0] <= 2 && outside[1] <= 2 && outside[2] <= 2,
+        "pixel outside backdrop region should stay black, got {outside:?}"
+    );
+    // Foreground quad on top of the glass stays crisp red (not blurred or faded).
+    let fg = rgb(&frame2, 200, 150);
+    assert!(
+        fg[0] >= 250 && fg[1] <= 5 && fg[2] <= 5,
+        "foreground over feedback backdrop should stay crisp red, got {fg:?}"
+    );
 
     // 2. Under reduced transparency, the region draws its solid fallback
     // between the scene and the foreground and reports nothing.

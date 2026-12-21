@@ -343,6 +343,197 @@ impl Compositor {
         }
     }
 
+    /// Builds a render plan combining temporal feedback with backdrop blur.
+    ///
+    /// Background content (`BelowContentBoundary`) feeds back across frames in
+    /// `Feedback(target)`, which is then blitted to `Output`. Each blurred
+    /// backdrop region captures from `Feedback(target)` (blurring the live
+    /// feedback trails + background) and composites onto `Output` interleaved
+    /// with any reduced-transparency solid fallbacks, followed by crisp
+    /// foreground content (`AtOrAboveContentBoundary`) on `Output`.
+    pub(crate) fn plan_feedback_backdrop(
+        &self,
+        clear_color: wgpu::Color,
+        sorted_data: &SortedRenderData,
+        regions: &[BackdropRegion],
+        fallback_positions: &[usize],
+        time: f64,
+    ) -> Option<RenderPlan> {
+        let feedback_config = self.state.feedback_config?;
+        let previous = self.state.feedback_buffer_index as u8;
+        let target = 1 - previous;
+        let scale = self.state.scale_factor;
+        let (width, height) = self.state.physical_size;
+        let logical_width = width as f32 / scale;
+        let logical_height = height as f32 / scale;
+
+        let placement = self
+            .resources
+            .as_ref()
+            .and_then(|r| super::backdrop_subpass::slot_placement(r, scale).ok())
+            .unwrap_or(crate::compositor::region_blur_pool::SlotPlacement {
+                scale_factor: scale,
+                slot: (width, height),
+            });
+
+        let transform = (!self.state.feedback_needs_clear).then_some(RenderStep {
+            label: "FeedbackBackdrop: Previous frame",
+            target: RenderTarget::Feedback(target),
+            content: None,
+            effect: Some(Effect::FeedbackTransform {
+                source: RenderTarget::Feedback(previous),
+                config: feedback_config,
+            }),
+            load_op: LoadOp::Load,
+        });
+        let background = Some(RenderStep {
+            label: "FeedbackBackdrop: Background",
+            target: RenderTarget::Feedback(target),
+            content: Some(ContentSelector::BelowContentBoundary),
+            effect: None,
+            load_op: LoadOp::Load,
+        });
+        let drawn = if feedback_config.additive_blend {
+            [background, transform]
+        } else {
+            [transform, background]
+        };
+        let mut steps: Vec<RenderStep> = drawn.into_iter().flatten().collect();
+        if let Some(first) = steps.first_mut() {
+            first.load_op = LoadOp::Clear(clear_color);
+        }
+
+        steps.push(RenderStep {
+            label: "FeedbackBackdrop: Blit feedback to output",
+            target: RenderTarget::Output,
+            content: None,
+            effect: Some(Effect::Blit {
+                source: RenderTarget::Feedback(target),
+                source_rect: None,
+                dest_rect: None,
+                raw_srgb: false,
+            }),
+            load_op: LoadOp::Load,
+        });
+
+        let mut fallbacks_drawn = 0;
+        let mut draw_fallbacks_before = |region: usize, steps: &mut Vec<RenderStep>| {
+            let first = fallbacks_drawn;
+            fallbacks_drawn += fallback_positions[first..]
+                .iter()
+                .take_while(|&&position| position <= region)
+                .count();
+            if fallbacks_drawn > first {
+                steps.push(RenderStep {
+                    label: "FeedbackBackdrop: Solid fallbacks",
+                    target: RenderTarget::Output,
+                    content: Some(ContentSelector::SolidRegions {
+                        first: first as u32,
+                        count: (fallbacks_drawn - first) as u32,
+                    }),
+                    effect: None,
+                    load_op: LoadOp::Load,
+                });
+            }
+        };
+
+        for (i, region) in regions.iter().enumerate() {
+            draw_fallbacks_before(i, &mut steps);
+            let config = &region.config;
+
+            let aabb = region.aabb();
+            let aabb_rect = [aabb.0, aabb.1, aabb.2, aabb.3];
+            let expanded =
+                ExpandedRect::for_backdrop(aabb_rect, config, (logical_width, logical_height));
+
+            let source_uv = expanded.source_uv_rect((logical_width, logical_height));
+            let placed = placement.place(&expanded, config.effective_capture_scale());
+            let progressive = config.ramp.map(|ramp| {
+                crate::compositor::backdrop::ProgressiveBackdrop::for_region(
+                    ramp,
+                    config.blur_radius,
+                    &placed,
+                )
+            });
+
+            steps.push(RenderStep {
+                label: "FeedbackBackdrop: Blit region to blur",
+                target: RenderTarget::RegionBlur {
+                    region: i,
+                    buffer: 0,
+                },
+                content: None,
+                effect: Some(Effect::Blit {
+                    source: RenderTarget::Feedback(target),
+                    source_rect: Some(source_uv),
+                    dest_rect: Some(placed.dest_rect),
+                    raw_srgb: config.filter_space == crate::backend::BlendSpace::Srgb,
+                }),
+                load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            });
+
+            steps.push(RenderStep {
+                label: "FeedbackBackdrop: Blur region",
+                target: RenderTarget::RegionBlur {
+                    region: i,
+                    buffer: 0,
+                },
+                content: None,
+                effect: Some(Effect::Blur {
+                    source: RenderTarget::RegionBlur {
+                        region: i,
+                        buffer: 0,
+                    },
+                    algorithm: config.algorithm,
+                    radius: config.blur_radius,
+                    filter_space: config.filter_space,
+                    progressive,
+                    texel_scale: placed.texel_scale,
+                }),
+                load_op: LoadOp::Load,
+            });
+
+            let geometry = super::backdrop_subpass::compute_composite_geometry(
+                region, scale, width, height, &placed,
+            );
+
+            steps.push(RenderStep {
+                label: "FeedbackBackdrop: Composite region",
+                target: RenderTarget::Output,
+                content: None,
+                effect: Some(Effect::MaterialComposite {
+                    region_index: i,
+                    config: Box::new(*config),
+                    physical_rect: geometry.physical_rect,
+                    corner_radii: geometry.corner_radii,
+                    source_rect: geometry.source_rect,
+                    scissor_rect: geometry.scissor_rect,
+                    adaptive: config.adaptive.is_some(),
+                    opacity: region.opacity,
+                }),
+                load_op: LoadOp::Load,
+            });
+        }
+
+        draw_fallbacks_before(usize::MAX, &mut steps);
+
+        steps.push(RenderStep {
+            label: "FeedbackBackdrop: Foreground to output",
+            target: RenderTarget::Output,
+            content: Some(ContentSelector::AtOrAboveContentBoundary),
+            effect: None,
+            load_op: LoadOp::Load,
+        });
+
+        let _ = time;
+
+        Some(RenderPlan {
+            steps,
+            min_z: sorted_data.min_z,
+            max_z: sorted_data.max_z,
+        })
+    }
+
     /// Builds a render plan for solid backdrop (accessibility path).
     ///
     /// Creates a plan that renders solid-colored quads instead of blur effects.
@@ -791,5 +982,80 @@ mod tests {
             Some(ContentSelector::AtOrAboveContentBoundary)
         );
         assert!(matches!(plan.steps[2].load_op, LoadOp::Load));
+    }
+
+    #[test]
+    fn test_plan_feedback_backdrop_structure() {
+        let mut compositor = Compositor::create_empty(800, 600, 1.0);
+        compositor.state.feedback_config = Some(FeedbackConfig::default());
+        compositor.state.feedback_needs_clear = false;
+        compositor.state.feedback_buffer_index = 0;
+
+        let data = mock_sorted_data();
+        let regions = vec![BackdropRegion::new(
+            100.0,
+            100.0,
+            200.0,
+            150.0,
+            crate::compositor::config::BackdropConfig::default(),
+        )];
+
+        let plan = compositor
+            .plan_feedback_backdrop(wgpu::Color::BLACK, &data, &regions, &[], 0.0)
+            .expect("feedback backdrop plan");
+
+        // 2 feedback steps (transform + bg) + blit feedback->output
+        // + 3 region steps (blit from feedback, blur, composite) + fg = 7
+        assert_eq!(plan.steps.len(), 7);
+        assert!(matches!(
+            plan.steps[0].effect,
+            Some(Effect::FeedbackTransform {
+                source: RenderTarget::Feedback(0),
+                ..
+            })
+        ));
+        assert_eq!(plan.steps[0].target, RenderTarget::Feedback(1));
+        assert!(matches!(plan.steps[0].load_op, LoadOp::Clear(_)));
+        assert_eq!(
+            plan.steps[1].content,
+            Some(ContentSelector::BelowContentBoundary)
+        );
+        assert_eq!(plan.steps[1].target, RenderTarget::Feedback(1));
+        assert!(matches!(
+            plan.steps[2].effect,
+            Some(Effect::Blit {
+                source: RenderTarget::Feedback(1),
+                ..
+            })
+        ));
+        assert_eq!(plan.steps[2].target, RenderTarget::Output);
+        assert!(matches!(
+            plan.steps[3].effect,
+            Some(Effect::Blit {
+                source: RenderTarget::Feedback(1),
+                ..
+            })
+        ));
+        assert_eq!(
+            plan.steps[3].target,
+            RenderTarget::RegionBlur {
+                region: 0,
+                buffer: 0
+            }
+        );
+        assert!(matches!(plan.steps[4].effect, Some(Effect::Blur { .. })));
+        assert!(matches!(
+            plan.steps[5].effect,
+            Some(Effect::MaterialComposite {
+                region_index: 0,
+                ..
+            })
+        ));
+        assert_eq!(plan.steps[5].target, RenderTarget::Output);
+        assert_eq!(
+            plan.steps[6].content,
+            Some(ContentSelector::AtOrAboveContentBoundary)
+        );
+        assert_eq!(plan.steps[6].target, RenderTarget::Output);
     }
 }

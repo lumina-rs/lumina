@@ -1027,29 +1027,7 @@ impl Compositor {
             .collect();
         let foreground_instances = foreground.as_slice();
 
-        // A feedback frame has no backdrop pass, so a region that blurs is
-        // left out of the frame and reported. One that falls back needs no
-        // pass: its solid quad draws between the background and the
-        // foreground, as on the backdrop path.
-        if self.state.feedback_config.is_some() {
-            let mut all_instances = instances.to_vec();
-            if let Some(backdrop) = request.backdrop.as_ref() {
-                let (blurred, fallbacks) =
-                    split_fallback_regions(backdrop.regions, self.state.preferences);
-                if !blurred.is_empty() {
-                    self.state
-                        .fidelity
-                        .note_dropped(crate::compositor::Dropped::FeedbackBackdrop, blurred.len());
-                }
-                all_instances.extend(
-                    fallbacks
-                        .into_iter()
-                        .map(|(_, quad)| quad.layer(RenderLayer::Foreground)),
-                );
-            }
-            all_instances.extend_from_slice(foreground_instances);
-            return self.render_with_feedback(device, queue, request, &all_instances);
-        }
+        let feedback_active = self.state.feedback_config.is_some();
 
         let backdrop = request
             .backdrop
@@ -1057,10 +1035,10 @@ impl Compositor {
             .ok_or(CompositorError::NotInitialized)?;
 
         // A region with reduced transparency draws its solid fallback colour
-        // instead of a blur. The others in the frame still blur; a frame
-        // where every region falls back needs no blur machinery at all.
+        // instead of a blur. The others in the frame still blur; a non-feedback
+        // frame where every region falls back needs no blur machinery at all.
         let (blurred, fallbacks) = split_fallback_regions(backdrop.regions, self.state.preferences);
-        if blurred.is_empty() && !fallbacks.is_empty() {
+        if !feedback_active && blurred.is_empty() && !fallbacks.is_empty() {
             return self.render_with_solid_backdrop(
                 device,
                 queue,
@@ -1069,7 +1047,9 @@ impl Compositor {
                 foreground_instances,
             );
         }
-        self.ensure_backdrop_pipelines(device, queue, &blurred)?;
+        if !blurred.is_empty() {
+            self.ensure_backdrop_pipelines(device, queue, &blurred)?;
+        }
 
         let (width, height) = self.state.physical_size;
         let scale = self.state.scale_factor;
@@ -1082,21 +1062,25 @@ impl Compositor {
         // budget keep their quads — shape, border, surface lighting — and lose
         // only the blur behind them, so an over-budget scene degrades instead of
         // producing no frame at all.
-        let region_capacity = {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            resources
-                .region_blur_pool
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            resources.backdrop_region_capacity()
+        let mut regions: &[BackdropRegion] = if blurred.is_empty() {
+            &[]
+        } else {
+            let region_capacity = {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                resources
+                    .region_blur_pool
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                resources.backdrop_region_capacity()
+            };
+            let budget = self
+                .state
+                .budget_backdrop_regions(blurred.len(), region_capacity);
+            &blurred[..budget]
         };
-        let budget = self
-            .state
-            .budget_backdrop_regions(blurred.len(), region_capacity);
-        let mut regions: &[BackdropRegion] = &blurred[..budget];
 
         // =========================================================================
         // UNIFIED EXECUTOR-BASED BACKDROP RENDERING
@@ -1129,79 +1113,86 @@ impl Compositor {
         // The pool must fit this frame's regions before their placement is
         // computed (the uniforms and the plan bake the slot size into it) and
         // before any cached blur result is trusted (a swapped pool holds none).
-        self.prepare_backdrop_pool(regions)?;
+        let mut expanded_rects = Vec::new();
+        let mut placed_rects = Vec::new();
+        if regions.is_empty() {
+            self.state.region_indices.clear();
+        } else {
+            self.prepare_backdrop_pool(regions)?;
 
-        let expanded_rects: Vec<_> = regions
-            .iter()
-            .map(|region| {
-                let aabb = region.aabb();
-                ExpandedRect::for_backdrop(
-                    [aabb.0, aabb.1, aabb.2, aabb.3],
-                    &region.config,
-                    (logical_width, logical_height),
-                )
-            })
-            .collect();
+            expanded_rects = regions
+                .iter()
+                .map(|region| {
+                    let aabb = region.aabb();
+                    ExpandedRect::for_backdrop(
+                        [aabb.0, aabb.1, aabb.2, aabb.3],
+                        &region.config,
+                        (logical_width, logical_height),
+                    )
+                })
+                .collect();
 
-        // Each region is captured 1:1 into its slot at this frame's density.
-        let placement = {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            backdrop_subpass::slot_placement(resources, scale)?
-        };
-        let placed_rects: Vec<_> = expanded_rects
-            .iter()
-            .zip(regions)
-            .map(|(expanded, region)| {
-                placement.place(expanded, region.config.effective_capture_scale())
-            })
-            .collect();
-        let blend_space = self.blend_space();
+            // Each region is captured 1:1 into its slot at this frame's density.
+            let placement = {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                backdrop_subpass::slot_placement(resources, scale)?
+            };
+            placed_rects = expanded_rects
+                .iter()
+                .zip(regions)
+                .map(|(expanded, region)| {
+                    placement.place(expanded, region.config.effective_capture_scale())
+                })
+                .collect();
+            let blend_space = self.blend_space();
 
-        {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            if let Some(ref material_pipeline) = resources.material_pipeline {
-                let uniforms: Vec<_> = regions
-                    .iter()
-                    .zip(&placed_rects)
-                    .map(|(region, placed)| {
-                        backdrop_subpass::build_material_uniforms_for_placed(
-                            region,
-                            scale,
-                            (width, height),
-                            time,
-                            None,
-                            placed,
-                            blend_space,
-                        )
-                    })
-                    .collect();
+            {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                if let Some(ref material_pipeline) = resources.material_pipeline {
+                    let uniforms: Vec<_> = regions
+                        .iter()
+                        .zip(&placed_rects)
+                        .map(|(region, placed)| {
+                            backdrop_subpass::build_material_uniforms_for_placed(
+                                region,
+                                scale,
+                                (width, height),
+                                time,
+                                None,
+                                placed,
+                                blend_space,
+                            )
+                        })
+                        .collect();
 
-                // Store the validated region indices for use by the executor.
-                // The budget above already fit `uniforms` to the pipeline's
-                // slots, so this cannot exceed capacity; a residual error drops
-                // every region rather than the whole frame.
-                match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
-                    Ok(indices) => {
-                        self.state.region_indices = indices;
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            requested = e.requested,
-                            capacity = e.capacity,
-                            "Backdrop region uniforms exceeded pipeline capacity after budgeting — \
-                             rendering this frame without backdrop blur"
-                        );
-                        self.state
-                            .fidelity
-                            .note_dropped(crate::compositor::Dropped::BackdropBlur, e.requested);
-                        self.state.region_indices.clear();
-                        regions = &[];
+                    // Store the validated region indices for use by the executor.
+                    // The budget above already fit `uniforms` to the pipeline's
+                    // slots, so this cannot exceed capacity; a residual error drops
+                    // every region rather than the whole frame.
+                    match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                        Ok(indices) => {
+                            self.state.region_indices = indices;
+                        }
+                        Err(e) => {
+                            tracing::debug!(
+                                requested = e.requested,
+                                capacity = e.capacity,
+                                "Backdrop region uniforms exceeded pipeline capacity after budgeting — \
+                                 rendering this frame without backdrop blur"
+                            );
+                            self.state.fidelity.note_dropped(
+                                crate::compositor::Dropped::BackdropBlur,
+                                e.requested,
+                            );
+                            self.state.region_indices.clear();
+                            regions = &[];
+                        }
                     }
                 }
             }
@@ -1209,6 +1200,51 @@ impl Compositor {
 
         let fallback_positions: Vec<usize> =
             fallbacks.iter().map(|(position, _)| *position).collect();
+
+        if feedback_active {
+            let Some(plan) = self.plan_feedback_backdrop(
+                request.clear_color,
+                &render_data,
+                regions,
+                &fallback_positions,
+                time,
+            ) else {
+                self.state.recycle_sorted_render_data(render_data);
+                return Ok(());
+            };
+
+            let ctx = ExecutionContext {
+                sorted_data: &render_data,
+                #[cfg(feature = "text")]
+                text_ranges,
+                frame_bind_group,
+                scene_frame_bind_group,
+                clear_color: request.clear_color,
+                texture: request.texture,
+                textures: request.textures,
+                output_damage: None,
+                scene_damage: None,
+                cached_blur_regions: Some(std::collections::HashSet::new()),
+                occlusion: None,
+            };
+
+            let result =
+                self.execute_plan(device, queue, request.encoder, request.output, &plan, &ctx);
+            self.state.recycle_sorted_render_data(render_data);
+            result?;
+            self.state.blur_cache.clear();
+            self.state.scene_damage.record_explicit_frame(
+                crate::engine::PhysicalDamage::full(width, height),
+                (width, height),
+                0,
+                0,
+            );
+            self.state.scene_damage.mark_persistent_scene_valid();
+            self.state.feedback_needs_clear = false;
+            self.state.feedback_buffer_index = 1 - self.state.feedback_buffer_index;
+            return Ok(());
+        }
+
         let plan = self.plan_backdrop(
             request.clear_color,
             &render_data,

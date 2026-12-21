@@ -647,7 +647,7 @@ impl Compositor {
 
             // Feedback resources (trails, tunnels, warp effects)
             if enable_feedback || set.contains(Pipeline::Feedback) {
-                let [(texture_a, view_a), (texture_b, view_b)] =
+                let [(texture_a, view_a, raw_a), (texture_b, view_b, raw_b)] =
                     crate::compositor::resources::feedback_textures(
                         &device,
                         width,
@@ -659,6 +659,8 @@ impl Compositor {
                 resources.feedback_texture_b = Some(texture_b);
                 resources.feedback_view_a = Some(view_a);
                 resources.feedback_view_b = Some(view_b);
+                resources.feedback_raw_view_a = raw_a;
+                resources.feedback_raw_view_b = raw_b;
             }
 
             resources.color_matrix_pipeline = set

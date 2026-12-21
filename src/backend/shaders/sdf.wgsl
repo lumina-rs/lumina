@@ -306,7 +306,7 @@ var<storage, read> materials: array<QuadMaterial>;
 // the run of `gradient_stops` that holds its stops.
 struct GradientRecord {
     params0: vec4<f32>,   // linear [angle, period_px, phase_px, 0]; radial [center, radius]; conic [center, start_angle, 0]
-    params1: vec4<f32>,   // radial [focal, 0, 0]
+    params1: vec4<f32>,   // radial [focal, period_px, phase_px]; conic [0, 0, period_px, phase_px]
     gradient_type: u32,
     tile_mode: u32,
     color_space: u32,
@@ -1769,11 +1769,39 @@ fn gradient_evaluate(grad: GradientRecord, local_pos: vec2<f32>, size: vec2<f32>
         let center = grad.params0.xy;
         let radius = grad.params0.zw;
         let focal = grad.params1.xy;
-        t = gradient_compute_radial_t(local_uv, center, radius, focal);
+        let period_px = grad.params1.z;
+        if period_px > 0.0 {
+            let phase_px = grad.params1.w;
+            let focal_offset = focal - center;
+            var dist_px: f32;
+            if dot(focal_offset, focal_offset) < 1e-10 {
+                // Centered radial period: true isotropic physical-pixel circles
+                // regardless of the box's aspect ratio.
+                let center_pos = (center - vec2<f32>(0.5)) * size;
+                dist_px = length(local_pos - center_pos);
+            } else {
+                let t_norm = gradient_compute_radial_t(local_uv, center, radius, focal);
+                let ref_r_px = 0.5 * (radius.x * size.x + radius.y * size.y);
+                dist_px = t_norm * ref_r_px;
+            }
+            t = (dist_px - phase_px * frame.scale) / (period_px * frame.scale);
+        } else {
+            t = gradient_compute_radial_t(local_uv, center, radius, focal);
+        }
     } else { // GRADIENT_CONIC
         let center = grad.params0.xy;
         let start_angle = grad.params0.z;
-        t = gradient_compute_conic_t(local_pos, size, center, start_angle);
+        let base_t = gradient_compute_conic_t(local_pos, size, center, start_angle);
+        let period_px = grad.params1.z;
+        if period_px > 0.0 {
+            let phase_px = grad.params1.w;
+            // Arc length along the inscribed circle (r = min(w, h) / 2) keeps
+            // contours straight rays from center at a DPI-invariant rim width.
+            let rim_circumference_px = 3.14159265359 * min(size.x, size.y);
+            t = (base_t * rim_circumference_px - phase_px * frame.scale) / (period_px * frame.scale);
+        } else {
+            t = base_t;
+        }
     }
 
     return gradient_sample(grad, t);

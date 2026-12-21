@@ -29,8 +29,9 @@ pub enum Dropped {
     Glyph,
     /// Backdrop regions composited without their blur.
     BackdropBlur,
-    /// Backdrop regions in a frame with feedback enabled: the feedback path
-    /// draws no backdrop, so the regions are not drawn at all.
+    /// Backdrop regions in a frame with feedback enabled. Retained for `0.2.x`
+    /// compatibility; feedback frames now capture and blur backdrop regions
+    /// directly over the live feedback buffer.
     FeedbackBackdrop,
     /// Backdrops that quads ask for, by their material or their flag, in a
     /// render call with no backdrop pass: `render_to_view`, or `render` and
