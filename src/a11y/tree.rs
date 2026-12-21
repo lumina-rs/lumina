@@ -361,14 +361,31 @@ impl AccessibilityTreeBuilder {
     /// overlay layer, recording it (see [`node_id_for`]).
     pub fn get_or_create_node_id(&mut self, layer: Option<&str>, view: &View) -> NodeId {
         let node_id = node_id_for(layer, view);
+        self.record_published_node(node_id, layer, view);
+        node_id
+    }
+
+    /// Records the already-claimed published `node_id` for `view`.
+    ///
+    /// Primary nodes (matching `node_id_for(layer, view)`) register their key so
+    /// action requests survive rebuilds; disambiguated duplicate-key nodes stay
+    /// addressable by `ViewId` via `node_map` without clobbering the primary key.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn record_published_node(
+        &mut self,
+        node_id: NodeId,
+        layer: Option<&str>,
+        view: &View,
+    ) {
         self.node_map.insert(view.id(), node_id);
-        if let Some(key) = view.get_key() {
+        if let Some(key) = view.get_key()
+            && node_id == node_id_for(layer, view)
+        {
             self.node_keys.entry(node_id).or_insert_with(|| NodeKey {
                 layer: layer.map(|layer| Cow::Owned(layer.to_owned())),
                 key: Cow::Owned(key.to_owned()),
             });
         }
-        node_id
     }
 
     /// The NodeId recorded for a view in the last build, if any.

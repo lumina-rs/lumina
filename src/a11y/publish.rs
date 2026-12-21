@@ -16,7 +16,7 @@ use crate::a11y::node::{AccessibilityAttrs, Role};
 use crate::a11y::node::{Live, ScrollAxis};
 use crate::api::View;
 #[cfg(any(feature = "a11y", target_arch = "wasm32"))]
-use crate::hash::FastHashMap;
+use crate::hash::{FastHashMap, FastHashSet};
 #[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 use crate::layout::Rect;
 use crate::layout::ViewTree;
@@ -24,6 +24,31 @@ use crate::layout::ViewTree;
 /// Marks an id derived from a view's key, keeping it apart from the
 /// `ViewId`-derived ids of unkeyed views (`ViewId`s count up from zero).
 const KEYED_NODE_BIT: u64 = 1 << 63;
+
+/// Domain-separation tags for hashed [`PublishedNodeId`] families so keys,
+/// overlay layers, text runs, live announcements, and disambiguated duplicates
+/// never cross-collide.
+const DOMAIN_MAIN_KEY: u8 = 0;
+const DOMAIN_LAYER_KEY: u8 = 1;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+const DOMAIN_TEXT_RUN: u8 = 2;
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+const DOMAIN_LIVE_ANNOUNCEMENT: u8 = 3;
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+const DOMAIN_DISAMBIGUATED: u8 = 4;
+
+/// SplitMix64 bijective finalizer: gives full 64-bit avalanche before
+/// [`KEYED_NODE_BIT`] is masked in, so keys that differ only in trailing bytes
+/// (e.g. sequential suffixes at 8-byte boundaries) cannot collapse onto the
+/// same 63-bit published id.
+#[inline]
+fn finalize_keyed_id(hash: u64) -> PublishedNodeId {
+    let mut z = hash;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    PublishedNodeId(z | KEYED_NODE_BIT)
+}
 
 /// The identity of a published node, the same on every platform.
 ///
@@ -35,6 +60,12 @@ const KEYED_NODE_BIT: u64 = 1 << 63;
 /// sharing an id make an update AccessKit rejects. Every view in a laid-out
 /// tree carries a key (explicit or positional), so the `ViewId` fallback only
 /// covers a view that was never added to a tree.
+///
+/// Hashed ids are domain-separated by family and passed through a full-avalanche
+/// 64-bit finalizer before setting `KEYED_NODE_BIT`, and [`PublishedTrees::of`]
+/// additionally disambiguates any duplicate id within a walk (such as two views
+/// declaring the same explicit key) so a tree update can never emit duplicate
+/// child or node ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PublishedNodeId(pub u64);
 
@@ -53,11 +84,17 @@ impl PublishedNodeId {
     /// answer.
     pub fn for_key(layer: Option<&str>, key: &str) -> Self {
         let mut hasher = crate::hash::FastHasher::default();
-        if let Some(layer) = layer {
-            layer.hash(&mut hasher);
+        match layer {
+            Some(layer) => {
+                DOMAIN_LAYER_KEY.hash(&mut hasher);
+                layer.hash(&mut hasher);
+            }
+            None => {
+                DOMAIN_MAIN_KEY.hash(&mut hasher);
+            }
         }
         key.hash(&mut hasher);
-        Self(hasher.finish() | KEYED_NODE_BIT)
+        finalize_keyed_id(hasher.finish())
     }
 
     /// The id of a view of the main tree (`layer: None`) or of the overlay
@@ -72,16 +109,14 @@ impl PublishedNodeId {
     /// The id of the `index`th text run, in reading order, of the field
     /// published as `field`. A run is no view, so it has no key; derived from
     /// the field's id and its place, it keeps its id while the text under it
-    /// changes, and AccessKit updates the run rather than replacing it. The id
-    /// is hashed into the keyed family's space, with that family's odds of
-    /// colliding.
+    /// changes, and AccessKit updates the run rather than replacing it.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(crate) fn for_text_run(field: Self, index: usize) -> Self {
         let mut hasher = crate::hash::FastHasher::default();
-        "text run".hash(&mut hasher);
+        DOMAIN_TEXT_RUN.hash(&mut hasher);
         field.0.hash(&mut hasher);
         index.hash(&mut hasher);
-        Self(hasher.finish() | KEYED_NODE_BIT)
+        finalize_keyed_id(hasher.finish())
     }
 
     /// The id of a synthesized desktop live-region announcement node.
@@ -93,9 +128,20 @@ impl PublishedNodeId {
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
     pub(crate) fn for_live_announcement(seq: u64) -> Self {
         let mut hasher = crate::hash::FastHasher::default();
-        "live announcement".hash(&mut hasher);
+        DOMAIN_LIVE_ANNOUNCEMENT.hash(&mut hasher);
         seq.hash(&mut hasher);
-        Self(hasher.finish() | KEYED_NODE_BIT)
+        finalize_keyed_id(hasher.finish())
+    }
+
+    /// Derives a deterministic fallback id when a second node in the same walk
+    /// tries to claim `base` (for example, duplicate explicit keys in user code).
+    #[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+    pub(crate) fn disambiguate(base: Self, occurrence: u64) -> Self {
+        let mut hasher = crate::hash::FastHasher::default();
+        DOMAIN_DISAMBIGUATED.hash(&mut hasher);
+        base.0.hash(&mut hasher);
+        occurrence.hash(&mut hasher);
+        finalize_keyed_id(hasher.finish())
     }
 }
 
@@ -213,8 +259,7 @@ impl<'a> PublishedTrees<'a> {
         let mut roots = Vec::new();
         for reachable in tree.accessible_trees() {
             let root = reachable.tree.root();
-            roots.push(PublishedNodeId::for_view(reachable.layer, root));
-            walk(
+            let root_id = walk(
                 reachable.layer,
                 reachable.tree,
                 root,
@@ -222,6 +267,7 @@ impl<'a> PublishedTrees<'a> {
                 None,
                 &mut sink,
             );
+            roots.push(root_id);
         }
         Self {
             roots,
@@ -245,14 +291,9 @@ fn walk<'a>(
     parent_origin: (f32, f32),
     parent_direction: Option<crate::api::ResolvedDirection>,
     sink: &mut Sink<'a>,
-) {
+) -> PublishedNodeId {
     let (parent_x, parent_y) = parent_origin;
-    let children: Vec<PublishedNodeId> = view
-        .child_views()
-        .iter()
-        .filter(|c| !c.a11y().hidden)
-        .map(|c| PublishedNodeId::for_view(layer, c))
-        .collect();
+    let id = sink.claim_id(PublishedNodeId::for_view(layer, view));
 
     // The position accumulates parent offsets so the bounds come out in
     // tree-local coordinates in a single pass.
@@ -279,9 +320,9 @@ fn walk<'a>(
     let direction = attrs
         .direction
         .unwrap_or_else(|| tree.resolved_direction(view.id()));
-    sink.push(
+    let slot = sink.push(
         PublishedNode {
-            id: PublishedNodeId::for_view(layer, view),
+            id,
             layer,
             view,
             attrs,
@@ -291,7 +332,7 @@ fn walk<'a>(
             actions: Advertised::of(view, tree),
             direction,
             parent_direction,
-            children,
+            children: Vec::new(),
         },
         caption,
     );
@@ -305,11 +346,23 @@ fn walk<'a>(
         },
         None => (parent_x, parent_y),
     };
+    let mut children = Vec::new();
     for child in view.child_views() {
         if !child.a11y().hidden {
-            walk(layer, tree, child, child_origin, Some(direction), sink);
+            children.push(walk(
+                layer,
+                tree,
+                child,
+                child_origin,
+                Some(direction),
+                sink,
+            ));
         }
     }
+    if let Some(node) = sink.nodes.get_mut(slot) {
+        node.children = children;
+    }
+    id
 }
 
 /// The attributes a view publishes: its own, and for a view that only shows
@@ -381,20 +434,52 @@ fn scroll_position(tree: &ViewTree, attrs: &AccessibilityAttrs) -> Option<f64> {
 /// not in the tree, and ARIA silently names the element nothing, so a caption
 /// that is not published has to be dropped rather than pointed at.
 #[cfg(any(feature = "a11y", target_arch = "wasm32"))]
-#[derive(Default)]
 struct Sink<'a> {
     nodes: Vec<PublishedNode<'a>>,
     /// Where the named node sits in `nodes`, and the caption's id.
     labelled_by: Vec<(usize, PublishedNodeId)>,
+    /// Ids already claimed in this walk (including [`PublishedNodeId::WINDOW`]),
+    /// guaranteeing every published node and child carries a unique id even when
+    /// a tree contains duplicate explicit keys.
+    claimed: FastHashSet<PublishedNodeId>,
+}
+
+#[cfg(any(feature = "a11y", target_arch = "wasm32"))]
+impl Default for Sink<'_> {
+    fn default() -> Self {
+        let mut claimed = FastHashSet::default();
+        claimed.insert(PublishedNodeId::WINDOW);
+        Self {
+            nodes: Vec::new(),
+            labelled_by: Vec::new(),
+            claimed,
+        }
+    }
 }
 
 #[cfg(any(feature = "a11y", target_arch = "wasm32"))]
 impl<'a> Sink<'a> {
-    fn push(&mut self, node: PublishedNode<'a>, labelled_by: Option<PublishedNodeId>) {
+    fn claim_id(&mut self, base: PublishedNodeId) -> PublishedNodeId {
+        if self.claimed.insert(base) {
+            return base;
+        }
+        let mut occurrence = 1u64;
+        loop {
+            let candidate = PublishedNodeId::disambiguate(base, occurrence);
+            if self.claimed.insert(candidate) {
+                return candidate;
+            }
+            occurrence = occurrence.wrapping_add(1);
+        }
+    }
+
+    fn push(&mut self, node: PublishedNode<'a>, labelled_by: Option<PublishedNodeId>) -> usize {
+        let slot = self.nodes.len();
         if let Some(caption) = labelled_by {
-            self.labelled_by.push((self.nodes.len(), caption));
+            self.labelled_by.push((slot, caption));
         }
         self.nodes.push(node);
+        slot
     }
 
     /// The nodes, with every relation whose caption is in the walk applied
@@ -408,10 +493,8 @@ impl<'a> Sink<'a> {
     /// is dropped leaves the label, which is then the only name the control
     /// has.
     fn into_nodes(mut self) -> Vec<PublishedNode<'a>> {
-        let published: std::collections::HashSet<PublishedNodeId> =
-            self.nodes.iter().map(|node| node.id).collect();
         for (index, caption) in self.labelled_by {
-            if !published.contains(&caption) {
+            if caption == PublishedNodeId::WINDOW || !self.claimed.contains(&caption) {
                 continue;
             }
             if let Some(node) = self.nodes.get_mut(index) {
@@ -1228,5 +1311,70 @@ mod tests {
 
         let trees = PublishedTrees::of(&tree);
         assert_eq!(node(&trees, "hbar").scroll_position, Some(140.0));
+    }
+
+    /// Regression: `rustc-hash 1.1` had no high-to-low avalanche, so ~88% of
+    /// (8k-1)-byte prefixes with sequential `0..9` suffixes (including the real
+    /// `"repo-runtime-chart-bar-5"` / `"repo-runtime-chart-bar-9"` crash)
+    /// differed only in bit 63 and collided once `KEYED_NODE_BIT` was OR'd in.
+    #[test]
+    fn sequential_keys_at_word_boundaries_never_collide() {
+        let mut seen = FastHashSet::default();
+        for idx in 0..64 {
+            let id = PublishedNodeId::for_key(None, &format!("repo-runtime-chart-bar-{idx}"));
+            assert!(
+                seen.insert(id),
+                "collision on repo-runtime-chart-bar-{idx}: {id:?}"
+            );
+        }
+
+        for prefix_len in [7usize, 15, 23, 31] {
+            for group in 0..200usize {
+                let prefix = format!("k{group:0width$}", width = prefix_len - 1);
+                let mut group_seen = FastHashSet::default();
+                for suffix in 0..10 {
+                    let key = format!("{prefix}{suffix}");
+                    let id = PublishedNodeId::for_key(None, &key);
+                    assert_ne!(id, PublishedNodeId::WINDOW);
+                    assert!(
+                        group_seen.insert(id),
+                        "collision in {prefix_len}-byte prefix group {group} on {key:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Duplicate explicit keys in the same tree must be disambiguated so every
+    /// published node and child carries a unique id.
+    #[test]
+    fn duplicate_explicit_keys_are_disambiguated_within_walk() {
+        let root = View::new()
+            .key("app")
+            .child(View::new().key("dup").role(Role::Button).label("First"))
+            .child(View::new().key("dup").role(Role::Button).label("Second"))
+            .child(
+                View::new()
+                    .key("group")
+                    .child(View::new().key("dup").role(Role::Button).label("Third")),
+            );
+        let tree = make_view_tree(root, 400.0, 200.0);
+        let trees = PublishedTrees::of(&tree);
+
+        let ids: FastHashSet<PublishedNodeId> = trees.nodes.iter().map(|n| n.id).collect();
+        assert_eq!(ids.len(), trees.nodes.len(), "all published ids unique");
+
+        let mut all_children = FastHashSet::default();
+        for n in &trees.nodes {
+            for &child in &n.children {
+                assert!(ids.contains(&child), "child id present in published nodes");
+                assert!(
+                    all_children.insert(child),
+                    "no child id appears under two parents or twice in one parent"
+                );
+            }
+        }
+        // First duplicate keeps its canonical key id so actions/relations resolve to it.
+        assert_eq!(node(&trees, "dup").attrs.label.as_deref(), Some("First"));
     }
 }

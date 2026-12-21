@@ -44,8 +44,9 @@ wgpu = "30.0.1"
 # SipHash (std's default) is keyed against hash-flooding, which costs ~7x on
 # these 128–528-byte rows for a protection nothing here needs: every table is
 # per-frame, bounded by the app's own quads, and keyed by bytes the app wrote.
-# Version pinned to the one naga already pulls in, so no second copy.
-rustc-hash = "1.1"
+# Version 2 matches what taffy already pulls in and fixes 1.x's non-avalanching
+# high bits (which collided on 8k-byte sequential keys when bit 63 was masked).
+rustc-hash = "2"
 
 # Windowing - Universal cross-platform window handling
 winit = "0.30.13"

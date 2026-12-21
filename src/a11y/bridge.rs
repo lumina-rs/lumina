@@ -359,7 +359,8 @@ fn build_tree_update_with_live(
     let mut nodes = Vec::with_capacity(published.nodes.len() + next_announcements.len() + 1);
     let mut fields = Vec::new();
     for node in &published.nodes {
-        let node_id = builder.get_or_create_node_id(node.layer, node.view);
+        let node_id = NodeId(node.id.0);
+        builder.record_published_node(node_id, node.layer, node.view);
         if node.attrs.role == crate::a11y::node::Role::TextField
             && let Some(edit_text) = edit_text_of(node.layer, node.view)
         {
@@ -1743,5 +1744,54 @@ mod tests {
             by_id[&node_id_for_key(None, "ltr_btn")].text_direction(),
             Some(accesskit::TextDirection::LeftToRight)
         );
+    }
+
+    #[test]
+    fn duplicate_explicit_keys_produce_well_formed_accesskit_tree_update() {
+        let mut root = View::new().key("app");
+        for idx in 0..16 {
+            root = root.child(
+                View::new()
+                    .key(format!("repo-runtime-chart-bar-{idx}"))
+                    .role(Role::Button)
+                    .label(format!("Bar {idx}")),
+            );
+        }
+        // Also include intentional duplicate explicit keys across siblings and subtrees.
+        root = root
+            .child(View::new().key("dup").role(Role::Button).label("First dup"))
+            .child(
+                View::new()
+                    .key("dup")
+                    .role(Role::Button)
+                    .label("Second dup"),
+            )
+            .child(
+                View::new().key("nested").child(
+                    View::new()
+                        .key("dup")
+                        .role(Role::Button)
+                        .label("Nested dup"),
+                ),
+            );
+
+        let tree = make_view_tree(root, 600.0, 400.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let staged = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&staged.update);
+
+        // First dup keeps canonical id; all three dups are present and resolvable by ViewId.
+        let dup_views: Vec<ViewId> = tree
+            .root()
+            .child_views()
+            .iter()
+            .filter(|v| v.get_key() == Some("dup"))
+            .map(View::id)
+            .collect();
+        assert_eq!(dup_views.len(), 2);
+        let id0 = builder.node_id(dup_views[0]).expect("first dup id");
+        let id1 = builder.node_id(dup_views[1]).expect("second dup id");
+        assert_eq!(id0, node_id_for_key(None, "dup"));
+        assert_ne!(id0, id1);
     }
 }
