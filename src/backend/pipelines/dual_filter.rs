@@ -301,10 +301,7 @@ impl DualFilterPipeline {
         let mut built = Vec::with_capacity(levels);
         let mut w = width;
         let mut h = height;
-        let raw_format = self
-            .target_format
-            .is_srgb()
-            .then(|| self.target_format.remove_srgb_suffix());
+        let raw_format = crate::backend::allocate::non_srgb_view_format(device, self.target_format);
         let view_formats: &[wgpu::TextureFormat] = match &raw_format {
             Some(fmt) => std::slice::from_ref(fmt),
             None => &[],

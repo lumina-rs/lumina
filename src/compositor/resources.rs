@@ -83,7 +83,7 @@ impl ViewTreeTarget {
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
-        let raw_format = format.is_srgb().then(|| format.remove_srgb_suffix());
+        let raw_format = crate::backend::allocate::non_srgb_view_format(device, format);
         let view_formats_storage = raw_format.map(|f| [f]);
         let view_formats: &[wgpu::TextureFormat] = view_formats_storage
             .as_ref()

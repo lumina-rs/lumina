@@ -164,6 +164,21 @@ pub(crate) fn buffer(
     Ok(device.create_buffer(desc))
 }
 
+/// Returns the non-sRGB alias format for an sRGB texture when `device` supports
+/// `DownlevelFlags::VIEW_FORMATS`, or `None` otherwise.
+///
+/// Every WebGPU-compliant backend (Vulkan, Metal, DX12, BrowserWebGpu) supports
+/// sRGB↔linear texture view aliasing; OpenGL/GLES (`wgpu::Backend::Gl`) does
+/// not and rejects non-empty `view_formats` with a validation error. Callers
+/// fall back to the shader transfer-function path when this returns `None`.
+pub(crate) fn non_srgb_view_format(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> Option<wgpu::TextureFormat> {
+    (format.is_srgb() && device.adapter_info().backend != wgpu::Backend::Gl)
+        .then(|| format.remove_srgb_suffix())
+}
+
 /// Creates a texture, or refuses one `device` cannot hold.
 pub(crate) fn texture(
     device: &wgpu::Device,
