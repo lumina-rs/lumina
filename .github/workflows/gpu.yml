@@ -4,17 +4,15 @@
 # the second GPU every rendering change is checked on: Mesa's lavapipe
 # (llvmpipe behind Vulkan).
 #
-# Weekly, and by hand before merging a branch that changes what renders:
-#   gh workflow run gpu.yml --ref <branch>
-# Off the per-push path for the reason extended.yml gives: the org's Actions
-# minutes are the free tier's, and a run with no dependency cache is billed
-# 43 of them (measured 2026-11-16).
+# Runs on every push to main, every pull request, and on demand via
+# `gh workflow run gpu.yml --ref <branch>`.
 
 name: GPU Tests
 
 on:
-  schedule:
-    - cron: "0 6 * * 1"
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 env:

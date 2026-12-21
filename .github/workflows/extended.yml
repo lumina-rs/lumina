@@ -1,22 +1,25 @@
-# The expensive checks, off the per-push path.
+# Cross-platform, feature-matrix, and browser/WASM checks.
 #
-# Every job here used to run on each push to main. The org is on GitHub's
-# free plan, whose 2,000 private-repo minutes a month ran out in September
-# 2026: a lumina push cost ~50 billed minutes, the Windows runner counting
-# double, and once the quota was gone every job on the org failed to start.
-# These jobs now run weekly and on demand (`gh workflow run extended.yml`).
-# Run them by hand before a change that touches what they guard: a
-# `#[cfg(windows)]` arm, a feature gate, the wasm layer. Per-push CI is ci.yml.
+# Runs on every push to main, every pull request, and on demand via
+# `gh workflow run extended.yml`. Core Linux build/lint/unit/security checks
+# live in ci.yml, and software-rasterized GPU visual tests live in gpu.yml.
 
 name: Extended
 
 on:
-  schedule:
-    - cron: "0 6 * * 1"
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
+
+# Back-to-back pushes cancel the run they superseded so stacked runs don't
+# waste runner time testing superseded commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # Every job in ci.yml runs on Linux, so a `#[cfg(target_os = "windows")]` arm is
