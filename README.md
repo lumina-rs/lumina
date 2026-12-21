@@ -167,8 +167,8 @@ Not an afterthought. Not a checkbox. Real accessibility:
 | **Web** | **WebGPU** | **First-class target** |
 | Windows | DX12/Vulkan | Supported |
 | macOS | Metal | Supported |
-| iOS | Metal | Planned |
-| Android | Vulkan | Experimental (Vulkan, touch, IME, insets) |
+| iOS | Metal | Experimental (Simulator-verified: Metal, touch, IME, insets, system fonts) |
+| Android | Vulkan | Experimental (Pixel 9 Pro & Emulator verified: Vulkan, touch, IME, insets, system fonts) |
 | RISC-V Linux | Vulkan/GL | Experimental — [see plan](https://github.com/lumina-rs/lumina/blob/main/docs/analyses/RISC_V_SUPPORT.md) |
 
 ## Quick Start
@@ -310,7 +310,7 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 | `text/` | `cosmic-text` typography, color emoji, optional SDF | Partial |
 | `backend/` | `wgpu` pipelines, shaders, textures, and materials | No |
 | `compositor/` | Multi-pass render orchestration and profiler | No |
-| `platform/` | Desktop dialogs/clipboard/tray, Android, Linux DRM/KMS | Platform-specific |
+| `platform/` | Desktop dialogs/clipboard/tray, Android, iOS, Linux DRM/KMS | Platform-specific |
 | `tools/` | Inspector, hot reload, continuity recorder, timeline overlay | Partial |
 | `a11y/` | AccessKit + ARIA bridge | Platform-specific |
 | `web/` | WASM/Browser integration | wasm32 only |
@@ -439,7 +439,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 ### What's Next
 
 - **On-device DRM/KMS & modest-hardware verification** — profiling on laptop iGPU / handheld hardware and verifying Linux DRM/KMS on physical displays
-- **iOS/iPadOS text calibration** — calibrating web/mobile glyph contrast and hinting on Apple touch devices
+- **Physical iOS hardware & mobile screen readers** — verifying iOS on physical devices and wiring TalkBack (`NativeActivity`) / VoiceOver (`accesskit_ios`) mobile accessibility
 - **Hot reload beyond themes** — today theme files reload live; broader view/asset hot reload is future work
 
 ## How Lumina Fits In
