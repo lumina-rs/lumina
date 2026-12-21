@@ -556,7 +556,7 @@ impl OverlayLayer {
     /// Returns true if the overlay animation is in progress.
     pub fn is_animating(&self) -> bool {
         if self.is_closing {
-            self.animation_progress > 0.01
+            self.animation_progress >= 0.001
         } else {
             self.animation_progress < 0.99
         }

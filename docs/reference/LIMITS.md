@@ -1365,7 +1365,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ### `MAX_FRAMES`
 
-`src/tools/continuity.rs`
+`src/continuity.rs`
 
 - **Value:** `600`
 - **Unit:** frames (presented)
@@ -1377,7 +1377,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 ### `MAX_STEP`
 
-`src/tools/continuity.rs`
+`src/continuity.rs`
 
 - **Value:** `4.0 * NOMINAL_DT`
 - **Unit:** seconds (4/60 s ≈ 67 ms)

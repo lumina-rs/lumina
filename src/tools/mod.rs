@@ -107,7 +107,6 @@
 //! let quads = overlay.render(&recorder);
 //! ```
 
-mod continuity;
 mod hot_reload;
 mod inspector;
 mod inspector_protocol;
@@ -116,8 +115,9 @@ mod style_cache;
 mod style_format;
 mod timeline_overlay;
 
-pub use continuity::{
-    Change, ContinuityRecorder, ContinuityReport, Discontinuity, JUMP_RATIO, MAX_FRAMES,
+pub use crate::continuity::{
+    Change, ContinuityAllowance, ContinuityPolicy, ContinuityRecorder, ContinuityReport,
+    ContinuityViolation, Discontinuity, JUMP_RATIO, MAX_FRAMES, MotionStall, UnsettledRegion,
 };
 pub use hot_reload::{HotReloadError, HotReloader};
 pub use inspector::{

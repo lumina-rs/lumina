@@ -160,7 +160,7 @@ impl ViewTree {
 
             // Keep declared overlays, in-flight exits, and manually-managed
             // overlays. Settled exits are removed by `update_overlay_animations`
-            // once `is_closing && animation_progress < 0.01`.
+            // once `is_closing && animation_progress < 0.001`.
             self.overlays.retain(|o| {
                 active_keys.contains(&o.key) || o.is_closing || !was_resolver.contains(&o.key)
             });

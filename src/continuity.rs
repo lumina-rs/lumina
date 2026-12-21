@@ -5,12 +5,13 @@
 //! finds the regions that did neither. Feed a [`ContinuityRecorder`] the
 //! [`ViewTree::painted_regions`](crate::layout::ViewTree::painted_regions) of
 //! every frame an interaction plays out over, then [`finish`](ContinuityRecorder::finish)
-//! it for a [`ContinuityReport`].
+//! it for a [`ContinuityReport`], and enforce expectations in tests with
+//! [`ContinuityReport::check`] and [`ContinuityPolicy`].
 //!
 //! # What counts as a jump
 //!
 //! A region's placement relative to what carries it (its
-//! [`Local`](crate::layout::Local)) changes on a frame by more than a floor,
+//! [`Local`]) changes on a frame by more than a floor,
 //! at more than [`JUMP_RATIO`] times the speed of the frames either side.
 //! Speeds, not deltas, so a dropped frame reads as the same motion over a
 //! longer step. A critically damped spring's per-frame speed changes by well
@@ -18,9 +19,21 @@
 //! to its whole distance and back to rest.
 //!
 //! Appearing and disappearing are jumps in opacity. Regions an engine
-//! primitive carries ([`Carrier`]) are trusted, including on the frame they
-//! are handed to or from their live view: each primitive ends exactly where
-//! the live view is.
+//! primitive carries ([`Carrier`](crate::layout::Carrier)) are trusted,
+//! including on the frame they are handed to or from their live view: each
+//! primitive ends exactly where the live view is.
+//!
+//! # Stalls, cut exits, and unsettled endings
+//!
+//! Beyond frame-to-frame jumps, [`ContinuityReport`] also flags:
+//!
+//! - [`stalls`](ContinuityReport::stalls): a moving region whose speed drops to
+//!   rest for one or more frames mid-flight and then resumes at speed without
+//!   a natural direction-reversal apex or input boundary.
+//! - [`cut_exits`](ContinuityReport::cut_exits): a region that disappears while
+//!   visibly in motion or mid-fade without a carrier or completed fade.
+//! - [`never_settled`](ContinuityReport::never_settled): a region still moving
+//!   above the rest threshold on the final frame of the recording.
 //!
 //! # Outermost only
 //!
@@ -31,6 +44,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{Local, PaintedRegion, Rect};
@@ -67,6 +81,20 @@ const REST_PX: f32 = 0.5;
 const REST_OPACITY: f32 = 0.05;
 const REST_SCALE: f32 = 0.005;
 
+/// Frame-rate-independent rest speeds corresponding to the nominal 60 Hz rest
+/// thresholds above.
+const REST_SPEED_PX_S: f32 = REST_PX / NOMINAL_DT;
+const REST_SPEED_OPACITY_S: f32 = REST_OPACITY / NOMINAL_DT;
+const REST_SPEED_SCALE_S: f32 = REST_SCALE / NOMINAL_DT;
+
+/// Minimum cruise speed before and after a zero-velocity gap to classify the
+/// gap as a mid-flight stall (`FLOOR_PX` per nominal 60 Hz frame = 120 px/s).
+///
+/// Strictly exceeds the maximum adjacent-frame speed (`90 px/s`) of any smooth
+/// parabolic turnaround that remains below `REST_PX` for two frames, so real
+/// springs never false-positive when settling or reversing smoothly.
+const STALL_SPEED_PX_S: f32 = FLOOR_PX / NOMINAL_DT;
+
 /// Opacity at or below this is not painted.
 const INVISIBLE: f32 = 0.001;
 
@@ -74,6 +102,7 @@ const INVISIBLE: f32 = 0.001;
 #[derive(Debug, Default)]
 pub struct ContinuityRecorder {
     frames: Vec<Frame>,
+    input_boundaries: Vec<usize>,
     truncated: bool,
 }
 
@@ -99,6 +128,21 @@ impl ContinuityRecorder {
         self.frames.push(Frame { dt, regions });
     }
 
+    /// Marks the boundary before the next frame as driven by a new user input
+    /// (click, key press, drag, or scroll).
+    ///
+    /// Mid-flight retargets initiated by a new input legitimately reverse or
+    /// hand off velocity at this boundary and are not misclassified as stalls.
+    pub fn mark_input(&mut self) {
+        if self.truncated {
+            return;
+        }
+        let next_frame = self.frames.len();
+        if self.input_boundaries.last().copied() != Some(next_frame) {
+            self.input_boundaries.push(next_frame);
+        }
+    }
+
     /// Frames recorded so far.
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -111,12 +155,13 @@ impl ContinuityRecorder {
 
     /// Analyses the recording.
     pub fn finish(self) -> ContinuityReport {
-        analyse(&self.frames, self.truncated)
+        analyse(&self.frames, &self.input_boundaries, self.truncated)
     }
 }
 
 /// What a recording found.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[non_exhaustive]
 pub struct ContinuityReport {
     /// Jumps while some other region moved continuously: the guideline's
@@ -126,6 +171,18 @@ pub struct ContinuityReport {
     /// allows a wholly instant change when it is decided; these are listed so
     /// someone confirms it was.
     pub instant: Vec<Discontinuity>,
+    /// Regions that stalled at rest mid-flight and then resumed moving at
+    /// speed without a natural reversal apex or input handoff.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub stalls: Vec<MotionStall>,
+    /// Regions still moving above the rest threshold on the final frame of the
+    /// recording.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub never_settled: Vec<UnsettledRegion>,
+    /// Regions that disappeared while visibly in motion or mid-fade without a
+    /// carrier or completed fade.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cut_exits: Vec<Discontinuity>,
     /// Frames analysed.
     pub frames: usize,
     /// Whether frames past [`MAX_FRAMES`] were dropped.
@@ -133,14 +190,79 @@ pub struct ContinuityReport {
 }
 
 impl ContinuityReport {
-    /// Whether nothing jumped.
+    /// Whether nothing jumped, stalled, exited mid-flight, or remained
+    /// unsettled at the end of the recording.
     pub fn is_continuous(&self) -> bool {
-        self.beside_motion.is_empty() && self.instant.is_empty()
+        self.beside_motion.is_empty()
+            && self.instant.is_empty()
+            && self.stalls.is_empty()
+            && self.never_settled.is_empty()
+            && self.cut_exits.is_empty()
+    }
+
+    /// Validates this report against `policy`, returning a structured
+    /// [`ContinuityViolation`] listing every unallowed finding.
+    pub fn check(&self, policy: &ContinuityPolicy) -> Result<(), Box<ContinuityViolation>> {
+        let beside_motion: Vec<Discontinuity> = self
+            .beside_motion
+            .iter()
+            .filter(|d| !matches_allowance(&policy.allowed_beside_motion, &d.name, &d.key))
+            .cloned()
+            .collect();
+        let instant: Vec<Discontinuity> = if policy.allow_all_instant {
+            Vec::new()
+        } else {
+            self.instant
+                .iter()
+                .filter(|d| !matches_allowance(&policy.allowed_instant, &d.name, &d.key))
+                .cloned()
+                .collect()
+        };
+        let stalls: Vec<MotionStall> = self
+            .stalls
+            .iter()
+            .filter(|s| !matches_allowance(&policy.allowed_stalls, &s.name, &s.key))
+            .cloned()
+            .collect();
+        let never_settled: Vec<UnsettledRegion> = self
+            .never_settled
+            .iter()
+            .filter(|u| !matches_allowance(&policy.allowed_unsettled, &u.name, &u.key))
+            .cloned()
+            .collect();
+        let cut_exits: Vec<Discontinuity> = self
+            .cut_exits
+            .iter()
+            .filter(|d| !matches_allowance(&policy.allowed_cut_exits, &d.name, &d.key))
+            .cloned()
+            .collect();
+        let truncated = self.truncated && !policy.allow_truncated;
+
+        if beside_motion.is_empty()
+            && instant.is_empty()
+            && stalls.is_empty()
+            && never_settled.is_empty()
+            && cut_exits.is_empty()
+            && !truncated
+        {
+            return Ok(());
+        }
+
+        Err(Box::new(ContinuityViolation {
+            frames: self.frames,
+            truncated,
+            beside_motion,
+            instant,
+            stalls,
+            never_settled,
+            cut_exits,
+        }))
     }
 }
 
 /// One region's jump on one frame.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[non_exhaustive]
 pub struct Discontinuity {
     /// The region's readable name.
@@ -157,8 +279,51 @@ pub struct Discontinuity {
     pub after: Option<[f32; 4]>,
 }
 
+/// A moving region that briefly stopped at rest mid-flight and then resumed
+/// moving at speed without a natural reversal apex or input boundary.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
+pub struct MotionStall {
+    /// The region's readable name.
+    pub name: String,
+    /// The region's key.
+    pub key: String,
+    /// First frame index of the stall, counted from the first recorded frame.
+    pub start_frame: usize,
+    /// Number of consecutive stalled frames before motion resumed.
+    pub stall_frames: usize,
+    /// Dominant edge or scroll speed (px/s) on the frame immediately before
+    /// the stall.
+    pub speed_before_px_s: f32,
+    /// Dominant edge or scroll speed (px/s) on the frame immediately after the
+    /// stall.
+    pub speed_after_px_s: f32,
+}
+
+/// A region still moving above the rest threshold on the final frame of the
+/// recording.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[non_exhaustive]
+pub struct UnsettledRegion {
+    /// The region's readable name.
+    pub name: String,
+    /// The region's key.
+    pub key: String,
+    /// Largest edge movement (px) on the final frame step.
+    pub final_edge_delta_px: f32,
+    /// Opacity change on the final frame step.
+    pub final_opacity_delta: f32,
+    /// Relative content-scale change on the final frame step.
+    pub final_scale_delta: f32,
+    /// Largest content-offset change (px) on the final frame step.
+    pub final_offset_delta_px: f32,
+}
+
 /// A kind of jump.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[non_exhaustive]
 pub enum Change {
     /// Arrived painted, with nothing fading or carrying it in.
@@ -191,27 +356,220 @@ impl Change {
     }
 }
 
+/// Pattern and documented reason permitting a specific continuity finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinuityAllowance {
+    /// Pattern matched against a finding's `key` or `name` (substring or exact
+    /// match; `"*"` matches every region; empty strings match nothing).
+    pub pattern: String,
+    /// Documented justification for why this finding is intentional.
+    pub reason: &'static str,
+}
+
+/// Policy evaluated by [`ContinuityReport::check`].
+///
+/// Mirrors [`FidelityReport`](crate::FidelityReport)'s explicit-allowlist
+/// discipline: start from [`ContinuityPolicy::smooth`] (strict) or
+/// [`ContinuityPolicy::instant`] (reduced-motion / instant-change flows), and
+/// attach reasoned exceptions only where an instant jump or looping motion is
+/// deliberate.
+#[derive(Debug, Clone)]
+pub struct ContinuityPolicy {
+    allow_all_instant: bool,
+    allow_truncated: bool,
+    allowed_instant: Vec<ContinuityAllowance>,
+    allowed_beside_motion: Vec<ContinuityAllowance>,
+    allowed_stalls: Vec<ContinuityAllowance>,
+    allowed_unsettled: Vec<ContinuityAllowance>,
+    allowed_cut_exits: Vec<ContinuityAllowance>,
+}
+
+impl Default for ContinuityPolicy {
+    fn default() -> Self {
+        Self::smooth()
+    }
+}
+
+impl ContinuityPolicy {
+    /// Strict policy for smooth animated interactions: fails on any
+    /// `beside_motion`, `instant`, `stalls`, `never_settled`, `cut_exits`, or
+    /// `truncated` recording unless explicitly allowed.
+    pub fn smooth() -> Self {
+        Self {
+            allow_all_instant: false,
+            allow_truncated: false,
+            allowed_instant: Vec::new(),
+            allowed_beside_motion: Vec::new(),
+            allowed_stalls: Vec::new(),
+            allowed_unsettled: Vec::new(),
+            allowed_cut_exits: Vec::new(),
+        }
+    }
+
+    /// Policy for reduced-motion or intentionally wholly-instant interactions:
+    /// permits `instant` jumps (where nothing else moved continuously), while
+    /// still failing on mixed snap-beside-motion, stalls, mid-flight cut exits,
+    /// unsettled animations, or truncated recordings.
+    pub fn instant() -> Self {
+        Self {
+            allow_all_instant: true,
+            ..Self::smooth()
+        }
+    }
+
+    /// Permits [`ContinuityReport::instant`] findings whose `key` or `name`
+    /// matches `pattern` (exact, substring, or `"*"` for any region).
+    pub fn allow_instant(mut self, pattern: impl Into<String>, reason: &'static str) -> Self {
+        self.allowed_instant.push(ContinuityAllowance {
+            pattern: pattern.into(),
+            reason,
+        });
+        self
+    }
+
+    /// Permits [`ContinuityReport::beside_motion`] findings whose `key` or
+    /// `name` matches `pattern`.
+    pub fn allow_beside_motion(mut self, pattern: impl Into<String>, reason: &'static str) -> Self {
+        self.allowed_beside_motion.push(ContinuityAllowance {
+            pattern: pattern.into(),
+            reason,
+        });
+        self
+    }
+
+    /// Permits [`ContinuityReport::stalls`] findings whose `key` or `name`
+    /// matches `pattern`.
+    pub fn allow_stall(mut self, pattern: impl Into<String>, reason: &'static str) -> Self {
+        self.allowed_stalls.push(ContinuityAllowance {
+            pattern: pattern.into(),
+            reason,
+        });
+        self
+    }
+
+    /// Permits [`ContinuityReport::never_settled`] findings whose `key` or
+    /// `name` matches `pattern` (for example, an intentional looping spinner).
+    pub fn allow_unsettled(mut self, pattern: impl Into<String>, reason: &'static str) -> Self {
+        self.allowed_unsettled.push(ContinuityAllowance {
+            pattern: pattern.into(),
+            reason,
+        });
+        self
+    }
+
+    /// Permits [`ContinuityReport::cut_exits`] findings whose `key` or `name`
+    /// matches `pattern`.
+    pub fn allow_cut_exit(mut self, pattern: impl Into<String>, reason: &'static str) -> Self {
+        self.allowed_cut_exits.push(ContinuityAllowance {
+            pattern: pattern.into(),
+            reason,
+        });
+        self
+    }
+
+    /// Controls whether a recording that hit [`MAX_FRAMES`] is permitted.
+    pub fn allow_truncated(mut self, allow: bool) -> Self {
+        self.allow_truncated = allow;
+        self
+    }
+}
+
+/// Unallowed continuity findings returned by [`ContinuityReport::check`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ContinuityViolation {
+    /// Total frames analysed in the report.
+    pub frames: usize,
+    /// Whether the recording was truncated past [`MAX_FRAMES`] without
+    /// permission.
+    pub truncated: bool,
+    /// Unallowed `beside_motion` findings.
+    pub beside_motion: Vec<Discontinuity>,
+    /// Unallowed `instant` findings.
+    pub instant: Vec<Discontinuity>,
+    /// Unallowed `stalls` findings.
+    pub stalls: Vec<MotionStall>,
+    /// Unallowed `never_settled` findings.
+    pub never_settled: Vec<UnsettledRegion>,
+    /// Unallowed `cut_exits` findings.
+    pub cut_exits: Vec<Discontinuity>,
+}
+
+impl std::error::Error for ContinuityViolation {}
+
+impl fmt::Display for ContinuityViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_findings(
+            f,
+            self.frames,
+            self.truncated,
+            &self.beside_motion,
+            &self.instant,
+            &self.stalls,
+            &self.never_settled,
+            &self.cut_exits,
+        )
+    }
+}
+
 impl fmt::Display for ContinuityReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let truncated = if self.truncated { " (truncated)" } else { "" };
         if self.is_continuous() {
             return write!(f, "continuous over {} frames{truncated}", self.frames);
         }
-        writeln!(f, "{} frames{truncated}", self.frames)?;
-        for (title, list) in [
-            ("snap beside motion", &self.beside_motion),
-            ("instant", &self.instant),
-        ] {
-            if list.is_empty() {
-                continue;
-            }
-            writeln!(f, "{title} ({}):", list.len())?;
-            for d in list {
-                writeln!(f, "  {d}")?;
-            }
-        }
-        Ok(())
+        write_findings(
+            f,
+            self.frames,
+            self.truncated,
+            &self.beside_motion,
+            &self.instant,
+            &self.stalls,
+            &self.never_settled,
+            &self.cut_exits,
+        )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_findings(
+    f: &mut fmt::Formatter<'_>,
+    frames: usize,
+    truncated: bool,
+    beside_motion: &[Discontinuity],
+    instant: &[Discontinuity],
+    stalls: &[MotionStall],
+    never_settled: &[UnsettledRegion],
+    cut_exits: &[Discontinuity],
+) -> fmt::Result {
+    let trunc_label = if truncated { " (truncated)" } else { "" };
+    writeln!(f, "{frames} frames{trunc_label}")?;
+    for (title, list) in [
+        ("snap beside motion", beside_motion),
+        ("instant", instant),
+        ("cut exit", cut_exits),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        writeln!(f, "{title} ({}):", list.len())?;
+        for d in list {
+            writeln!(f, "  {d}")?;
+        }
+    }
+    if !stalls.is_empty() {
+        writeln!(f, "motion stall ({}):", stalls.len())?;
+        for s in stalls {
+            writeln!(f, "  {s}")?;
+        }
+    }
+    if !never_settled.is_empty() {
+        writeln!(f, "never settled ({}):", never_settled.len())?;
+        for u in never_settled {
+            writeln!(f, "  {u}")?;
+        }
+    }
+    Ok(())
 }
 
 impl fmt::Display for Discontinuity {
@@ -223,14 +581,56 @@ impl fmt::Display for Discontinuity {
         };
         write!(
             f,
-            "{}  {}  {} → {}  frame {}",
+            "{} [{}]  {}  {} → {}  frame {}",
             self.name,
+            self.key,
             changes.join(", "),
             rect(self.before),
             rect(self.after),
             self.frame
         )
     }
+}
+
+impl fmt::Display for MotionStall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} [{}]  stalled {} frame(s) at frame {}  ({:.0} px/s → 0 → {:.0} px/s)",
+            self.name,
+            self.key,
+            self.stall_frames,
+            self.start_frame,
+            self.speed_before_px_s,
+            self.speed_after_px_s,
+        )
+    }
+}
+
+impl fmt::Display for UnsettledRegion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} [{}]  unsettled at end (edge Δ{:.2}px, offset Δ{:.2}px, opacity Δ{:.3}, scale Δ{:.4})",
+            self.name,
+            self.key,
+            self.final_edge_delta_px,
+            self.final_offset_delta_px,
+            self.final_opacity_delta,
+            self.final_scale_delta,
+        )
+    }
+}
+
+fn matches_allowance(allowances: &[ContinuityAllowance], name: &str, key: &str) -> bool {
+    allowances.iter().any(|a| {
+        !a.pattern.is_empty()
+            && (a.pattern == "*"
+                || key == a.pattern
+                || name == a.pattern
+                || key.contains(a.pattern.as_str())
+                || name.contains(a.pattern.as_str()))
+    })
 }
 
 // ============================================================================
@@ -263,7 +663,7 @@ impl Track<'_> {
     }
 }
 
-fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
+fn analyse(frames: &[Frame], input_boundaries: &[usize], truncated: bool) -> ContinuityReport {
     let n = frames.len();
     let mut tracks: Vec<Track<'_>> = Vec::new();
     // The track each identity, and each engine key, last belonged to.
@@ -328,6 +728,9 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
     };
 
     let mut found: Vec<(usize, Discontinuity)> = Vec::new();
+    let mut cut_exits: Vec<Discontinuity> = Vec::new();
+    let mut stalls: Vec<MotionStall> = Vec::new();
+    let mut never_settled: Vec<UnsettledRegion> = Vec::new();
     let mut moved_continuously = vec![false; tracks.len()];
 
     for (id, track) in tracks.iter().enumerate() {
@@ -374,10 +777,18 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
                     now.is_none_or(|r| r.carrier.is_some() || r.opacity <= INVISIBLE)
                 });
                 if !parent_left {
-                    found.push((
-                        id,
-                        discontinuity(p, i, vec![Change::Disappeared], prev, cur),
-                    ));
+                    let in_flight = i >= 2
+                        && track.samples[i - 2].is_some_and(|pp| {
+                            placement_change(&pp.local, &p.local)
+                                .per_second(dt(i - 1))
+                                .any_above_rest_speed()
+                        });
+                    let disc = discontinuity(p, i, vec![Change::Disappeared], prev, cur);
+                    if in_flight {
+                        cut_exits.push(disc);
+                    } else {
+                        found.push((id, disc));
+                    }
                 }
                 continue;
             }
@@ -391,7 +802,7 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
             let now = change.per_second(dt(i));
             let mut changes = Vec::new();
             if change.edges > FLOOR_PX
-                && now.edges > JUMP_RATIO * before.edges.max(after.edges).max(REST_PX / NOMINAL_DT)
+                && now.edges > JUMP_RATIO * before.edges.max(after.edges).max(REST_SPEED_PX_S)
             {
                 changes.push(if change.size > FLOOR_PX {
                     Change::Resized
@@ -400,24 +811,18 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
                 });
             }
             if change.scale > FLOOR_SCALE
-                && now.scale
-                    > JUMP_RATIO * before.scale.max(after.scale).max(REST_SCALE / NOMINAL_DT)
+                && now.scale > JUMP_RATIO * before.scale.max(after.scale).max(REST_SPEED_SCALE_S)
             {
                 changes.push(Change::Rescaled);
             }
             if change.offset > FLOOR_PX
-                && now.offset
-                    > JUMP_RATIO * before.offset.max(after.offset).max(REST_PX / NOMINAL_DT)
+                && now.offset > JUMP_RATIO * before.offset.max(after.offset).max(REST_SPEED_PX_S)
             {
                 changes.push(Change::Scrolled);
             }
             if change.opacity > FLOOR_OPACITY
                 && now.opacity
-                    > JUMP_RATIO
-                        * before
-                            .opacity
-                            .max(after.opacity)
-                            .max(REST_OPACITY / NOMINAL_DT)
+                    > JUMP_RATIO * before.opacity.max(after.opacity).max(REST_SPEED_OPACITY_S)
             {
                 changes.push(Change::Faded);
             }
@@ -430,11 +835,17 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
                 found.push((id, discontinuity(c, i, changes, prev, cur)));
             }
         }
+
+        detect_stalls(track, n, &dt, input_boundaries, &mut stalls);
+        detect_unsettled(track, n, &dt, &mut never_settled);
     }
 
     let mut report = ContinuityReport {
         frames: n,
         truncated,
+        stalls,
+        never_settled,
+        cut_exits,
         ..ContinuityReport::default()
     };
     for (id, d) in found {
@@ -448,10 +859,154 @@ fn analyse(frames: &[Frame], truncated: bool) -> ContinuityReport {
             report.instant.push(d);
         }
     }
-    for list in [&mut report.beside_motion, &mut report.instant] {
+    for list in [
+        &mut report.beside_motion,
+        &mut report.instant,
+        &mut report.cut_exits,
+    ] {
         list.sort_by(|a, b| a.frame.cmp(&b.frame).then_with(|| a.name.cmp(&b.name)));
     }
+    report.stalls.sort_by(|a, b| {
+        a.start_frame
+            .cmp(&b.start_frame)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     report
+        .never_settled
+        .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.key.cmp(&b.key)));
+    report
+}
+
+/// Scans a single track for mid-flight stalls: fast motion followed by one or
+/// more frames at rest, then fast motion resuming without a natural
+/// direction-reversal apex or input boundary.
+fn detect_stalls(
+    track: &Track<'_>,
+    n: usize,
+    dt: &impl Fn(usize) -> f32,
+    input_boundaries: &[usize],
+    out: &mut Vec<MotionStall>,
+) {
+    if n < 4 {
+        return;
+    }
+
+    let step_info = |i: usize| -> Option<(&PaintedRegion, PlacementChange, [f32; 6])> {
+        let (Some(p), Some(c)) = (track.samples[i - 1], track.samples[i]) else {
+            return None;
+        };
+        if p.carrier.is_some() || c.carrier.is_some() {
+            return None;
+        }
+        if !(visible(p) || visible(c)) || (p.opacity <= INVISIBLE && c.opacity <= INVISIBLE) {
+            return None;
+        }
+        let speed = placement_change(&p.local, &c.local).per_second(dt(i));
+        let disp = displacement_vec(&p.local, &c.local);
+        Some((c, speed, disp))
+    };
+
+    let mut i = 2;
+    while i < n {
+        let Some((_, speed_before, disp_before)) = step_info(i - 1) else {
+            i += 1;
+            continue;
+        };
+        let mag_before = speed_before.edges.max(speed_before.offset);
+        if mag_before < STALL_SPEED_PX_S {
+            i += 1;
+            continue;
+        }
+        let Some((cur_region, speed_cur, _)) = step_info(i) else {
+            i += 1;
+            continue;
+        };
+        if speed_cur.any_above_rest_speed() {
+            i += 1;
+            continue;
+        }
+
+        // Advance through consecutive stalled frames.
+        let mut j = i + 1;
+        while j < n {
+            let Some((_, speed_j, _)) = step_info(j) else {
+                break;
+            };
+            if speed_j.any_above_rest_speed() {
+                break;
+            }
+            j += 1;
+        }
+
+        if j < n
+            && let Some((_, speed_after, disp_after)) = step_info(j)
+        {
+            let mag_after = speed_after.edges.max(speed_after.offset);
+            if mag_after >= STALL_SPEED_PX_S {
+                let stall_frames = j - i;
+                let reversing = dot6(disp_before, disp_after) < 0.0;
+                let has_input = input_boundaries.iter().any(|&b| b >= i && b <= j);
+                let natural_apex = stall_frames == 1 && reversing;
+                let input_handoff = has_input && (reversing || stall_frames == 1);
+                if !natural_apex && !input_handoff {
+                    out.push(MotionStall {
+                        name: cur_region.name.clone(),
+                        key: cur_region.identity.to_string(),
+                        start_frame: i,
+                        stall_frames,
+                        speed_before_px_s: mag_before,
+                        speed_after_px_s: mag_after,
+                    });
+                }
+            }
+        }
+        i = j + 1;
+    }
+}
+
+/// Checks whether a track is still moving above rest speed on the final frame.
+fn detect_unsettled(
+    track: &Track<'_>,
+    n: usize,
+    dt: &impl Fn(usize) -> f32,
+    out: &mut Vec<UnsettledRegion>,
+) {
+    if n < 2 {
+        return;
+    }
+    let (Some(p), Some(c)) = (track.samples[n - 2], track.samples[n - 1]) else {
+        return;
+    };
+    if !(visible(p) || visible(c)) || (p.opacity <= INVISIBLE && c.opacity <= INVISIBLE) {
+        return;
+    }
+    let change = placement_change(&p.local, &c.local);
+    let speed = change.per_second(dt(n - 1));
+    if speed.any_above_rest_speed() {
+        out.push(UnsettledRegion {
+            name: c.name.clone(),
+            key: c.identity.to_string(),
+            final_edge_delta_px: change.edges,
+            final_opacity_delta: change.opacity,
+            final_scale_delta: change.scale,
+            final_offset_delta_px: change.offset,
+        });
+    }
+}
+
+fn displacement_vec(a: &Local, b: &Local) -> [f32; 6] {
+    [
+        b.rect.x - a.rect.x,
+        b.rect.y - a.rect.y,
+        b.rect.right() - a.rect.right(),
+        b.rect.bottom() - a.rect.bottom(),
+        b.content_offset[0] - a.content_offset[0],
+        b.content_offset[1] - a.content_offset[1],
+    ]
+}
+
+fn dot6(a: [f32; 6], b: [f32; 6]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] + a[4] * b[4] + a[5] * b[5]
 }
 
 /// The parent's sample on the frame before `i`, found through its track.
@@ -477,9 +1032,11 @@ fn parent_now<'a>(
 }
 
 fn visible(region: &PaintedRegion) -> bool {
-    region
-        .visible
-        .is_some_and(|v| v.width > 0.0 && v.height > 0.0)
+    region.visible.is_some_and(|v| {
+        let min_w = region.rect.width.min(REST_PX);
+        let min_h = region.rect.height.min(REST_PX);
+        v.width > 0.0 && v.height > 0.0 && v.width >= min_w && v.height >= min_h
+    })
 }
 
 /// How much a placement changed between two frames, per channel.
@@ -512,6 +1069,13 @@ impl PlacementChange {
             || self.offset > REST_PX
             || self.scale > REST_SCALE
             || self.opacity > REST_OPACITY
+    }
+
+    fn any_above_rest_speed(&self) -> bool {
+        self.edges > REST_SPEED_PX_S
+            || self.offset > REST_SPEED_PX_S
+            || self.scale > REST_SPEED_SCALE_S
+            || self.opacity > REST_SPEED_OPACITY_S
     }
 }
 
@@ -632,6 +1196,7 @@ mod tests {
                 .collect();
             let report = record(frames);
             assert!(report.is_continuous(), "response {response}: {report}");
+            assert!(report.check(&ContinuityPolicy::smooth()).is_ok());
         }
     }
 
@@ -934,5 +1499,173 @@ mod tests {
         let report = recorder.finish();
         assert_eq!(report.frames, MAX_FRAMES);
         assert!(report.truncated);
+        assert!(report.check(&ContinuityPolicy::smooth()).is_err());
+        assert!(
+            report
+                .check(&ContinuityPolicy::smooth().allow_truncated(true))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_mid_flight_freeze_is_a_stall() {
+        let mut xs = spring(400.0, 0.3);
+        // Freeze position for two frames mid-flight while still moving fast.
+        let held = xs[5];
+        xs.insert(6, held);
+        xs.insert(7, held);
+        let frames = xs.into_iter().map(|x| vec![at_x("drawer", x)]).collect();
+        let report = record(frames);
+        assert!(!report.is_continuous(), "{report}");
+        assert_eq!(report.stalls.len(), 1, "{report}");
+        assert_eq!(report.stalls[0].name, "drawer");
+        assert_eq!(report.stalls[0].start_frame, 6);
+        assert_eq!(report.stalls[0].stall_frames, 2);
+        assert!(report.stalls[0].speed_before_px_s >= STALL_SPEED_PX_S);
+        assert!(report.stalls[0].speed_after_px_s >= STALL_SPEED_PX_S);
+
+        let err = report.check(&ContinuityPolicy::smooth()).unwrap_err();
+        assert_eq!(err.stalls.len(), 1);
+        assert!(err.to_string().contains("motion stall"));
+    }
+
+    #[test]
+    fn an_input_retarget_reversal_is_not_a_stall() {
+        let mut recorder = ContinuityRecorder::new();
+        // Move right at ~300 px/s, mark a user retarget input, dwell 1 frame
+        // at the turnaround apex, then move back left smoothly and settle.
+        for x in [0.0, 5.0, 12.0, 20.0, 28.0, 35.0] {
+            recorder.push(DT, vec![at_x("drawer", x)]);
+        }
+        recorder.mark_input();
+        for x in [35.0, 30.0, 22.0, 14.0, 7.0, 3.0, 1.0, 0.2, 0.0, 0.0] {
+            recorder.push(DT, vec![at_x("drawer", x)]);
+        }
+        let report = recorder.finish();
+        assert!(report.stalls.is_empty(), "{report}");
+        assert!(report.is_continuous(), "{report}");
+    }
+
+    #[test]
+    fn an_underdamped_spring_overshoot_apex_is_not_a_stall() {
+        // Underdamped spring (zeta = 0.65, response = 0.25) overshoots and
+        // reverses smoothly across its peak.
+        let zeta = 0.65_f32;
+        let omega = std::f32::consts::TAU / 0.25;
+        let omega_d = omega * (1.0 - zeta * zeta).sqrt();
+        let frames: Vec<Vec<PaintedRegion>> = (0..90)
+            .map(|f| {
+                let t = f as f32 * DT;
+                let decay = (-zeta * omega * t).exp();
+                let x = 400.0
+                    * (1.0
+                        - decay
+                            * ((omega_d * t).cos()
+                                + (zeta * omega / omega_d) * (omega_d * t).sin()));
+                vec![at_x("bouncy", x)]
+            })
+            .collect();
+        let report = record(frames);
+        assert!(report.stalls.is_empty(), "{report}");
+        assert!(report.is_continuous(), "{report}");
+    }
+
+    #[test]
+    fn an_unsettled_recording_reports_never_settled() {
+        // Truncate a 400 px spring after only 10 frames while still in motion.
+        let xs = spring(400.0, 0.3);
+        let frames = xs[..10].iter().map(|&x| vec![at_x("panel", x)]).collect();
+        let report = record(frames);
+        assert!(!report.is_continuous(), "{report}");
+        assert_eq!(report.never_settled.len(), 1, "{report}");
+        assert_eq!(report.never_settled[0].name, "panel");
+        assert!(report.never_settled[0].final_edge_delta_px > REST_PX);
+
+        assert!(report.check(&ContinuityPolicy::smooth()).is_err());
+        assert!(
+            report
+                .check(&ContinuityPolicy::smooth().allow_unsettled("panel", "intentional spinner"))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_mid_flight_disappearance_is_a_cut_exit() {
+        // Toast starts fading out (1.0 -> 0.85 -> 0.7 -> 0.55) and is then
+        // abruptly removed from the tree while still clearly visible.
+        let mut frames = Vec::new();
+        for opacity in [1.0_f32, 0.85, 0.7, 0.55] {
+            let mut r = at_x("toast", 0.0);
+            r.opacity = opacity;
+            r.local.opacity = opacity;
+            frames.push(vec![r]);
+        }
+        frames.push(vec![]);
+        frames.push(vec![]);
+
+        let report = record(frames);
+        assert!(!report.is_continuous(), "{report}");
+        assert_eq!(report.cut_exits.len(), 1, "{report}");
+        assert_eq!(report.cut_exits[0].name, "toast");
+        assert_eq!(report.cut_exits[0].frame, 4);
+        assert_eq!(report.cut_exits[0].changes, vec![Change::Disappeared]);
+
+        // Cut exits fail even under `ContinuityPolicy::instant()`.
+        assert!(report.check(&ContinuityPolicy::smooth()).is_err());
+        assert!(report.check(&ContinuityPolicy::instant()).is_err());
+        assert!(
+            report
+                .check(&ContinuityPolicy::smooth().allow_cut_exit("toast", "explicit test"))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn policy_instant_allows_wholly_instant_jumps_but_rejects_beside_motion() {
+        let instant_report = record(
+            [0.0, 0.0, 200.0, 200.0]
+                .iter()
+                .map(|&x| vec![at_x("panel", x)])
+                .collect(),
+        );
+        assert!(instant_report.check(&ContinuityPolicy::smooth()).is_err());
+        assert!(instant_report.check(&ContinuityPolicy::instant()).is_ok());
+        assert!(
+            instant_report
+                .check(&ContinuityPolicy::smooth().allow_instant("panel", "intentional snap"))
+                .is_ok()
+        );
+
+        let mixed_frames = spring(300.0, 0.3)
+            .iter()
+            .enumerate()
+            .map(|(f, &x)| {
+                let canvas = region(
+                    "canvas",
+                    None,
+                    Rect::new(0.0, 0.0, if f >= 1 { 1200.0 } else { 848.0 }, 720.0),
+                );
+                vec![at_x("panel", x), canvas]
+            })
+            .collect();
+        let mixed_report = record(mixed_frames);
+        assert!(mixed_report.check(&ContinuityPolicy::instant()).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn report_deserializes_without_new_optional_fields() {
+        let legacy_json = r#"{
+            "beside_motion": [],
+            "instant": [],
+            "frames": 12,
+            "truncated": false
+        }"#;
+        let report: ContinuityReport = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(report.frames, 12);
+        assert!(report.stalls.is_empty());
+        assert!(report.never_settled.is_empty());
+        assert!(report.cut_exits.is_empty());
+        assert!(report.is_continuous());
     }
 }

@@ -7,7 +7,7 @@
 //! interpolated box while the live destination is hidden, an exit ghost
 //! paints a view whose key has already left the tree, and screens and
 //! overlays paint their whole trees through a layer pose. A consumer judging
-//! motion (the continuity detector in `tools::continuity`) needs the painted
+//! motion (the continuity detector in [`crate::continuity`]) needs the painted
 //! answer, because judging layout would flag every animation that works.
 //!
 //! [`NodeTransform`]: super::types::NodeTransform
@@ -155,17 +155,26 @@ impl ViewTree {
             .cached_bounds()
             .map(|b| (b.width, b.height))
             .unwrap_or((0.0, 0.0));
+        let viewport_clip = (viewport.0 > 0.0 && viewport.1 > 0.0)
+            .then(|| Rect::new(0.0, 0.0, viewport.0, viewport.1));
         let mut regions = Regions::default();
 
-        let main = TreeSpace::main(self);
+        let main = TreeSpace {
+            window_clip: viewport_clip,
+            ..TreeSpace::main(self)
+        };
         walk_tree(self, &main, &mut regions);
 
         if let Some(transition) = self.screen_transition() {
+            let screen_clip = match (viewport_clip, transition.region) {
+                (Some(vp), Some(region)) => Some(vp.intersection(&region).unwrap_or_default()),
+                (a, b) => a.or(b),
+            };
             for (role, base_z) in transition.draw_order() {
                 let screen = transition.tree_for(role);
                 let space = TreeSpace {
                     layer: Some(transition.layer_transform(role, base_z, viewport)),
-                    window_clip: transition.region,
+                    window_clip: screen_clip,
                     carrier: Some(Carrier::Screen),
                     ..TreeSpace::main(screen)
                 };
@@ -193,7 +202,7 @@ impl ViewTree {
                     continues: (morph.from_key != morph.to_key).then(|| morph.from_key.clone()),
                     role,
                     rect,
-                    visible: Some(rect),
+                    visible: clip_window_rect(rect, viewport_clip),
                     opacity: main.opacity() * frame.opacity,
                     local: Local::in_window(rect, frame.opacity),
                     carrier: Some(Carrier::SharedMorph),
@@ -215,7 +224,7 @@ impl ViewTree {
                 role: "View",
                 name: ghost.key.to_string(),
                 rect,
-                visible: Some(rect),
+                visible: clip_window_rect(rect, viewport_clip),
                 opacity: main.opacity() * pose.opacity,
                 local: Local::in_window(rect, pose.opacity),
                 carrier: Some(Carrier::ExitGhost),
@@ -228,10 +237,31 @@ impl ViewTree {
             let prefix = format!("overlay:{}/", overlay.key);
             let space = TreeSpace {
                 layer: Some(pose),
+                window_clip: viewport_clip,
                 prefix: Some(&prefix),
                 ..TreeSpace::main(&overlay.tree)
             };
             walk_tree(&overlay.tree, &space, &mut regions);
+            for ghost in &overlay.tree.presence_ghosts {
+                let ghost_pose = ghost.layer_transform();
+                let rect =
+                    space.to_window(&overlay.tree, apply_layer(&ghost_pose, ghost.anchor_bounds));
+                let key: Cow<'static, str> = Cow::Owned(format!("{prefix}{}", ghost.key));
+                regions.insert(PaintedRegion {
+                    name: key.to_string(),
+                    identity: key.clone(),
+                    key,
+                    declared: false,
+                    parent: None,
+                    continues: None,
+                    role: "View",
+                    rect,
+                    visible: clip_window_rect(rect, viewport_clip),
+                    opacity: space.opacity() * ghost_pose.opacity,
+                    local: Local::in_window(rect, ghost_pose.opacity),
+                    carrier: Some(Carrier::ExitGhost),
+                });
+            }
         }
 
         regions.into_vec()
@@ -490,6 +520,13 @@ fn readable_name(view: &View, role: &str, identity: &str, explicit: bool) -> Str
 fn apply_layer(layer: &LayerTransform, rect: Rect) -> Rect {
     let [x, y, w, h] = layer.apply_rect([rect.x, rect.y, rect.width, rect.height]);
     Rect::new(x, y, w, h)
+}
+
+fn clip_window_rect(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
+    match clip {
+        Some(clip) => rect.intersection(&clip),
+        None => Some(rect),
+    }
 }
 
 /// Regions in insertion order, where a later region with an identity
@@ -811,5 +848,90 @@ mod tests {
         let regions = tree.painted_regions();
         find(&regions, "root");
         find(&regions, "overlay:menu/root");
+    }
+
+    #[test]
+    fn offscreen_overlay_is_clipped_to_no_visible_rect() {
+        let mut tree = ViewTree::new(
+            View::new()
+                .key("root")
+                .style(Style::new().width(800.0).height(600.0)),
+        )
+        .expect("tree");
+        tree.compute_layout(800.0, 600.0).expect("layout");
+
+        let mut drawer_tree = ViewTree::new(
+            View::new()
+                .key("drawer")
+                .style(Style::new().width(280.0).height(600.0)),
+        )
+        .expect("overlay");
+        drawer_tree.compute_layout(280.0, 600.0).expect("layout");
+        drawer_tree.set_transform(crate::layout::RenderTransform::with_offset(520.0, 0.0));
+        // At progress = 0.0, offset(280, 0) places the drawer at x = 800.0,
+        // completely outside the 800×600 window viewport.
+        let layer = crate::layout::OverlayLayer::new("drawer-layer", drawer_tree)
+            .entry(crate::api::ViewTransition::offset(280.0, 0.0));
+        tree.set_overlay(layer);
+
+        let regions = tree.painted_regions();
+        let drawer = find(&regions, "overlay:drawer-layer/drawer");
+        assert!(
+            drawer.visible.is_none(),
+            "offscreen drawer should have no visible rect, got {:?}",
+            drawer.visible
+        );
+    }
+
+    #[test]
+    fn overlay_presence_ghosts_are_emitted_with_overlay_prefix() {
+        let mut tree = ViewTree::new(
+            View::new()
+                .key("root")
+                .style(Style::new().width(800.0).height(600.0)),
+        )
+        .expect("tree");
+        tree.compute_layout(800.0, 600.0).expect("layout");
+
+        let build_toasts = |present: bool| {
+            let mut stack = View::new()
+                .key("stack")
+                .style(Style::new().width(360.0).height(200.0).column())
+                .animate_children(
+                    ChildAnimation::new()
+                        .spring(Transition::SNAPPY)
+                        .exit(crate::api::ViewTransition::fade()),
+                );
+            if present {
+                stack = stack.child(
+                    View::new().key("toast-0").style(
+                        Style::new()
+                            .width(360.0)
+                            .height(48.0)
+                            .background(Color::RED),
+                    ),
+                );
+            }
+            let mut overlay_tree = ViewTree::new(stack).expect("overlay");
+            overlay_tree.compute_layout(360.0, 200.0).expect("layout");
+            overlay_tree
+        };
+
+        let state = InteractionContext::new();
+        tree.set_overlay(crate::layout::OverlayLayer::new(
+            "toasts",
+            build_toasts(true),
+        ));
+        tree.warm_scene_caches(&state);
+        // Replace overlay without "toast-0": `set_overlay` freezes an ExitGhost
+        // from the warm overlay scene cache.
+        tree.set_overlay(crate::layout::OverlayLayer::new(
+            "toasts",
+            build_toasts(false),
+        ));
+
+        let regions = tree.painted_regions();
+        let ghost = find(&regions, "overlay:toasts/toast-0");
+        assert_eq!(ghost.carrier, Some(Carrier::ExitGhost));
     }
 }

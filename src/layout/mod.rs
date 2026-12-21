@@ -42,7 +42,6 @@ mod layout_lint;
 #[cfg(feature = "devtools")]
 mod live_override;
 mod overlay;
-#[cfg(feature = "devtools")]
 mod painted;
 mod pan;
 mod paper;
@@ -83,7 +82,6 @@ pub use overlay::{
     Backdrop, DISMISS_THRESHOLD, InteractiveDismiss, OverlayFocus, OverlayLayer, OverlayResolver,
     ResolvedOverlay, overlay_poses,
 };
-#[cfg(feature = "devtools")]
 pub use painted::{Carrier, Local, PaintedRegion};
 pub use screen_transition::{
     DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, NavDirection, SCREEN_TRANSITION_LAYER_SPAN,

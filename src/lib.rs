@@ -28,6 +28,7 @@ pub mod backend;
 pub(crate) mod cache_budget;
 pub mod clipboard;
 pub mod compositor;
+pub mod continuity;
 pub mod engine;
 pub(crate) mod hash;
 pub mod layout;

@@ -95,14 +95,17 @@ impl ViewTree {
             // spring animations.
         }
 
-        // Remove overlays that finished closing. Their trees die with them, so
-        // any presence state living under their keys is reported for release —
-        // otherwise a toast still entering when its host overlay settles closed
-        // would hold its frozen spring (and the redraw loop) open forever.
+        // Remove overlays that finished closing once their spring reaches the
+        // `REST_1D` (0.001) rest threshold rather than 0.01 — a 280–900 px
+        // drawer or sheet is still 3–9 px on screen at 1% progress. Their
+        // trees die with them, so any presence state living under their keys is
+        // reported for release — otherwise a toast still entering when its host
+        // overlay settles closed would hold its frozen spring (and the redraw
+        // loop) open forever.
         let mut index = 0;
         while index < self.overlays.len() {
             let overlay = &self.overlays[index];
-            if overlay.is_closing && overlay.animation_progress < 0.01 {
+            if overlay.is_closing && overlay.animation_progress < 0.001 {
                 let layer = self.overlays.remove(index);
                 self.absorb_dropped_overlay_presence(&layer.tree);
             } else {
@@ -206,6 +209,20 @@ impl ViewTree {
             crate::layout::types::ScrollContent::Layered,
             cached_scroll_keys,
         )
+    }
+
+    /// Populates the scene-fragment cache for the main tree and every active
+    /// overlay tree without submitting GPU draw calls.
+    ///
+    /// Headless CPU harnesses call this once per frame so presence exit ghosts
+    /// and shared-element morphs capture frozen fragments identically to the
+    /// live GPU frame loop.
+    pub fn warm_scene_caches(&mut self, state: &crate::layout::InteractionContext) {
+        let empty = std::collections::HashSet::new();
+        let _ = self.generate_clipped_scene_with_cache(state, 1.0, &empty);
+        for overlay in self.overlays_mut() {
+            let _ = overlay.tree.generate_clipped_scene_for_overlay(state, 1.0);
+        }
     }
 
     /// The fragment-cached walk, drawing caching scroll containers' content
