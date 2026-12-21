@@ -22,7 +22,7 @@ use super::types::{
 use super::view_tree::ViewTree;
 use super::view_tree_hit_test::{PaintFrame, planar_rotation, rotate_vec, rotated_aabb};
 use super::view_tree_render::{
-    CullContext, add_quad_to_group_with_scroll_key, alpha_masks_match, apply_continuous_animation,
+    CullContext, alpha_masks_match, apply_continuous_animation, clip_shapes_match,
     inject_interaction_effects, intersect_clip_rects, is_child_outside_clip, merge_clip_groups,
     resolve_deferred_shape, scale_outline,
 };
@@ -74,19 +74,7 @@ pub fn generate_clipped_scene(
     );
     let mut text_items = walked.text;
 
-    let mut groups = Vec::new();
-    for (_z, clip, clip_shapes, alpha_mask, filter, quad, scroll_key, lowered) in walked.quads {
-        add_quad_to_group_with_scroll_key(
-            &mut groups,
-            clip,
-            clip_shapes,
-            alpha_mask,
-            filter,
-            quad,
-            scroll_key,
-            lowered,
-        );
-    }
+    let groups = group_raw_quads(walked.quads);
 
     let quad_groups = premultiply_split_fades(merge_clip_groups(groups), &mut text_items);
 
@@ -104,6 +92,87 @@ pub fn generate_clipped_scene(
         scroll_container_epochs,
         drops: walked.drops,
     }
+}
+
+/// Groups contiguous raw quads sharing clip, mask, filter, and scroll-layer
+/// state into [`ClippedQuadGroup`]s with exact pre-sized buffers so large
+/// cached scenes avoid repeated `Vec` doubling reallocations.
+fn group_raw_quads(raw_quads: Vec<RawQuad>) -> Vec<ClippedQuadGroup> {
+    if raw_quads.is_empty() {
+        return Vec::new();
+    }
+    let same_group = |a: &RawQuad, b: &RawQuad| -> bool {
+        a.1 == b.1
+            && a.6 == b.6
+            && clip_shapes_match(&a.2, &b.2)
+            && alpha_masks_match(&a.3, &b.3)
+            && a.4 == b.4
+    };
+
+    // Pass 1: find contiguous run bounds and whether each run carries any
+    // pre-lowered GPU instance.
+    let mut runs: Vec<(usize, bool)> = Vec::new();
+    let mut i = 0;
+    while i < raw_quads.len() {
+        let mut end = i + 1;
+        let mut any_lowered = raw_quads[i].7.is_some();
+        while end < raw_quads.len() && same_group(&raw_quads[i], &raw_quads[end]) {
+            any_lowered |= raw_quads[end].7.is_some();
+            end += 1;
+        }
+        runs.push((end - i, any_lowered));
+        i = end;
+    }
+
+    // Pass 2: drain each run into exact-capacity group buffers.
+    let mut groups = Vec::with_capacity(runs.len());
+    let mut iter = raw_quads.into_iter();
+    for (run_len, any_lowered) in runs {
+        let Some((
+            _,
+            clip_rect,
+            clip_shapes,
+            alpha_mask,
+            filter,
+            first_quad,
+            scroll_key,
+            first_lowered,
+        )) = iter.next()
+        else {
+            break;
+        };
+        let mut quads = Vec::with_capacity(run_len);
+        quads.push(first_quad);
+        let mut prelowered = if any_lowered {
+            let mut v = Vec::with_capacity(run_len);
+            v.push(first_lowered);
+            v
+        } else {
+            Vec::new()
+        };
+        for _ in 1..run_len {
+            if let Some((_, _, _, _, _, quad, _, lowered)) = iter.next() {
+                quads.push(quad);
+                if any_lowered {
+                    prelowered.push(lowered);
+                }
+            }
+        }
+        groups.push(ClippedQuadGroup {
+            clip_rect,
+            clip_shapes,
+            alpha_mask,
+            filter,
+            quads,
+            overlay_index: None,
+            screen_layer: None,
+            shared_element: false,
+            isolated_layer: None,
+            scroll_container_key: scroll_key,
+            prelowered,
+        });
+    }
+    groups
 }
 
 /// Generates the scene a flat frame draws: every quad in z order, and the
@@ -730,7 +799,10 @@ struct EnteredSceneNode<'a> {
 // keeping `Descend` inline avoids a heap allocation per view during traversal.
 #[allow(clippy::large_enum_variant)]
 enum EnterOutcome<'a> {
-    Done { skipped_cached_scroll: bool },
+    Done {
+        skipped_cached_scroll: bool,
+        cache_hit: bool,
+    },
     SkippedCachedScroll(EnteredSceneNode<'a>),
     FadeCapture(f32),
     Descend(EnteredSceneNode<'a>),
@@ -785,7 +857,13 @@ fn generate_clipped_scene_recursive<'a>(
     ) {
         EnterOutcome::Done {
             skipped_cached_scroll,
-        } => return skipped_cached_scroll,
+            cache_hit,
+        } => {
+            if cache_hit && let Some(cache) = scene_cache {
+                cache.record_hit();
+            }
+            return skipped_cached_scroll;
+        }
         EnterOutcome::SkippedCachedScroll(entered) => (entered, true),
         EnterOutcome::FadeCapture(opacity) => {
             return capture_fade_subtree(
@@ -994,6 +1072,7 @@ fn enter_scene_node<'a>(
             if !s.path.contains(&view.id()) {
                 return EnterOutcome::Done {
                     skipped_cached_scroll: false,
+                    cache_hit: false,
                 };
             }
             true
@@ -1031,11 +1110,13 @@ fn enter_scene_node<'a>(
     let Some(node) = tree.get_node_for_view(view.id()) else {
         return EnterOutcome::Done {
             skipped_cached_scroll: false,
+            cache_hit: false,
         };
     };
     let Ok(layout) = tree.get_layout(node) else {
         return EnterOutcome::Done {
             skipped_cached_scroll: false,
+            cache_hit: false,
         };
     };
 
@@ -1112,6 +1193,7 @@ fn enter_scene_node<'a>(
     if ctx.flat && accumulated_opacity <= FADE_OPACITY_MIN {
         return EnterOutcome::Done {
             skipped_cached_scroll: false,
+            cache_hit: false,
         };
     }
 
@@ -1136,6 +1218,7 @@ fn enter_scene_node<'a>(
     ) {
         return EnterOutcome::Done {
             skipped_cached_scroll,
+            cache_hit: true,
         };
     }
 
@@ -1691,6 +1774,7 @@ fn try_replay_scene_fragment(
 
     // Drop content belonging to a descendant container with a valid RTT so
     // the compositor blits that container's cached texture instead.
+    quads.reserve(cached.raw_quads.len());
     for cq in &cached.raw_quads {
         if cq
             .scroll_key
@@ -1711,6 +1795,7 @@ fn try_replay_scene_fragment(
             cq.lowered,
         ));
     }
+    text_items.reserve(cached.text.len());
     for text in cached.text.iter() {
         if text
             .scroll_container_key

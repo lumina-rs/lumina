@@ -83,6 +83,7 @@ pub use overlay::{
     ResolvedOverlay, overlay_poses,
 };
 pub use painted::{Carrier, Local, PaintedRegion};
+pub use scene_cache::SceneCacheStats;
 pub use screen_transition::{
     DEFAULT_RELEASE_THRESHOLD, FLING_DECISIVE, NavDirection, SCREEN_TRANSITION_LAYER_SPAN,
     SCREEN_TRANSITION_Z, ScreenLayerRenderData, ScreenRole, ScreenTransition,

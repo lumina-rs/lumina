@@ -226,6 +226,8 @@ accesskit_consumer = "0.38"
 android-text-input = "0.1"
 # Host unit tests for `text::renderer::AndroidFallback`.
 unicode-script = "0.5"
+# Safe zero-`unsafe` global counting allocator for deterministic CI allocation budgets.
+dhat = "0.3"
 
 # The portal reader's tests serve a fake portal over a socket pair, a
 # peer-to-peer connection with no bus between them.

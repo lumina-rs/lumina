@@ -279,6 +279,7 @@ impl ViewTree {
         // Take scene cache to avoid borrow conflicts (self is borrowed by
         // the scene generation which reads layout/style data from ViewTree)
         let mut scene_cache = std::mem::take(&mut self.scene_cache);
+        scene_cache.begin_scene_pass();
 
         let result = crate::layout::view_tree_scene::generate_clipped_scene(
             self,

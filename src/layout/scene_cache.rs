@@ -294,6 +294,31 @@ pub struct SceneCache {
     /// stamps. Incremented on every [`insert`](Self::insert); never reset, so
     /// stamps stay comparable across rebuilds and fragment evictions.
     generation_counter: u64,
+    /// Keyed subtrees served from cache during the most recent cached scene
+    /// generation pass.
+    last_hits: usize,
+    /// Keyed subtrees regenerated (inserted) during the most recent cached
+    /// scene generation pass.
+    last_misses: usize,
+}
+
+/// Read-only snapshot of [`ViewTree`](super::ViewTree)'s scene-fragment cache
+/// counters from the most recent rebuild and scene-generation pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SceneCacheStats {
+    /// Number of keyed subtrees currently stored in the scene fragment cache.
+    pub cached_fragments: usize,
+    /// Number of keyed subtrees currently marked dirty (pending regeneration).
+    pub dirty_keys: usize,
+    /// Keyed subtrees served from cache (skipping subtree recursion) during
+    /// the most recent cached scene generation pass.
+    pub last_hits: usize,
+    /// Keyed subtrees regenerated during the most recent cached scene
+    /// generation pass.
+    pub last_misses: usize,
+    /// Total monotonic fragment writes across the lifetime of this tree.
+    pub total_writes: u64,
 }
 
 impl SceneCache {
@@ -374,8 +399,31 @@ impl SceneCache {
     /// — this is the single stamp point.
     pub(super) fn insert(&mut self, key: Cow<'static, str>, mut fragment: CachedSceneFragment) {
         self.generation_counter += 1;
+        self.last_misses += 1;
         fragment.generation = self.generation_counter;
         self.fragments.insert(key, fragment);
+    }
+
+    /// Resets per-pass hit/miss counters at the start of a cached scene walk.
+    pub(super) fn begin_scene_pass(&mut self) {
+        self.last_hits = 0;
+        self.last_misses = 0;
+    }
+
+    /// Records a fragment cache hit (skipped subtree recursion).
+    pub(super) fn record_hit(&mut self) {
+        self.last_hits += 1;
+    }
+
+    /// Returns a read-only snapshot of current cache and last-pass counters.
+    pub(super) fn stats(&self) -> SceneCacheStats {
+        SceneCacheStats {
+            cached_fragments: self.fragments.len(),
+            dirty_keys: self.dirty_keys.len(),
+            last_hits: self.last_hits,
+            last_misses: self.last_misses,
+            total_writes: self.generation_counter,
+        }
     }
 
     /// Removes any cached fragment for `key` (used when a walk skipped a

@@ -7,16 +7,20 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
+#[cfg(test)]
+use crate::api::Quad;
 #[cfg(feature = "raster-images")]
 use crate::api::RasterImageSource;
 #[cfg(feature = "svg")]
 use crate::api::SvgImageSource;
-use crate::api::{ContinuousAnimation, GpuCanvas, ImageFit, Quad, Style, View, ViewId};
+use crate::api::{ContinuousAnimation, GpuCanvas, ImageFit, Style, View, ViewId};
 
 use std::borrow::Cow;
 
 use super::interaction_state::InteractionContext;
-use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterRegion, Rect};
+#[cfg(test)]
+use super::types::FilterRegion;
+use super::types::{AlphaMaskRegion, ClipRegion, ClippedQuadGroup, Rect};
 use super::view_tree::ViewTree;
 use super::view_tree_hit_test::{PaintFrame, ScrollPose, place, rotated_aabb};
 
@@ -1028,8 +1032,9 @@ pub(crate) fn add_quad_to_group(
 
 /// Adds a quad to the appropriate group, including scroll container key matching.
 ///
-/// Quads inside scroll containers are grouped separately so the compositor
-/// can route entire containers through content layer caching.
+/// Test-only: production clipped scene grouping uses pre-sized contiguous runs
+/// in `view_tree_scene::group_raw_quads`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_quad_to_group_with_scroll_key(
     groups: &mut Vec<ClippedQuadGroup>,
@@ -1084,7 +1089,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
 }
 
 /// Returns true if two clip shape stacks are equivalent (same shapes at same positions).
-fn clip_shapes_match(a: &[ClipRegion], b: &[ClipRegion]) -> bool {
+pub(crate) fn clip_shapes_match(a: &[ClipRegion], b: &[ClipRegion]) -> bool {
     if a.len() != b.len() {
         return false;
     }

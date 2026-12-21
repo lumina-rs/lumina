@@ -655,6 +655,12 @@ impl ViewTree {
         self.scene_cache.fragments.is_empty()
     }
 
+    /// Returns a read-only snapshot of scene-fragment cache counters from the
+    /// most recent rebuild and cached scene generation pass.
+    pub fn scene_cache_stats(&self) -> crate::layout::SceneCacheStats {
+        self.scene_cache.stats()
+    }
+
     /// Returns a reference to the scene cache for test inspection.
     #[cfg(test)]
     pub fn scene_cache(&self) -> &crate::layout::scene_cache::SceneCache {
