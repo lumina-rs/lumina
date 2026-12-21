@@ -239,7 +239,7 @@ impl Compositor {
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
                 let source_view = scene_target.view.clone();
-                let source_raw_view = scene_target.raw_view.clone();
+                let source_raw_view = resources.clipped_scene_raw_view.clone();
                 let clip_rect_phys = clip_rect.map(|[x, y, w, h]| {
                     crate::engine::DamageRegion::from_f32_bounds(
                         x * scale,
@@ -347,7 +347,7 @@ impl Compositor {
                     .ok_or(CompositorError::NotInitialized)?;
                 (
                     scene_target.view.clone(),
-                    scene_target.raw_view.clone(),
+                    resources.clipped_scene_raw_view.clone(),
                     self.state.physical_size,
                 )
             }

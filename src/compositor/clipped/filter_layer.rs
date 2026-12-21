@@ -448,7 +448,7 @@ impl Compositor {
                                         .ok_or(CompositorError::NotInitialized)?;
                                     (
                                         scene_target.view.clone(),
-                                        scene_target.raw_view.clone(),
+                                        resources.clipped_scene_raw_view.clone(),
                                         self.state.physical_size,
                                     )
                                 }

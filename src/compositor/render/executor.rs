@@ -452,7 +452,7 @@ impl Compositor {
     fn resolve_target_raw(&self, target: &RenderTarget) -> Option<wgpu::TextureView> {
         let resources = self.resources.as_ref()?;
         match target {
-            RenderTarget::Scene => resources.render_targets.scene.raw_view.clone(),
+            RenderTarget::Scene => resources.render_targets.scene_raw_view.clone(),
             RenderTarget::Feedback(buffer) => {
                 if *buffer == 0 {
                     resources.feedback_raw_view_a.clone()

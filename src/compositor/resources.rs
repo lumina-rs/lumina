@@ -1566,6 +1566,10 @@ pub struct CompositorResources {
     /// when `render_clipped_quads` is first called; recreated when the
     /// destination's size or format changes.
     pub clipped_scene_target: Option<crate::backend::render_targets::RenderTarget>,
+    /// Non-sRGB alias view over [`clipped_scene_target`](Self::clipped_scene_target)
+    /// when its format is sRGB, letting gamma-space backdrop captures average
+    /// encoded bytes in hardware.
+    pub(crate) clipped_scene_raw_view: Option<wgpu::TextureView>,
 
     /// Mask write variant of the SDF pipeline for alpha mask rendering.
     /// Renders SDF shapes to R8Unorm textures with smooth alpha falloff.
@@ -1799,6 +1803,7 @@ impl CompositorResources {
             sdf_stencil_test: None,
             clip_stencil_buffer: None,
             clipped_scene_target: None,
+            clipped_scene_raw_view: None,
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(surface_format),

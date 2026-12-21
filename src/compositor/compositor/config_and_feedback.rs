@@ -229,14 +229,15 @@ impl Compositor {
             None => true,
         };
         if needs_recreate {
-            resources.clipped_scene_target =
-                Some(crate::backend::render_targets::RenderTarget::new(
-                    device,
-                    width,
-                    height,
-                    format,
-                    Some("Persistent Scene Target"),
-                )?);
+            let target = crate::backend::render_targets::RenderTarget::new(
+                device,
+                width,
+                height,
+                format,
+                Some("Persistent Scene Target"),
+            )?;
+            resources.clipped_scene_raw_view = target.create_raw_view(device);
+            resources.clipped_scene_target = Some(target);
             self.state.scene_damage.invalidate_persistent_targets();
         }
         Ok(resources

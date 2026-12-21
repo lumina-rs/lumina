@@ -383,9 +383,6 @@ pub struct RenderTarget {
     pub texture: wgpu::Texture,
     /// View for reading/sampling from this target
     pub view: wgpu::TextureView,
-    /// Non-sRGB alias view over the same bytes when `format.is_srgb()`, letting
-    /// gamma-space backdrop captures average encoded bytes in hardware.
-    pub(crate) raw_view: Option<wgpu::TextureView>,
     /// The texture format
     pub format: wgpu::TextureFormat,
     /// Width in pixels
@@ -431,20 +428,23 @@ impl RenderTarget {
         )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let raw_view = raw_format.map(|fmt| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(fmt),
-                ..Default::default()
-            })
-        });
 
         Ok(Self {
             texture,
             view,
-            raw_view,
             format,
             width,
             height,
+        })
+    }
+
+    /// Creates a non-sRGB alias view over `self.texture` when `self.format.is_srgb()`.
+    pub(crate) fn create_raw_view(&self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
+        allocate::non_srgb_view_format(device, self.format).map(|fmt| {
+            self.texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(fmt),
+                ..Default::default()
+            })
         })
     }
 
@@ -487,8 +487,9 @@ impl RenderTarget {
 pub struct RenderTargetManager {
     /// Full-resolution scene target (for capturing the scene before blur)
     pub scene: RenderTarget,
-    /// Downsampled target for blur horizontal pass (1/2 or 1/4 size)
-
+    /// Non-sRGB alias view over `scene.texture` when `format.is_srgb()`, letting
+    /// gamma-space backdrop captures average encoded bytes in hardware.
+    pub(crate) scene_raw_view: Option<wgpu::TextureView>,
     /// Current width
     width: u32,
     /// Current height
@@ -516,9 +517,11 @@ impl RenderTargetManager {
         format: wgpu::TextureFormat,
     ) -> Result<Self, OverDeviceLimit> {
         let scene = RenderTarget::new(device, width, height, format, Some("Scene Target"))?;
+        let scene_raw_view = scene.create_raw_view(device);
 
         Ok(Self {
             scene,
+            scene_raw_view,
             width,
             height,
             format,
@@ -554,6 +557,7 @@ impl RenderTargetManager {
         self.width = width;
         self.height = height;
         self.scene = RenderTarget::new(device, width, height, self.format, Some("Scene Target"))?;
+        self.scene_raw_view = self.scene.create_raw_view(device);
 
         // The depth/stencil buffer resizes in place through its own `resize`,
         // which keeps its mode.
@@ -617,6 +621,7 @@ impl RenderTargetManager {
             self.format,
             Some("Scene Target"),
         )?;
+        self.scene_raw_view = self.scene.create_raw_view(device);
         Ok(())
     }
 
