@@ -24,6 +24,9 @@ const SWIFT: &str = "swift";
 #[cfg(target_os = "macos")]
 const CORE_TEXT: &str = "scripts/text_reference_coretext.swift";
 
+#[cfg(target_os = "macos")]
+const IOS_CORE_TEXT: &str = "scripts/text_reference_ios_coretext.sh";
+
 /// PowerShell, which ships with Windows and compiles the inline DirectWrite
 /// helper without linking anything into lumina.
 #[cfg(target_os = "windows")]
@@ -87,6 +90,21 @@ impl Script {
         }
     }
 
+    /// Core Text and Core Graphics inside a booted iOS Simulator, with
+    /// `smoothing` (`smoothed` or `unsmoothed`) stated so the calibration
+    /// report can verify whether iOS applies macOS-style font smoothing.
+    #[cfg(target_os = "macos")]
+    pub fn ios_core_text(smoothing: &'static str) -> Self {
+        Self {
+            title: format!("iOS Core Text, {smoothing}"),
+            program: "bash",
+            prefix_args: &[],
+            script: IOS_CORE_TEXT,
+            args: vec![smoothing],
+            described: None,
+        }
+    }
+
     /// DirectWrite and Direct2D, as native Windows applications draw text,
     /// with `antialias` (`cleartype` or `grayscale`) stated: opaque surfaces
     /// default to ClearType while transparent layers and grayscale-only
@@ -111,7 +129,12 @@ impl Script {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn system_face() -> Option<crate::specimen::Face> {
     #[cfg(target_os = "macos")]
-    let (program, prefix_args, script_rel): (&str, &[&str], &str) = (SWIFT, &[], CORE_TEXT);
+    let (program, prefix_args, script_rel): (&str, &[&str], &str) =
+        if std::env::var_os("LUMINA_TEXT_CALIBRATION_IOS").is_some() {
+            ("bash", &[], IOS_CORE_TEXT)
+        } else {
+            (SWIFT, &[], CORE_TEXT)
+        };
     #[cfg(target_os = "windows")]
     let (program, prefix_args, script_rel): (&str, &[&str], &str) =
         (POWERSHELL, &POWERSHELL_PREFIX, DIRECT_WRITE);

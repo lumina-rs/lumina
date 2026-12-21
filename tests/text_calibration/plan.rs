@@ -65,6 +65,10 @@ pub struct Glide {
 /// The specimens of one run.
 pub struct Plan {
     faces: Vec<Face>,
+    /// Holds decompressed `.ttf` copies of the bundled Inter `.woff2` fonts for
+    /// external reference scripts (Core Text, Pango, DirectWrite) that expect
+    /// uncompressed OpenType/TrueType files on disk.
+    _decompressed_fonts: tempfile::TempDir,
 }
 
 impl Plan {
@@ -72,12 +76,16 @@ impl Plan {
     /// in its regular and bold weights, and the face this machine's desktop
     /// draws its own interface in when one is found.
     pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir for decompressed Inter fonts");
         let mut faces = vec![
-            Face::inter(400, "Inter-Regular.ttf"),
-            Face::inter(700, "Inter-Bold.ttf"),
+            Face::inter_decompressed(400, "Inter-Regular.woff2", dir.path()),
+            Face::inter_decompressed(700, "Inter-Bold.woff2", dir.path()),
         ];
         faces.extend(desktop_face());
-        Self { faces }
+        Self {
+            faces,
+            _decompressed_fonts: dir,
+        }
     }
 
     pub fn faces(&self) -> &[Face] {

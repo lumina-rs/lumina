@@ -172,7 +172,12 @@ func draw(_ sheet: Sheet, to pixelsPath: String, smoothed: Bool) {
     }
 
     let version = ProcessInfo.processInfo.operatingSystemVersion
-    print("Core Text on macOS \(version.majorVersion).\(version.minorVersion), "
+    #if os(iOS)
+    let osName = "iOS"
+    #else
+    let osName = "macOS"
+    #endif
+    print("Core Text on \(osName) \(version.majorVersion).\(version.minorVersion), "
         + (smoothed ? "smoothed" : "unsmoothed"))
 }
 

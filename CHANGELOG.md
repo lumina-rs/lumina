@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`platform::host_is_apple()`:** detects macOS, iOS, and iPadOS (compile-time natively; via `navigator.platform` / `userAgent` on wasm32, including iPadOS desktop-mode `MacIntel`).
+- **iOS and iPadOS text calibration references (`tests/text_calibration`, `scripts/text_reference_ios_coretext.sh`):** added `LUMINA_TEXT_CALIBRATION_IOS=1` mode measuring 2x (iPadOS) and 3x (iOS) against iOS Simulator Core Text and Mobile Safari, and decompressed the bundled Inter `.woff2` faces for external reference scripts (`docs/analyses/TEXT_CALIBRATION_IOS_2026-12-21.md`).
+
+### Changed
+- **`GlyphHinting::platform()` on iOS and iPadOS:** broadened `GlyphHinting::platform()` from `host_is_macos()` to `host_is_apple()`, so 2x/3x Retina text on iOS and iPadOS (native and Mobile Safari) draws unhinted to match Core Text and WebKit while `GlyphDilation::platform()` stays `Undilated` on iOS/iPadOS.
+
 ### Fixed
 - **Deferred touch focus and IME summon until release or long-press (`ViewTree`):** `PointerType::Touch` presses now defer focus changes, background blur, and `request_ime_summon()` until clean pointer lift or `dispatch_long_press`, and cancel them whenever touch-scroll arbitration, pan, or drag steals the gesture — preventing touch-scrolling over text inputs from popping up the soft keyboard or blurring an active field mid-scroll.
 - **Android Emulator debug-build Vulkan crash (`primary_instance`):** start `wgpu::InstanceFlags` empty (honouring `WGPU_DEBUG` / `WGPU_VALIDATION` via `with_env()`) on `target_os = "android"` instead of enabling `InstanceFlags::DEBUG` in debug builds, avoiding a `SIGSEGV` inside Android Emulator's `vulkan.ranchu.so` (`vk_common_SetDebugUtilsObjectNameEXT`).

@@ -105,6 +105,8 @@ enum Engine {
     Firefox,
     #[cfg(target_os = "macos")]
     WebKit,
+    #[cfg(target_os = "macos")]
+    IosSafari,
 }
 
 /// A running browser process killed when dropped.
@@ -119,6 +121,8 @@ enum Running {
     },
     #[cfg(target_os = "macos")]
     WebKit(Child),
+    #[cfg(target_os = "macos")]
+    IosSafari,
 }
 
 impl Drop for Running {
@@ -134,6 +138,8 @@ impl Drop for Running {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            #[cfg(target_os = "macos")]
+            Self::IosSafari => {}
         }
     }
 }
@@ -171,12 +177,24 @@ impl Browser {
         }
     }
 
+    /// Mobile Safari inside a booted iOS/iPadOS Simulator (`iPad` at 2x,
+    /// `iPhone` at 3x).
+    #[cfg(target_os = "macos")]
+    pub fn ios_safari() -> Self {
+        Self {
+            engine: Engine::IosSafari,
+            agent: None,
+        }
+    }
+
     fn fallback_title(&self) -> &'static str {
         match self.engine {
             Engine::Chrome => "Chrome canvas",
             Engine::Firefox => "Firefox canvas",
             #[cfg(target_os = "macos")]
             Engine::WebKit => "Safari/WebKit canvas",
+            #[cfg(target_os = "macos")]
+            Engine::IosSafari => "iOS/iPadOS Safari canvas",
         }
     }
 
@@ -225,6 +243,33 @@ impl Browser {
                         DrawError::Unavailable(format!("swift does not start: {error}"))
                     })?;
                 Ok(Running::WebKit(child))
+            }
+            #[cfg(target_os = "macos")]
+            Engine::IosSafari => {
+                let udid = find_ios_simulator(scale).ok_or_else(|| {
+                    DrawError::Unavailable(format!(
+                        "no booted iOS Simulator for {scale}x (boot an iPad for 2x or iPhone for 3x)"
+                    ))
+                })?;
+                let _ = Command::new("xcrun")
+                    .args(["simctl", "launch", &udid, "com.apple.mobilesafari"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let status = Command::new("xcrun")
+                    .args(["simctl", "openurl", &udid, url])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map_err(|error| {
+                        DrawError::Unavailable(format!("xcrun simctl openurl failed: {error}"))
+                    })?;
+                if !status.success() {
+                    return Err(DrawError::Unavailable(format!(
+                        "xcrun simctl openurl exited with {status}"
+                    )));
+                }
+                Ok(Running::IosSafari)
             }
         }
     }
@@ -280,7 +325,7 @@ impl Renderer for Browser {
                     let why = String::from_utf8_lossy(&post.body).into_owned();
                     return Err(match self.engine {
                         #[cfg(target_os = "macos")]
-                        Engine::WebKit => DrawError::Unavailable(why),
+                        Engine::WebKit | Engine::IosSafari => DrawError::Unavailable(why),
                         _ => DrawError::Failed(why),
                     });
                 }
@@ -333,6 +378,52 @@ fn launch_firefox(firefox: &Path, url: &str, scale: u32) -> std::io::Result<Runn
         child,
         _profile: profile,
     })
+}
+
+/// Picks a booted iOS Simulator whose display density matches `scale`
+/// (`iPad` at 2x, `iPhone` at 3x), honouring `LUMINA_IPAD_SIM_UDID` /
+/// `LUMINA_IPHONE_SIM_UDID` overrides.
+#[cfg(target_os = "macos")]
+fn find_ios_simulator(scale: u32) -> Option<String> {
+    let (env_var, family_hint) = match scale {
+        2 => ("LUMINA_IPAD_SIM_UDID", "iPad"),
+        3 => ("LUMINA_IPHONE_SIM_UDID", "iPhone"),
+        _ => return None,
+    };
+    if let Ok(udid) = std::env::var(env_var)
+        && !udid.is_empty()
+    {
+        return Some(udid);
+    }
+    let output = Command::new("xcrun")
+        .args(["simctl", "list", "devices", "booted", "-j"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let devices = json.get("devices")?.as_object()?;
+    for (runtime, list) in devices {
+        if !runtime.contains("iOS") {
+            continue;
+        }
+        let Some(entries) = list.as_array() else {
+            continue;
+        };
+        for entry in entries {
+            let state = entry.get("state").and_then(serde_json::Value::as_str);
+            let name = entry.get("name").and_then(serde_json::Value::as_str);
+            let udid = entry.get("udid").and_then(serde_json::Value::as_str);
+            if state == Some("Booted")
+                && let (Some(name), Some(udid)) = (name, udid)
+                && name.contains(family_hint)
+            {
+                return Some(udid.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// The token of a user agent string that names the browser itself, as

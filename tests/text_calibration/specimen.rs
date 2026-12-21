@@ -28,14 +28,24 @@ pub struct Face {
 }
 
 impl Face {
-    /// One of the Inter faces lumina bundles as its default font.
-    pub fn inter(weight: u16, file: &str) -> Self {
+    /// One of the Inter faces lumina bundles as its default font (WOFF2),
+    /// decompressed to a `.ttf` under `out_dir` so external platform scripts
+    /// (Core Text, Pango, DirectWrite) and browsers all rasterize the exact
+    /// same outlines.
+    pub fn inter_decompressed(weight: u16, woff2_file: &str, out_dir: &Path) -> Self {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fonts")
+            .join(woff2_file);
+        let compressed =
+            std::fs::read(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
+        let ttf = wuff::decompress_woff2(&compressed)
+            .unwrap_or_else(|e| panic!("decompress {}: {e:?}", src.display()));
+        let dst = out_dir.join(woff2_file.replace(".woff2", ".ttf"));
+        std::fs::write(&dst, ttf).unwrap_or_else(|e| panic!("write {}: {e}", dst.display()));
         Self {
             family: "Inter".to_string(),
             weight,
-            file: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fonts")
-                .join(file),
+            file: dst,
             instance: Vec::new(),
         }
     }

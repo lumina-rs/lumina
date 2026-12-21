@@ -203,16 +203,18 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Whether the host is macOS, whose text is fitted to pixel rows at small
-/// sizes and thickened by font smoothing, in its applications and in its
-/// browsers alike.
+/// Whether the host is macOS, whose text is thickened by font smoothing in
+/// its applications and browsers alike.
 ///
 /// Native builds resolve this at compile time. Web builds resolve it at
 /// runtime from the browser, as [`mac_keyboard_conventions`] does and for
-/// the same reason. An iPhone or iPad is not macOS: its keyboard follows
-/// Apple's conventions, but its text was not measured, and an iPad that
-/// asks for desktop pages calls itself a Mac in every string and is told
-/// apart by its touch screen.
+/// the same reason. An iPhone or iPad is not macOS: Core Text on iOS/iPadOS
+/// ignores font smoothing (`setShouldSmoothFonts(true)` draws identically to
+/// `false`), and Mobile Safari matches unsmoothed Core Text at 2x and 3x — so
+/// iOS/iPadOS stay [`GlyphDilation::Undilated`](crate::text::GlyphDilation::Undilated)
+/// while sharing Apple's unhinted high-DPI rule through [`host_is_apple`].
+/// An iPad that asks for desktop pages calls itself a Mac in every string and
+/// is told apart by its touch screen.
 pub fn host_is_macos() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -253,6 +255,53 @@ fn names_macos(platform: &str, user_agent: &str, touch_points: i32) -> bool {
         platform.starts_with("Mac")
     };
     mac && touch_points <= 1
+}
+
+/// Whether the host is an Apple OS (macOS, iOS, or iPadOS), whose Core Text
+/// rasterizer draws unhinted at 2x and 3x Retina densities (fitting only whole
+/// sizes up to 18 device px per em).
+///
+/// Unlike [`host_is_macos`], this includes iPhone and iPad (both native
+/// `target_os = "ios"` and Mobile Safari / WebKit, including an iPad in
+/// desktop-site mode whose `navigator.platform` is `MacIntel`).
+pub fn host_is_apple() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        thread_local! {
+            static DETECTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        }
+        DETECTED.with(|cache| {
+            if let Some(known) = cache.get() {
+                return known;
+            }
+            let apple = web_sys::window().is_some_and(|window| {
+                let navigator = window.navigator();
+                names_apple(
+                    &navigator.platform().unwrap_or_default(),
+                    &navigator.user_agent().unwrap_or_default(),
+                )
+            });
+            cache.set(Some(apple));
+            apple
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(any(target_os = "macos", target_os = "ios"))
+    }
+}
+
+/// Whether a browser's `navigator.platform` or user agent names an Apple OS
+/// (macOS, iOS, or iPadOS).
+#[cfg(any(target_arch = "wasm32", test))]
+fn names_apple(platform: &str, user_agent: &str) -> bool {
+    const PLATFORMS: [&str; 4] = ["Mac", "iPhone", "iPad", "iPod"];
+    if !platform.is_empty() {
+        return PLATFORMS.iter().any(|prefix| platform.starts_with(prefix));
+    }
+    ["Macintosh", "iPhone", "iPad", "iPod"]
+        .iter()
+        .any(|token| user_agent.contains(token))
 }
 
 /// Whether the host is Windows, whose text carries DirectWrite's grayscale
@@ -370,7 +419,9 @@ pub fn set_password_echo(forced: Option<Option<std::time::Duration>>) {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod host_tests {
-    use super::{host_is_macos, host_is_windows, names_macos, names_windows};
+    use super::{
+        host_is_apple, host_is_macos, host_is_windows, names_apple, names_macos, names_windows,
+    };
 
     const MAC_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
     const IPHONE_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)";
@@ -379,6 +430,10 @@ mod host_tests {
     #[test]
     fn a_native_build_knows_its_host_when_it_is_compiled() {
         assert_eq!(host_is_macos(), cfg!(target_os = "macos"));
+        assert_eq!(
+            host_is_apple(),
+            cfg!(any(target_os = "macos", target_os = "ios"))
+        );
         assert_eq!(host_is_windows(), cfg!(target_os = "windows"));
     }
 
@@ -429,6 +484,15 @@ mod host_tests {
     #[test]
     fn an_ipad_calling_itself_a_mac_is_told_apart_by_its_touch_screen() {
         assert!(!names_macos("MacIntel", MAC_AGENT, 5));
+        assert!(names_apple("MacIntel", MAC_AGENT));
+        assert!(names_apple("iPhone", IPHONE_AGENT));
+        assert!(names_apple("", IPHONE_AGENT));
+        assert!(!names_apple("Win32", WIN_AGENT));
+        assert!(!names_apple(
+            "Linux x86_64",
+            "Mozilla/5.0 (X11; Linux x86_64)"
+        ));
+        assert!(!names_apple("", ""));
     }
 }
 

@@ -41,10 +41,11 @@ const LARGEST_FITTED_PX_PER_EM: f32 = 18.0;
 
 impl GlyphHinting {
     /// What this platform's own text does: [`SmallWholeSizes`](Self::SmallWholeSizes)
-    /// on macOS, a browser on a Mac included, and [`Hinted`](Self::Hinted)
-    /// elsewhere.
+    /// on Apple platforms (macOS, iOS, and iPadOS — browsers included, so 2x/3x
+    /// Retina text draws unhinted alongside Core Text and WebKit), and
+    /// [`Hinted`](Self::Hinted) elsewhere.
     pub fn platform() -> Self {
-        if crate::platform::host_is_macos() {
+        if crate::platform::host_is_apple() {
             Self::SmallWholeSizes
         } else {
             Self::Hinted

@@ -72,11 +72,26 @@ use plan::Plan;
 use report::{Drawn, Run};
 use specimen::{DrawError, Renderer, Sheet};
 
-/// The pixel densities measured: an ordinary monitor's and a HiDPI one's.
-const SCALES: [u32; 2] = [1, 2];
+/// The pixel densities measured: an ordinary monitor's and a HiDPI one's, or
+/// 2x (iPad) and 3x (iPhone) when `LUMINA_TEXT_CALIBRATION_IOS` is set on macOS.
+fn scales() -> Vec<u32> {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("LUMINA_TEXT_CALIBRATION_IOS").is_some() {
+        return vec![2, 3];
+    }
+    vec![1, 2]
+}
 
 /// The references this platform has.
 fn references() -> Vec<Box<dyn Renderer>> {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("LUMINA_TEXT_CALIBRATION_IOS").is_some() {
+        return vec![
+            Box::new(browser::Browser::ios_safari()),
+            Box::new(script::Script::ios_core_text("smoothed")),
+            Box::new(script::Script::ios_core_text("unsmoothed")),
+        ];
+    }
     let mut references: Vec<Box<dyn Renderer>> = vec![
         Box::new(browser::Browser::chrome()),
         Box::new(browser::Browser::firefox()),
@@ -152,7 +167,8 @@ fn draw(plan: &Plan, scale: u32) -> Drawing {
 #[ignore = "a tool: draws on the GPU and starts a browser; run it by name"]
 fn text_calibration_report() {
     let plan = Plan::new();
-    let drawings: Vec<Drawing> = SCALES.iter().map(|&scale| draw(&plan, scale)).collect();
+    let scales = scales();
+    let drawings: Vec<Drawing> = scales.iter().map(|&scale| draw(&plan, scale)).collect();
     let runs: Vec<Run<'_>> = drawings
         .iter()
         .map(|drawing| Run {
