@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
 ### Added
 - **Uniform pixel-width polylines (`Shape::polyline_px`):** added an additive pixel-space polyline constructor `Shape::polyline_px(points, width_px, join, element_width, element_height)` that offsets segments, computes joins (`Miter`, `Bevel`, `Round`), and normalizes polygon corner radii in logical pixel space so stroke widths stay uniform across non-square elements; documented the `[0, 1]²` element-bounds clipping and half-width inset contract on `Shape::Polygon`, `polygon`, `polygon_rounded`, `polyline`, and `polyline_px`.
 - **Fuzz targets, corpus replay, and Miri CI (`fuzz/`, `tests/fuzz_corpus_replay.rs`, `.github/workflows/fuzz.yml`, `.github/workflows/extended.yml`):** added isolated `cargo-fuzz` targets (`fuzz_layout_tree`, `fuzz_media_decode`, `fuzz_text_shaping`, excluded from crates.io tarballs) with checked-in seed corpora replayed on stable CI, a nightly ASan fuzz workflow, and a `miri` verification job covering pure-CPU reactive, continuity, and math unit suites.
