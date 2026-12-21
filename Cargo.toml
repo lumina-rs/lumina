@@ -645,10 +645,6 @@ name = "music_visualizer"
 path = "examples/integration/music_visualizer.rs"
 
 [[example]]
-name = "compositor_demo"
-path = "examples/integration/compositor_demo.rs"
-
-[[example]]
 name = "foreign_texture_demo"
 path = "examples/integration/foreign_texture_demo.rs"
 
@@ -657,8 +653,10 @@ name = "breakout_game"
 path = "examples/integration/breakout_game.rs"
 
 [[example]]
-name = "desktop_compositor"
-path = "examples/integration/desktop_compositor.rs"
+name = "desktop_shell"
+path = "examples/integration/desktop_shell/main.rs"
+required-features = ["text"]
+test = true
 
 # --- Applications ---
 [[example]]

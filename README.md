@@ -478,6 +478,7 @@ scripts/review_renders.sh                             # Scenes your branch moved
 
 # Run examples
 cargo run --example starter          # The screen to copy: views, tokens, no measured value
+cargo run --release --example desktop_shell # Interactive desktop shell: glass, foreign GPU texture, springs, scroll cache
 cargo run --example hello_lumina     # The quad path: shapes drawn without a view tree
 cargo run --example backdrop_demo    # Backdrop blur effects
 cargo run --example text_demo        # Typography
