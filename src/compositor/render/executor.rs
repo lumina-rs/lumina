@@ -334,8 +334,9 @@ impl Compositor {
                 .resources
                 .as_ref()
                 .ok_or(CompositorError::NotInitialized)?;
-            resources.blit_pipeline.encode_scissored_clear(
+            resources.blit_pipeline.encode_scissored_clear_pooled(
                 encoder,
+                queue,
                 device,
                 &target_view,
                 color,
@@ -420,7 +421,13 @@ impl Compositor {
 
         match target {
             RenderTarget::Output => Ok(output.clone()),
-            RenderTarget::Scene => Ok(resources.render_targets.scene.view.clone()),
+            RenderTarget::Scene => resources
+                .render_targets
+                .scene()
+                .map(|scene| scene.view.clone())
+                .ok_or_else(|| {
+                    CompositorError::RenderFailed("Scene target not initialized".to_string())
+                }),
             RenderTarget::Feedback(buffer) => {
                 if *buffer == 0 {
                     resources.feedback_view_a.as_ref().cloned().ok_or_else(|| {

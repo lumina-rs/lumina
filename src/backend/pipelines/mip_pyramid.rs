@@ -121,6 +121,8 @@ pub struct MipPyramidPipeline {
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     target_format: wgpu::TextureFormat,
+    downsample_uniform_pool: super::UniformSlotPool,
+    resolve_uniform_pool: super::UniformSlotPool,
 }
 
 impl MipPyramidPipeline {
@@ -271,7 +273,15 @@ impl MipPyramidPipeline {
             texture_layout,
             sampler,
             target_format,
+            downsample_uniform_pool: super::UniformSlotPool::default(),
+            resolve_uniform_pool: super::UniformSlotPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pools at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.downsample_uniform_pool.reset();
+        self.resolve_uniform_pool.reset();
     }
 
     fn gamma_space(&self, filter_space: BlendSpace) -> u32 {
@@ -362,7 +372,20 @@ impl MipPyramidPipeline {
         target: PyramidTarget<'_>,
         filter_space: BlendSpace,
     ) {
-        self.encode_downsample_chain_inner(encoder, device, target, filter_space, false);
+        self.encode_downsample_chain_inner(encoder, device, None, target, filter_space, false);
+    }
+
+    /// Like [`encode_downsample_chain`](Self::encode_downsample_chain), reusing
+    /// pooled uniform slots.
+    pub(crate) fn encode_downsample_chain_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        target: PyramidTarget<'_>,
+        filter_space: BlendSpace,
+    ) {
+        self.encode_downsample_chain_inner(encoder, device, queue, target, filter_space, false);
     }
 
     /// Like [`encode_downsample_chain`](Self::encode_downsample_chain), over
@@ -371,15 +394,24 @@ impl MipPyramidPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         target: PyramidTarget<'_>,
     ) {
-        self.encode_downsample_chain_inner(encoder, device, target, BlendSpace::Linear, true);
+        self.encode_downsample_chain_inner(
+            encoder,
+            device,
+            queue,
+            target,
+            BlendSpace::Linear,
+            true,
+        );
     }
 
     fn encode_downsample_chain_inner(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         target: PyramidTarget<'_>,
         filter_space: BlendSpace,
         raw: bool,
@@ -401,13 +433,31 @@ impl MipPyramidPipeline {
                 gamma_space,
                 _pad: 0,
             };
-            let uniform_group = self.uniform_bind_group(
-                device,
-                &self.downsample_uniform_layout,
-                0,
-                &uniforms,
-                "Mip Pyramid Downsample Uniforms",
-            );
+            let uniform_group = match queue {
+                Some(queue) => self.downsample_uniform_pool.acquire(
+                    device,
+                    queue,
+                    "Mip Pyramid Downsample Uniform Slot",
+                    &uniforms,
+                    |buffer| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Mip Pyramid Downsample Uniforms"),
+                            layout: &self.downsample_uniform_layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            }],
+                        })
+                    },
+                ),
+                None => self.uniform_bind_group(
+                    device,
+                    &self.downsample_uniform_layout,
+                    0,
+                    &uniforms,
+                    "Mip Pyramid Downsample Uniforms",
+                ),
+            };
             let source_group = self.texture_bind_group(device, &target.level_views[level - 1]);
             Self::fullscreen_pass(
                 encoder,
@@ -427,7 +477,19 @@ impl MipPyramidPipeline {
         device: &wgpu::Device,
         params: &PyramidResolveParams<'_>,
     ) {
-        self.encode_resolve_inner(encoder, device, params, false);
+        self.encode_resolve_inner(encoder, device, None, params, false);
+    }
+
+    /// Like [`encode_resolve`](Self::encode_resolve), reusing pooled uniform
+    /// slots.
+    pub(crate) fn encode_resolve_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        params: &PyramidResolveParams<'_>,
+    ) {
+        self.encode_resolve_inner(encoder, device, queue, params, false);
     }
 
     /// Like [`encode_resolve`](Self::encode_resolve), over non-sRGB alias views
@@ -436,15 +498,17 @@ impl MipPyramidPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &PyramidResolveParams<'_>,
     ) {
-        self.encode_resolve_inner(encoder, device, params, true);
+        self.encode_resolve_inner(encoder, device, queue, params, true);
     }
 
     fn encode_resolve_inner(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &PyramidResolveParams<'_>,
         raw: bool,
     ) {
@@ -476,13 +540,31 @@ impl MipPyramidPipeline {
             },
             _pad: [0; 3],
         };
-        let uniform_group = self.uniform_bind_group(
-            device,
-            &self.resolve_uniform_layout,
-            1,
-            &uniforms,
-            "Mip Pyramid Resolve Uniforms",
-        );
+        let uniform_group = match queue {
+            Some(queue) => self.resolve_uniform_pool.acquire(
+                device,
+                queue,
+                "Mip Pyramid Resolve Uniform Slot",
+                &uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Mip Pyramid Resolve Uniforms"),
+                        layout: &self.resolve_uniform_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                },
+            ),
+            None => self.uniform_bind_group(
+                device,
+                &self.resolve_uniform_layout,
+                1,
+                &uniforms,
+                "Mip Pyramid Resolve Uniforms",
+            ),
+        };
         let source_group = self.texture_bind_group(device, params.source.view);
         let pipeline = if raw {
             self.resolve_raw.as_ref().unwrap_or(&self.resolve)

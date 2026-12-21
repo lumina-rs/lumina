@@ -20,7 +20,6 @@
 //! pointer address — stack-local views alias (the `encode_copy_opaque_isolated`
 //! lesson). This mirrors `ColorMatrixPipeline::encode`.
 
-use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
 
 /// GPU uniform block for the drop-shadow shader: the shadow offset in UV
@@ -95,6 +94,7 @@ pub struct DropShadowPipeline {
     sampler: wgpu::Sampler,
     /// Target format — decides the blend space filter requests clamp against.
     target_format: wgpu::TextureFormat,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl DropShadowPipeline {
@@ -214,7 +214,13 @@ impl DropShadowPipeline {
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
+            uniform_pool: super::UniformSlotPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Encodes one drop-shadow composite pass (`blurred` + `content` → `target`).
@@ -228,6 +234,28 @@ impl DropShadowPipeline {
         device: &wgpu::Device,
         params: &DropShadowParams<'_>,
     ) {
+        self.encode_inner(encoder, device, None, params);
+    }
+
+    /// Like [`encode`](Self::encode), reusing a slot from the per-frame uniform
+    /// pool.
+    pub(crate) fn encode_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &DropShadowParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, Some(queue), params);
+    }
+
+    fn encode_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        params: &DropShadowParams<'_>,
+    ) {
         let uniforms = DropShadowUniforms::new(
             params.offset,
             params.width,
@@ -238,21 +266,30 @@ impl DropShadowPipeline {
                 crate::backend::BlendSpace::of_format(self.target_format),
             ),
         );
-        let uniform_buffer = allocate::buffer_from(
-            device,
-            "Drop Shadow Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Drop Shadow Uniform Bind Group"),
-            layout: &self.uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let uniform_bind_group = match queue {
+            Some(queue) => self.uniform_pool.acquire(
+                device,
+                queue,
+                "Drop Shadow Uniform Slot",
+                &uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Drop Shadow Uniform Bind Group"),
+                        layout: &self.uniform_bind_group_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                },
+            ),
+            None => super::uniform_bind_group(
+                device,
+                &self.uniform_bind_group_layout,
+                "Drop Shadow Uniform Bind Group",
+                &uniforms,
+            ),
+        };
 
         let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Drop Shadow Texture Bind Group"),

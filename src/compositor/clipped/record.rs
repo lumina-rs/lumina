@@ -142,33 +142,43 @@ impl Compositor {
             None => (None, [0.0; 4]),
         };
 
-        resources.blit_pipeline.encode_positioned(
-            encoder,
-            device,
-            &crate::backend::pipelines::BlitPositionedParams {
-                // The RTT rendered over a transparent clear, so its
-                // antialiased fringes hold premultiplied color; blitting them
-                // as straight alpha weights the fringe by alpha twice and
-                // darkens it against the scene. Un-premultiply in the blit so
-                // cached content composites exactly like a direct render.
-                source_premultiplied: true,
-                source: &rtt.view,
-                target: scene_view,
-                source_rect: [
-                    src[0] / rtt.width as f32,
-                    src[1] / rtt.height as f32,
-                    src[2] / rtt.width as f32,
-                    src[3] / rtt.height as f32,
-                ],
-                dest_rect: [px, py, pw, ph],
-                viewport_size: [width as f32, height as f32],
-                opacity: 1.0,
-                corner_radii,
-                sdf_clip_rect,
-                clear: false,
-                scissor_rect,
-            },
-        );
+        let params = crate::backend::pipelines::BlitPositionedParams {
+            // The RTT rendered over a transparent clear, so its
+            // antialiased fringes hold premultiplied color; blitting them
+            // as straight alpha weights the fringe by alpha twice and
+            // darkens it against the scene. Un-premultiply in the blit so
+            // cached content composites exactly like a direct render.
+            source_premultiplied: true,
+            source: &rtt.view,
+            target: scene_view,
+            source_rect: [
+                src[0] / rtt.width as f32,
+                src[1] / rtt.height as f32,
+                src[2] / rtt.width as f32,
+                src[3] / rtt.height as f32,
+            ],
+            dest_rect: [px, py, pw, ph],
+            viewport_size: [width as f32, height as f32],
+            opacity: 1.0,
+            corner_radii,
+            sdf_clip_rect,
+            clear: false,
+            scissor_rect,
+        };
+        if let Some(queue) = self.state.stored_queue.as_ref() {
+            resources.blit_pipeline.encode_positioned_pooled(
+                encoder,
+                queue,
+                device,
+                &params,
+                self.gpu_timestamps.as_ref(),
+                "scroll_blit",
+            );
+        } else {
+            resources
+                .blit_pipeline
+                .encode_positioned(encoder, device, &params);
+        }
     }
 
     /// Composites the scroll containers in `keys` into `scene_view` in order
@@ -493,8 +503,9 @@ impl Compositor {
                     .is_full_viewport(prepared.width, prepared.height)
                 {
                     if let Some(resources) = self.resources.as_ref() {
-                        resources.blit_pipeline.encode_scissored_clear(
+                        resources.blit_pipeline.encode_scissored_clear_pooled(
                             encoder,
+                            &prepared.queue,
                             &prepared.device,
                             &prepared.scene_view,
                             wgpu_clear,
@@ -1087,8 +1098,9 @@ impl Compositor {
 
                     for &strip_sc in &plan.copy.strips[..plan.copy.strip_count] {
                         if let Some(resources) = self.resources.as_ref() {
-                            resources.blit_pipeline.encode_scissored_clear(
+                            resources.blit_pipeline.encode_scissored_clear_pooled(
                                 encoder,
+                                &prepared.queue,
                                 &prepared.device,
                                 &target.view,
                                 wgpu::Color::TRANSPARENT,
@@ -1225,8 +1237,9 @@ impl Compositor {
                     Some(dirty) if !dirty.is_full_viewport(target.width, target.height) => {
                         let sc = dirty.rect_array();
                         if let Some(resources) = self.resources.as_ref() {
-                            resources.blit_pipeline.encode_scissored_clear(
+                            resources.blit_pipeline.encode_scissored_clear_pooled(
                                 encoder,
+                                &prepared.queue,
                                 &prepared.device,
                                 &target.view,
                                 wgpu::Color::TRANSPARENT,
@@ -2148,22 +2161,32 @@ impl Compositor {
             ),
             None => (None, [0.0; 4]),
         };
-        resources.blit_pipeline.encode_positioned(
-            encoder,
-            device,
-            &crate::backend::pipelines::BlitPositionedParams {
-                source_premultiplied: true,
-                source: &target.view,
-                target: scene_view,
-                source_rect,
-                dest_rect,
-                viewport_size: [width as f32, height as f32],
-                opacity: composite.opacity,
-                corner_radii,
-                sdf_clip_rect,
-                clear: false,
-                scissor_rect,
-            },
-        );
+        let params = crate::backend::pipelines::BlitPositionedParams {
+            source_premultiplied: true,
+            source: &target.view,
+            target: scene_view,
+            source_rect,
+            dest_rect,
+            viewport_size: [width as f32, height as f32],
+            opacity: composite.opacity,
+            corner_radii,
+            sdf_clip_rect,
+            clear: false,
+            scissor_rect,
+        };
+        if let Some(queue) = self.state.stored_queue.as_ref() {
+            resources.blit_pipeline.encode_positioned_pooled(
+                encoder,
+                queue,
+                device,
+                &params,
+                self.gpu_timestamps.as_ref(),
+                "screen_composite",
+            );
+        } else {
+            resources
+                .blit_pipeline
+                .encode_positioned(encoder, device, &params);
+        }
     }
 }

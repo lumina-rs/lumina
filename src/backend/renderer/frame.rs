@@ -675,9 +675,10 @@ impl<'r, 'window> Frame<'r, 'window> {
         // HDR: bloom, then tone-map the Rgba16Float intermediate to the
         // swapchain surface. The hardware applies linear→sRGB gamma after.
         #[cfg(feature = "hdr")]
-        if let Err(refusal) = self.renderer.hdr_resolve.encode(
+        if let Err(refusal) = self.renderer.hdr_resolve.encode_pooled(
             &mut encoder,
             &self.renderer.device,
+            &self.renderer.queue,
             &self.renderer.hdr_intermediate,
             &self.view,
         ) {

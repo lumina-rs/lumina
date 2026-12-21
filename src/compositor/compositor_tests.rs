@@ -398,6 +398,95 @@ fn idle_region_blur_pool_releases_after_idle_blur_pool_frames() {
 }
 
 #[test]
+#[ignore = "requires GPU backend"]
+fn idle_aux_targets_release_after_idle_aux_target_frames() {
+    use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode, RenderTarget};
+    use crate::compositor::compositor::IDLE_AUX_TARGET_FRAMES;
+    use crate::testing::CompositorTestHarness;
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(200, 150)).expect("create harness");
+    let device = harness.device().clone();
+    let format = harness
+        .compositor()
+        .resources
+        .as_ref()
+        .expect("initialized")
+        .render_targets
+        .format();
+
+    // Populate both auxiliary full-viewport targets and mark them active on frame 0.
+    {
+        let resources = harness
+            .compositor_mut()
+            .resources
+            .as_mut()
+            .expect("initialized");
+        resources.clip_stencil_buffer = Some(
+            DepthStencilBuffer::new(
+                &device,
+                200,
+                150,
+                DepthStencilMode::StencilOnly,
+                Some("Test Stencil"),
+            )
+            .expect("stencil"),
+        );
+        #[cfg(feature = "text")]
+        {
+            resources.text.vibrant_backdrop = Some(
+                RenderTarget::new(&device, 200, 150, format, Some("Test Vibrant"))
+                    .expect("vibrant"),
+            );
+        }
+    }
+    harness.compositor_mut().note_clip_stencil_used();
+    #[cfg(feature = "text")]
+    harness.compositor_mut().note_vibrant_backdrop_used();
+    harness.compositor_mut().end_render_call();
+
+    // Targets stay warm up to IDLE_AUX_TARGET_FRAMES consecutive idle calls.
+    for _ in 0..IDLE_AUX_TARGET_FRAMES {
+        harness.compositor_mut().end_render_call();
+    }
+    {
+        let resources = harness
+            .compositor()
+            .resources
+            .as_ref()
+            .expect("initialized");
+        assert!(
+            resources.clip_stencil_buffer.is_some(),
+            "clip_stencil_buffer should stay warm within IDLE_AUX_TARGET_FRAMES"
+        );
+        #[cfg(feature = "text")]
+        assert!(
+            resources.text.vibrant_backdrop.is_some(),
+            "vibrant_backdrop should stay warm within IDLE_AUX_TARGET_FRAMES"
+        );
+    }
+
+    // One call past IDLE_AUX_TARGET_FRAMES releases both targets.
+    harness.compositor_mut().end_render_call();
+    {
+        let resources = harness
+            .compositor()
+            .resources
+            .as_ref()
+            .expect("initialized");
+        assert!(
+            resources.clip_stencil_buffer.is_none(),
+            "clip_stencil_buffer should release once idle past IDLE_AUX_TARGET_FRAMES"
+        );
+        #[cfg(feature = "text")]
+        assert!(
+            resources.text.vibrant_backdrop.is_none(),
+            "vibrant_backdrop should release once idle past IDLE_AUX_TARGET_FRAMES"
+        );
+    }
+}
+
+#[test]
 fn compositor_text_pipeline_none_when_uninitialized() {
     let compositor = Compositor::create_empty(800, 600, 1.0);
     assert!(compositor.text_pipeline().is_none());

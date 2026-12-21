@@ -12,13 +12,15 @@ pub struct ColorTextPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
+    queue: wgpu::Queue,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl ColorTextPipeline {
     /// Creates a new color text pipeline targeting `surface_format`.
     pub fn new(
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -66,7 +68,14 @@ impl ColorTextPipeline {
             pipeline,
             uniform_bind_group_layout,
             common,
+            queue: queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Creates a bind group for a color glyph atlas texture view.
@@ -105,17 +114,28 @@ impl ColorTextPipeline {
         self.common.vertex_buffer()
     }
 
-    /// Creates a uniform bind group (group 0) over `uniforms` in its own buffer.
+    /// Creates a uniform bind group (group 0) over `uniforms` from the
+    /// per-frame uniform slot pool.
     pub fn create_uniform_bind_group(
         &self,
         device: &wgpu::Device,
         uniforms: &TextUniforms,
     ) -> wgpu::BindGroup {
-        super::uniform_bind_group(
+        self.uniform_pool.acquire(
             device,
-            &self.uniform_bind_group_layout,
+            &self.queue,
             "ColorTextUniforms",
             uniforms,
+            |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ColorTextUniforms"),
+                    layout: &self.uniform_bind_group_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            },
         )
     }
 }

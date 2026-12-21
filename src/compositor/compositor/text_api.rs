@@ -636,6 +636,7 @@ impl Compositor {
             .note_dropped(crate::compositor::Dropped::TableFull, dropped);
         resources.text.end_render_call(&mut self.state.fidelity);
         self.tick_idle_blur_pool();
+        self.tick_idle_aux_targets();
     }
 
     /// Clears all pipeline bind group caches.

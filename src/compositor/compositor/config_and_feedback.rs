@@ -273,8 +273,9 @@ impl Compositor {
                     .color_matrix_pipeline
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
-                pipeline.encode(
+                pipeline.encode_pooled(
                     encoder,
+                    queue,
                     device,
                     &ColorMatrixParams {
                         source: source_view,

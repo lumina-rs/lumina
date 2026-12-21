@@ -131,3 +131,6 @@ mod device_ceilings;
 
 #[path = "features/pipelines_on_first_use.rs"]
 mod pipelines_on_first_use;
+
+#[path = "features/gpu_memory.rs"]
+mod gpu_memory;

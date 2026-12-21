@@ -381,6 +381,10 @@ pub struct SdfPipeline {
     /// Per-frame pool of `(Buffer, BindGroup)` slots for `scene == None` frame
     /// uniforms, avoiding per-pass buffer and bind-group allocations.
     frame_uniform_pool: super::UniformSlotPool,
+    /// Per-frame pool of uniform buffers for `scene == Some(_)` frame bind
+    /// groups (the bind group is rebuilt for the live scene view while the
+    /// uniform buffer is reused with zero allocations in steady state).
+    scene_frame_uniform_pool: super::UniformBufferPool,
 }
 
 /// Sendable handles for building SDF stencil and mask-write variants off-thread.
@@ -822,6 +826,7 @@ impl SdfPipeline {
             surface_format,
             queue: queue.clone(),
             frame_uniform_pool: super::UniformSlotPool::default(),
+            scene_frame_uniform_pool: super::UniformBufferPool::default(),
         }
     }
 
@@ -920,37 +925,38 @@ impl SdfPipeline {
                 },
             );
         }
-        let buffer = allocate::buffer_from(
+        let scene_view = scene.unwrap_or(&self.dummy_scene_view);
+        self.scene_frame_uniform_pool.acquire(
             device,
-            "SDF Frame Uniforms",
-            wgpu::BufferUsages::UNIFORM,
+            &self.queue,
+            "SDF Frame Uniforms (Scene Pooled)",
             uniforms,
-        );
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SDF Frame Data Bind Group"),
-            layout: &self.frame_data_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
-                        scene.unwrap_or(&self.dummy_scene_view),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.scene_capture_sampler),
-                },
-            ],
-        })
+            |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("SDF Frame Data Bind Group"),
+                    layout: &self.frame_data_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(scene_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.scene_capture_sampler),
+                        },
+                    ],
+                })
+            },
+        )
     }
 
     /// Like [`create_frame_bind_group`](Self::create_frame_bind_group), staging
-    /// changed uniform bytes through `uploader` onto `encoder` when `scene` is
-    /// `None` so animated frames avoid per-frame staging-buffer allocations.
+    /// changed uniform bytes through `uploader` onto `encoder` so animated
+    /// frames avoid per-frame staging-buffer allocations.
     pub(crate) fn create_frame_bind_group_staged(
         &self,
         device: &wgpu::Device,
@@ -993,12 +999,41 @@ impl SdfPipeline {
                 },
             );
         }
-        self.create_frame_bind_group(device, uniforms, scene)
+        let scene_view = scene.unwrap_or(&self.dummy_scene_view);
+        self.scene_frame_uniform_pool.acquire_staged(
+            device,
+            &self.queue,
+            encoder,
+            uploader,
+            "SDF Frame Uniforms (Scene Pooled)",
+            uniforms,
+            |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("SDF Frame Data Bind Group"),
+                    layout: &self.frame_data_bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(scene_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.scene_capture_sampler),
+                        },
+                    ],
+                })
+            },
+        )
     }
 
-    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    /// Rewinds the per-frame uniform slot pools at the start of a new frame.
     pub(crate) fn reset_uniform_pool(&self) {
         self.frame_uniform_pool.reset();
+        self.scene_frame_uniform_pool.reset();
     }
 
     /// Creates a combined materials + gradients + polygons bind group from the provided buffers.

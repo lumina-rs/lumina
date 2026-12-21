@@ -105,11 +105,32 @@ pub struct VibrantTextPipeline {
     backdrop_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
     backdrop_bind_group: ViewBindGroup,
+    queue: Option<wgpu::Queue>,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl VibrantTextPipeline {
     /// Creates a new vibrant text pipeline.
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        Self::new_inner(device, None, target_format)
+    }
+
+    /// Creates a new vibrant text pipeline backed by `queue` so
+    /// [`create_uniform_bind_group`](Self::create_uniform_bind_group) reuses
+    /// pooled uniform slots across frames.
+    pub(crate) fn new_with_queue(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::new_inner(device, Some(queue.clone()), target_format)
+    }
+
+    fn new_inner(
+        device: &wgpu::Device,
+        queue: Option<wgpu::Queue>,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Vibrant Text Shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -186,7 +207,14 @@ impl VibrantTextPipeline {
             backdrop_bind_group_layout,
             common,
             backdrop_bind_group: ViewBindGroup::default(),
+            queue,
+            uniform_pool: super::UniformSlotPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Initializes the vertex buffer with unit quad data.
@@ -253,6 +281,24 @@ impl VibrantTextPipeline {
         device: &wgpu::Device,
         uniforms: &VibrantTextUniforms,
     ) -> wgpu::BindGroup {
+        if let Some(queue) = self.queue.as_ref() {
+            return self.uniform_pool.acquire(
+                device,
+                queue,
+                "VibrantTextUniforms",
+                uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("VibrantTextUniforms"),
+                        layout: &self.uniform_bind_group_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                },
+            );
+        }
         super::uniform_bind_group(
             device,
             &self.uniform_bind_group_layout,

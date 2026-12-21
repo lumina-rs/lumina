@@ -1076,8 +1076,9 @@ impl Compositor {
                     let masked_blit = resources.masked_blit.as_ref().ok_or_else(|| {
                         CompositorError::RenderFailed("masked blit pipeline not initialized".into())
                     })?;
-                    masked_blit.encode(
+                    masked_blit.encode_pooled(
                         encoder,
+                        queue,
                         device,
                         &MaskedBlitParams {
                             source: rtt_view,

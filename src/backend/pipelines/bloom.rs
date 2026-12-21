@@ -190,6 +190,7 @@ pub struct BloomPipeline {
     upsample: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    uniform_pool: super::UniformBufferPool,
 }
 
 impl BloomPipeline {
@@ -299,7 +300,13 @@ impl BloomPipeline {
             upsample,
             bind_group_layout,
             sampler,
+            uniform_pool: super::UniformBufferPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform buffer pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Encodes the whole bloom: bright pass into mip 0, downsample to the
@@ -312,6 +319,30 @@ impl BloomPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        chain: &BloomChain,
+        params: &BloomParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, None, chain, params);
+    }
+
+    /// Like [`encode`](Self::encode), reusing pooled uniform buffers across
+    /// frames.
+    pub(crate) fn encode_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        chain: &BloomChain,
+        params: &BloomParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, Some(queue), chain, params);
+    }
+
+    fn encode_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         chain: &BloomChain,
         params: &BloomParams<'_>,
     ) {
@@ -338,6 +369,7 @@ impl BloomPipeline {
         self.pass(
             encoder,
             device,
+            queue,
             &self.bright_downsample,
             params.scene,
             &mip0.view,
@@ -350,6 +382,7 @@ impl BloomPipeline {
             self.pass(
                 encoder,
                 device,
+                queue,
                 &self.downsample,
                 &src.view,
                 &dst.view,
@@ -363,6 +396,7 @@ impl BloomPipeline {
             self.pass(
                 encoder,
                 device,
+                queue,
                 &self.upsample,
                 &src.view,
                 &dst.view,
@@ -377,36 +411,51 @@ impl BloomPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         pipeline: &wgpu::RenderPipeline,
         source: &wgpu::TextureView,
         target: &wgpu::TextureView,
         uniforms: BloomUniforms,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
-        let uniform_buffer = allocate::buffer_from(
-            device,
-            "Bloom Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Bloom Bind Group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let build_bind_group = |buffer: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Bloom Bind Group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buffer.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let bind_group = match queue {
+            Some(queue) => self.uniform_pool.acquire(
+                device,
+                queue,
+                "Bloom Uniform Slot",
+                &uniforms,
+                build_bind_group,
+            ),
+            None => {
+                let uniform_buffer = allocate::buffer_from(
+                    device,
+                    "Bloom Uniform Buffer",
+                    wgpu::BufferUsages::UNIFORM,
+                    &uniforms,
+                );
+                build_bind_group(&uniform_buffer)
+            }
+        };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Bloom Pass"),

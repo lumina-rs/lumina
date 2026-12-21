@@ -485,8 +485,11 @@ impl RenderTarget {
 /// for displacement/refraction effects. The normal texture stores surface normals
 /// from SDF shapes, which are then used to offset backdrop UV sampling.
 pub struct RenderTargetManager {
-    /// Full-resolution scene target (for capturing the scene before blur)
-    pub scene: RenderTarget,
+    /// Full-resolution scene target for the flat-path compositor (lazy-created).
+    ///
+    /// Clipped-path frames render into their own clipped scene target and leave
+    /// this `None`, avoiding a 20–56 MB idle VRAM allocation at Retina / 4K.
+    scene: Option<RenderTarget>,
     /// Non-sRGB alias view over `scene.texture` when `format.is_srgb()`, letting
     /// gamma-space backdrop captures average encoded bytes in hardware.
     pub(crate) scene_raw_view: Option<wgpu::TextureView>,
@@ -505,6 +508,9 @@ pub struct RenderTargetManager {
 impl RenderTargetManager {
     /// Creates a new render target manager.
     ///
+    /// No GPU textures are allocated up front; the flat-path scene target,
+    /// depth/stencil buffer, and normal target are each allocated on first use.
+    ///
     /// # Arguments
     /// * `device` - The WGPU device
     /// * `width` - Initial width in pixels
@@ -516,12 +522,11 @@ impl RenderTargetManager {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> Result<Self, OverDeviceLimit> {
-        let scene = RenderTarget::new(device, width, height, format, Some("Scene Target"))?;
-        let scene_raw_view = scene.create_raw_view(device);
+        allocate::check_texture_side(device, Some("Scene Target"), width, height)?;
 
         Ok(Self {
-            scene,
-            scene_raw_view,
+            scene: None,
+            scene_raw_view: None,
             width,
             height,
             format,
@@ -530,10 +535,52 @@ impl RenderTargetManager {
         })
     }
 
-    /// Resizes all render targets to match new dimensions.
+    /// Returns the full-resolution scene target, if it has been allocated.
+    #[inline]
+    pub fn scene(&self) -> Option<&RenderTarget> {
+        self.scene.as_ref()
+    }
+
+    /// Returns the texture format configured for targets in this manager.
+    #[inline]
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Ensures the full-resolution scene target exists and matches the current
+    /// dimensions, allocating or reallocating it if needed.
+    ///
+    /// # Errors
+    ///
+    /// [`OverDeviceLimit`] if the configured dimensions exceed the device's
+    /// maximum 2D texture side.
+    pub fn ensure_scene(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Result<&RenderTarget, OverDeviceLimit> {
+        let w = self.width.max(1);
+        let h = self.height.max(1);
+        let scene = match self.scene.take() {
+            Some(existing) if existing.width == w && existing.height == h => existing,
+            previous => match RenderTarget::new(device, w, h, self.format, Some("Scene Target")) {
+                Ok(fresh) => {
+                    self.scene_raw_view = fresh.create_raw_view(device);
+                    fresh
+                }
+                Err(err) => {
+                    self.scene = previous;
+                    return Err(err);
+                }
+            },
+        };
+        Ok(self.scene.insert(scene))
+    }
+
+    /// Resizes all active render targets to match new dimensions.
     ///
     /// This should be called whenever the window is resized. A new size
-    /// replaces the targets and frees the old ones; the same size keeps them.
+    /// replaces allocated targets and frees the old ones; the same size keeps
+    /// them, and targets that have not yet been lazily created remain `None`.
     ///
     /// # Errors
     ///
@@ -556,8 +603,12 @@ impl RenderTargetManager {
 
         self.width = width;
         self.height = height;
-        self.scene = RenderTarget::new(device, width, height, self.format, Some("Scene Target"))?;
-        self.scene_raw_view = self.scene.create_raw_view(device);
+        if self.scene.is_some() {
+            let scene =
+                RenderTarget::new(device, width, height, self.format, Some("Scene Target"))?;
+            self.scene_raw_view = scene.create_raw_view(device);
+            self.scene = Some(scene);
+        }
 
         // The depth/stencil buffer resizes in place through its own `resize`,
         // which keeps its mode.
@@ -602,26 +653,32 @@ impl RenderTargetManager {
         Ok(())
     }
 
-    /// Reallocates [`scene`](Self::scene) to match `(self.width, self.height)`
-    /// if a prior [`resize_deferred`](Self::resize_deferred) updated the size.
+    /// Allocates or reallocates [`scene`](Self::scene) to match
+    /// `(self.width, self.height)` if it has not yet been created or a prior
+    /// [`resize_deferred`](Self::resize_deferred) updated the size.
     pub(crate) fn ensure_scene_sized(
         &mut self,
         device: &wgpu::Device,
     ) -> Result<(), OverDeviceLimit> {
-        if self.scene.width == self.width && self.scene.height == self.height {
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| scene.width == self.width && scene.height == self.height)
+        {
             return Ok(());
         }
         if self.width == 0 || self.height == 0 {
             return Ok(());
         }
-        self.scene = RenderTarget::new(
+        let scene = RenderTarget::new(
             device,
             self.width,
             self.height,
             self.format,
             Some("Scene Target"),
         )?;
-        self.scene_raw_view = self.scene.create_raw_view(device);
+        self.scene_raw_view = scene.create_raw_view(device);
+        self.scene = Some(scene);
         Ok(())
     }
 
@@ -859,20 +916,45 @@ mod tests {
     }
 
     #[test]
+    fn new_is_lazy_and_allocates_no_scene_texture_until_requested() {
+        let ctx = gpu();
+        let device = ctx.device();
+        let before = allocate::gpu_allocation_stats();
+        let mut targets =
+            RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm)
+                .expect("targets");
+        let after_new = allocate::gpu_allocation_stats().delta_since(before);
+        assert_eq!(after_new.textures_created, 0);
+        assert!(targets.scene().is_none());
+
+        // Resizing while lazy keeps scene unallocated.
+        targets.resize(device, 120, 80).expect("resize");
+        assert!(targets.scene().is_none());
+
+        // First ensure_scene allocates at the current dimensions.
+        let scene = targets.ensure_scene(device).expect("scene");
+        assert_eq!((scene.width, scene.height), (120, 80));
+        let after_ensure = allocate::gpu_allocation_stats().delta_since(before);
+        assert_eq!(after_ensure.textures_created, 1);
+    }
+
+    #[test]
     fn a_resize_to_the_same_size_keeps_every_target() {
         let ctx = gpu();
         let device = ctx.device();
         let mut targets =
             RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm)
                 .expect("targets");
+        targets.ensure_scene(device).expect("scene");
         targets.ensure_normal_target(device).expect("normal target");
-        let scene = targets.scene.texture.clone();
+        let scene = targets.scene().expect("scene").texture.clone();
         let normal = targets.normal_target().map(|normal| normal.texture.clone());
 
         targets.resize(device, 100, 75).expect("resize");
-        assert!(targets.scene.texture == scene);
+        let current_scene = targets.scene().expect("scene");
+        assert!(current_scene.texture == scene);
         assert!(targets.normal_target().map(|normal| normal.texture.clone()) == normal);
-        assert_eq!((targets.scene.width, targets.scene.height), (100, 75));
+        assert_eq!((current_scene.width, current_scene.height), (100, 75));
     }
 
     #[test]
@@ -882,13 +964,15 @@ mod tests {
         let mut targets =
             RenderTargetManager::new(device, 100, 75, wgpu::TextureFormat::Rgba8Unorm)
                 .expect("targets");
+        targets.ensure_scene(device).expect("scene");
         targets
             .ensure_depth_stencil(device, DepthStencilMode::StencilOnly)
             .expect("stencil");
         targets.ensure_normal_target(device).expect("normal target");
 
         targets.resize(device, 101, 75).expect("resize");
-        assert_eq!((targets.scene.width, targets.scene.height), (101, 75));
+        let scene = targets.scene().expect("the scene target");
+        assert_eq!((scene.width, scene.height), (101, 75));
         let normal = targets.normal_target().expect("the normal target");
         assert_eq!((normal.width, normal.height), (101, 75));
         let stencil = targets.depth_stencil().expect("the stencil buffer");
@@ -907,17 +991,20 @@ mod tests {
         let device = ctx.device();
         let mut targets = RenderTargetManager::new(device, 90, 40, wgpu::TextureFormat::Rgba8Unorm)
             .expect("targets");
+        targets.ensure_scene(device).expect("scene");
         targets
             .ensure_depth_stencil(device, DepthStencilMode::StencilOnly)
             .expect("stencil");
         targets.ensure_normal_target(device).expect("normal target");
-        assert_eq!((targets.scene.width, targets.scene.height), (90, 40));
+        let scene = targets.scene().expect("scene");
+        assert_eq!((scene.width, scene.height), (90, 40));
 
         let refused = targets.resize(device, 120, 40).expect_err("past the side");
         assert_eq!(refused.limit, allocate::DeviceLimit::TextureSide);
         assert_eq!((refused.requested, refused.allowed), (120, 100));
         assert_eq!(targets.size(), (90, 40));
-        assert_eq!((targets.scene.width, targets.scene.height), (90, 40));
+        let scene = targets.scene().expect("scene");
+        assert_eq!((scene.width, scene.height), (90, 40));
 
         assert!(
             RenderTargetManager::new(device, 40, 101, wgpu::TextureFormat::Rgba8Unorm).is_err()

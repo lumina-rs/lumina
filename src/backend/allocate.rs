@@ -22,6 +22,111 @@
 //! `tests/limits_register.rs` fails on a creation call made anywhere else.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Cumulative GPU resource allocations routed through `backend::allocate`.
+///
+/// Every `wgpu::Buffer` and `wgpu::Texture` created by lumina passes through
+/// this module (`tests/limits_register.rs` enforces the choke point). Capture
+/// a snapshot via [`gpu_allocation_stats`] before and after a rendered frame
+/// and call [`GpuAllocationStats::delta_since`] to assert steady-state
+/// zero-allocation rendering or bound VRAM growth.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuAllocationStats {
+    /// Total GPU buffers created since process start.
+    pub buffers_created: u64,
+    /// Total GPU buffer bytes requested at creation since process start.
+    pub buffer_bytes_created: u64,
+    /// Total GPU textures created since process start.
+    pub textures_created: u64,
+    /// Estimated total GPU texture bytes across mip levels, layers, and samples.
+    pub texture_bytes_created: u64,
+}
+
+impl GpuAllocationStats {
+    /// Returns the allocations made since `earlier` using saturating subtraction.
+    #[must_use]
+    pub const fn delta_since(self, earlier: Self) -> Self {
+        Self {
+            buffers_created: self.buffers_created.saturating_sub(earlier.buffers_created),
+            buffer_bytes_created: self
+                .buffer_bytes_created
+                .saturating_sub(earlier.buffer_bytes_created),
+            textures_created: self
+                .textures_created
+                .saturating_sub(earlier.textures_created),
+            texture_bytes_created: self
+                .texture_bytes_created
+                .saturating_sub(earlier.texture_bytes_created),
+        }
+    }
+}
+
+static BUFFERS_CREATED: AtomicU64 = AtomicU64::new(0);
+static BUFFER_BYTES_CREATED: AtomicU64 = AtomicU64::new(0);
+static TEXTURES_CREATED: AtomicU64 = AtomicU64::new(0);
+static TEXTURE_BYTES_CREATED: AtomicU64 = AtomicU64::new(0);
+
+/// Returns a snapshot of cumulative GPU buffer and texture allocations made
+/// through lumina's allocator since process start.
+#[must_use]
+pub fn gpu_allocation_stats() -> GpuAllocationStats {
+    GpuAllocationStats {
+        buffers_created: BUFFERS_CREATED.load(Ordering::Relaxed),
+        buffer_bytes_created: BUFFER_BYTES_CREATED.load(Ordering::Relaxed),
+        textures_created: TEXTURES_CREATED.load(Ordering::Relaxed),
+        texture_bytes_created: TEXTURE_BYTES_CREATED.load(Ordering::Relaxed),
+    }
+}
+
+fn record_buffer(bytes: u64) {
+    BUFFERS_CREATED.fetch_add(1, Ordering::Relaxed);
+    BUFFER_BYTES_CREATED.fetch_add(bytes, Ordering::Relaxed);
+}
+
+fn record_texture(desc: &wgpu::TextureDescriptor<'_>) {
+    TEXTURES_CREATED.fetch_add(1, Ordering::Relaxed);
+    TEXTURE_BYTES_CREATED.fetch_add(estimate_texture_bytes(desc), Ordering::Relaxed);
+}
+
+/// Estimates the backing byte footprint of a texture from its format, extent,
+/// mip chain, and sample count.
+fn estimate_texture_bytes(desc: &wgpu::TextureDescriptor<'_>) -> u64 {
+    let block_bytes = match desc.format {
+        wgpu::TextureFormat::Stencil8 => 1,
+        wgpu::TextureFormat::Depth16Unorm => 2,
+        wgpu::TextureFormat::Depth24Plus
+        | wgpu::TextureFormat::Depth24PlusStencil8
+        | wgpu::TextureFormat::Depth32Float => 4,
+        wgpu::TextureFormat::Depth32FloatStencil8 => 8,
+        other => other.block_copy_size(None).unwrap_or(4),
+    };
+    let (bw, bh) = desc.format.block_dimensions();
+    let bw = bw.max(1);
+    let bh = bh.max(1);
+    let mips = desc.mip_level_count.max(1);
+    let samples = u64::from(desc.sample_count.max(1));
+    let mut total: u64 = 0;
+    for mip in 0..mips {
+        let w = (desc.size.width >> mip).max(1);
+        let h = (desc.size.height >> mip).max(1);
+        let d = match desc.dimension {
+            wgpu::TextureDimension::D3 => (desc.size.depth_or_array_layers >> mip).max(1),
+            wgpu::TextureDimension::D1 | wgpu::TextureDimension::D2 => {
+                desc.size.depth_or_array_layers.max(1)
+            }
+        };
+        let blocks_x = u64::from(w.div_ceil(bw));
+        let blocks_y = u64::from(h.div_ceil(bh));
+        let mip_bytes = blocks_x
+            .saturating_mul(blocks_y)
+            .saturating_mul(u64::from(d))
+            .saturating_mul(u64::from(block_bytes))
+            .saturating_mul(samples);
+        total = total.saturating_add(mip_bytes);
+    }
+    total
+}
 
 /// The limit a refused texture or buffer would pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +266,9 @@ pub(crate) fn buffer(
     desc: &wgpu::BufferDescriptor<'_>,
 ) -> Result<wgpu::Buffer, OverDeviceLimit> {
     check_buffer(&device.limits(), desc.label, desc.size, desc.usage)?;
-    Ok(device.create_buffer(desc))
+    let buf = device.create_buffer(desc);
+    record_buffer(desc.size);
+    Ok(buf)
 }
 
 /// Returns the non-sRGB alias format for an sRGB texture when `device` supports
@@ -185,7 +292,9 @@ pub(crate) fn texture(
     desc: &wgpu::TextureDescriptor<'_>,
 ) -> Result<wgpu::Texture, OverDeviceLimit> {
     check_texture(&device.limits(), desc)?;
-    Ok(device.create_texture(desc))
+    let tex = device.create_texture(desc);
+    record_texture(desc);
+    Ok(tex)
 }
 
 /// The most `T` rows a table on `device` holds: lumina binds every table
@@ -234,12 +343,14 @@ pub(crate) fn instance_buffer<T>(
     wanted: usize,
 ) -> (wgpu::Buffer, usize) {
     let held = wanted.clamp(1, instances_per_buffer::<T>(device));
+    let size = (held * std::mem::size_of::<T>()) as u64;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: (held * std::mem::size_of::<T>()) as u64,
+        size,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    record_buffer(size);
     (buffer, held)
 }
 
@@ -258,7 +369,7 @@ pub(crate) fn atlas_texture(
     format: wgpu::TextureFormat,
 ) -> wgpu::Texture {
     let side = side.clamp(1, max_texture_side(device));
-    device.create_texture(&wgpu::TextureDescriptor {
+    let desc = wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: side,
@@ -273,7 +384,10 @@ pub(crate) fn atlas_texture(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-    })
+    };
+    let tex = device.create_texture(&desc);
+    record_texture(&desc);
+    tex
 }
 
 /// The smallest device wgpu runs on: what a size fixed at compile time is
@@ -294,7 +408,7 @@ pub(crate) fn fixed_texture<const W: u32, const H: u32>(
         assert!(W >= 1 && W <= SMALLEST_DEVICE.max_texture_dimension_2d);
         assert!(H >= 1 && H <= SMALLEST_DEVICE.max_texture_dimension_2d);
     }
-    device.create_texture(&wgpu::TextureDescriptor {
+    let desc = wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: W,
@@ -307,7 +421,10 @@ pub(crate) fn fixed_texture<const W: u32, const H: u32>(
         format,
         usage,
         view_formats: &[],
-    })
+    };
+    let tex = device.create_texture(&desc);
+    record_texture(&desc);
+    tex
 }
 
 /// Creates a buffer the size of one `T`, zeroed.
@@ -323,12 +440,15 @@ pub(crate) fn buffer_for<T: bytemuck::Pod>(
     const {
         assert!(std::mem::size_of::<T>() as u64 <= SMALLEST_DEVICE.max_uniform_buffer_binding_size);
     }
-    device.create_buffer(&wgpu::BufferDescriptor {
+    let size = std::mem::size_of::<T>() as u64;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: std::mem::size_of::<T>() as u64,
+        size,
         usage,
         mapped_at_creation: false,
-    })
+    });
+    record_buffer(size);
+    buf
 }
 
 /// Creates a buffer holding `contents`, sized and checked as [`buffer_for`].
@@ -342,11 +462,14 @@ pub(crate) fn buffer_from<T: bytemuck::Pod>(
     const {
         assert!(std::mem::size_of::<T>() as u64 <= SMALLEST_DEVICE.max_uniform_buffer_binding_size);
     }
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let bytes = bytemuck::bytes_of(contents);
+    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
-        contents: bytemuck::bytes_of(contents),
+        contents: bytes,
         usage,
-    })
+    });
+    record_buffer(bytes.len() as u64);
+    buf
 }
 
 /// Whether `limits` admit the texture `desc` describes.
@@ -563,5 +686,46 @@ mod tests {
             "`Scroll Cache` needs 4320 texels along a side, past the device's \
              max_texture_dimension of 4096"
         );
+    }
+
+    #[test]
+    fn texture_byte_estimate_covers_rgba_mips_layers_and_stencil() {
+        let flat = texture_desc(wgpu::TextureDimension::D2, 1920, 1080, 1);
+        assert_eq!(estimate_texture_bytes(&flat), 1920 * 1080 * 4);
+
+        let mut mipped = texture_desc(wgpu::TextureDimension::D2, 4, 4, 2);
+        mipped.mip_level_count = 3;
+        // (4*4 + 2*2 + 1*1) * 2 layers * 4 B
+        assert_eq!(estimate_texture_bytes(&mipped), (16 + 4 + 1) * 2 * 4);
+
+        let mut stencil = texture_desc(wgpu::TextureDimension::D2, 100, 50, 1);
+        stencil.format = wgpu::TextureFormat::Stencil8;
+        assert_eq!(estimate_texture_bytes(&stencil), 100 * 50);
+    }
+
+    #[test]
+    fn gpu_allocation_stats_delta_since_subtracts_saturating() {
+        let before = GpuAllocationStats {
+            buffers_created: 10,
+            buffer_bytes_created: 1024,
+            textures_created: 3,
+            texture_bytes_created: 4096,
+        };
+        let after = GpuAllocationStats {
+            buffers_created: 12,
+            buffer_bytes_created: 1536,
+            textures_created: 4,
+            texture_bytes_created: 8192,
+        };
+        assert_eq!(
+            after.delta_since(before),
+            GpuAllocationStats {
+                buffers_created: 2,
+                buffer_bytes_created: 512,
+                textures_created: 1,
+                texture_bytes_created: 4096,
+            }
+        );
+        assert_eq!(before.delta_since(after), GpuAllocationStats::default());
     }
 }

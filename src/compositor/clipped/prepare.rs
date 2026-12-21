@@ -813,6 +813,9 @@ impl Compositor {
                 }
             }
         }
+        if needs_stencil {
+            self.note_clip_stencil_used();
+        }
         Ok(())
     }
 

@@ -74,6 +74,7 @@ pub struct TonemapPipeline {
     /// samples it unconditionally (uniform control flow), and black adds
     /// nothing.
     no_bloom: wgpu::TextureView,
+    uniform_pool: super::UniformBufferPool,
 }
 
 impl TonemapPipeline {
@@ -199,7 +200,13 @@ impl TonemapPipeline {
             bind_group_layout,
             sampler,
             no_bloom,
+            uniform_pool: super::UniformBufferPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform buffer pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Encodes a tone mapping pass.
@@ -213,6 +220,27 @@ impl TonemapPipeline {
         device: &wgpu::Device,
         params: &TonemapParams<'_>,
     ) {
+        self.encode_inner(encoder, device, None, params);
+    }
+
+    /// Like [`encode`](Self::encode), reusing a pooled uniform buffer.
+    pub(crate) fn encode_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        params: &TonemapParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, Some(queue), params);
+    }
+
+    fn encode_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        params: &TonemapParams<'_>,
+    ) {
         let _span = tracing::trace_span!(
             "TonemapPipeline::encode",
             exposure = params.uniforms.exposure,
@@ -221,39 +249,50 @@ impl TonemapPipeline {
             bloom = params.bloom.is_some(),
         )
         .entered();
-        // Create isolated uniform buffer for this frame
-        let uniform_buffer = allocate::buffer_from(
-            device,
-            "Tonemap Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &params.uniforms,
-        );
-
-        // Create bind group with source texture + sampler + uniforms
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Tonemap Bind Group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(params.source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(
-                        params.bloom.unwrap_or(&self.no_bloom),
-                    ),
-                },
-            ],
-        });
+        let build_bind_group = |buffer: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Tonemap Bind Group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(params.source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(
+                            params.bloom.unwrap_or(&self.no_bloom),
+                        ),
+                    },
+                ],
+            })
+        };
+        let bind_group = match queue {
+            Some(queue) => self.uniform_pool.acquire(
+                device,
+                queue,
+                "Tonemap Uniform Slot",
+                &params.uniforms,
+                build_bind_group,
+            ),
+            None => {
+                let uniform_buffer = allocate::buffer_from(
+                    device,
+                    "Tonemap Uniform Buffer",
+                    wgpu::BufferUsages::UNIFORM,
+                    &params.uniforms,
+                );
+                build_bind_group(&uniform_buffer)
+            }
+        };
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Tonemap Pass"),

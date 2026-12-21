@@ -74,6 +74,7 @@ pub struct BlurPipeline {
     sampler: wgpu::Sampler,
     /// Target format — decides the blend space filter requests clamp against.
     target_format: wgpu::TextureFormat,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl BlurPipeline {
@@ -138,7 +139,13 @@ impl BlurPipeline {
             texture_bind_group_layout,
             sampler,
             target_format,
+            uniform_pool: super::UniformSlotPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Creates a fresh bind group for a texture to be blurred.
@@ -187,6 +194,27 @@ impl BlurPipeline {
         self.encode_pass(
             encoder,
             device,
+            None,
+            params,
+            [1.0, 0.0],
+            "Blur Horizontal Pass",
+            false,
+        );
+    }
+
+    /// Like [`encode_horizontal_pass`](Self::encode_horizontal_pass), reusing
+    /// a slot from the per-frame uniform pool.
+    pub(crate) fn encode_horizontal_pass_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        params: &BlurPassParams<'_>,
+    ) {
+        self.encode_pass(
+            encoder,
+            device,
+            queue,
             params,
             [1.0, 0.0],
             "Blur Horizontal Pass",
@@ -204,6 +232,27 @@ impl BlurPipeline {
         self.encode_pass(
             encoder,
             device,
+            None,
+            params,
+            [0.0, 1.0],
+            "Blur Vertical Pass",
+            false,
+        );
+    }
+
+    /// Like [`encode_vertical_pass`](Self::encode_vertical_pass), reusing a
+    /// slot from the per-frame uniform pool.
+    pub(crate) fn encode_vertical_pass_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        params: &BlurPassParams<'_>,
+    ) {
+        self.encode_pass(
+            encoder,
+            device,
+            queue,
             params,
             [0.0, 1.0],
             "Blur Vertical Pass",
@@ -217,11 +266,13 @@ impl BlurPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &BlurPassParams<'_>,
     ) {
         self.encode_pass(
             encoder,
             device,
+            queue,
             params,
             [1.0, 0.0],
             "Blur Horizontal Pass (Raw sRGB)",
@@ -234,11 +285,13 @@ impl BlurPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &BlurPassParams<'_>,
     ) {
         self.encode_pass(
             encoder,
             device,
+            queue,
             params,
             [0.0, 1.0],
             "Blur Vertical Pass (Raw sRGB)",
@@ -247,15 +300,13 @@ impl BlurPipeline {
     }
 
     /// Shared body of the horizontal/vertical passes — they differ only in the
-    /// separable `direction`. Both the uniform buffer (σ + texel size + direction)
-    /// and the source-texture bind group are created per call: the uniform so
-    /// concurrent passes in one encoder don't clobber each other, and the source
-    /// bind group because callers pass stack-local clones of pool texture views
-    /// whose reused addresses would defeat a pointer-keyed cache.
+    /// separable `direction`.
+    #[allow(clippy::too_many_arguments)]
     fn encode_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &BlurPassParams<'_>,
         direction: [f32; 2],
         label: &str,
@@ -278,12 +329,27 @@ impl BlurPipeline {
             },
         };
 
-        let uniform_bind_group = super::uniform_bind_group(
-            device,
-            &self.uniform_bind_group_layout,
-            "Blur Uniform Bind Group",
-            &uniforms,
-        );
+        let uniform_bind_group = match queue {
+            Some(queue) => {
+                self.uniform_pool
+                    .acquire(device, queue, "Blur Uniform Slot", &uniforms, |buffer| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Blur Uniform Bind Group"),
+                            layout: &self.uniform_bind_group_layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buffer.as_entire_binding(),
+                            }],
+                        })
+                    })
+            }
+            None => super::uniform_bind_group(
+                device,
+                &self.uniform_bind_group_layout,
+                "Blur Uniform Bind Group",
+                &uniforms,
+            ),
+        };
         let source_bind_group = super::sampled_texture_bind_group(
             device,
             &self.texture_bind_group_layout,

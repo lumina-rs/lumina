@@ -535,9 +535,10 @@ impl Compositor {
                             CompositorError::RenderFailed("blur pipeline not initialized".into())
                         })?;
                         let sigma_px = sigma * scale;
-                        blur.encode_horizontal_pass(
+                        blur.encode_horizontal_pass_pooled(
                             encoder,
                             &device,
+                            Some(&queue),
                             &BlurPassParams {
                                 source: &bufs[cur].base,
                                 target: &bufs[mid].base,
@@ -547,9 +548,10 @@ impl Compositor {
                                 filter_space: chain.filter_space,
                             },
                         );
-                        blur.encode_vertical_pass(
+                        blur.encode_vertical_pass_pooled(
                             encoder,
                             &device,
+                            Some(&queue),
                             &BlurPassParams {
                                 source: &bufs[mid].base,
                                 target: &bufs[out].base,
@@ -575,8 +577,9 @@ impl Compositor {
                                 "layer filter colour pipeline not initialized".into(),
                             )
                         })?;
-                        color.encode(
+                        color.encode_pooled(
                             encoder,
+                            &queue,
                             &device,
                             &ColorMatrixParams {
                                 source: &bufs[cur].base,
@@ -600,16 +603,18 @@ impl Compositor {
                             )
                         })?;
                         let source = bufs[cur].pyramid(rtt_w, rtt_h);
-                        pyramid.encode_downsample_chain(
+                        pyramid.encode_downsample_chain_pooled(
                             encoder,
                             &device,
+                            Some(&queue),
                             source,
                             chain.filter_space,
                         );
                         let [bx, by, bw, bh] = filter_region.element;
-                        pyramid.encode_resolve(
+                        pyramid.encode_resolve_pooled(
                             encoder,
                             &device,
+                            Some(&queue),
                             &PyramidResolveParams {
                                 source,
                                 target: &bufs[out].base,
@@ -642,9 +647,10 @@ impl Compositor {
                                         "blur pipeline not initialized".into(),
                                     )
                                 })?;
-                            blur_pipeline.encode_horizontal_pass(
+                            blur_pipeline.encode_horizontal_pass_pooled(
                                 encoder,
                                 &device,
+                                Some(&queue),
                                 &BlurPassParams {
                                     source: &bufs[cur].base,
                                     target: &bufs[next].base,
@@ -654,9 +660,10 @@ impl Compositor {
                                     filter_space: chain.filter_space,
                                 },
                             );
-                            blur_pipeline.encode_vertical_pass(
+                            blur_pipeline.encode_vertical_pass_pooled(
                                 encoder,
                                 &device,
+                                Some(&queue),
                                 &BlurPassParams {
                                     source: &bufs[next].base,
                                     target: &bufs[out].base,
@@ -679,8 +686,9 @@ impl Compositor {
                                 "layer filter shadow pipeline not initialized".into(),
                             )
                         })?;
-                        shadow.encode(
+                        shadow.encode_pooled(
                             encoder,
+                            &queue,
                             &device,
                             &DropShadowParams {
                                 blurred: &bufs[blurred].base,
@@ -770,8 +778,9 @@ impl Compositor {
                 None => ([0.0; 4], [0.0; 4]),
             };
             ensure_surface_cleared(encoder, surface.view(), pending_load);
-            composite.encode(
+            composite.encode_pooled(
                 encoder,
+                &queue,
                 &device,
                 &PremultCompositeParams {
                     source: &final_view,

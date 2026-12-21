@@ -198,7 +198,7 @@ mod renderer;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-pub use allocate::{DeviceLimit, OverDeviceLimit};
+pub use allocate::{DeviceLimit, GpuAllocationStats, OverDeviceLimit, gpu_allocation_stats};
 pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
 pub use glyph_style_buffer::{GlyphStyle, GlyphStyleBuffer};

@@ -69,6 +69,11 @@ impl Compositor {
             .stored_device
             .clone()
             .ok_or(CompositorError::NotInitialized)?;
+        let queue = self
+            .state
+            .stored_queue
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
 
         // Layer extent in physical px, fitted to the device. The origin keeps
         // its fractional part: the quad pass shifts by it through
@@ -296,8 +301,9 @@ impl Compositor {
             let add = resources.isolation_add.as_ref().ok_or_else(|| {
                 CompositorError::RenderFailed("isolation add not initialized".into())
             })?;
-            add.encode(
+            add.encode_pooled(
                 encoder,
+                &queue,
                 &device,
                 &PremultCompositeParams {
                     source: &scratch_view,
@@ -342,8 +348,9 @@ impl Compositor {
                 CompositorError::RenderFailed("layer filter composite not initialized".into())
             })?;
             ensure_surface_cleared(encoder, target, pending_load);
-            composite.encode(
+            composite.encode_pooled(
                 encoder,
+                &queue,
                 &device,
                 &PremultCompositeParams {
                     source: source_view,

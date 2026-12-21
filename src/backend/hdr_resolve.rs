@@ -123,29 +123,57 @@ impl HdrResolve {
         scene: &RenderTarget,
         target: &wgpu::TextureView,
     ) -> Result<(), crate::backend::OverDeviceLimit> {
-        let bloom_intensity = self.encode_bloom(encoder, device, scene)?;
+        self.encode_inner(encoder, device, None, scene, target)
+    }
+
+    /// Like [`encode`](Self::encode), reusing pooled uniform buffers across
+    /// frames for zero per-frame GPU buffer allocations in steady state.
+    pub(crate) fn encode_pooled(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &RenderTarget,
+        target: &wgpu::TextureView,
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        self.tonemap.reset_uniform_pool();
+        if let Some(ref bloom) = self.bloom_pipeline {
+            bloom.reset_uniform_pool();
+        }
+        self.encode_inner(encoder, device, Some(queue), scene, target)
+    }
+
+    fn encode_inner(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        scene: &RenderTarget,
+        target: &wgpu::TextureView,
+    ) -> Result<(), crate::backend::OverDeviceLimit> {
+        let bloom_intensity = self.encode_bloom(encoder, device, queue, scene)?;
         let bloom = bloom_intensity
             .and(self.bloom_chain.as_ref())
             .and_then(BloomChain::output);
         let bloom_intensity = bloom_intensity.unwrap_or(0.0);
-        self.tonemap.encode(
-            encoder,
-            device,
-            &TonemapParams {
-                source: &scene.view,
-                target,
-                bloom,
-                uniforms: TonemapUniforms {
-                    exposure: self.config.exposure_ev,
-                    tone_op: self.config.operator.to_u32(),
-                    max_nits: self.config.max_nits,
-                    display_encoding: self.display.encoding.to_u32(),
-                    bloom_intensity,
-                    sdr_white_nits: self.display.sdr_white_nits,
-                    _padding: [0.0; 2],
-                },
+        let params = TonemapParams {
+            source: &scene.view,
+            target,
+            bloom,
+            uniforms: TonemapUniforms {
+                exposure: self.config.exposure_ev,
+                tone_op: self.config.operator.to_u32(),
+                max_nits: self.config.max_nits,
+                display_encoding: self.display.encoding.to_u32(),
+                bloom_intensity,
+                sdr_white_nits: self.display.sdr_white_nits,
+                _padding: [0.0; 2],
             },
-        );
+        };
+        match queue {
+            Some(queue) => self.tonemap.encode_pooled(encoder, device, queue, &params),
+            None => self.tonemap.encode(encoder, device, &params),
+        }
         Ok(())
     }
 
@@ -156,6 +184,7 @@ impl HdrResolve {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         scene: &RenderTarget,
     ) -> Result<Option<f32>, crate::backend::OverDeviceLimit> {
         let Some(config) = self.bloom_config else {
@@ -181,17 +210,16 @@ impl HdrResolve {
             .get_or_insert_with(|| BloomPipeline::new(device));
 
         let threshold = config.threshold.max(0.0);
-        pipeline.encode(
-            encoder,
-            device,
-            chain,
-            &BloomParams {
-                scene: &scene.view,
-                threshold,
-                knee: config.knee.max(0.0) * threshold,
-                exposure_ev: self.config.exposure_ev,
-            },
-        );
+        let params = BloomParams {
+            scene: &scene.view,
+            threshold,
+            knee: config.knee.max(0.0) * threshold,
+            exposure_ev: self.config.exposure_ev,
+        };
+        match queue {
+            Some(queue) => pipeline.encode_pooled(encoder, device, queue, chain, &params),
+            None => pipeline.encode(encoder, device, chain, &params),
+        }
         Ok(Some(config.intensity))
     }
 }

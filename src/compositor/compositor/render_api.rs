@@ -773,13 +773,14 @@ impl Compositor {
         use crate::backend::pipelines::BlitCopyParams;
         use crate::backend::render_targets::RenderTarget;
 
+        self.note_vibrant_backdrop_used();
         let resources = self
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
         resources.ensure_vibrant_text_pipeline(device, queue);
         // The blit pipeline draws in the scene target's format.
-        let format = resources.render_targets.scene.format;
+        let format = resources.render_targets.format();
         let (held_width, held_height, held_format) = resources
             .text
             .vibrant_backdrop

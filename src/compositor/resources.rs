@@ -2145,7 +2145,11 @@ impl CompositorResources {
         queue: &wgpu::Queue,
     ) -> &VibrantTextPipeline {
         self.vibrant_text_pipeline.get_or_insert_with(|| {
-            let pipeline = VibrantTextPipeline::new(device, self.sdf_pipeline.surface_format());
+            let pipeline = VibrantTextPipeline::new_with_queue(
+                device,
+                queue,
+                self.sdf_pipeline.surface_format(),
+            );
             pipeline.init_vertex_buffer(queue);
             pipeline
         })
@@ -2238,10 +2242,47 @@ impl CompositorResources {
     pub(crate) fn reset_uniform_pools(&self) {
         self.sdf_pipeline.reset_uniform_pool();
         self.blit_pipeline.reset_uniform_pool();
+        if let Some(ref p) = self.masked_blit {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.layer_filter_composite {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.isolation_add {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.layer_filter_color {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.color_matrix_pipeline {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.layer_filter_shadow {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.layer_filter_pyramid {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.backdrop_pyramid {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.blur_pipeline {
+            p.reset_uniform_pool();
+        }
         if let Some(ref p) = self.text_pipeline {
             p.reset_uniform_pool();
         }
         if let Some(ref p) = self.styled_text_pipeline {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.color_text_pipeline {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.vibrant_text_pipeline {
+            p.reset_uniform_pool();
+        }
+        #[cfg(feature = "text-sdf")]
+        if let Some(ref p) = self.text.sdf_text_pipeline {
             p.reset_uniform_pool();
         }
         if let Some(ref p) = self.kawase_pipeline {

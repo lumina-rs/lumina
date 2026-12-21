@@ -729,12 +729,17 @@ impl Compositor {
                 &frame_uniforms,
                 None,
             );
-            let scene_bg = with_scene_frame.then(|| {
-                let scene = &resources.render_targets.scene.view;
-                resources
-                    .sdf_pipeline
-                    .create_frame_bind_group(device, &frame_uniforms, Some(scene))
-            });
+            let scene_bg = if with_scene_frame {
+                resources.render_targets.scene().map(|scene| {
+                    resources.sdf_pipeline.create_frame_bind_group(
+                        device,
+                        &frame_uniforms,
+                        Some(&scene.view),
+                    )
+                })
+            } else {
+                None
+            };
             (frame_bg, scene_bg)
         };
 

@@ -79,6 +79,12 @@ pub(super) const IDLE_SCROLL_CACHE_FRAMES: u64 = 300;
 /// Matches [`IDLE_SCROLL_CACHE_FRAMES`] (~2.5 s at 120 Hz / 5 s at 60 Hz).
 pub(super) const IDLE_BLUR_POOL_FRAMES: u64 = 300;
 
+/// Consecutive frames without vibrant text or clip-shape stencil masks after
+/// which their lazily allocated auxiliary full-viewport GPU targets
+/// (`vibrant_backdrop` and `clip_stencil_buffer`) release back to the OS.
+/// Matches [`IDLE_BLUR_POOL_FRAMES`] (~2.5 s at 120 Hz / 5 s at 60 Hz).
+pub(super) const IDLE_AUX_TARGET_FRAMES: u64 = 300;
+
 /// The instance buffers a text draw reads its glyphs from.
 #[cfg(feature = "text")]
 #[derive(Debug, Clone, Copy)]
@@ -183,6 +189,16 @@ pub struct Compositor {
     blur_pool_used_this_frame: bool,
     /// Consecutive render calls with no backdrop blur while `RegionBlurPool` is allocated.
     blur_pool_idle_frames: u64,
+    /// Whether the current render call used `text.vibrant_backdrop`.
+    #[cfg(feature = "text")]
+    vibrant_backdrop_used_this_frame: bool,
+    /// Consecutive render calls without vibrant text while `vibrant_backdrop` is allocated.
+    #[cfg(feature = "text")]
+    vibrant_backdrop_idle_frames: u64,
+    /// Whether the current render call used `clip_stencil_buffer`.
+    clip_stencil_used_this_frame: bool,
+    /// Consecutive render calls without clip-shape stencils while `clip_stencil_buffer` is allocated.
+    clip_stencil_idle_frames: u64,
 
     /// Post-frame-1 background pipeline warmup receiver (native only).
     /// Eliminates first-interaction shader compilation stalls without delaying cold start.
@@ -348,6 +364,12 @@ impl Compositor {
             profiler: super::profiler::Profiler::new(),
             blur_pool_used_this_frame: false,
             blur_pool_idle_frames: 0,
+            #[cfg(feature = "text")]
+            vibrant_backdrop_used_this_frame: false,
+            #[cfg(feature = "text")]
+            vibrant_backdrop_idle_frames: 0,
+            clip_stencil_used_this_frame: false,
+            clip_stencil_idle_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             background_warmup: BackgroundWarmup::Idle,
         }
@@ -381,6 +403,59 @@ impl Compositor {
             resources.clear_blur_bind_group_caches();
             self.state.blur_cache.clear();
             self.blur_pool_idle_frames = 0;
+        }
+    }
+
+    /// Marks `text.vibrant_backdrop` as active in the current render call so it
+    /// is not aged out at [`end_render_call`](Self::end_render_call).
+    #[cfg(feature = "text")]
+    pub(crate) fn note_vibrant_backdrop_used(&mut self) {
+        self.vibrant_backdrop_used_this_frame = true;
+        self.vibrant_backdrop_idle_frames = 0;
+    }
+
+    /// Marks `clip_stencil_buffer` as active in the current render call so it
+    /// is not aged out at [`end_render_call`](Self::end_render_call).
+    pub(crate) fn note_clip_stencil_used(&mut self) {
+        self.clip_stencil_used_this_frame = true;
+        self.clip_stencil_idle_frames = 0;
+    }
+
+    /// Releases lazily allocated full-viewport auxiliary GPU targets
+    /// (`text.vibrant_backdrop`, `clip_stencil_buffer`) after
+    /// [`IDLE_AUX_TARGET_FRAMES`] consecutive render calls that did not use
+    /// them, reclaiming their VRAM when the effect leaves the screen.
+    pub(crate) fn tick_idle_aux_targets(&mut self) {
+        let Some(resources) = self.resources.as_mut() else {
+            return;
+        };
+
+        #[cfg(feature = "text")]
+        if !std::mem::take(&mut self.vibrant_backdrop_used_this_frame) {
+            if resources.text.vibrant_backdrop.is_some() {
+                self.vibrant_backdrop_idle_frames += 1;
+                if self.vibrant_backdrop_idle_frames > IDLE_AUX_TARGET_FRAMES {
+                    resources.text.vibrant_backdrop = None;
+                    if let Some(ref p) = resources.vibrant_text_pipeline {
+                        p.clear_bind_group_cache();
+                    }
+                    self.vibrant_backdrop_idle_frames = 0;
+                }
+            } else {
+                self.vibrant_backdrop_idle_frames = 0;
+            }
+        }
+
+        if !std::mem::take(&mut self.clip_stencil_used_this_frame) {
+            if resources.clip_stencil_buffer.is_some() {
+                self.clip_stencil_idle_frames += 1;
+                if self.clip_stencil_idle_frames > IDLE_AUX_TARGET_FRAMES {
+                    resources.clip_stencil_buffer = None;
+                    self.clip_stencil_idle_frames = 0;
+                }
+            } else {
+                self.clip_stencil_idle_frames = 0;
+            }
         }
     }
 
@@ -434,7 +509,7 @@ impl Compositor {
                     .contains(Pipeline::ColorText)
                     .then(|| ColorTextPipeline::new(dev, q, surface_format));
                 let vtp = set.contains(Pipeline::VibrantText).then(|| {
-                    let pipeline = VibrantTextPipeline::new(dev, surface_format);
+                    let pipeline = VibrantTextPipeline::new_with_queue(dev, q, surface_format);
                     pipeline.init_vertex_buffer(q);
                     pipeline
                 });
@@ -715,6 +790,12 @@ impl Compositor {
             profiler: super::profiler::Profiler::new(),
             blur_pool_used_this_frame: false,
             blur_pool_idle_frames: 0,
+            #[cfg(feature = "text")]
+            vibrant_backdrop_used_this_frame: false,
+            #[cfg(feature = "text")]
+            vibrant_backdrop_idle_frames: 0,
+            clip_stencil_used_this_frame: false,
+            clip_stencil_idle_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             background_warmup: BackgroundWarmup::Idle,
         })
@@ -1268,6 +1349,12 @@ impl Compositor {
             profiler: super::profiler::Profiler::new(),
             blur_pool_used_this_frame: false,
             blur_pool_idle_frames: 0,
+            #[cfg(feature = "text")]
+            vibrant_backdrop_used_this_frame: false,
+            #[cfg(feature = "text")]
+            vibrant_backdrop_idle_frames: 0,
+            clip_stencil_used_this_frame: false,
+            clip_stencil_idle_frames: 0,
             #[cfg(not(target_arch = "wasm32"))]
             background_warmup: BackgroundWarmup::Idle,
         })

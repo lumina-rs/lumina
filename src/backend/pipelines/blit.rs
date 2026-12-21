@@ -748,6 +748,82 @@ impl BlitPipeline {
         render_pass.draw(0..3, 0..1);
     }
 
+    /// Like [`encode_scissored_clear`](Self::encode_scissored_clear), reusing a
+    /// slot from the per-frame uniform pool so partial-damage clears make zero
+    /// GPU buffer allocations in steady state.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_scissored_clear_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        target: &wgpu::TextureView,
+        color: wgpu::Color,
+        scissor_rect: [u32; 4],
+        viewport_width: u32,
+        viewport_height: u32,
+    ) {
+        let Some((x, y, w, h)) = clamp_scissor_rect(
+            scissor_rect[0],
+            scissor_rect[1],
+            scissor_rect[2],
+            scissor_rect[3],
+            viewport_width,
+            viewport_height,
+        ) else {
+            return;
+        };
+
+        let uniforms = BlitUniforms {
+            tint: [
+                color.r as f32,
+                color.g as f32,
+                color.b as f32,
+                color.a as f32,
+            ],
+            ..Default::default()
+        };
+
+        let uniform_bind_group = self.isolated_uniform_pool.acquire(
+            device,
+            queue,
+            "Blit Scissored Clear Uniform Slot",
+            &uniforms,
+            |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Blit Scissored Clear Uniform Bind Group"),
+                    layout: &self.solid_clear_pipeline.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            },
+        );
+
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Blit Scissored Clear Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        render_pass.set_scissor_rect(x, y, w, h);
+        render_pass.set_pipeline(&self.solid_clear_pipeline);
+        render_pass.set_bind_group(0, &uniform_bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+
     /// Encodes a positioned blit pass.
     ///
     /// Renders the source texture to a specific destination rectangle on the target,
@@ -1113,6 +1189,7 @@ impl BlitPipeline {
                 ..Default::default()
             }),
             source_bind_group_layout: texture_layout,
+            uniform_pool: super::UniformSlotPool::default(),
         }
     }
 }
@@ -1134,9 +1211,15 @@ pub struct MaskedBlitPipeline {
     mask_sampler: wgpu::Sampler,
     source_sampler: wgpu::Sampler,
     source_bind_group_layout: wgpu::BindGroupLayout,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl MaskedBlitPipeline {
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
+    }
+
     /// Encodes a masked blit pass.
     ///
     /// Renders the source texture to the destination rectangle, with alpha
@@ -1146,6 +1229,29 @@ impl MaskedBlitPipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        params: &MaskedBlitParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, None, params);
+    }
+
+    /// Like [`encode`](Self::encode), reusing a slot from the per-frame uniform
+    /// pool so repeated masked blits make zero GPU buffer allocations in steady
+    /// state.
+    pub(crate) fn encode_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &MaskedBlitParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, Some(queue), params);
+    }
+
+    fn encode_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &MaskedBlitParams<'_>,
     ) {
         // Build clip rect from dest_rect for SDF corner masking
@@ -1171,22 +1277,31 @@ impl MaskedBlitPipeline {
             source_premultiplied: 1.0,
         };
 
-        // Isolated uniform buffer (avoids GPU race conditions with multiple blits)
-        let temp_uniform_buffer = allocate::buffer_from(
-            device,
-            "Masked Blit Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Masked Blit Uniform Bind Group"),
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: temp_uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let uniform_layout = self.pipeline.get_bind_group_layout(0);
+        let uniform_bind_group = match queue {
+            Some(queue) => self.uniform_pool.acquire(
+                device,
+                queue,
+                "Masked Blit Uniform Slot",
+                &uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Masked Blit Uniform Bind Group"),
+                        layout: &uniform_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                },
+            ),
+            None => super::uniform_bind_group(
+                device,
+                &uniform_layout,
+                "Masked Blit Uniform Bind Group",
+                &uniforms,
+            ),
+        };
 
         // Source texture bind group (group 1)
         let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1281,9 +1396,15 @@ pub struct PremultCompositePipeline {
     pipeline: wgpu::RenderPipeline,
     source_sampler: wgpu::Sampler,
     source_bind_group_layout: wgpu::BindGroupLayout,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl PremultCompositePipeline {
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
+    }
+
     /// Encodes a premultiplied-alpha composite pass.
     ///
     /// Renders the premultiplied source to `dest_rect`, scaling every channel by
@@ -1295,6 +1416,29 @@ impl PremultCompositePipeline {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
+        params: &PremultCompositeParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, None, params);
+    }
+
+    /// Like [`encode`](Self::encode), reusing a slot from the per-frame uniform
+    /// pool so repeated composites make zero GPU buffer allocations in steady
+    /// state.
+    pub(crate) fn encode_pooled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &PremultCompositeParams<'_>,
+    ) {
+        self.encode_inner(encoder, device, Some(queue), params);
+    }
+
+    fn encode_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
         params: &PremultCompositeParams<'_>,
     ) {
         let uniforms = BlitUniforms {
@@ -1311,23 +1455,31 @@ impl PremultCompositePipeline {
             source_premultiplied: 1.0,
         };
 
-        // Isolated uniform buffer (avoids the deferred-write clobber when several
-        // composites are encoded into one command encoder).
-        let temp_uniform_buffer = allocate::buffer_from(
-            device,
-            "Premultiplied Composite Uniform Buffer",
-            wgpu::BufferUsages::UNIFORM,
-            &uniforms,
-        );
-
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Premultiplied Composite Uniform Bind Group"),
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: temp_uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let uniform_layout = self.pipeline.get_bind_group_layout(0);
+        let uniform_bind_group = match queue {
+            Some(queue) => self.uniform_pool.acquire(
+                device,
+                queue,
+                "Premultiplied Composite Uniform Slot",
+                &uniforms,
+                |buffer| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Premultiplied Composite Uniform Bind Group"),
+                        layout: &uniform_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                },
+            ),
+            None => super::uniform_bind_group(
+                device,
+                &uniform_layout,
+                "Premultiplied Composite Uniform Bind Group",
+                &uniforms,
+            ),
+        };
 
         let source_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Premultiplied Composite Source Bind Group"),
@@ -1519,6 +1671,7 @@ fn build_masked_blit_pipeline(
             ..Default::default()
         }),
         source_bind_group_layout: texture_layout,
+        uniform_pool: super::UniformSlotPool::default(),
     }
 }
 

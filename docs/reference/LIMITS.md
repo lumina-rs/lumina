@@ -236,6 +236,23 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the next frame that blurs a backdrop region; nothing drawn changes
 - **Tested by:** `idle_region_blur_pool_releases_after_idle_blur_pool_frames`
 
+### `IDLE_AUX_TARGET_FRAMES`
+
+`src/compositor/compositor.rs`
+
+- **Value:** `300`
+- **Unit:** frames
+- **Bounds:** consecutive render calls without vibrant text or clip-shape stencil masks after which
+  their lazily allocated full-viewport auxiliary targets (`text.vibrant_backdrop` and
+  `clip_stencil_buffer`) are dropped
+- **Derived from:** matches `IDLE_BLUR_POOL_FRAMES` (~2.5 s at 120 Hz / 5 s at 60 Hz), keeping
+  intermittent vibrant-text or stencil-clip toggles warm while reclaiming full-viewport VRAM once
+  those effects leave the scene
+- **Past it:** `text.vibrant_backdrop` (and its cached bind group) and `clip_stencil_buffer` are
+  dropped and lazily reallocated on the next frame that draws vibrant text or stencil clips;
+  nothing drawn changes
+- **Tested by:** `idle_aux_targets_release_after_idle_aux_target_frames`
+
 ### `TARGETS_PER_SUM`
 
 `src/compositor/clipped/isolated_layer.rs`

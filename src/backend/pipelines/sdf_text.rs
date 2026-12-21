@@ -102,13 +102,15 @@ pub struct SdfTextPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     style_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
+    queue: wgpu::Queue,
+    uniform_pool: super::UniformSlotPool,
 }
 
 impl SdfTextPipeline {
     /// Creates a new SDF text pipeline.
     pub fn new(
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -159,7 +161,14 @@ impl SdfTextPipeline {
             uniform_bind_group_layout,
             style_bind_group_layout,
             common,
+            queue: queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
         }
+    }
+
+    /// Rewinds the per-frame uniform slot pool at the start of a new frame.
+    pub(crate) fn reset_uniform_pool(&self) {
+        self.uniform_pool.reset();
     }
 
     /// Creates a bind group for an SDF atlas texture.
@@ -203,21 +212,24 @@ impl SdfTextPipeline {
         self.common.vertex_buffer()
     }
 
-    /// A uniform bind group (group 0) over `uniforms` in a buffer of their
-    /// own. Each pass binds one: a buffer write lands before the next
-    /// submit's passes run, so passes sharing a buffer all read its last
-    /// write.
+    /// A uniform bind group (group 0) over `uniforms` from the per-frame
+    /// uniform slot pool.
     pub fn create_uniform_bind_group(
         &self,
         device: &wgpu::Device,
         uniforms: &SdfTextUniforms,
     ) -> wgpu::BindGroup {
-        super::uniform_bind_group(
-            device,
-            &self.uniform_bind_group_layout,
-            "SdfTextUniforms",
-            uniforms,
-        )
+        self.uniform_pool
+            .acquire(device, &self.queue, "SdfTextUniforms", uniforms, |buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("SdfTextUniforms"),
+                    layout: &self.uniform_bind_group_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            })
     }
 
     /// A bind group (group 2) over the frame's glyph style `table`.

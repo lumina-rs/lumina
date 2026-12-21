@@ -1076,11 +1076,12 @@ pub(crate) fn blur_region(
                 .as_ref()
                 .and_then(|pool| pool.blur_a_raw_pyramid(p.region_slot))
         {
-            pyramid.encode_downsample_chain_raw(encoder, device, source);
+            pyramid.encode_downsample_chain_raw(encoder, device, queue, source);
             let [u, v, w, h] = progressive.element_uv;
             pyramid.encode_resolve_raw(
                 encoder,
                 device,
+                queue,
                 &crate::backend::pipelines::PyramidResolveParams {
                     source,
                     target: raw_b,
@@ -1099,11 +1100,12 @@ pub(crate) fn blur_region(
             .as_ref()
             .and_then(|pool| pool.blur_a_pyramid(p.region_slot));
         if let (Some(pyramid), Some(source)) = (resources.backdrop_pyramid.as_ref(), source) {
-            pyramid.encode_downsample_chain(encoder, device, source, p.filter_space);
+            pyramid.encode_downsample_chain_pooled(encoder, device, queue, source, p.filter_space);
             let [u, v, w, h] = progressive.element_uv;
-            pyramid.encode_resolve(
+            pyramid.encode_resolve_pooled(
                 encoder,
                 device,
+                queue,
                 &crate::backend::pipelines::PyramidResolveParams {
                     source,
                     target: p.blur_b,
@@ -1135,6 +1137,7 @@ pub(crate) fn blur_region(
                     blur.encode_horizontal_pass_raw(
                         encoder,
                         device,
+                        queue,
                         &BlurPassParams {
                             source: raw_a,
                             target: raw_b,
@@ -1147,6 +1150,7 @@ pub(crate) fn blur_region(
                     blur.encode_vertical_pass_raw(
                         encoder,
                         device,
+                        queue,
                         &BlurPassParams {
                             source: raw_b,
                             target: raw_a,
@@ -1157,9 +1161,10 @@ pub(crate) fn blur_region(
                         },
                     );
                 } else {
-                    blur.encode_horizontal_pass(
+                    blur.encode_horizontal_pass_pooled(
                         encoder,
                         device,
+                        queue,
                         &BlurPassParams {
                             source: p.blur_a,
                             target: p.blur_b,
@@ -1169,9 +1174,10 @@ pub(crate) fn blur_region(
                             filter_space: p.filter_space,
                         },
                     );
-                    blur.encode_vertical_pass(
+                    blur.encode_vertical_pass_pooled(
                         encoder,
                         device,
+                        queue,
                         &BlurPassParams {
                             source: p.blur_b,
                             target: p.blur_a,
