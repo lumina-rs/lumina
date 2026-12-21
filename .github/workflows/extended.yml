@@ -168,10 +168,11 @@ jobs:
   # Miri verification over pure-CPU reactive graph (`Rc<RefCell<...>>`
   # aliasing), motion continuity, and math modules. Runs with full isolation
   # and leak detection enabled:
+  # - `MIRIFLAGS=-Zmiri-deterministic-floats`: disables Miri's intentional
+  #   random ULP float noise on `exp`/`sin`/`cos` so tight spring precision
+  #   assertions never flake while preserving full memory/aliasing/leak checks.
   # - `--skip proptests`: proptest probes `getcwd` for regression files under isolation.
   # - `--skip computed_cycle_hits_guard`: deliberately constructs an `Rc` cycle to test the cycle panic guard.
-  # - `--skip spring_moves_each_axis_as_its_own_spring` / `--skip the_longest_spring_pulls_on_nothing_and_keeps_its_velocity`:
-  #   assert bitwise float `==` across `exp`/`sin` calls where Miri injects intentional ULP nondeterminism.
   miri:
     runs-on: ubuntu-latest
     steps:
@@ -182,12 +183,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: >
+      - env:
+          MIRIFLAGS: "-Zmiri-deterministic-floats"
+        run: >
           cargo miri test --no-default-features --lib --
           --skip proptests
           --skip computed_cycle_hits_guard
-          --skip spring_moves_each_axis_as_its_own_spring
-          --skip the_longest_spring_pulls_on_nothing_and_keeps_its_velocity
           api::state::
           continuity::
           math::spring::
