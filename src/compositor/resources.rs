@@ -28,6 +28,8 @@ pub struct ViewTreeTarget {
     /// through one of [`level_views`](Self::level_views), because a colour
     /// attachment covers exactly one level.
     pub view: wgpu::TextureView,
+    /// Non-sRGB alias view of the base level when `format.is_srgb()`.
+    pub(crate) raw_view: Option<wgpu::TextureView>,
     /// Width in physical pixels.
     pub width: u32,
     /// Height in physical pixels.
@@ -81,6 +83,12 @@ impl ViewTreeTarget {
             1,
             crate::backend::textures::calculate_mip_levels(width, height),
         );
+        let raw_format = format.is_srgb().then(|| format.remove_srgb_suffix());
+        let view_formats_storage = raw_format.map(|f| [f]);
+        let view_formats: &[wgpu::TextureFormat] = view_formats_storage
+            .as_ref()
+            .map_or(&[], |formats| formats.as_slice());
+
         let texture = allocate::texture(
             device,
             &wgpu::TextureDescriptor {
@@ -98,11 +106,19 @@ impl ViewTreeTarget {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+                view_formats,
             },
         )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let raw_view = raw_format.map(|fmt| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(fmt),
+                base_mip_level: 0,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        });
         let level_views = (0..mip_levels)
             .map(|level| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
@@ -117,6 +133,7 @@ impl ViewTreeTarget {
         Ok(Self {
             texture,
             view,
+            raw_view,
             width,
             height,
             mip_levels,

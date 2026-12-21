@@ -637,6 +637,7 @@ pub(crate) fn run_backdrop_sub_pass(
     regions: &[BackdropRegion],
     indices: &[RegionIndex],
     source_view: &wgpu::TextureView,
+    source_raw_view: Option<&wgpu::TextureView>,
     source_dims_physical: (u32, u32),
     target: BackdropCompositeTarget<'_>,
     scale_factor: f32,
@@ -684,6 +685,7 @@ pub(crate) fn run_backdrop_sub_pass(
             region,
             *region_index,
             source_view,
+            source_raw_view,
             source_dims_physical,
             (logical_width, logical_height),
             &target,
@@ -710,6 +712,7 @@ fn encode_one_region(
     region: &BackdropRegion,
     region_index: RegionIndex,
     source_view: &wgpu::TextureView,
+    source_raw_view: Option<&wgpu::TextureView>,
     source_dims_physical: (u32, u32),
     logical_size: (f32, f32),
     target: &BackdropCompositeTarget<'_>,
@@ -766,7 +769,7 @@ fn encode_one_region(
         in_a
     } else {
         // ----- Pass 1: Blit scene region into the blur pool -----------------
-        let (blur_a_view, blur_b_view, blur_w, blur_h) = {
+        let (blur_a_view, blur_b_view, blur_a_raw_view, blur_w, blur_h) = {
             let pool = resources
                 .region_blur_pool
                 .as_ref()
@@ -775,6 +778,7 @@ fn encode_one_region(
             (
                 pool.blur_a_view(region_pool_index).clone(),
                 pool.blur_b_view(region_pool_index).clone(),
+                pool.blur_a_raw_view(region_pool_index).cloned(),
                 w,
                 h,
             )
@@ -789,6 +793,10 @@ fn encode_one_region(
             && crate::backend::pipelines::written_texel_box(placed.dest_rect, blur_w, blur_h)
                 .is_some();
 
+        let raw_capture = (config.filter_space == crate::backend::BlendSpace::Srgb)
+            .then(|| source_raw_view.zip(blur_a_raw_view.as_ref()))
+            .flatten();
+
         if can_scissor_pass1 {
             let [dx, dy, dw, dh] = placed.dest_rect;
             let sx = dx.floor().max(0.0) as u32;
@@ -796,21 +804,61 @@ fn encode_one_region(
             let sw = ((dx + dw).ceil() - dx.floor().max(0.0)).max(1.0) as u32;
             let sh = ((dy + dh).ceil() - dy.floor().max(0.0)).max(1.0) as u32;
             let is_partial = sx > 0 || sy > 0 || sw < blur_w || sh < blur_h;
-            resources.blit_pipeline.encode_copy_opaque_isolated(
+            if let Some((raw_src, raw_dst)) = raw_capture {
+                resources.blit_pipeline.encode_copy_opaque_isolated_raw(
+                    encoder,
+                    queue,
+                    device,
+                    &BlitCopyParams {
+                        source: raw_src,
+                        target: raw_dst,
+                        viewport_width: blur_w,
+                        viewport_height: blur_h,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        clear: !is_partial,
+                        scissor_rect: is_partial.then_some([sx, sy, sw, sh]),
+                        source_rect: Some(source_uv),
+                        corner_radii: [0.0; 4],
+                        sdf_clip_rect: Some([0.0; 4]),
+                        dest_rect: Some(placed.dest_rect),
+                    },
+                );
+            } else {
+                resources.blit_pipeline.encode_copy_opaque_isolated(
+                    encoder,
+                    queue,
+                    device,
+                    &BlitCopyParams {
+                        source: source_view,
+                        target: &blur_a_view,
+                        viewport_width: blur_w,
+                        viewport_height: blur_h,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        clear: !is_partial,
+                        scissor_rect: is_partial.then_some([sx, sy, sw, sh]),
+                        source_rect: Some(source_uv),
+                        corner_radii: [0.0; 4],
+                        sdf_clip_rect: Some([0.0; 4]),
+                        dest_rect: Some(placed.dest_rect),
+                    },
+                );
+            }
+        } else if let Some((raw_src, raw_dst)) = raw_capture {
+            resources.blit_pipeline.encode_copy_isolated_raw(
                 encoder,
                 queue,
                 device,
                 &BlitCopyParams {
-                    source: source_view,
-                    target: &blur_a_view,
+                    source: raw_src,
+                    target: raw_dst,
                     viewport_width: blur_w,
                     viewport_height: blur_h,
                     tint: [1.0, 1.0, 1.0, 1.0],
-                    clear: !is_partial,
-                    scissor_rect: is_partial.then_some([sx, sy, sw, sh]),
+                    clear: true,
+                    scissor_rect: None,
                     source_rect: Some(source_uv),
                     corner_radii: [0.0; 4],
-                    sdf_clip_rect: Some([0.0; 4]),
+                    sdf_clip_rect: None,
                     dest_rect: Some(placed.dest_rect),
                 },
             );
@@ -996,7 +1044,41 @@ pub(crate) fn blur_region(
     p: &BlurRegionParams<'_>,
     fidelity: &mut FidelityReport,
 ) -> Result<bool, crate::backend::OverDeviceLimit> {
+    let raw_views = (p.filter_space == crate::backend::BlendSpace::Srgb)
+        .then(|| {
+            resources.region_blur_pool.as_ref().and_then(|pool| {
+                pool.blur_a_raw_view(p.region_slot)
+                    .zip(pool.blur_b_raw_view(p.region_slot))
+            })
+        })
+        .flatten();
+
     if let Some(progressive) = p.progressive {
+        if let Some((_, raw_b)) = raw_views
+            && let Some(pyramid) = resources.backdrop_pyramid.as_ref()
+            && let Some(source) = resources
+                .region_blur_pool
+                .as_ref()
+                .and_then(|pool| pool.blur_a_raw_pyramid(p.region_slot))
+        {
+            pyramid.encode_downsample_chain_raw(encoder, device, source);
+            let [u, v, w, h] = progressive.element_uv;
+            pyramid.encode_resolve_raw(
+                encoder,
+                device,
+                &crate::backend::pipelines::PyramidResolveParams {
+                    source,
+                    target: raw_b,
+                    ramp: progressive.ramp,
+                    element_origin: [u * p.blur_w as f32, v * p.blur_h as f32],
+                    element_size: [w * p.blur_w as f32, h * p.blur_h as f32],
+                    sigma_px: progressive.sigma_pool,
+                    variance_scale: crate::backend::pipelines::PYRAMID_VARIANCE_SCALE,
+                    filter_space: crate::backend::BlendSpace::Linear,
+                },
+            );
+            return Ok(false);
+        }
         let source = resources
             .region_blur_pool
             .as_ref()
@@ -1034,63 +1116,106 @@ pub(crate) fn blur_region(
     match crate::backend::pipelines::plan(p.preference, p.sigma_slot) {
         crate::backend::pipelines::BlurPlan::Gaussian { sigma } => {
             if let Some(ref blur) = resources.blur_pipeline {
-                blur.encode_horizontal_pass(
-                    encoder,
-                    device,
-                    &BlurPassParams {
-                        source: p.blur_a,
-                        target: p.blur_b,
-                        width: p.blur_w,
-                        height: p.blur_h,
-                        sigma,
-                        filter_space: p.filter_space,
-                    },
-                );
-                blur.encode_vertical_pass(
-                    encoder,
-                    device,
-                    &BlurPassParams {
-                        source: p.blur_b,
-                        target: p.blur_a,
-                        width: p.blur_w,
-                        height: p.blur_h,
-                        sigma,
-                        filter_space: p.filter_space,
-                    },
-                );
+                if let Some((raw_a, raw_b)) = raw_views {
+                    blur.encode_horizontal_pass_raw(
+                        encoder,
+                        device,
+                        &BlurPassParams {
+                            source: raw_a,
+                            target: raw_b,
+                            width: p.blur_w,
+                            height: p.blur_h,
+                            sigma,
+                            filter_space: crate::backend::BlendSpace::Linear,
+                        },
+                    );
+                    blur.encode_vertical_pass_raw(
+                        encoder,
+                        device,
+                        &BlurPassParams {
+                            source: raw_b,
+                            target: raw_a,
+                            width: p.blur_w,
+                            height: p.blur_h,
+                            sigma,
+                            filter_space: crate::backend::BlendSpace::Linear,
+                        },
+                    );
+                } else {
+                    blur.encode_horizontal_pass(
+                        encoder,
+                        device,
+                        &BlurPassParams {
+                            source: p.blur_a,
+                            target: p.blur_b,
+                            width: p.blur_w,
+                            height: p.blur_h,
+                            sigma,
+                            filter_space: p.filter_space,
+                        },
+                    );
+                    blur.encode_vertical_pass(
+                        encoder,
+                        device,
+                        &BlurPassParams {
+                            source: p.blur_b,
+                            target: p.blur_a,
+                            width: p.blur_w,
+                            height: p.blur_h,
+                            sigma,
+                            filter_space: p.filter_space,
+                        },
+                    );
+                }
                 return Ok(true);
             }
             tracing::debug!("Gaussian blur pipeline not available, falling back to Kawase");
             Ok(kawase_region(
-                resources, encoder, device, queue, p, fidelity,
+                resources, encoder, device, queue, p, raw_views, fidelity,
             ))
         }
         crate::backend::pipelines::BlurPlan::Kawase(_) => Ok(kawase_region(
-            resources, encoder, device, queue, p, fidelity,
+            resources, encoder, device, queue, p, raw_views, fidelity,
         )),
         crate::backend::pipelines::BlurPlan::DualFilter(plan) => {
-            if let Some(ref dual_filter) = resources.dual_filter_pipeline
-                && dual_filter.encode_blur_scissored_with_queue(
-                    encoder,
-                    device,
-                    queue,
-                    p.region_slot,
-                    p.blur_a,
-                    p.blur_b,
-                    p.blur_w,
-                    p.blur_h,
-                    plan,
-                    p.filter_space,
-                    p.active_rect,
-                )?
-            {
-                if !crate::backend::pipelines::dual_filter_reaches(p.sigma_slot) {
-                    fidelity.note_degraded(Degraded::BlurReach, 1);
+            if let Some(ref dual_filter) = resources.dual_filter_pipeline {
+                let ran = if let Some((raw_a, raw_b)) = raw_views {
+                    dual_filter.encode_blur_scissored_with_queue_raw(
+                        encoder,
+                        device,
+                        queue,
+                        p.region_slot,
+                        raw_a,
+                        raw_b,
+                        p.blur_w,
+                        p.blur_h,
+                        plan,
+                        p.active_rect,
+                    )?
+                } else {
+                    dual_filter.encode_blur_scissored_with_queue(
+                        encoder,
+                        device,
+                        queue,
+                        p.region_slot,
+                        p.blur_a,
+                        p.blur_b,
+                        p.blur_w,
+                        p.blur_h,
+                        plan,
+                        p.filter_space,
+                        p.active_rect,
+                    )?
+                };
+                if ran {
+                    if !crate::backend::pipelines::dual_filter_reaches(p.sigma_slot) {
+                        fidelity.note_degraded(Degraded::BlurReach, 1);
+                    }
+                    return Ok(false);
                 }
-                return Ok(false);
             }
             Ok(kawase_region(
-                resources, encoder, device, queue, p, fidelity,
+                resources, encoder, device, queue, p, raw_views, fidelity,
             ))
         }
     }
@@ -1105,6 +1230,7 @@ fn kawase_region(
     device: &wgpu::Device,
     queue: Option<&wgpu::Queue>,
     p: &BlurRegionParams<'_>,
+    raw_views: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     fidelity: &mut FidelityReport,
 ) -> bool {
     let Some(ref kawase) = resources.kawase_pipeline else {
@@ -1124,18 +1250,32 @@ fn kawase_region(
             offset_scale: 1.0,
         }
     });
-    kawase.encode_blur_scissored_with_queue(
-        encoder,
-        device,
-        queue,
-        p.blur_a,
-        p.blur_b,
-        p.blur_w,
-        p.blur_h,
-        plan,
-        p.filter_space,
-        p.active_rect,
-    )
+    if let Some((raw_a, raw_b)) = raw_views {
+        kawase.encode_blur_scissored_with_queue_raw(
+            encoder,
+            device,
+            queue,
+            raw_a,
+            raw_b,
+            p.blur_w,
+            p.blur_h,
+            plan,
+            p.active_rect,
+        )
+    } else {
+        kawase.encode_blur_scissored_with_queue(
+            encoder,
+            device,
+            queue,
+            p.blur_a,
+            p.blur_b,
+            p.blur_w,
+            p.blur_h,
+            plan,
+            p.filter_space,
+            p.active_rect,
+        )
+    }
 }
 /// Computes `(physical_rect, scissor_rect, physical_corner_radii)` for a
 /// backdrop region in screen-space physical pixels.

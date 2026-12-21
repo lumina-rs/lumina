@@ -383,6 +383,9 @@ pub struct RenderTarget {
     pub texture: wgpu::Texture,
     /// View for reading/sampling from this target
     pub view: wgpu::TextureView,
+    /// Non-sRGB alias view over the same bytes when `format.is_srgb()`, letting
+    /// gamma-space backdrop captures average encoded bytes in hardware.
+    pub(crate) raw_view: Option<wgpu::TextureView>,
     /// The texture format
     pub format: wgpu::TextureFormat,
     /// Width in pixels
@@ -400,6 +403,12 @@ impl RenderTarget {
         format: wgpu::TextureFormat,
         label: Option<&str>,
     ) -> Result<Self, OverDeviceLimit> {
+        let raw_format = format.is_srgb().then(|| format.remove_srgb_suffix());
+        let view_formats_storage = raw_format.map(|f| [f]);
+        let view_formats: &[wgpu::TextureFormat] = view_formats_storage
+            .as_ref()
+            .map_or(&[], |formats| formats.as_slice());
+
         let texture = allocate::texture(
             device,
             &wgpu::TextureDescriptor {
@@ -417,15 +426,22 @@ impl RenderTarget {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+                view_formats,
             },
         )?;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let raw_view = raw_format.map(|fmt| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(fmt),
+                ..Default::default()
+            })
+        });
 
         Ok(Self {
             texture,
             view,
+            raw_view,
             format,
             width,
             height,

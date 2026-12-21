@@ -215,6 +215,10 @@ pub struct BlitPipeline {
     /// source already contains the fully-composed image and any blending
     /// would corrupt the alpha channel.
     opaque_copy_pipeline: wgpu::RenderPipeline,
+    /// Non-sRGB counterparts of `copy_pipeline` and `opaque_copy_pipeline` when
+    /// `target_format.is_srgb()`, for gamma-space backdrop capture downsampling.
+    copy_pipeline_raw: Option<wgpu::RenderPipeline>,
+    opaque_copy_pipeline_raw: Option<wgpu::RenderPipeline>,
     /// Solid-color replace pipeline for clearing scissored partial-damage rects
     /// on persistent render targets without wiping undamaged pixels.
     solid_clear_pipeline: wgpu::RenderPipeline,
@@ -281,6 +285,33 @@ impl BlitPipeline {
             Some(wgpu::BlendState::REPLACE),
             None,
         );
+        let (copy_pipeline_raw, opaque_copy_pipeline_raw) = if target_format.is_srgb() {
+            let raw_format = target_format.remove_srgb_suffix();
+            (
+                Some(super::fullscreen_pipeline(
+                    device,
+                    "Blit Copy Pipeline (Alpha Blend, Raw sRGB)",
+                    &pipeline_layout,
+                    &shader,
+                    "fs_copy",
+                    raw_format,
+                    Some(wgpu::BlendState::ALPHA_BLENDING),
+                    None,
+                )),
+                Some(super::fullscreen_pipeline(
+                    device,
+                    "Blit Copy Pipeline (Opaque Replace, Raw sRGB)",
+                    &pipeline_layout,
+                    &shader,
+                    "fs_copy",
+                    raw_format,
+                    Some(wgpu::BlendState::REPLACE),
+                    None,
+                )),
+            )
+        } else {
+            (None, None)
+        };
 
         let solid_clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Blit Solid Clear Pipeline Layout"),
@@ -318,6 +349,8 @@ impl BlitPipeline {
         Self {
             copy_pipeline,
             opaque_copy_pipeline,
+            copy_pipeline_raw,
+            opaque_copy_pipeline_raw,
             solid_clear_pipeline,
             uniform_buffer,
             uniform_bind_group,
@@ -519,20 +552,34 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
         opaque: bool,
+        raw: bool,
     ) {
         let uniforms = Self::copy_uniforms(params, true);
-        let (pipeline, uniform_label, pass_label) = if opaque {
-            (
+        let (pipeline, uniform_label, pass_label) = match (opaque, raw) {
+            (true, true) => (
+                self.opaque_copy_pipeline_raw
+                    .as_ref()
+                    .unwrap_or(&self.opaque_copy_pipeline),
+                "Blit Opaque Uniform Slot",
+                "Blit Copy Pass (Opaque, Raw sRGB)",
+            ),
+            (true, false) => (
                 &self.opaque_copy_pipeline,
                 "Blit Opaque Uniform Slot",
                 "Blit Copy Pass (Opaque)",
-            )
-        } else {
-            (
+            ),
+            (false, true) => (
+                self.copy_pipeline_raw
+                    .as_ref()
+                    .unwrap_or(&self.copy_pipeline),
+                "Blit Uniform Slot",
+                "Blit Copy Pass (Isolated, Raw sRGB)",
+            ),
+            (false, false) => (
                 &self.copy_pipeline,
                 "Blit Uniform Slot",
                 "Blit Copy Pass (Isolated)",
-            )
+            ),
         };
         let temp_uniform_bind_group =
             self.isolated_uniform_pool
@@ -575,7 +622,20 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, queue, device, params, false);
+        self.encode_copy_isolated_inner(encoder, queue, device, params, false, false);
+    }
+
+    /// Like [`encode_copy_isolated`](Self::encode_copy_isolated), targeting the
+    /// non-sRGB alias view of an sRGB texture so hardware downsampling averages
+    /// gamma-encoded bytes directly.
+    pub(crate) fn encode_copy_isolated_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+    ) {
+        self.encode_copy_isolated_inner(encoder, queue, device, params, false, true);
     }
 
     /// Encodes a fullscreen blit using the opaque (non-blending) pipeline.
@@ -599,7 +659,19 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, queue, device, params, true);
+        self.encode_copy_isolated_inner(encoder, queue, device, params, true, false);
+    }
+
+    /// Like [`encode_copy_opaque_isolated`](Self::encode_copy_opaque_isolated),
+    /// targeting the non-sRGB alias view of an sRGB texture.
+    pub(crate) fn encode_copy_opaque_isolated_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+    ) {
+        self.encode_copy_isolated_inner(encoder, queue, device, params, true, true);
     }
 
     /// Clears only `scissor_rect` (`[x, y, width, height]` in physical pixels) on

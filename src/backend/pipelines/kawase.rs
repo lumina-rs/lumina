@@ -81,6 +81,10 @@ pub struct KawaseBlurParams<'a> {
 pub struct KawasePipeline {
     pipeline: wgpu::RenderPipeline,
     pipeline_gamma: wgpu::RenderPipeline,
+    /// Non-sRGB variant of `pipeline` (`fs_main`) when `target_format.is_srgb()`,
+    /// letting gamma-space Kawase passes average encoded bytes directly in
+    /// hardware without per-tap transfer functions.
+    pipeline_raw: Option<wgpu::RenderPipeline>,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -143,12 +147,25 @@ impl KawasePipeline {
             None,
             None,
         );
+        let pipeline_raw = target_format.is_srgb().then(|| {
+            super::fullscreen_pipeline(
+                device,
+                "Kawase Pipeline (Raw sRGB)",
+                &pipeline_layout,
+                &shader,
+                "fs_main",
+                target_format.remove_srgb_suffix(),
+                None,
+                None,
+            )
+        });
         let sampler = super::linear_clamp_sampler(device, "Kawase Sampler");
 
         Self {
             target_format,
             pipeline,
             pipeline_gamma,
+            pipeline_raw,
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
@@ -248,6 +265,67 @@ impl KawasePipeline {
         plan: super::KawasePlan,
         filter_space: crate::backend::BlendSpace,
         active_rect: Option<[f32; 4]>,
+    ) -> bool {
+        self.encode_blur_scissored_inner(
+            encoder,
+            device,
+            queue,
+            blur_a,
+            blur_b,
+            width,
+            height,
+            plan,
+            filter_space,
+            active_rect,
+            false,
+        )
+    }
+
+    /// Scissored Kawase blur targeting non-sRGB alias views of sRGB textures,
+    /// averaging encoded bytes directly in hardware without per-tap sRGB
+    /// transfer functions.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_blur_scissored_with_queue_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        blur_a_raw: &wgpu::TextureView,
+        blur_b_raw: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::KawasePlan,
+        active_rect: Option<[f32; 4]>,
+    ) -> bool {
+        self.encode_blur_scissored_inner(
+            encoder,
+            device,
+            queue,
+            blur_a_raw,
+            blur_b_raw,
+            width,
+            height,
+            plan,
+            crate::backend::BlendSpace::Linear,
+            active_rect,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_blur_scissored_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        blur_a: &wgpu::TextureView,
+        blur_b: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::KawasePlan,
+        filter_space: crate::backend::BlendSpace,
+        active_rect: Option<[f32; 4]>,
+        raw: bool,
     ) -> bool {
         let iterations = plan.iterations.clamp(1, super::KAWASE_MAX_ITERATIONS);
         let mut result_in_a = false;
@@ -355,14 +433,18 @@ impl KawasePipeline {
                 render_pass.set_scissor_rect(sx, sy, sw, sh);
             }
 
-            let effective = crate::backend::BlendSpace::effective_filter_space(
-                filter_space,
-                crate::backend::BlendSpace::of_format(self.target_format),
-            );
-            let pipeline = if effective.is_linear() {
-                &self.pipeline
+            let pipeline = if raw {
+                self.pipeline_raw.as_ref().unwrap_or(&self.pipeline)
             } else {
-                &self.pipeline_gamma
+                let effective = crate::backend::BlendSpace::effective_filter_space(
+                    filter_space,
+                    crate::backend::BlendSpace::of_format(self.target_format),
+                );
+                if effective.is_linear() {
+                    &self.pipeline
+                } else {
+                    &self.pipeline_gamma
+                }
             };
 
             render_pass.set_pipeline(pipeline);

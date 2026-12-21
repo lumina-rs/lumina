@@ -69,8 +69,30 @@ struct MipLevel {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    /// Non-sRGB alias view and bind group when `target_format` is sRGB, so
+    /// gamma-space DualFilter averages encoded bytes directly in hardware.
+    raw_view: Option<wgpu::TextureView>,
+    raw_bind_group: Option<wgpu::BindGroup>,
     width: u32,
     height: u32,
+}
+
+impl MipLevel {
+    fn view(&self, use_raw: bool) -> &wgpu::TextureView {
+        if use_raw {
+            self.raw_view.as_ref().unwrap_or(&self.view)
+        } else {
+            &self.view
+        }
+    }
+
+    fn bind_group(&self, use_raw: bool) -> &wgpu::BindGroup {
+        if use_raw {
+            self.raw_bind_group.as_ref().unwrap_or(&self.bind_group)
+        } else {
+            &self.bind_group
+        }
+    }
 }
 
 /// One region's reusable downsample/upsample mip chain.
@@ -102,8 +124,10 @@ struct MipPyramid {
 pub struct DualFilterPipeline {
     downsample_pipeline: wgpu::RenderPipeline,
     downsample_pipeline_gamma: wgpu::RenderPipeline,
+    downsample_pipeline_raw: Option<wgpu::RenderPipeline>,
     upsample_pipeline: wgpu::RenderPipeline,
     upsample_pipeline_gamma: wgpu::RenderPipeline,
+    upsample_pipeline_raw: Option<wgpu::RenderPipeline>,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -193,13 +217,42 @@ impl DualFilterPipeline {
             None,
             None,
         );
+        let (downsample_pipeline_raw, upsample_pipeline_raw) = if target_format.is_srgb() {
+            let raw_format = target_format.remove_srgb_suffix();
+            (
+                Some(super::fullscreen_pipeline(
+                    device,
+                    "DualFilter Downsample Pipeline (Raw sRGB)",
+                    &pipeline_layout,
+                    &shader,
+                    "fs_downsample",
+                    raw_format,
+                    None,
+                    None,
+                )),
+                Some(super::fullscreen_pipeline(
+                    device,
+                    "DualFilter Upsample Pipeline (Raw sRGB)",
+                    &pipeline_layout,
+                    &shader,
+                    "fs_upsample",
+                    raw_format,
+                    None,
+                    None,
+                )),
+            )
+        } else {
+            (None, None)
+        };
         let sampler = super::linear_clamp_sampler(device, "DualFilter Sampler");
 
         Self {
             downsample_pipeline,
             downsample_pipeline_gamma,
+            downsample_pipeline_raw,
             upsample_pipeline,
             upsample_pipeline_gamma,
+            upsample_pipeline_raw,
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
@@ -248,6 +301,14 @@ impl DualFilterPipeline {
         let mut built = Vec::with_capacity(levels);
         let mut w = width;
         let mut h = height;
+        let raw_format = self
+            .target_format
+            .is_srgb()
+            .then(|| self.target_format.remove_srgb_suffix());
+        let view_formats: &[wgpu::TextureFormat] = match &raw_format {
+            Some(fmt) => std::slice::from_ref(fmt),
+            None => &[],
+        };
         for i in 0..levels {
             // Level 0 matches the source resolution; each deeper level halves it.
             if i > 0 {
@@ -269,7 +330,7 @@ impl DualFilterPipeline {
                     format: self.target_format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
+                    view_formats,
                 },
             )?;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -280,10 +341,30 @@ impl DualFilterPipeline {
                 &view,
                 &self.sampler,
             );
+            let (raw_view, raw_bind_group) = match raw_format {
+                Some(fmt) => {
+                    let rv = texture.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("DualFilter Region Mip (Raw)"),
+                        format: Some(fmt),
+                        ..Default::default()
+                    });
+                    let rbg = super::sampled_texture_bind_group(
+                        device,
+                        &self.texture_bind_group_layout,
+                        "DualFilter Mip Bind Group (Raw Cached)",
+                        &rv,
+                        &self.sampler,
+                    );
+                    (Some(rv), Some(rbg))
+                }
+                None => (None, None),
+            };
             built.push(MipLevel {
                 texture,
                 view,
                 bind_group,
+                raw_view,
+                raw_bind_group,
                 width: w,
                 height: h,
             });
@@ -384,6 +465,72 @@ impl DualFilterPipeline {
         filter_space: crate::backend::BlendSpace,
         active_rect: Option<[f32; 4]>,
     ) -> Result<bool, crate::backend::OverDeviceLimit> {
+        self.encode_blur_inner(
+            encoder,
+            device,
+            queue,
+            region_slot,
+            source,
+            target,
+            width,
+            height,
+            plan,
+            filter_space,
+            active_rect,
+            false,
+        )
+    }
+
+    /// Scissored DualFilter blur over non-sRGB alias views of sRGB textures,
+    /// so every between-texel hardware filter tap averages encoded bytes directly.
+    ///
+    /// Callers must pass non-sRGB views matching `target_format.remove_srgb_suffix()`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_blur_scissored_with_queue_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        region_slot: usize,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::DualFilterPlan,
+        active_rect: Option<[f32; 4]>,
+    ) -> Result<bool, crate::backend::OverDeviceLimit> {
+        self.encode_blur_inner(
+            encoder,
+            device,
+            queue,
+            region_slot,
+            source,
+            target,
+            width,
+            height,
+            plan,
+            crate::backend::BlendSpace::Linear,
+            active_rect,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_blur_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: Option<&wgpu::Queue>,
+        region_slot: usize,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        plan: super::DualFilterPlan,
+        filter_space: crate::backend::BlendSpace,
+        active_rect: Option<[f32; 4]>,
+        use_raw: bool,
+    ) -> Result<bool, crate::backend::OverDeviceLimit> {
         let levels = (plan.levels.max(1) as usize).min(MAX_MIP_LEVELS);
         self.ensure_pyramid(device, region_slot, width, height, levels)?;
 
@@ -428,9 +575,10 @@ impl DualFilterPipeline {
             device,
             queue,
             true,
+            use_raw,
             filter_space,
             &source_bg,
-            &m0.view,
+            m0.view(use_raw),
             m0.width,
             m0.height,
             offset,
@@ -448,9 +596,10 @@ impl DualFilterPipeline {
                 device,
                 queue,
                 true,
+                use_raw,
                 filter_space,
-                &src.bind_group,
-                &dst.view,
+                src.bind_group(use_raw),
+                dst.view(use_raw),
                 dst.width,
                 dst.height,
                 offset,
@@ -470,9 +619,10 @@ impl DualFilterPipeline {
                 device,
                 queue,
                 false,
+                use_raw,
                 filter_space,
-                &src.bind_group,
-                &dst.view,
+                src.bind_group(use_raw),
+                dst.view(use_raw),
                 dst.width,
                 dst.height,
                 offset,
@@ -489,8 +639,9 @@ impl DualFilterPipeline {
             device,
             queue,
             false,
+            use_raw,
             filter_space,
-            &m0.bind_group,
+            m0.bind_group(use_raw),
             target,
             width,
             height,
@@ -511,6 +662,7 @@ impl DualFilterPipeline {
         device: &wgpu::Device,
         queue: Option<&wgpu::Queue>,
         downsample: bool,
+        use_raw: bool,
         filter_space: crate::backend::BlendSpace,
         source_bind_group: &wgpu::BindGroup,
         target: &wgpu::TextureView,
@@ -551,15 +703,28 @@ impl DualFilterPipeline {
             ),
         };
 
-        let effective = crate::backend::BlendSpace::effective_filter_space(
-            filter_space,
-            crate::backend::BlendSpace::of_format(self.target_format),
-        );
-        let pipeline = match (downsample, effective.is_linear()) {
-            (true, true) => &self.downsample_pipeline,
-            (true, false) => &self.downsample_pipeline_gamma,
-            (false, true) => &self.upsample_pipeline,
-            (false, false) => &self.upsample_pipeline_gamma,
+        let pipeline = if use_raw {
+            match (
+                downsample,
+                self.downsample_pipeline_raw.as_ref(),
+                self.upsample_pipeline_raw.as_ref(),
+            ) {
+                (true, Some(p), _) => p,
+                (false, _, Some(p)) => p,
+                (true, None, _) => &self.downsample_pipeline,
+                (false, _, None) => &self.upsample_pipeline,
+            }
+        } else {
+            let effective = crate::backend::BlendSpace::effective_filter_space(
+                filter_space,
+                crate::backend::BlendSpace::of_format(self.target_format),
+            );
+            match (downsample, effective.is_linear()) {
+                (true, true) => &self.downsample_pipeline,
+                (true, false) => &self.downsample_pipeline_gamma,
+                (false, true) => &self.upsample_pipeline,
+                (false, false) => &self.upsample_pipeline_gamma,
+            }
         };
 
         let is_partial_scissor = scissor

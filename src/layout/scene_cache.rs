@@ -141,6 +141,7 @@ pub(super) fn hash_traversal_context(
     paper: Option<[f32; 3]>,
     inherited_text_color: Option<crate::api::Color>,
     inherited_font_family: Option<&str>,
+    inherited_typography: crate::api::TextMetricOverrides,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -238,10 +239,11 @@ pub(super) fn hash_traversal_context(
         .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
         .hash(&mut hasher);
 
-    // Inherited font family: a keyed subtree's cached text bakes in the family
-    // inherited from its ancestors, so changing an ancestor's font family must
-    // invalidate the fragment.
+    // Inherited font family and typography: a keyed subtree's cached text
+    // bakes in the family and metrics inherited from its ancestors, so
+    // changing any of them must invalidate the fragment.
     inherited_font_family.hash(&mut hasher);
+    inherited_typography.hash_fields(&mut hasher);
 
     hasher.finish()
 }
@@ -751,6 +753,7 @@ mod tests {
         use crate::api::PerspectiveCamera;
         use crate::layout::types::ScrollContent::Layered;
 
+        use crate::api::TextMetricOverrides;
         let none = hash_traversal_context(
             None,
             None,
@@ -765,6 +768,7 @@ mod tests {
             None,
             None,
             None,
+            TextMetricOverrides::default(),
         );
         let cam_a = hash_traversal_context(
             None,
@@ -783,6 +787,7 @@ mod tests {
             None,
             None,
             None,
+            TextMetricOverrides::default(),
         );
         let cam_b = hash_traversal_context(
             None,
@@ -801,6 +806,7 @@ mod tests {
             None,
             None,
             None,
+            TextMetricOverrides::default(),
         );
         // A cached fragment bakes the camera its quads were emitted under;
         // declaring, moving, or removing an ancestor camera must miss.
@@ -830,6 +836,7 @@ mod tests {
             None,
             None,
             None,
+            crate::api::TextMetricOverrides::default(),
         );
         let with_a = hash_traversal_context(
             None,
@@ -845,6 +852,7 @@ mod tests {
             None,
             None,
             None,
+            crate::api::TextMetricOverrides::default(),
         );
         let with_b = hash_traversal_context(
             None,
@@ -860,6 +868,7 @@ mod tests {
             None,
             None,
             None,
+            crate::api::TextMetricOverrides::default(),
         );
 
         // Gaining a filter, and changing its chain, both shift the hash — so a
@@ -883,6 +892,7 @@ mod tests {
                 None,
                 None,
                 None,
+                crate::api::TextMetricOverrides::default(),
             ),
             "stable for an unchanged region"
         );
@@ -909,6 +919,7 @@ mod tests {
             None,
             None,
             None,
+            crate::api::TextMetricOverrides::default(),
         );
         let inline = hash_traversal_context(
             None,
@@ -924,6 +935,7 @@ mod tests {
             None,
             None,
             None,
+            crate::api::TextMetricOverrides::default(),
         );
         assert_ne!(layered, inline);
     }
@@ -948,6 +960,7 @@ mod tests {
                 paper,
                 None,
                 None,
+                crate::api::TextMetricOverrides::default(),
             )
         };
         assert_ne!(on(None), on(Some([1.0; 3])));
@@ -976,6 +989,7 @@ mod tests {
                 None,
                 color,
                 None,
+                crate::api::TextMetricOverrides::default(),
             )
         };
         assert_ne!(with_color(None), with_color(Some(Color::WHITE)));
@@ -1009,6 +1023,7 @@ mod tests {
                 None,
                 None,
                 family,
+                crate::api::TextMetricOverrides::default(),
             )
         };
         assert_ne!(with_family(None), with_family(Some("Inter")));
@@ -1017,6 +1032,46 @@ mod tests {
             with_family(Some("JetBrains Mono"))
         );
         assert_eq!(with_family(Some("Inter")), with_family(Some("Inter")));
+    }
+
+    /// A keyed view's cached text bakes in the typography inherited from its ancestors.
+    #[test]
+    fn context_hash_tracks_inherited_typography() {
+        use crate::api::{FontWeight, TextMetricOverrides};
+        use crate::layout::types::ScrollContent::Layered;
+
+        let with_typo = |typo| {
+            hash_traversal_context(
+                None,
+                None,
+                &[],
+                None,
+                None,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                None,
+                None,
+                None,
+                typo,
+            )
+        };
+        let empty = TextMetricOverrides::default();
+        let small = TextMetricOverrides {
+            size: Some(12.0),
+            line_height: Some(16.0),
+            weight: Some(FontWeight::Medium),
+            letter_spacing: Some(0.25),
+        };
+        let large = TextMetricOverrides {
+            size: Some(18.0),
+            ..small
+        };
+        assert_ne!(with_typo(empty), with_typo(small));
+        assert_ne!(with_typo(small), with_typo(large));
+        assert_eq!(with_typo(small), with_typo(small));
     }
 
     /// A keyed subtree under a rotated ancestor bakes in that rotation.
@@ -1039,6 +1094,7 @@ mod tests {
                 None,
                 None,
                 None,
+                crate::api::TextMetricOverrides::default(),
             )
         };
         assert_ne!(at(0.0), at(0.5));
@@ -1065,6 +1121,7 @@ mod tests {
                 None,
                 None,
                 None,
+                crate::api::TextMetricOverrides::default(),
             )
         };
         assert_ne!(with_vp(None), with_vp(Some([0.0, 0.0, 200.0, 100.0])));

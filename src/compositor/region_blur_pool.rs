@@ -69,6 +69,11 @@ struct ArrayTextures {
     level_views: Vec<Vec<wgpu::TextureView>>,
     /// Per-layer views over every level, for a pyramid resolve to sample.
     full_views: Vec<wgpu::TextureView>,
+    /// Non-sRGB alias views over the same storage when `format.is_srgb()`,
+    /// letting gamma-space blurs average encoded bytes directly in hardware.
+    raw_base_views: Vec<wgpu::TextureView>,
+    raw_level_views: Vec<Vec<wgpu::TextureView>>,
+    raw_full_views: Vec<wgpu::TextureView>,
 }
 
 /// Creates a texture array with per-layer views, `mip_levels` deep.
@@ -81,6 +86,12 @@ fn create_texture_array(
     format: wgpu::TextureFormat,
     label: &str,
 ) -> Result<ArrayTextures, OverDeviceLimit> {
+    let raw_format = format.is_srgb().then(|| format.remove_srgb_suffix());
+    let view_formats_storage = raw_format.map(|f| [f]);
+    let view_formats: &[wgpu::TextureFormat] = view_formats_storage
+        .as_ref()
+        .map_or(&[], |formats| formats.as_slice());
+
     let texture = allocate::texture(
         device,
         &wgpu::TextureDescriptor {
@@ -98,16 +109,19 @@ fn create_texture_array(
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+            view_formats,
         },
     )?;
 
     // Every view is a plain 2D view of one layer, so the existing single-texture
     // pipelines bind them unchanged.
-    let layer_view = |layer: usize, base_mip_level: u32, mip_level_count: Option<u32>| {
+    let layer_view = |fmt: wgpu::TextureFormat,
+                      layer: usize,
+                      base_mip_level: u32,
+                      mip_level_count: Option<u32>| {
         texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some(&format!("{label} Layer {layer} Mip {base_mip_level}")),
-            format: Some(format),
+            format: Some(fmt),
             dimension: Some(wgpu::TextureViewDimension::D2),
             usage: None,
             aspect: wgpu::TextureAspect::All,
@@ -120,20 +134,41 @@ fn create_texture_array(
     let level_views: Vec<Vec<wgpu::TextureView>> = (0..layers)
         .map(|layer| {
             (0..mip_levels.max(1))
-                .map(|level| layer_view(layer, level, Some(1)))
+                .map(|level| layer_view(format, layer, level, Some(1)))
                 .collect()
         })
         .collect();
     let base_views = level_views.iter().map(|levels| levels[0].clone()).collect();
     let full_views = (0..layers)
-        .map(|layer| layer_view(layer, 0, None))
+        .map(|layer| layer_view(format, layer, 0, None))
         .collect();
+
+    let (raw_base_views, raw_level_views, raw_full_views) = match raw_format {
+        Some(raw_fmt) => {
+            let raw_levels: Vec<Vec<wgpu::TextureView>> = (0..layers)
+                .map(|layer| {
+                    (0..mip_levels.max(1))
+                        .map(|level| layer_view(raw_fmt, layer, level, Some(1)))
+                        .collect()
+                })
+                .collect();
+            let raw_base = raw_levels.iter().map(|levels| levels[0].clone()).collect();
+            let raw_full = (0..layers)
+                .map(|layer| layer_view(raw_fmt, layer, 0, None))
+                .collect();
+            (raw_base, raw_levels, raw_full)
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
 
     Ok(ArrayTextures {
         texture,
         base_views,
         level_views,
         full_views,
+        raw_base_views,
+        raw_level_views,
+        raw_full_views,
     })
 }
 
@@ -372,6 +407,23 @@ impl RegionBlurPool {
         })
     }
 
+    /// Array A's non-sRGB mip pyramid for one region when the pool uses an
+    /// sRGB format, or `None` otherwise.
+    pub(crate) fn blur_a_raw_pyramid(
+        &self,
+        index: usize,
+    ) -> Option<crate::backend::pipelines::PyramidTarget<'_>> {
+        if self.mip_levels <= 1 || index >= self.blur_a.raw_full_views.len() {
+            return None;
+        }
+        Some(crate::backend::pipelines::PyramidTarget {
+            view: &self.blur_a.raw_full_views[index],
+            level_views: &self.blur_a.raw_level_views[index],
+            width: self.width,
+            height: self.height,
+        })
+    }
+
     /// Returns the blur_a view for a specific region index.
     ///
     /// # Panics
@@ -388,6 +440,18 @@ impl RegionBlurPool {
     #[inline]
     pub fn blur_b_view(&self, index: usize) -> &wgpu::TextureView {
         &self.blur_b.base_views[index]
+    }
+
+    /// Returns the non-sRGB alias view of `blur_a` when the pool's format is sRGB.
+    #[inline]
+    pub(crate) fn blur_a_raw_view(&self, index: usize) -> Option<&wgpu::TextureView> {
+        self.blur_a.raw_base_views.get(index)
+    }
+
+    /// Returns the non-sRGB alias view of `blur_b` when the pool's format is sRGB.
+    #[inline]
+    pub(crate) fn blur_b_raw_view(&self, index: usize) -> Option<&wgpu::TextureView> {
+        self.blur_b.raw_base_views.get(index)
     }
 
     /// Returns the maximum number of regions this pool can handle.

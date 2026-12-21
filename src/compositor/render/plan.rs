@@ -310,6 +310,9 @@ pub enum Effect {
         /// Optional destination rect `[x, y, width, height]` in target pixels for
         /// 1:1 slot placement (`None` fills the entire target).
         dest_rect: Option<[f32; 4]>,
+        /// Copy through non-sRGB alias views when both ends are sRGB textures,
+        /// so downsampled backdrop captures average encoded bytes in gamma space.
+        raw_srgb: bool,
     },
 }
 

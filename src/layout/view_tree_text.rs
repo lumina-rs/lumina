@@ -20,12 +20,17 @@ use crate::api::text_content::{TextContent, TextOverflow};
 /// exactly must not break by rounding — so the modes that break or
 /// truncate do so at the box. Clip shapes at the text's own width — nothing
 /// breaks, the overflow is clipped at render time.
-pub(super) fn shaping_width(tc: &TextContent, intrinsic_width: f32, content_width: f32) -> f32 {
+pub(super) fn shaping_width(
+    tc: &TextContent,
+    intrinsic_width: f32,
+    content_width: f32,
+    letter_spacing: f32,
+) -> f32 {
     match tc.overflow {
         TextOverflow::Clip => intrinsic_width,
         TextOverflow::Wrap { .. } | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-            let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing);
-            match breaking_width(tc, intrinsic_width, content_width) {
+            let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, letter_spacing);
+            match breaking_width(tc, intrinsic_width, content_width, letter_spacing) {
                 Some(width) => width,
                 None if intrinsic_width + 1.0 > content_width => {
                     intrinsic_width.max(content_width) - spacing + 1.0
@@ -49,11 +54,13 @@ pub(super) fn aligned_width(
     measured_width: f32,
     intrinsic_width: f32,
     content_width: f32,
+    letter_spacing: f32,
 ) -> f32 {
     let ellipsized = matches!(
         tc.overflow,
         TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-    ) && breaking_width(tc, intrinsic_width, content_width).is_some();
+    ) && breaking_width(tc, intrinsic_width, content_width, letter_spacing)
+        .is_some();
     if ellipsized {
         content_width
     } else {
@@ -70,11 +77,12 @@ pub(super) fn breaking_width(
     tc: &TextContent,
     intrinsic_width: f32,
     content_width: f32,
+    letter_spacing: f32,
 ) -> Option<f32> {
     if intrinsic_width <= content_width + 1.0 {
         return None;
     }
-    let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, tc.letter_spacing);
+    let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, letter_spacing);
     Some((content_width - spacing + 0.5).max(0.0))
 }
 
@@ -1670,5 +1678,88 @@ mod tests {
         assert!(wrapped_items[0].align_in_buffer);
         assert_eq!(wrapped_items[0].direction, ResolvedDirection::Rtl);
         assert_eq!(wrapped_items[0].align, TextAlign::Start);
+    }
+
+    #[test]
+    fn style_typography_inherits_to_nested_body_text_and_respects_overrides_and_tiers() {
+        use crate::api::design::{TextMetrics, TextTier};
+        use crate::api::text_content::FontWeight;
+
+        let cell_font = TextMetrics {
+            size: 11.0,
+            line_height: 15.0,
+            weight: FontWeight::Medium,
+            letter_spacing: 0.4,
+        };
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(400.0)
+                    .height(200.0)
+                    .column()
+                    .typography(cell_font),
+            )
+            // Nested body text inherits all four metrics from ancestor Style::typography.
+            .child(View::new().child(View::new().key("inherited").text("Nested body")))
+            // Nested container overriding only font_size clears ancestor line_height
+            // so leading scales proportionally instead of clipping to 15px.
+            .child(
+                View::new()
+                    .style(Style::new().font_size(28.0))
+                    .child(View::new().key("rescaled").text("Scaled")),
+            )
+            // Explicit leaf font_size wins while still inheriting weight & tracking.
+            .child(
+                View::new()
+                    .key("leaf-override")
+                    .text("Custom")
+                    .font_size(21.0),
+            )
+            // Non-Body tier keeps its own ramp metrics untouched by container typography.
+            .child(
+                View::new()
+                    .key("heading-tier")
+                    .text("Heading")
+                    .text_tier(TextTier::Heading),
+            );
+
+        let tree = make_tree_with_text(root, 400.0, 200.0);
+        let items = flat_text(&tree, None, true);
+        let find = |text: &str| {
+            items
+                .iter()
+                .find(|t| t.text == text)
+                .unwrap_or_else(|| panic!("missing text item {text:?}"))
+        };
+
+        let inherited = find("Nested body");
+        assert!((inherited.font_size - 11.0).abs() < 1e-4);
+        assert!((inherited.line_height - 15.0).abs() < 1e-4);
+        assert_eq!(inherited.font_weight, Some(FontWeight::Medium.to_value()));
+        assert!((inherited.letter_spacing - 0.4).abs() < 1e-4);
+
+        // Layout measurement also used the inherited 11px size & 15px line height.
+        let inherited_id = tree.find_view_by_key("inherited").unwrap();
+        let inherited_bounds = tree.get_bounds(inherited_id).unwrap();
+        assert!((inherited_bounds.height - 15.0).abs() < 0.5);
+
+        let rescaled = find("Scaled");
+        assert!((rescaled.font_size - 28.0).abs() < 1e-4);
+        // Default Body leading ratio is 1.4 → 28 * 1.4 = 39.2 (not clipped at 15.0).
+        assert!((rescaled.line_height - 39.2).abs() < 1e-2);
+        assert_eq!(rescaled.font_weight, Some(FontWeight::Medium.to_value()));
+        assert!((rescaled.letter_spacing - 0.4).abs() < 1e-4);
+
+        let leaf = find("Custom");
+        assert!((leaf.font_size - 21.0).abs() < 1e-4);
+        assert!((leaf.line_height - 29.4).abs() < 1e-2);
+        assert_eq!(leaf.font_weight, Some(FontWeight::Medium.to_value()));
+        assert!((leaf.letter_spacing - 0.4).abs() < 1e-4);
+
+        let heading = find("Heading");
+        assert!((heading.font_size - 16.0).abs() < 1e-4);
+        assert_eq!(heading.font_weight, Some(FontWeight::SemiBold.to_value()));
+        assert!((heading.letter_spacing - 0.0).abs() < 1e-4);
     }
 }

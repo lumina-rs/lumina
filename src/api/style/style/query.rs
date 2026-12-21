@@ -305,7 +305,7 @@ impl Style {
         self.subtree_opacity.to_bits().hash(hasher);
         self.exclude_from_scroll_cache.hash(hasher);
 
-        // Text color and font family
+        // Text color, font family, and inherited typography
         match &self.text_color {
             Some(c) => {
                 1u8.hash(hasher);
@@ -314,6 +314,7 @@ impl Style {
             None => 0u8.hash(hasher),
         }
         self.font_family.as_deref().hash(hasher);
+        self.inherited_text_metrics().hash_fields(hasher);
 
         // Materials
         self.material_id.hash(hasher);
@@ -550,8 +551,10 @@ impl Style {
             }
         }
 
-        // Font family changes text metrics for this view and its descendants.
+        // Font family and inherited typography change text metrics for this
+        // view and its descendants.
         self.font_family.as_deref().hash(hasher);
+        self.inherited_text_metrics().hash_fields(hasher);
     }
 }
 

@@ -111,6 +111,8 @@ struct ResolveUniforms {
 pub struct MipPyramidPipeline {
     downsample: wgpu::RenderPipeline,
     resolve: wgpu::RenderPipeline,
+    downsample_raw: Option<wgpu::RenderPipeline>,
+    resolve_raw: Option<wgpu::RenderPipeline>,
     downsample_uniform_layout: wgpu::BindGroupLayout,
     resolve_uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -169,7 +171,10 @@ impl MipPyramidPipeline {
             ],
         });
 
-        let make_pipeline = |uniforms: &wgpu::BindGroupLayout, entry: &str, label: &str| {
+        let make_pipeline = |uniforms: &wgpu::BindGroupLayout,
+                             entry: &str,
+                             format: wgpu::TextureFormat,
+                             label: &str| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[Some(uniforms), Some(&texture_layout)],
@@ -188,7 +193,7 @@ impl MipPyramidPipeline {
                     module: &shader,
                     entry_point: Some(entry),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
+                        format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -212,13 +217,34 @@ impl MipPyramidPipeline {
         let downsample = make_pipeline(
             &downsample_uniform_layout,
             "fs_downsample",
+            target_format,
             "Mip Pyramid Downsample Pipeline",
         );
         let resolve = make_pipeline(
             &resolve_uniform_layout,
             "fs_resolve",
+            target_format,
             "Mip Pyramid Resolve Pipeline",
         );
+        let (downsample_raw, resolve_raw) = if target_format.is_srgb() {
+            let raw_format = target_format.remove_srgb_suffix();
+            (
+                Some(make_pipeline(
+                    &downsample_uniform_layout,
+                    "fs_downsample",
+                    raw_format,
+                    "Mip Pyramid Downsample Pipeline (Raw sRGB)",
+                )),
+                Some(make_pipeline(
+                    &resolve_uniform_layout,
+                    "fs_resolve",
+                    raw_format,
+                    "Mip Pyramid Resolve Pipeline (Raw sRGB)",
+                )),
+            )
+        } else {
+            (None, None)
+        };
 
         // Levels are addressed explicitly, so the mip filter never engages;
         // clamping keeps the transparent padding halo as the edge value.
@@ -235,6 +261,8 @@ impl MipPyramidPipeline {
         Self {
             downsample,
             resolve,
+            downsample_raw,
+            resolve_raw,
             downsample_uniform_layout,
             resolve_uniform_layout,
             texture_layout,
@@ -331,7 +359,38 @@ impl MipPyramidPipeline {
         target: PyramidTarget<'_>,
         filter_space: BlendSpace,
     ) {
-        let gamma_space = self.gamma_space(filter_space);
+        self.encode_downsample_chain_inner(encoder, device, target, filter_space, false);
+    }
+
+    /// Like [`encode_downsample_chain`](Self::encode_downsample_chain), over
+    /// non-sRGB alias views of an sRGB texture.
+    pub(crate) fn encode_downsample_chain_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        target: PyramidTarget<'_>,
+    ) {
+        self.encode_downsample_chain_inner(encoder, device, target, BlendSpace::Linear, true);
+    }
+
+    fn encode_downsample_chain_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        target: PyramidTarget<'_>,
+        filter_space: BlendSpace,
+        raw: bool,
+    ) {
+        let gamma_space = if raw {
+            0
+        } else {
+            self.gamma_space(filter_space)
+        };
+        let pipeline = if raw {
+            self.downsample_raw.as_ref().unwrap_or(&self.downsample)
+        } else {
+            &self.downsample
+        };
         for level in 1..target.level_views.len() {
             let (src_w, src_h) = target.level_dims(level as u32 - 1);
             let uniforms = DownsampleUniforms {
@@ -350,7 +409,7 @@ impl MipPyramidPipeline {
             Self::fullscreen_pass(
                 encoder,
                 &target.level_views[level],
-                &self.downsample,
+                pipeline,
                 &uniform_group,
                 &source_group,
                 "Mip Pyramid Downsample Pass",
@@ -364,6 +423,27 @@ impl MipPyramidPipeline {
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
         params: &PyramidResolveParams<'_>,
+    ) {
+        self.encode_resolve_inner(encoder, device, params, false);
+    }
+
+    /// Like [`encode_resolve`](Self::encode_resolve), over non-sRGB alias views
+    /// of an sRGB texture.
+    pub(crate) fn encode_resolve_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &PyramidResolveParams<'_>,
+    ) {
+        self.encode_resolve_inner(encoder, device, params, true);
+    }
+
+    fn encode_resolve_inner(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &PyramidResolveParams<'_>,
+        raw: bool,
     ) {
         let (ramp_a, ramp_kind) = match params.ramp {
             BlurRamp::Linear { from, to } => ([from[0], from[1], to[0], to[1]], 0),
@@ -386,7 +466,11 @@ impl MipPyramidPipeline {
             max_lod: levels - 1.0,
             variance_scale: params.variance_scale.max(1e-3),
             ramp_kind,
-            gamma_space: self.gamma_space(params.filter_space),
+            gamma_space: if raw {
+                0
+            } else {
+                self.gamma_space(params.filter_space)
+            },
             _pad: [0; 3],
         };
         let uniform_group = self.uniform_bind_group(
@@ -397,10 +481,15 @@ impl MipPyramidPipeline {
             "Mip Pyramid Resolve Uniforms",
         );
         let source_group = self.texture_bind_group(device, params.source.view);
+        let pipeline = if raw {
+            self.resolve_raw.as_ref().unwrap_or(&self.resolve)
+        } else {
+            &self.resolve
+        };
         Self::fullscreen_pass(
             encoder,
             params.target,
-            &self.resolve,
+            pipeline,
             &uniform_group,
             &source_group,
             "Mip Pyramid Resolve Pass",

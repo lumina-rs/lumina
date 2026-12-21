@@ -72,6 +72,7 @@ pub struct DiffStats {
 pub(super) fn measure_text_runs<M: TextMeasurer>(
     view: &View,
     inherited_font_family: Option<&str>,
+    inherited_typography: crate::api::TextMetricOverrides,
     measurer: &mut M,
     current_rebuild: u64,
     stale: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
@@ -79,10 +80,12 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
     measurements: &mut HashMap<ViewId, TextRunSize>,
 ) {
     let effective_family = view.style.font_family.as_deref().or(inherited_font_family);
+    let effective_typography = inherited_typography.merge(view.style.inherited_text_metrics());
     if let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
-        let font_weight = tc.weight.map(|w| w.to_value());
+        let metrics = tc.resolved_metrics(effective_typography);
+        let font_weight = metrics.weight.map(|w| w.to_value());
         let resolved_family = tc.font_family.as_deref().or(effective_family);
         let wraps = matches!(tc.overflow, TextOverflow::Wrap { .. });
         let cached = view.key.as_ref().and_then(|key| {
@@ -90,9 +93,9 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
             let hit = entry.matches(
                 &tc.text,
                 &tc.spans,
-                tc.font_size,
-                tc.line_height,
-                tc.letter_spacing,
+                metrics.font_size,
+                metrics.line_height,
+                metrics.letter_spacing,
                 font_weight,
                 resolved_family,
                 tc.style,
@@ -114,6 +117,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
             if wraps && size.min_content.is_none() {
                 size.min_content = Some(measure_min_content(
                     tc,
+                    metrics,
                     measurer,
                     font_weight,
                     resolved_family,
@@ -125,11 +129,15 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
             size
         });
         let size = cached.unwrap_or_else(|| {
-            let (w, h) = measure_tc(tc, measurer, None, font_weight, resolved_family);
+            let (w, h) = measure_tc(tc, metrics, measurer, None, font_weight, resolved_family);
             let size = TextRunSize {
-                intrinsic: (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h),
-                min_content: wraps
-                    .then(|| measure_min_content(tc, measurer, font_weight, resolved_family)),
+                intrinsic: (
+                    w + letter_spacing_extra(&tc.text, metrics.letter_spacing),
+                    h,
+                ),
+                min_content: wraps.then(|| {
+                    measure_min_content(tc, metrics, measurer, font_weight, resolved_family)
+                }),
             };
             if let Some(key) = &view.key {
                 live.insert(
@@ -137,9 +145,9 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
                     CachedTextMeasurement {
                         text: tc.text.clone(),
                         spans: tc.spans.clone(),
-                        font_size: tc.font_size,
-                        line_height: tc.line_height,
-                        letter_spacing: tc.letter_spacing,
+                        font_size: metrics.font_size,
+                        line_height: metrics.line_height,
+                        letter_spacing: metrics.letter_spacing,
                         font_weight,
                         font_family: resolved_family.map(str::to_owned),
                         font_style: tc.style,
@@ -158,6 +166,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
         measure_text_runs(
             child,
             effective_family,
+            effective_typography,
             measurer,
             current_rebuild,
             stale,
@@ -172,6 +181,7 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
 /// [`TextMeasurer::measure_text`].
 fn measure_tc<M: TextMeasurer>(
     tc: &crate::api::text_content::TextContent,
+    metrics: crate::api::text_content::ResolvedTextMetrics,
     measurer: &mut M,
     max_width: Option<f32>,
     font_weight: Option<u16>,
@@ -180,8 +190,8 @@ fn measure_tc<M: TextMeasurer>(
     if tc.spans.is_empty() && tc.style.is_none() && tc.font_features.is_none() {
         measurer.measure_text(
             &tc.text,
-            tc.font_size,
-            tc.line_height,
+            metrics.font_size,
+            metrics.line_height,
             max_width,
             font_weight,
             font_family,
@@ -190,8 +200,8 @@ fn measure_tc<M: TextMeasurer>(
         measurer.measure_rich_text(
             &tc.text,
             &tc.spans,
-            tc.font_size,
-            tc.line_height,
+            metrics.font_size,
+            metrics.line_height,
             max_width,
             font_weight,
             font_family,
@@ -206,21 +216,27 @@ fn measure_tc<M: TextMeasurer>(
 /// so taffy's min-content probes are answered from the pre-pass.
 fn measure_min_content<M: TextMeasurer>(
     tc: &crate::api::text_content::TextContent,
+    metrics: crate::api::text_content::ResolvedTextMetrics,
     measurer: &mut M,
     font_weight: Option<u16>,
     font_family: Option<&str>,
 ) -> (f32, f32) {
-    let (w, h) = measure_tc(tc, measurer, Some(0.0), font_weight, font_family);
-    (w + letter_spacing_extra(&tc.text, tc.letter_spacing), h)
+    let (w, h) = measure_tc(tc, metrics, measurer, Some(0.0), font_weight, font_family);
+    (
+        w + letter_spacing_extra(&tc.text, metrics.letter_spacing),
+        h,
+    )
 }
 
 /// Re-measures every wrapping run that overflows the laid-out width of its
 /// text box (see [`text_insets`]) at that width, recording the wrapped extent
 /// in `wrapped` (see `ViewTree::refresh_wrapped_text_measurements`). Runs
 /// that fit on the line their `intrinsic` measurement describes are skipped.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
     view: &View,
     inherited_font_family: Option<&str>,
+    inherited_typography: crate::api::TextMetricOverrides,
     measurer: &mut M,
     layout: &Layout,
     view_to_node: &HashMap<ViewId, NodeId>,
@@ -229,6 +245,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
     wrapped: &mut HashMap<ViewId, (f32, f32)>,
 ) {
     let effective_family = view.style.font_family.as_deref().or(inherited_font_family);
+    let effective_typography = inherited_typography.merge(view.style.inherited_text_metrics());
     if let Some(tc) = &view.text_content
         && !tc.text.is_empty()
         && matches!(tc.overflow, TextOverflow::Wrap { .. })
@@ -236,27 +253,33 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
         && let Ok(laid_out) = layout.get_layout(node)
         && let Some(intrinsic_width) = intrinsic.get(&view.id()).map(|m| m.intrinsic.0)
     {
+        let metrics = tc.resolved_metrics(effective_typography);
         let leaf = view_to_text_node
             .get(&view.id())
             .and_then(|&leaf| layout.get_layout(leaf).ok());
         let insets = text_insets(laid_out, leaf);
         let content_width = laid_out.size.width - insets.left - insets.right;
         if content_width > 0.0
-            && let Some(width) =
-                super::view_tree_text::breaking_width(tc, intrinsic_width, content_width)
+            && let Some(width) = super::view_tree_text::breaking_width(
+                tc,
+                intrinsic_width,
+                content_width,
+                metrics.letter_spacing,
+            )
         {
             let resolved_family = tc.font_family.as_deref().or(effective_family);
             let (w, h) = measure_tc(
                 tc,
+                metrics,
                 measurer,
                 Some(width),
-                tc.weight.map(|w| w.to_value()),
+                metrics.weight.map(|w| w.to_value()),
                 resolved_family,
             );
-            let h = super::taffy_layout::cap_lines(h, tc.line_height, tc.overflow.max_lines());
+            let h = super::taffy_layout::cap_lines(h, metrics.line_height, tc.overflow.max_lines());
             // The widest line never reads wider than the box it wrapped in;
             // the shaping slack is not a drawn width.
-            let w = (w + letter_spacing_extra(&tc.text, tc.letter_spacing)).min(content_width);
+            let w = (w + letter_spacing_extra(&tc.text, metrics.letter_spacing)).min(content_width);
             wrapped.insert(view.id(), (w, h));
         }
     }
@@ -264,6 +287,7 @@ pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
         measure_wrapped_runs(
             child,
             effective_family,
+            effective_typography,
             measurer,
             layout,
             view_to_node,
@@ -540,6 +564,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
         parent_overflow: Overflow,
         resolved_dir: crate::api::ResolvedDirection,
         inherited_font_family: Option<&'a str>,
+        inherited_typography: crate::api::TextMetricOverrides,
         next_child: usize,
         child_nodes: Vec<NodeId>,
     }
@@ -552,6 +577,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
         parent_overflow: root_parent_overflow,
         resolved_dir: root_dir,
         inherited_font_family: None,
+        inherited_typography: crate::api::TextMetricOverrides::default(),
         next_child: 0,
         child_nodes: Vec::with_capacity(root.children.len()),
     };
@@ -564,6 +590,9 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             .font_family
             .as_deref()
             .or(current.inherited_font_family);
+        let effective_typography = current
+            .inherited_typography
+            .merge(current.view.style.inherited_text_metrics());
         if current.next_child < current.view.children.len() {
             let child = &current.view.children[current.next_child];
             let child_overflow = current.view.style.overflow;
@@ -575,6 +604,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
                 parent_overflow: child_overflow,
                 resolved_dir: child_dir,
                 inherited_font_family: effective_font_family,
+                inherited_typography: effective_typography,
                 next_child: 0,
                 child_nodes: Vec::with_capacity(child.children.len()),
             };
@@ -596,6 +626,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             current.parent_overflow,
             current.resolved_dir,
             effective_font_family,
+            effective_typography,
         )?;
         if let Some(mut parent) = parents.pop() {
             parent.child_nodes.push(node);
@@ -622,8 +653,14 @@ fn finish_node_with_text_with_reuse(
     parent_overflow: Overflow,
     resolved_dir: crate::api::ResolvedDirection,
     effective_font_family: Option<&str>,
+    effective_typography: crate::api::TextMetricOverrides,
 ) -> Result<NodeId, LayoutError> {
-    let context = text_node_context(view, text_measurements, effective_font_family);
+    let context = text_node_context(
+        view,
+        text_measurements,
+        effective_font_family,
+        effective_typography,
+    );
 
     let reused = view
         .key
@@ -675,6 +712,7 @@ fn finish_node_with_text_with_reuse(
         context.is_some().hash(&mut hasher);
         if view.text_content.is_some() {
             effective_font_family.hash(&mut hasher);
+            effective_typography.hash_fields(&mut hasher);
         }
         hasher.finish()
     };
@@ -798,22 +836,24 @@ fn text_node_context(
     view: &View,
     text_measurements: &HashMap<ViewId, TextRunSize>,
     effective_font_family: Option<&str>,
+    effective_typography: crate::api::TextMetricOverrides,
 ) -> Option<NodeContext> {
     let tc = view
         .text_content
         .as_ref()
         .filter(|tc| !tc.text.is_empty())?;
+    let metrics = tc.resolved_metrics(effective_typography);
     let measured = text_measurements.get(&view.id());
     Some(NodeContext::Text {
         text: tc.text.clone(),
         spans: tc.spans.clone(),
-        font_size: tc.font_size,
-        line_height: tc.line_height,
+        font_size: metrics.font_size,
+        line_height: metrics.line_height,
         wrap: !truncates(tc.overflow),
         max_lines: tc.overflow.max_lines(),
-        intrinsic: measured.map_or((f32::MAX, tc.line_height), |m| m.intrinsic),
+        intrinsic: measured.map_or((f32::MAX, metrics.line_height), |m| m.intrinsic),
         min_content: measured.and_then(|m| m.min_content),
-        font_weight: tc.weight.map(|w| w.to_value()),
+        font_weight: metrics.weight.map(|w| w.to_value()),
         font_family: tc
             .font_family
             .clone()

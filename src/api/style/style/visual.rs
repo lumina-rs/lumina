@@ -1162,6 +1162,60 @@ impl Style {
         self
     }
 
+    /// Sets an inheritable font size in logical pixels for this view's
+    /// [`TextTier::Body`](crate::TextTier::Body) text and its descendants.
+    ///
+    /// Clears any inherited [`line_height`](Self::line_height) set earlier on
+    /// this style so leaf text scales its leading proportionally to `size`;
+    /// call [`line_height`](Self::line_height) after this to pin an explicit
+    /// leading. Descendant `Style::font_size`, explicit leaf
+    /// [`View::font_size`](crate::View::font_size), and non-Body tiers
+    /// (`Heading`, `Caption`, etc.) take precedence.
+    #[inline]
+    pub fn font_size(mut self, size: f32) -> Self {
+        let typo = self.typography_mut();
+        typo.size = Some(size);
+        typo.line_height = None;
+        self
+    }
+
+    /// Sets an inheritable line height in logical pixels for this view's
+    /// [`TextTier::Body`](crate::TextTier::Body) text and its descendants.
+    #[inline]
+    pub fn line_height(mut self, height: f32) -> Self {
+        self.typography_mut().line_height = Some(height);
+        self
+    }
+
+    /// Sets an inheritable font weight for this view's
+    /// [`TextTier::Body`](crate::TextTier::Body) text and its descendants.
+    #[inline]
+    pub fn font_weight(mut self, weight: crate::api::FontWeight) -> Self {
+        self.typography_mut().weight = Some(weight);
+        self
+    }
+
+    /// Sets an inheritable letter spacing (tracking) in logical pixels for this
+    /// view's [`TextTier::Body`](crate::TextTier::Body) text and its descendants.
+    #[inline]
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.typography_mut().letter_spacing = Some(spacing);
+        self
+    }
+
+    /// Sets inheritable size, line height, font weight, and letter spacing from
+    /// a resolved [`TextMetrics`](crate::api::design::TextMetrics) for this
+    /// view's [`TextTier::Body`](crate::TextTier::Body) text and its descendants.
+    ///
+    /// Ideal for containers such as status bar sections or table cells that
+    /// want all nested body labels to share one typographic scale while still
+    /// honoring explicit per-label overrides and non-Body tiers.
+    #[inline]
+    pub fn typography(mut self, metrics: crate::api::design::TextMetrics) -> Self {
+        *self.typography_mut() = crate::api::TextMetricOverrides::from_metrics(metrics);
+        self
+    }
+
     // === 3D Transform Builders ===
 
     /// Sets 3D rotation using the Rotation3D type.

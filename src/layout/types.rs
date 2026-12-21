@@ -1643,6 +1643,9 @@ pub struct TraversalContext<'a> {
     pub inherited_text_color: Option<Color>,
     /// Inherited font family cascading through ancestors.
     pub inherited_font_family: Option<&'a str>,
+    /// Inherited typography metrics (`font_size`, `line_height`, `font_weight`,
+    /// `letter_spacing`) cascading through ancestors to `TextTier::Body` leaves.
+    pub inherited_typography: crate::api::TextMetricOverrides,
     /// The solid colour the ancestors' fills leave behind this view, linear
     /// RGB, where they leave one (see [`PositionedText::paper`]).
     pub paper: Option<[f32; 3]>,

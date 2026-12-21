@@ -456,6 +456,7 @@ impl ViewTree {
         measure_text_runs(
             &self.root,
             None,
+            crate::api::TextMetricOverrides::default(),
             text_measurer,
             self.rebuild_counter,
             &mut stale,
@@ -494,6 +495,7 @@ impl ViewTree {
         measure_wrapped_runs(
             &self.root,
             None,
+            crate::api::TextMetricOverrides::default(),
             text_measurer,
             &self.layout,
             &self.view_to_node,

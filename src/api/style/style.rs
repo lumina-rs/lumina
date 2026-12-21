@@ -160,7 +160,8 @@ pub struct Style {
     pub contain_scroll: bool,
 
     // === Boxed Cold Sub-Structs (allocated lazily when configured) ===
-    /// Cold layout properties: absolute position insets and per-axis gaps.
+    /// Cold layout properties: absolute position insets, per-axis gaps, and
+    /// inheritable typography overrides.
     insets: Option<Box<StyleInsets>>,
     /// CSS Grid tracks and item placement properties.
     grid: Option<Box<GridStyle>>,
@@ -231,6 +232,19 @@ impl Style {
             borders: None,
             effects: None,
         }
+    }
+
+    /// Returns the inheritable typography overrides set directly on this style.
+    #[inline]
+    pub fn inherited_text_metrics(&self) -> crate::api::TextMetricOverrides {
+        self.insets
+            .as_deref()
+            .map_or_else(crate::api::TextMetricOverrides::default, |i| i.typography)
+    }
+
+    #[inline]
+    pub(super) fn typography_mut(&mut self) -> &mut crate::api::TextMetricOverrides {
+        &mut self.insets_mut().typography
     }
 
     #[inline]

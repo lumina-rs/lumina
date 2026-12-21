@@ -340,7 +340,8 @@ pub(super) static DEFAULT_SHAPE: Shape = Shape::RoundedRect;
 /// Default empty filter chain returned when [`Style::effects`] is `None`.
 pub(super) static EMPTY_FILTER_CHAIN: FilterChain = FilterChain::empty();
 
-/// Cold layout fields: absolute position insets and per-axis gap overrides.
+/// Cold layout fields: absolute position insets, per-axis gap overrides, and
+/// inheritable typography overrides.
 #[derive(Debug, Clone)]
 pub(crate) struct StyleInsets {
     pub(crate) top: Dimension,
@@ -352,6 +353,7 @@ pub(crate) struct StyleInsets {
     pub(crate) seq: InlineEdgeOrder,
     pub(crate) row_gap: Option<Resolved<Space>>,
     pub(crate) column_gap: Option<Resolved<Space>>,
+    pub(crate) typography: crate::api::TextMetricOverrides,
 }
 
 impl Default for StyleInsets {
@@ -367,6 +369,7 @@ impl Default for StyleInsets {
             seq: InlineEdgeOrder::default(),
             row_gap: None,
             column_gap: None,
+            typography: crate::api::TextMetricOverrides::default(),
         }
     }
 }

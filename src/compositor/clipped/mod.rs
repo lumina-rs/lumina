@@ -52,6 +52,7 @@ pub(super) enum ClippedSurface<'a> {
     /// physical pixels.
     Layer {
         view: &'a wgpu::TextureView,
+        raw_view: Option<&'a wgpu::TextureView>,
         width: u32,
         height: u32,
         origin: [f32; 2],
@@ -227,18 +228,18 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        let (source_view, source_dims, composite_target) = match surface {
+        let (source_view, source_raw_view, source_dims, composite_target) = match surface {
             ClippedSurface::Scene {
                 view,
                 width,
                 height,
             } => {
-                let source_view = resources
+                let scene_target = resources
                     .clipped_scene_target
                     .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?
-                    .view
-                    .clone();
+                    .ok_or(CompositorError::NotInitialized)?;
+                let source_view = scene_target.view.clone();
+                let source_raw_view = scene_target.raw_view.clone();
                 let clip_rect_phys = clip_rect.map(|[x, y, w, h]| {
                     crate::engine::DamageRegion::from_f32_bounds(
                         x * scale,
@@ -250,6 +251,7 @@ impl Compositor {
                 });
                 (
                     source_view,
+                    source_raw_view,
                     self.state.physical_size,
                     BackdropCompositeTarget::Scene {
                         view,
@@ -261,11 +263,13 @@ impl Compositor {
             }
             ClippedSurface::Layer {
                 view,
+                raw_view,
                 width,
                 height,
                 ..
             } => (
                 view.clone(),
+                raw_view.cloned(),
                 (width, height),
                 BackdropCompositeTarget::ScrollRtt {
                     view,
@@ -292,6 +296,7 @@ impl Compositor {
             &stratum.backdrop_regions,
             &stratum.region_indices,
             &source_view,
+            source_raw_view.as_ref(),
             source_dims,
             composite_target,
             scale,
@@ -334,22 +339,25 @@ impl Compositor {
             .resources
             .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
-        let (source_view, source_dims) = match surface {
+        let (source_view, source_raw_view, source_dims) = match surface {
             ClippedSurface::Scene { .. } => {
-                let source_view = resources
+                let scene_target = resources
                     .clipped_scene_target
                     .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?
-                    .view
-                    .clone();
-                (source_view, self.state.physical_size)
+                    .ok_or(CompositorError::NotInitialized)?;
+                (
+                    scene_target.view.clone(),
+                    scene_target.raw_view.clone(),
+                    self.state.physical_size,
+                )
             }
             ClippedSurface::Layer {
                 view,
+                raw_view,
                 width,
                 height,
                 ..
-            } => (view.clone(), (width, height)),
+            } => (view.clone(), raw_view.cloned(), (width, height)),
         };
 
         let mut subpass_cache = backdrop_cache.map(|bc| BackdropSubPassCache {
@@ -369,6 +377,7 @@ impl Compositor {
             &stratum.backdrop_regions,
             &stratum.region_indices,
             &source_view,
+            source_raw_view.as_ref(),
             source_dims,
             BackdropCompositeTarget::Rtt {
                 view: rtt_view,
@@ -865,6 +874,7 @@ impl Compositor {
 
         let surface = ClippedSurface::Layer {
             view: &target.view,
+            raw_view: target.raw_view.as_ref(),
             width: target.width,
             height: target.height,
             origin,

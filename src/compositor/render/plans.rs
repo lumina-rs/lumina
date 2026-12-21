@@ -121,6 +121,7 @@ impl Compositor {
                 source: RenderTarget::Feedback(target),
                 source_rect: None,
                 dest_rect: None,
+                raw_srgb: false,
             }),
             load_op: LoadOp::Load,
         });
@@ -270,6 +271,7 @@ impl Compositor {
                     source: RenderTarget::Scene,
                     source_rect: Some(source_uv),
                     dest_rect: Some(placed.dest_rect),
+                    raw_srgb: config.filter_space == crate::backend::BlendSpace::Srgb,
                 }),
                 load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
             });

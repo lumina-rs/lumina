@@ -65,6 +65,9 @@ pub struct BlurPassParams<'a> {
 /// same way and for the same reason.
 pub struct BlurPipeline {
     pipeline: wgpu::RenderPipeline,
+    /// Non-sRGB variant of `pipeline` when `target_format.is_srgb()`, averaging
+    /// encoded bytes directly in hardware without per-tap transfer functions.
+    pipeline_raw: Option<wgpu::RenderPipeline>,
     /// Layout for the per-pass uniform bind group (group 0), built fresh each encode.
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     texture_bind_group_layout: wgpu::BindGroupLayout,
@@ -114,10 +117,23 @@ impl BlurPipeline {
             None,
             None,
         );
+        let pipeline_raw = target_format.is_srgb().then(|| {
+            super::fullscreen_pipeline(
+                device,
+                "Blur Pipeline (Raw sRGB)",
+                &pipeline_layout,
+                &shader,
+                "fs_main",
+                target_format.remove_srgb_suffix(),
+                None,
+                None,
+            )
+        });
         let sampler = super::linear_clamp_sampler(device, "Blur Sampler");
 
         Self {
             pipeline,
+            pipeline_raw,
             uniform_bind_group_layout,
             texture_bind_group_layout,
             sampler,
@@ -168,7 +184,14 @@ impl BlurPipeline {
         device: &wgpu::Device,
         params: &BlurPassParams<'_>,
     ) {
-        self.encode_pass(encoder, device, params, [1.0, 0.0], "Blur Horizontal Pass");
+        self.encode_pass(
+            encoder,
+            device,
+            params,
+            [1.0, 0.0],
+            "Blur Horizontal Pass",
+            false,
+        );
     }
 
     /// Encodes a vertical blur pass (source → target).
@@ -178,7 +201,49 @@ impl BlurPipeline {
         device: &wgpu::Device,
         params: &BlurPassParams<'_>,
     ) {
-        self.encode_pass(encoder, device, params, [0.0, 1.0], "Blur Vertical Pass");
+        self.encode_pass(
+            encoder,
+            device,
+            params,
+            [0.0, 1.0],
+            "Blur Vertical Pass",
+            false,
+        );
+    }
+
+    /// Horizontal blur over non-sRGB alias views of sRGB textures (gamma space
+    /// without per-tap shader transfer functions).
+    pub(crate) fn encode_horizontal_pass_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &BlurPassParams<'_>,
+    ) {
+        self.encode_pass(
+            encoder,
+            device,
+            params,
+            [1.0, 0.0],
+            "Blur Horizontal Pass (Raw sRGB)",
+            true,
+        );
+    }
+
+    /// Vertical blur over non-sRGB alias views of sRGB textures.
+    pub(crate) fn encode_vertical_pass_raw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        params: &BlurPassParams<'_>,
+    ) {
+        self.encode_pass(
+            encoder,
+            device,
+            params,
+            [0.0, 1.0],
+            "Blur Vertical Pass (Raw sRGB)",
+            true,
+        );
     }
 
     /// Shared body of the horizontal/vertical passes — they differ only in the
@@ -194,18 +259,23 @@ impl BlurPipeline {
         params: &BlurPassParams<'_>,
         direction: [f32; 2],
         label: &str,
+        raw: bool,
     ) {
         let uniforms = BlurUniforms {
             direction,
             texel_size: [1.0 / params.width as f32, 1.0 / params.height as f32],
             sigma: params.sigma,
-            gamma_space: u32::from(
-                !crate::backend::BlendSpace::effective_filter_space(
-                    params.filter_space,
-                    crate::backend::BlendSpace::of_format(self.target_format),
+            gamma_space: if raw {
+                0
+            } else {
+                u32::from(
+                    !crate::backend::BlendSpace::effective_filter_space(
+                        params.filter_space,
+                        crate::backend::BlendSpace::of_format(self.target_format),
+                    )
+                    .is_linear(),
                 )
-                .is_linear(),
-            ),
+            },
         };
 
         let uniform_bind_group = super::uniform_bind_group(
@@ -239,7 +309,12 @@ impl BlurPipeline {
             multiview_mask: None,
         });
 
-        render_pass.set_pipeline(&self.pipeline);
+        let pipeline = if raw {
+            self.pipeline_raw.as_ref().unwrap_or(&self.pipeline)
+        } else {
+            &self.pipeline
+        };
+        render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &uniform_bind_group, &[]);
         render_pass.set_bind_group(1, &source_bind_group, &[]);
         render_pass.draw(0..3, 0..1); // Full-screen triangle

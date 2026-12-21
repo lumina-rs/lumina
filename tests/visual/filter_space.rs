@@ -10,26 +10,15 @@
 //! profile sits ~2px off the geometric edge, so a fixed-position sample
 //! measures geometry, not color space.)
 //!
-//! Under linear compositing the working textures are sRGB-format: the
-//! hardware decodes every read, and a gamma blur re-encodes each tap in the
-//! shader. That is exact only where nothing averages texels before the
-//! shader sees them:
-//!
-//! - **Layer filters** (`Style::filter`, CSS `filter: blur()`) and the
-//!   **Gaussian backdrop blur** tap texel centres, so `Srgb` hits pure gamma.
-//! - **Kawase and DualFilter** tap between texels: the hardware averages the
-//!   texels under a tap in linear light before the shader encodes it, so
-//!   `Srgb` lands part-way to linear.
-//! - **The backdrop capture** copies the scene into its blur slot at
-//!   `capture_scale` (0.5 by default) through the same filter, averaging
-//!   each 2×2 footprint in linear light. The stripes' edges fall on even
-//!   pixels, so every footprint stays inside one stripe and the capture
-//!   stays out of these readouts; shifted by a pixel, the Gaussian reads 135
-//!   on an RTX 5090.
-//!
-//! Exact gamma for the last two needs the averaging done on encoded values,
-//! through the textures' non-sRGB views — which is how gamma compositing
-//! already blurs: its textures hold encoded bytes, and every path is exact.
+//! Under linear compositing the working textures are sRGB-format, created with
+//! non-sRGB `view_formats` aliasing so gamma-space (`BlendSpace::Srgb`)
+//! backdrop captures and blur passes (Gaussian, Kawase, DualFilter, and
+//! progressive mip pyramids) read and write encoded bytes directly through
+//! their non-sRGB alias views. That keeps every hardware bilinear tap —
+//! including the 0.5× capture downsample and Kawase/DualFilter's between-texel
+//! taps — in exact gamma sRGB without per-tap shader transfer functions.
+//! Layer filters (`Style::filter`) tap texel centres and re-encode per tap,
+//! hitting the same pure gamma mix.
 
 use crate::common::blur::gaussian_blur;
 use crate::common::frame::{Frame, linear_rgb};
@@ -51,14 +40,9 @@ const GAMMA_MIX: i32 = 128;
 /// The 50/50 mix averaged in linear light, then encoded: 187.5.
 const LINEAR_MIX: i32 = 188;
 
-/// Kawase's and DualFilter's gamma mix, diluted by their between-texel taps
-/// (see the module docs): 163 on an RTX 5090, 164 on lavapipe. Measured, not
-/// derived; once their taps average encoded values it is `GAMMA_MIX`.
-const DILUTED_GAMMA_MIX: i32 = 164;
-
 /// How far a readout may sit from its expected mix: room for rounding, well
-/// short of the next value a blur could read — gamma 128, diluted 164,
-/// linear 188, or ~224 from decoding already-linear values.
+/// short of the next value a blur could read — gamma 128, linear 188, or
+/// ~224 from decoding already-linear values.
 const MIX_TOLERANCE: i32 = 6;
 
 fn assert_mix(readout: u8, expected: i32, blur: &str) {
@@ -71,13 +55,14 @@ fn assert_mix(readout: u8, expected: i32, blur: &str) {
 /// 16px vertical black stripes over a white clear: 50% black / 50% white.
 /// Wide enough that the SDF edge antialiasing (~1px per side) keeps most
 /// texels at full black or full white — a 1px-stripe version rasterises as
-/// flat grey and leaves the blur nothing to mix. Every edge is on an even
-/// pixel, for the backdrop capture (see the module docs).
-fn stripe_background() -> Vec<QuadInstance> {
+/// flat grey and leaves the blur nothing to mix. `x_offset` shifts the stripe
+/// edges (e.g. `1.0` places every edge on an odd pixel, exercising the 0.5×
+/// capture downsample's 2×2 hardware filter across every black/white seam).
+fn stripe_background_offset(x_offset: f32) -> Vec<QuadInstance> {
     (0..W / 32)
         .map(|i| {
             QuadInstance::new()
-                .at((i * 32) as f32, 0.0)
+                .at((i * 32) as f32 + x_offset, 0.0)
                 .size(16.0, H as f32)
                 .color(Color::BLACK)
         })
@@ -90,6 +75,7 @@ fn backdrop_stripe_mix(
     harness: &mut CompositorTestHarness,
     algorithm: BlurAlgorithm,
     filter_space: BlendSpace,
+    x_offset: f32,
 ) -> u8 {
     // Pure blur: no tint, no vibrancy, no noise — the sampled pixel must be
     // the blur's own output, nothing composited on top. σ ≫ the 32px stripe
@@ -104,25 +90,31 @@ fn backdrop_stripe_mix(
     let regions = [BackdropRegion::new(0.0, 0.0, W as f32, H as f32, config)];
 
     let pixels = harness
-        .render_with_backdrop(&stripe_background(), &regions, &[], wgpu::Color::WHITE)
+        .render_with_backdrop(
+            &stripe_background_offset(x_offset),
+            &regions,
+            &[],
+            wgpu::Color::WHITE,
+        )
         .expect("render backdrop");
     pixel_at(&pixels, W / 2, H / 2, W).expect("center in bounds")[0]
 }
 
-fn assert_backdrop_mixes(
-    harness: &mut CompositorTestHarness,
-    algorithm: BlurAlgorithm,
-    gamma_mix: i32,
-) {
+fn assert_backdrop_mixes(harness: &mut CompositorTestHarness, algorithm: BlurAlgorithm) {
     assert_mix(
-        backdrop_stripe_mix(harness, algorithm, BlendSpace::Linear),
+        backdrop_stripe_mix(harness, algorithm, BlendSpace::Linear, 0.0),
         LINEAR_MIX,
         &format!("{algorithm:?} backdrop blur (linear)"),
     );
     assert_mix(
-        backdrop_stripe_mix(harness, algorithm, BlendSpace::Srgb),
-        gamma_mix,
+        backdrop_stripe_mix(harness, algorithm, BlendSpace::Srgb, 0.0),
+        GAMMA_MIX,
         &format!("{algorithm:?} backdrop blur (srgb)"),
+    );
+    assert_mix(
+        backdrop_stripe_mix(harness, algorithm, BlendSpace::Srgb, 1.0),
+        GAMMA_MIX,
+        &format!("{algorithm:?} backdrop blur (srgb, odd-pixel capture)"),
     );
 }
 
@@ -163,9 +155,9 @@ fn layer_blur_stripe_mix(harness: &mut CompositorTestHarness, filter_space: Blen
 #[ignore = "requires GPU backend"]
 fn stripe_mix_follows_filter_space() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("create harness");
-    assert_backdrop_mixes(&mut harness, BlurAlgorithm::Gaussian, GAMMA_MIX);
-    assert_backdrop_mixes(&mut harness, BlurAlgorithm::Kawase, DILUTED_GAMMA_MIX);
-    assert_backdrop_mixes(&mut harness, BlurAlgorithm::DualFilter, DILUTED_GAMMA_MIX);
+    assert_backdrop_mixes(&mut harness, BlurAlgorithm::Gaussian);
+    assert_backdrop_mixes(&mut harness, BlurAlgorithm::Kawase);
+    assert_backdrop_mixes(&mut harness, BlurAlgorithm::DualFilter);
     assert_mix(
         layer_blur_stripe_mix(&mut harness, BlendSpace::Linear),
         LINEAR_MIX,

@@ -163,7 +163,7 @@ impl FeedbackConfig {
     /// Zoom in with rotation creates the iconic infinite tunnel visualization.
     pub fn tunnel() -> Self {
         Self {
-            decay: 0.92,
+            decay: 0.85,
             zoom: 1.03,
             rotation: 0.015,
             warp: WarpMode::Radial { strength: 0.01 },
@@ -177,7 +177,7 @@ impl FeedbackConfig {
     /// of moving elements.
     pub fn trails() -> Self {
         Self {
-            decay: 0.85,
+            decay: 0.72,
             ..Default::default()
         }
     }
@@ -188,7 +188,7 @@ impl FeedbackConfig {
     /// spiraling visualization.
     pub fn psychedelic() -> Self {
         Self {
-            decay: 0.92,
+            decay: 0.85,
             zoom: 1.01,
             rotation: 0.02,
             warp: WarpMode::Swirl {
@@ -205,7 +205,7 @@ impl FeedbackConfig {
     /// Animate the phase parameter for moving waves.
     pub fn ripple(phase: f32) -> Self {
         Self {
-            decay: 0.9,
+            decay: 0.81,
             warp: WarpMode::Wave {
                 amplitude: 0.01,
                 frequency: 8.0,
@@ -352,7 +352,7 @@ mod tests {
         let config = FeedbackConfig::tunnel();
         assert!(config.zoom > 1.0, "tunnel should zoom in");
         assert!(config.rotation > 0.0, "tunnel should rotate");
-        assert!((config.decay - 0.92).abs() < 0.001);
+        assert!((config.decay - 0.85).abs() < 0.001);
         // Tunnel uses radial warp
         if let WarpMode::Radial { strength } = config.warp {
             assert!(strength > 0.0);
@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn feedback_config_trails_preset() {
         let config = FeedbackConfig::trails();
-        assert!((config.decay - 0.85).abs() < 0.001);
+        assert!((config.decay - 0.72).abs() < 0.001);
         assert!((config.zoom - 1.0).abs() < 0.001, "trails should not zoom");
         assert!(
             (config.rotation - 0.0).abs() < 0.001,
@@ -376,6 +376,7 @@ mod tests {
     #[test]
     fn feedback_config_psychedelic_preset() {
         let config = FeedbackConfig::psychedelic();
+        assert!((config.decay - 0.85).abs() < 0.001);
         assert!(config.rotation > 0.0, "psychedelic should rotate");
         // Psychedelic uses swirl warp
         if let WarpMode::Swirl { strength, center } = config.warp {
@@ -391,6 +392,7 @@ mod tests {
     fn feedback_config_ripple_preset() {
         let initial_phase = 2.5;
         let config = FeedbackConfig::ripple(initial_phase);
+        assert!((config.decay - 0.81).abs() < 0.001);
         // Ripple uses wave warp
         if let WarpMode::Wave {
             amplitude,

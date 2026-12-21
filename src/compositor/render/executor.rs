@@ -447,6 +447,24 @@ impl Compositor {
         }
     }
 
+    /// Resolves a render target's non-sRGB alias view, if it is backed by an
+    /// sRGB texture created with `view_formats` aliasing.
+    fn resolve_target_raw(&self, target: &RenderTarget) -> Option<wgpu::TextureView> {
+        let resources = self.resources.as_ref()?;
+        match target {
+            RenderTarget::Scene => resources.render_targets.scene.raw_view.clone(),
+            RenderTarget::RegionBlur { region, buffer } => {
+                let pool = resources.region_blur_pool.as_ref()?;
+                if *buffer == 0 {
+                    pool.blur_a_raw_view(*region).cloned()
+                } else {
+                    pool.blur_b_raw_view(*region).cloned()
+                }
+            }
+            RenderTarget::Output | RenderTarget::Feedback(_) => None,
+        }
+    }
+
     /// Renders content (batches) to a target.
     // `queue` feeds the text passes, gated inside.
     #[cfg_attr(not(feature = "text"), allow(unused_variables))]
@@ -957,8 +975,15 @@ impl Compositor {
                 source,
                 source_rect,
                 dest_rect,
+                raw_srgb,
             } => {
                 let source_view = self.resolve_target(source, output)?;
+                let raw_pair = if *raw_srgb {
+                    self.resolve_target_raw(source)
+                        .zip(self.resolve_target_raw(step_target))
+                } else {
+                    None
+                };
                 let resources = self
                     .resources
                     .as_ref()
@@ -979,24 +1004,45 @@ impl Compositor {
                     _ => scissor_rect,
                 };
                 let clear = matches!(load_op, LoadOp::Clear(_));
-                resources.blit_pipeline.encode_copy_isolated(
-                    encoder,
-                    queue,
-                    device,
-                    &BlitCopyParams {
-                        source: &source_view,
-                        target,
-                        viewport_width: blit_viewport.0,
-                        viewport_height: blit_viewport.1,
-                        tint: [1.0, 1.0, 1.0, 1.0],
-                        clear,
-                        scissor_rect: blit_scissor,
-                        source_rect: *source_rect,
-                        corner_radii: [0.0; 4],
-                        sdf_clip_rect: None,
-                        dest_rect: *dest_rect,
-                    },
-                );
+                if let Some((raw_src, raw_dst)) = raw_pair {
+                    resources.blit_pipeline.encode_copy_isolated_raw(
+                        encoder,
+                        queue,
+                        device,
+                        &BlitCopyParams {
+                            source: &raw_src,
+                            target: &raw_dst,
+                            viewport_width: blit_viewport.0,
+                            viewport_height: blit_viewport.1,
+                            tint: [1.0, 1.0, 1.0, 1.0],
+                            clear,
+                            scissor_rect: blit_scissor,
+                            source_rect: *source_rect,
+                            corner_radii: [0.0; 4],
+                            sdf_clip_rect: None,
+                            dest_rect: *dest_rect,
+                        },
+                    );
+                } else {
+                    resources.blit_pipeline.encode_copy_isolated(
+                        encoder,
+                        queue,
+                        device,
+                        &BlitCopyParams {
+                            source: &source_view,
+                            target,
+                            viewport_width: blit_viewport.0,
+                            viewport_height: blit_viewport.1,
+                            tint: [1.0, 1.0, 1.0, 1.0],
+                            clear,
+                            scissor_rect: blit_scissor,
+                            source_rect: *source_rect,
+                            corner_radii: [0.0; 4],
+                            sdf_clip_rect: None,
+                            dest_rect: *dest_rect,
+                        },
+                    );
+                }
             }
             Effect::Blur {
                 source,
@@ -1523,6 +1569,7 @@ mod tests {
                     source: RenderTarget::Scene,
                     source_rect: None,
                     dest_rect: None,
+                    raw_srgb: false,
                 }),
                 load_op: LoadOp::Clear(wgpu::Color::BLACK),
             }],
@@ -1700,6 +1747,7 @@ mod tests {
                         },
                         source_rect: None,
                         dest_rect: None,
+                        raw_srgb: false,
                     }),
                     load_op: LoadOp::Load,
                 },
@@ -1881,6 +1929,7 @@ mod tests {
                         source: RenderTarget::Scene,
                         source_rect: Some([0.1, 0.1, 0.8, 0.8]),
                         dest_rect: None,
+                        raw_srgb: false,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 },
@@ -2067,6 +2116,7 @@ mod tests {
                         source: RenderTarget::Scene,
                         source_rect: Some([0.0, 0.0, 0.5, 0.5]),
                         dest_rect: None,
+                        raw_srgb: false,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 },
@@ -2102,6 +2152,7 @@ mod tests {
                         source: RenderTarget::Scene,
                         source_rect: Some([0.5, 0.5, 0.5, 0.5]),
                         dest_rect: None,
+                        raw_srgb: false,
                     }),
                     load_op: LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 },

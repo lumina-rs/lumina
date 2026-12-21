@@ -2476,3 +2476,36 @@ fn scene_cache_replay_prelowers_pure_quads_and_matches_fresh_lowering() {
     assert!(found_card_prelowered, "expected pre-lowered card quad");
     assert!(found_badge_unlowered, "expected un-prelowered badge quad");
 }
+
+#[test]
+fn scene_cache_invalidates_keyed_child_when_ancestor_typography_changes() {
+    let build = |font_size: f32| {
+        View::new()
+            .key("root")
+            .style(Style::new().width(240.0).height(80.0).font_size(font_size))
+            .child(
+                View::new()
+                    .key("label")
+                    .style(Style::new().width(200.0).height(40.0))
+                    .text("Status"),
+            )
+    };
+
+    let mut tree = ViewTree::new(build(12.0)).expect("tree");
+    tree.compute_layout(240.0, 80.0).expect("layout 1");
+    let state = InteractionContext::new();
+    let scene1 = tree.generate_clipped_scene(&state, 1.0);
+    assert_eq!(scene1.text.len(), 1);
+    assert!((scene1.text[0].font_size - 12.0).abs() < 1e-4);
+
+    // Change only the ancestor's inherited font_size; keyed child stays identical.
+    tree.set_root(build(18.0)).expect("set_root");
+    tree.compute_layout(240.0, 80.0).expect("layout 2");
+    let scene2 = tree.generate_clipped_scene(&state, 1.0);
+    assert_eq!(scene2.text.len(), 1);
+    assert!(
+        (scene2.text[0].font_size - 18.0).abs() < 1e-4,
+        "cached child must re-emit at 18px after ancestor typography change, got {}",
+        scene2.text[0].font_size
+    );
+}

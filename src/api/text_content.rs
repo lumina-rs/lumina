@@ -1270,6 +1270,9 @@ pub struct TextContent {
 
 /// Text metrics set explicitly on a [`TextContent`], which its
 /// [`tier`](TextContent::tier) does not replace when it resolves.
+///
+/// Also carried by [`Style`](crate::api::Style) to propagate inheritable
+/// typography down to descendant [`TextTier::Body`] text leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextMetricOverrides {
     /// Font size in logical pixels.
@@ -1280,6 +1283,80 @@ pub struct TextMetricOverrides {
     pub weight: Option<FontWeight>,
     /// Letter spacing in logical pixels.
     pub letter_spacing: Option<f32>,
+}
+
+impl TextMetricOverrides {
+    /// Returns `true` when no metric override is set.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.size.is_none()
+            && self.line_height.is_none()
+            && self.weight.is_none()
+            && self.letter_spacing.is_none()
+    }
+
+    /// Creates overrides covering all four fields from a resolved
+    /// [`TextMetrics`](crate::api::design::TextMetrics).
+    #[inline]
+    pub const fn from_metrics(metrics: crate::api::design::TextMetrics) -> Self {
+        Self {
+            size: Some(metrics.size),
+            line_height: Some(metrics.line_height),
+            weight: Some(metrics.weight),
+            letter_spacing: Some(metrics.letter_spacing),
+        }
+    }
+
+    /// Combines an ancestor's inherited metrics (`self`) with a descendant's
+    /// overrides (`child`).
+    ///
+    /// Every field set on `child` overrides `self`. When `child` overrides
+    /// `size` without specifying `line_height`, any ancestor `line_height` is
+    /// cleared so leaf text scales its leading proportionally to the new size
+    /// rather than clipping against an ancestor's smaller line height.
+    #[inline]
+    pub const fn merge(self, child: Self) -> Self {
+        let line_height = match (child.size, child.line_height) {
+            (Some(_), None) => None,
+            (_, Some(lh)) => Some(lh),
+            (None, None) => self.line_height,
+        };
+        Self {
+            size: match child.size {
+                Some(s) => Some(s),
+                None => self.size,
+            },
+            line_height,
+            weight: match child.weight {
+                Some(w) => Some(w),
+                None => self.weight,
+            },
+            letter_spacing: match child.letter_spacing {
+                Some(ls) => Some(ls),
+                None => self.letter_spacing,
+            },
+        }
+    }
+
+    /// Hashes all fields deterministically by bit representation.
+    pub(crate) fn hash_fields(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+
+        self.size.map(f32::to_bits).hash(hasher);
+        self.line_height.map(f32::to_bits).hash(hasher);
+        self.weight.map(FontWeight::to_value).hash(hasher);
+        self.letter_spacing.map(f32::to_bits).hash(hasher);
+    }
+}
+
+/// Effective typography metrics for a [`TextContent`] after folding any
+/// inherited [`Style`](crate::api::Style) typography overrides.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ResolvedTextMetrics {
+    pub font_size: f32,
+    pub line_height: f32,
+    pub weight: Option<FontWeight>,
+    pub letter_spacing: f32,
 }
 
 // =============================================================================
@@ -1478,6 +1555,61 @@ impl TextContent {
             .overrides
             .letter_spacing
             .unwrap_or(metrics.letter_spacing);
+    }
+
+    /// Resolves effective `(font_size, line_height, weight, letter_spacing)`
+    /// against inherited [`Style`](crate::api::Style) typography overrides.
+    ///
+    /// Precedence (highest to lowest):
+    /// 1. Explicit metric overrides on this [`TextContent`] (`self.overrides`).
+    /// 2. Explicit non-[`TextTier::Body`] tiers (e.g. `Heading`, `Caption`)
+    ///    keep their tier's metrics untouched by container typography.
+    /// 3. Inherited [`Style`](crate::api::Style) typography overrides.
+    /// 4. This leaf's resolved [`TextTier::Body`] metrics.
+    #[inline]
+    pub(crate) fn resolved_metrics(&self, inherited: TextMetricOverrides) -> ResolvedTextMetrics {
+        if inherited.is_empty() || self.tier != TextTier::Body {
+            return ResolvedTextMetrics {
+                font_size: self.font_size,
+                line_height: self.line_height,
+                weight: self.weight,
+                letter_spacing: self.letter_spacing,
+            };
+        }
+
+        let font_size = self
+            .overrides
+            .size
+            .or(inherited.size)
+            .unwrap_or(self.font_size);
+        let line_height = if let Some(lh) = self.overrides.line_height {
+            lh
+        } else if self.overrides.size.is_some() {
+            self.line_height
+        } else if let Some(lh) = inherited.line_height {
+            lh
+        } else if let Some(sz) = inherited.size {
+            if self.font_size > 0.0 {
+                self.line_height * (sz / self.font_size)
+            } else {
+                self.line_height
+            }
+        } else {
+            self.line_height
+        };
+        let weight = self.overrides.weight.or(inherited.weight).or(self.weight);
+        let letter_spacing = self
+            .overrides
+            .letter_spacing
+            .or(inherited.letter_spacing)
+            .unwrap_or(self.letter_spacing);
+
+        ResolvedTextMetrics {
+            font_size,
+            line_height,
+            weight,
+            letter_spacing,
+        }
     }
 
     /// Sets the text color.
