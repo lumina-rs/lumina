@@ -11,7 +11,7 @@
 //!   with `--no-default-features`), invokes `on_result` with a descriptive error.
 
 #[cfg(all(
-    not(any(target_arch = "wasm32", target_os = "android")),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "clipboard"
 ))]
 pub use crate::platform::{Clipboard, ClipboardError, ClipboardImage};
@@ -29,7 +29,7 @@ pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), Str
     let text = text.into();
 
     #[cfg(all(
-        not(any(target_arch = "wasm32", target_os = "android")),
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
         feature = "clipboard"
     ))]
     {
@@ -52,7 +52,10 @@ pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), Str
 
     #[cfg(not(any(
         target_arch = "wasm32",
-        all(not(target_os = "android"), feature = "clipboard")
+        all(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "clipboard"
+        )
     )))]
     {
         let _ = text;

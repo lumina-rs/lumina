@@ -415,14 +415,14 @@ pub use platform::{
 #[cfg(all(target_os = "linux", feature = "platform-gbm"))]
 pub use platform::GbmBuffer;
 
-// Desktop integration re-exports (desktop only — not wasm32 or Android)
+// Desktop integration re-exports (desktop only — not wasm32, Android, or iOS)
 #[cfg(all(
-    not(any(target_arch = "wasm32", target_os = "android")),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "clipboard"
 ))]
 pub use platform::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(
-    not(any(target_arch = "wasm32", target_os = "android")),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "desktop"
 ))]
 pub use platform::{

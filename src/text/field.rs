@@ -74,7 +74,7 @@ use crate::text::undo::UndoManager;
 use crate::text::TextClipboard;
 #[cfg(all(
     feature = "clipboard",
-    not(any(target_arch = "wasm32", target_os = "android"))
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
 ))]
 use crate::{Clipboard, ClipboardError};
 
@@ -922,7 +922,7 @@ impl TextField {
     /// Does nothing if no text is selected or if composing.
     #[cfg(all(
         feature = "clipboard",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
     ))]
     pub fn copy(&self, clipboard: &mut Clipboard) -> Result<(), ClipboardError> {
         if self.is_composing() {
@@ -936,7 +936,7 @@ impl TextField {
     /// Does nothing if no text is selected or if composing.
     #[cfg(all(
         feature = "clipboard",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
     ))]
     pub fn cut(&mut self, clipboard: &mut Clipboard) -> Result<(), ClipboardError> {
         if self.is_composing() {
@@ -952,7 +952,7 @@ impl TextField {
     /// Does nothing if composing.
     #[cfg(all(
         feature = "clipboard",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
     ))]
     pub fn paste(&mut self, clipboard: &mut Clipboard) -> Result<bool, ClipboardError> {
         if self.is_composing() {

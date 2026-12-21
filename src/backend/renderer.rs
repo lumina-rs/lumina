@@ -247,6 +247,11 @@ pub struct Renderer<'window> {
     #[cfg(target_os = "android")]
     android_ime: Option<crate::platform::android::ime::AndroidIme>,
 
+    // iOS soft-keyboard IME driver built on `ios-text-input` (also tracks
+    // UIKit keyboard frame occlusion for `safe_area_insets()`).
+    #[cfg(target_os = "ios")]
+    ios_ime: Option<crate::platform::ios::ime::IosIme>,
+
     // Web accessibility bridge (ARIA elements laid over the canvas). Created
     // in `set_window`; drained and published from `sync_accessibility`, as
     // the desktop bridge is.
@@ -888,6 +893,8 @@ impl<'window> Renderer<'window> {
             android_app: None,
             #[cfg(target_os = "android")]
             android_ime: None,
+            #[cfg(target_os = "ios")]
+            ios_ime: None,
             #[cfg(target_arch = "wasm32")]
             web_a11y: None,
             #[cfg(target_arch = "wasm32")]
@@ -925,6 +932,20 @@ impl<'window> Renderer<'window> {
         }
         #[cfg(target_os = "android")]
         if let Some(ime) = &mut self.android_ime {
+            let wake = Arc::clone(&window);
+            ime.set_wake(move || wake.request_redraw());
+        }
+        #[cfg(target_os = "ios")]
+        {
+            if lumina_ios_insets::attach_to_window_scene(window.as_ref()) {
+                let new_size = window.inner_size();
+                if new_size.width > 0 && new_size.height > 0 {
+                    self.resize(new_size.width, new_size.height);
+                }
+            }
+            let ime = self
+                .ios_ime
+                .get_or_insert_with(crate::platform::ios::ime::IosIme::new);
             let wake = Arc::clone(&window);
             ime.set_wake(move || wake.request_redraw());
         }
@@ -1086,7 +1107,25 @@ impl<'window> Renderer<'window> {
                 rect.bottom,
             )
         }
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        #[cfg(target_os = "ios")]
+        {
+            let mut insets = self
+                .window
+                .as_deref()
+                .and_then(lumina_ios_insets::safe_area_insets)
+                .map(|i| crate::api::SafeAreaInsets {
+                    top: i.top,
+                    right: i.right,
+                    bottom: i.bottom,
+                    left: i.left,
+                })
+                .unwrap_or(crate::api::SafeAreaInsets::ZERO);
+            if let Some(ime) = &self.ios_ime {
+                insets.bottom = insets.bottom.max(ime.keyboard_bottom_inset());
+            }
+            insets
+        }
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         {
             crate::api::SafeAreaInsets::ZERO
         }
@@ -1771,6 +1810,10 @@ impl<'window> Renderer<'window> {
         if let Some(ime) = &mut self.android_ime {
             ime.end_session();
         }
+        #[cfg(target_os = "ios")]
+        if let Some(ime) = &mut self.ios_ime {
+            ime.end_session();
+        }
     }
 
     /// Attaches a new presentation surface on the existing GPU device without
@@ -2188,6 +2231,8 @@ impl<'window> Renderer<'window> {
         self.pump_web_input(tree);
         #[cfg(target_os = "android")]
         self.pump_android_input(tree);
+        #[cfg(target_os = "ios")]
+        self.pump_ios_input(tree);
 
         let response = tree.handle_window_event(&mut self.interaction_state, event);
         if let Some(mut output) = response.output {
@@ -2314,6 +2359,8 @@ impl<'window> Renderer<'window> {
         }
         #[cfg(target_os = "android")]
         self.apply_android_ime(output);
+        #[cfg(target_os = "ios")]
+        self.apply_ios_ime(output);
     }
 
     /// Moves the Android activity's task to the background (`moveTaskToBack(true)`).
@@ -2364,6 +2411,26 @@ impl<'window> Renderer<'window> {
             .unwrap_or(self.scale_factor);
         if let Some(ime) = &mut self.android_ime {
             ime.apply(output, scale);
+        }
+    }
+
+    /// Drains the iOS soft-keyboard driver's queue into the tree.
+    #[cfg(target_os = "ios")]
+    fn pump_ios_input(&mut self, tree: &mut crate::layout::ViewTree) {
+        let events = match &mut self.ios_ime {
+            Some(ime) => ime.drain_events(),
+            None => return,
+        };
+        for event in events {
+            self.dispatch_text_input(tree, event);
+        }
+    }
+
+    /// Applies IME-related platform output to the iOS soft-keyboard driver.
+    #[cfg(target_os = "ios")]
+    fn apply_ios_ime(&mut self, output: &crate::api::PlatformOutput) {
+        if let (Some(ime), Some(window)) = (&mut self.ios_ime, &self.window) {
+            ime.apply(window, output);
         }
     }
 
@@ -3516,6 +3583,8 @@ impl Renderer<'static> {
         let window_title = attrs.title.clone();
         let visible = attrs.visible;
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
+        #[cfg(target_os = "ios")]
+        let _ = lumina_ios_insets::attach_to_window_scene(window.as_ref());
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
@@ -3556,8 +3625,8 @@ impl Renderer<'static> {
             device,
             queue,
             surface,
-            size.width,
-            size.height,
+            size.width.max(1),
+            size.height.max(1),
             config,
             Some(preference_source),
             #[cfg(feature = "text")]
@@ -3581,8 +3650,10 @@ impl Renderer<'static> {
             // view has a backing store. Elsewhere, skip the redundant
             // swapchain teardown when the size did not change.
             let visible_size = window.inner_size();
-            if cfg!(target_os = "macos")
-                || (visible_size.width, visible_size.height) != (size.width, size.height)
+            if visible_size.width > 0
+                && visible_size.height > 0
+                && (cfg!(any(target_os = "macos", target_os = "ios"))
+                    || (visible_size.width, visible_size.height) != (size.width, size.height))
             {
                 renderer.resize(visible_size.width, visible_size.height);
             }
@@ -3619,10 +3690,12 @@ impl Renderer<'static> {
         let window_title = attrs.title.clone();
         let visible = attrs.visible;
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
+        #[cfg(target_os = "ios")]
+        let _ = lumina_ios_insets::attach_to_window_scene(window.as_ref());
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
-        self.resume_surface(window.clone(), size.width, size.height)?;
+        self.resume_surface(window.clone(), size.width.max(1), size.height.max(1))?;
         self.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -3637,8 +3710,10 @@ impl Renderer<'static> {
         if visible {
             window.set_visible(true);
             let visible_size = window.inner_size();
-            if cfg!(target_os = "macos")
-                || (visible_size.width, visible_size.height) != (size.width, size.height)
+            if visible_size.width > 0
+                && visible_size.height > 0
+                && (cfg!(any(target_os = "macos", target_os = "ios"))
+                    || (visible_size.width, visible_size.height) != (size.width, size.height))
             {
                 self.resize(visible_size.width, visible_size.height);
             }

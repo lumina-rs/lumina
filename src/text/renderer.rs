@@ -778,12 +778,22 @@ impl TextRenderer {
         let font_system = {
             let locale = locale
                 .map(str::to_owned)
-                .unwrap_or_else(|| FontSystem::new().locale().to_string());
+                .or_else(|| Some(FontSystem::new().locale().to_string()))
+                .unwrap_or_else(|| "en-US".to_string());
             let mut db = cosmic_text::fontdb::Database::new();
             load_android_system_fonts(&mut db);
             FontSystem::new_with_locale_and_db_and_fallback(locale, db, AndroidFallback)
         };
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        #[cfg(target_os = "ios")]
+        let font_system = {
+            let locale = locale
+                .map(str::to_owned)
+                .unwrap_or_else(|| FontSystem::new().locale().to_string());
+            let mut db = cosmic_text::fontdb::Database::new();
+            load_ios_system_fonts(&mut db);
+            FontSystem::new_with_locale_and_db_and_fallback(locale, db, IosFallback)
+        };
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         let font_system = match locale {
             Some(locale) => {
                 let mut db = cosmic_text::fontdb::Database::new();
@@ -936,6 +946,8 @@ impl TextRenderer {
             "Menlo",
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             "SF Mono",
+            #[cfg(target_os = "ios")]
+            ".SF UI Mono",
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             "Monaco",
             #[cfg(target_os = "windows")]
@@ -1887,6 +1899,56 @@ fn place_on_grid(
     RasterPlacement::on_grid(physical, hinting)
 }
 
+/// Relative paths (under `/` on device, or `$SIMULATOR_ROOT` on iOS
+/// Simulator) containing Apple's read-only iOS system font collections.
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+const IOS_SYSTEM_FONT_SUBDIRS: &[&str] = &[
+    "System/Library/Fonts/Core",
+    "System/Library/Fonts/CoreAddition",
+    "System/Library/Fonts/CoreUI",
+    "System/Library/Fonts/LanguageSupport",
+    "System/Library/Fonts/UnicodeSupport",
+    "System/Library/Fonts/WebFonts",
+    "System/Library/PrivateFrameworks/FontServices.framework/CorePrivate",
+];
+
+/// Resolves iOS system font directories for either an iOS Simulator runtime
+/// (`SIMULATOR_ROOT` / `IPHONE_SIMULATOR_ROOT` set) or a physical iOS device
+/// (`None`, rooted at `/`).
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+fn ios_font_dirs(sim_root: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let base = sim_root.unwrap_or_else(|| std::path::Path::new("/"));
+    IOS_SYSTEM_FONT_SUBDIRS
+        .iter()
+        .map(|subdir| base.join(subdir))
+        .collect()
+}
+
+/// Scans iOS's system font directories into `db`.
+///
+/// `fontdb::Database::load_system_fonts()` is a no-op on iOS, leaving only
+/// the bundled Latin Inter font and rendering CJK, emoji, and other scripts as
+/// tofu. On physical devices, system fonts live directly under `/System/Library`;
+/// inside the iOS Simulator, Apple mounts the runtime root at `$SIMULATOR_ROOT`
+/// (also `$IPHONE_SIMULATOR_ROOT`).
+#[cfg(target_os = "ios")]
+fn load_ios_system_fonts(db: &mut cosmic_text::fontdb::Database) {
+    let sim_root = std::env::var_os("SIMULATOR_ROOT")
+        .or_else(|| std::env::var_os("IPHONE_SIMULATOR_ROOT"))
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    for path in ios_font_dirs(sim_root.as_deref()) {
+        if path.is_dir() {
+            db.load_fonts_dir(&path);
+        }
+    }
+    tracing::info!(
+        faces = db.len(),
+        simulator_root = sim_root.is_some(),
+        "Loaded iOS system fonts"
+    );
+}
+
 /// Scans Android's system font directories into `db`.
 ///
 /// `fontdb::Database::load_system_fonts()` is a no-op on Android, leaving only
@@ -2077,5 +2139,217 @@ mod android_fallback_tests {
                 .common_fallback()
                 .contains(&"Noto Sans CJK SC")
         );
+    }
+}
+
+/// Script-aware fallback list for iOS's Apple system font stack.
+///
+/// `cosmic-text` 0.19 falls through to its Linux (`unix.rs`) `PlatformFallback`
+/// on `target_os = "ios"`, which requests DejaVu/Noto family names that do not
+/// exist on iOS and omits `.LastResort` from `forbidden_fallback()`. This table
+/// maps scripts and BCP-47 Han locales directly to the system families Apple
+/// ships in iOS's Core, CoreAddition, CoreUI, LanguageSupport, UnicodeSupport,
+/// and FontServices CorePrivate directories.
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+#[derive(Debug)]
+struct IosFallback;
+
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+impl IosFallback {
+    fn han_unification(locale: &str) -> &'static [&'static str] {
+        let lower = locale.to_ascii_lowercase();
+        if lower.starts_with("ja") {
+            &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC"]
+        } else if lower.starts_with("ko") {
+            &["Apple SD Gothic Neo", "PingFang SC", "Hiragino Sans"]
+        } else if lower.starts_with("zh-hk") || lower.starts_with("zh-hant-hk") {
+            &["PingFang HK", "PingFang TC", "PingFang SC", "Hiragino Sans"]
+        } else if lower.starts_with("zh-mo") || lower.starts_with("zh-hant-mo") {
+            &["PingFang MO", "PingFang TC", "PingFang SC", "Hiragino Sans"]
+        } else if lower.starts_with("zh-tw") || lower.starts_with("zh-hant") {
+            &["PingFang TC", "PingFang SC", "Hiragino Sans"]
+        } else {
+            &[
+                "PingFang SC",
+                "PingFang TC",
+                "Hiragino Sans",
+                "Apple SD Gothic Neo",
+            ]
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+impl cosmic_text::Fallback for IosFallback {
+    fn common_fallback(&self) -> &'static [&'static str] {
+        &[
+            ".SF UI",
+            "Menlo",
+            ".SF UI Mono",
+            "Apple Color Emoji",
+            "Apple Symbols",
+            "PingFang SC",
+            "Hiragino Sans",
+        ]
+    }
+
+    fn forbidden_fallback(&self) -> &'static [&'static str] {
+        &[".LastResort"]
+    }
+
+    fn script_fallback(
+        &self,
+        script: unicode_script::Script,
+        locale: &str,
+    ) -> &'static [&'static str] {
+        use unicode_script::Script;
+        match script {
+            Script::Adlam => &["Noto Sans Adlam"],
+            Script::Arabic => &[".SF Arabic", "Geeza Pro"],
+            Script::Armenian => &[".SF Armenian", "Noto Sans Armenian"],
+            Script::Bengali => &["Kohinoor Bangla", ".SF Bangla"],
+            Script::Bopomofo | Script::Han => Self::han_unification(locale),
+            Script::Buhid => &["Noto Sans Buhid"],
+            Script::Canadian_Aboriginal => &["Euphemia UCAS"],
+            Script::Chakma => &["Noto Sans Chakma"],
+            Script::Devanagari => &[
+                "Kohinoor Devanagari",
+                ".SF Devanagari",
+                "Devanagari Sangam MN",
+            ],
+            Script::Ethiopic => &["Kefa III", "Kefa"],
+            Script::Georgian => &[".SF Georgian"],
+            Script::Gothic => &["Noto Sans Gothic"],
+            Script::Grantha => &["Grantha Sangam MN"],
+            Script::Gujarati => &["Kohinoor Gujarati", ".SF Gujarati"],
+            Script::Gurmukhi => &["Mukta Mahee", ".SF Gurmukhi"],
+            Script::Hangul => &["Apple SD Gothic Neo", "PingFang SC"],
+            Script::Hanunoo => &["Noto Sans Hanunoo"],
+            Script::Hebrew => &[".SF Hebrew", "Arial Hebrew"],
+            Script::Hiragana | Script::Katakana => &["Hiragino Sans", "Hiragino Kaku Gothic ProN"],
+            Script::Javanese => &["Noto Sans Javanese"],
+            Script::Kannada => &["Noto Sans Kannada", ".SF Kannada"],
+            Script::Khmer => &["Khmer Sangam MN"],
+            Script::Lao => &["Lao Sangam MN"],
+            Script::Malayalam => &["Malayalam Sangam MN", ".SF Malayalam"],
+            Script::Mongolian => &["Noto Sans Mongolian"],
+            Script::Myanmar => &["Noto Sans Myanmar", "Myanmar Sangam MN"],
+            Script::Oriya => &["Noto Sans Oriya", ".SF Odia"],
+            Script::Sinhala => &["Sinhala Sangam MN"],
+            Script::Syriac => &["Noto Sans Syriac"],
+            Script::Tagalog => &["Noto Sans Tagalog"],
+            Script::Tagbanwa => &["Noto Sans Tagbanwa"],
+            Script::Tai_Le => &["Noto Sans Tai Le"],
+            Script::Tai_Tham => &["Noto Sans Tai Tham"],
+            Script::Tai_Viet => &["Noto Sans Tai Viet"],
+            Script::Tamil => &["Tamil Sangam MN", ".SF Tamil"],
+            Script::Telugu => &["Kohinoor Telugu", ".SF Telugu"],
+            Script::Thaana => &["Noto Sans Thaana"],
+            Script::Thai => &["Thonburi"],
+            Script::Tibetan => &["Kailasa"],
+            Script::Tifinagh => &["Noto Sans Tifinagh"],
+            Script::Vai => &["Noto Sans Vai"],
+            Script::Yi => &["Noto Sans Yi", "PingFang SC"],
+            _ => &[],
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ios_fallback_tests {
+    use super::{IosFallback, ios_font_dirs};
+    use cosmic_text::Fallback;
+    use std::path::Path;
+    use unicode_script::Script;
+
+    #[test]
+    fn ios_font_dirs_prefixes_simulator_root_when_present() {
+        let device_dirs = ios_font_dirs(None);
+        assert_eq!(device_dirs[0], Path::new("/System/Library/Fonts/Core"));
+        assert!(
+            device_dirs
+                .iter()
+                .any(|p| p == Path::new("/System/Library/Fonts/CoreAddition"))
+        );
+        assert!(
+            device_dirs
+                .iter()
+                .any(|p| p.ends_with("FontServices.framework/CorePrivate"))
+        );
+
+        let sim_dirs = ios_font_dirs(Some(Path::new("/sim/RuntimeRoot")));
+        assert_eq!(
+            sim_dirs[0],
+            Path::new("/sim/RuntimeRoot/System/Library/Fonts/Core")
+        );
+        assert!(
+            sim_dirs
+                .iter()
+                .any(|p| p == Path::new("/sim/RuntimeRoot/System/Library/Fonts/CoreAddition"))
+        );
+        assert!(sim_dirs.iter().all(|p| p.starts_with("/sim/RuntimeRoot")));
+    }
+
+    #[test]
+    fn han_unification_matches_bcp47_locale_prefixes() {
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "zh-CN")[0],
+            "PingFang SC"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "en-US")[0],
+            "PingFang SC"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "zh-TW")[0],
+            "PingFang TC"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "zh-Hant-TW")[0],
+            "PingFang TC"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "zh-HK")[0],
+            "PingFang HK"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "zh-MO")[0],
+            "PingFang MO"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "ja-JP")[0],
+            "Hiragino Sans"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Han, "ko-KR")[0],
+            "Apple SD Gothic Neo"
+        );
+    }
+
+    #[test]
+    fn apple_scripts_emoji_and_last_resort_rules() {
+        assert_eq!(
+            IosFallback.script_fallback(Script::Hiragana, "en-US")[0],
+            "Hiragino Sans"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Hangul, "en-US")[0],
+            "Apple SD Gothic Neo"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Arabic, "en-US")[0],
+            ".SF Arabic"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Devanagari, "en-US")[0],
+            "Kohinoor Devanagari"
+        );
+        assert_eq!(
+            IosFallback.script_fallback(Script::Thai, "en-US")[0],
+            "Thonburi"
+        );
+        assert!(IosFallback.common_fallback().contains(&"Apple Color Emoji"));
+        assert!(IosFallback.common_fallback().contains(&".SF UI"));
+        assert!(IosFallback.forbidden_fallback().contains(&".LastResort"));
     }
 }

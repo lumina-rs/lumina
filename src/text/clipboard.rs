@@ -29,7 +29,7 @@ use crate::text::TextSelection;
 
 #[cfg(all(
     feature = "clipboard",
-    not(any(target_arch = "wasm32", target_os = "android"))
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
 ))]
 use crate::{Clipboard, ClipboardError};
 
@@ -72,7 +72,7 @@ pub trait TextClipboard {
     /// Does nothing if no text is selected.
     #[cfg(all(
         feature = "clipboard",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
     ))]
     fn copy(&self, clipboard: &mut Clipboard) -> Result<(), ClipboardError> {
         if let Some(text) = self.selected_text() {
@@ -88,7 +88,7 @@ pub trait TextClipboard {
     /// Does nothing if no text is selected.
     #[cfg(all(
         feature = "clipboard",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
     ))]
     fn cut(&mut self, clipboard: &mut Clipboard) -> Result<(), ClipboardError> {
         if let Some(text) = self.selected_text() {
@@ -105,7 +105,7 @@ pub trait TextClipboard {
     /// Returns `Ok(true)` if text was pasted, `Ok(false)` if clipboard was empty.
     #[cfg(all(
         feature = "clipboard",
-        not(any(target_arch = "wasm32", target_os = "android"))
+        not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
     ))]
     fn paste_from(&mut self, clipboard: &mut Clipboard) -> Result<bool, ClipboardError> {
         match clipboard.get_text() {

@@ -236,23 +236,23 @@ struct VertexOutput {
     @location(4) uv: vec2<f32>,
     @location(5) @interpolate(flat) material_id: u32,
     @location(6) @interpolate(flat) texture_layer: u32,
-    // Shape rendering data
-    @location(7) @interpolate(flat) shape_type: u32,      // 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line
-    @location(8) @interpolate(flat) polygon_id: u32,      // Index into polygons storage buffer
-    @location(9) @interpolate(flat) vertex_count: u32,    // Number of vertices (for polygons)
+    // Shape geometry: [shape_type, polygon_id, vertex_count] packed into one
+    // flat vec3<u32> so VertexOutput stays within iOS Metal's 15-variable limit
+    // (locations 0..=13).
+    @location(7) @interpolate(flat) shape_geometry: vec3<u32>,
     // HDR exposure (x) and per-instance opacity (y) — both flat per-instance.
-    @location(10) @interpolate(flat) exposure_opacity: vec2<f32>,
+    @location(8) @interpolate(flat) exposure_opacity: vec2<f32>,
     // Fragment-shader clipping rect [x, y, width, height] in physical pixels
-    @location(11) @interpolate(flat) clip_rect: vec4<f32>,
+    @location(9) @interpolate(flat) clip_rect: vec4<f32>,
     // Outline band: colour, and [width, offset, outline_only flag, unused].
     // Lengths are in the instance's px space, like radii and local_pos.
-    @location(12) @interpolate(flat) outline_color: vec4<f32>,
-    @location(13) @interpolate(flat) outline_params: vec4<f32>,
+    @location(10) @interpolate(flat) outline_color: vec4<f32>,
+    @location(11) @interpolate(flat) outline_params: vec4<f32>,
     // Index into the InstanceStyle storage buffer (used for analytical rounded clip).
-    @location(14) @interpolate(flat) style_id: u32,
+    @location(12) @interpolate(flat) style_id: u32,
     // Cursor position projected onto the quad's normalized [0, 1]^2 surface
     // (clamped radially onto the boundary when outside), used by LIGHTING_CURSOR.
-    @location(15) @interpolate(flat) cursor_local: vec2<f32>,
+    @location(13) @interpolate(flat) cursor_local: vec2<f32>,
 }
 
 // Per-frame uniforms - viewport, time, cursor, and debug data
@@ -718,9 +718,11 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Extract shape rendering data from style flags
     // flags layout: bits 0-7 = shape_type, bits 16-23 = vertex_count
-    out.shape_type = flags & 0xFFu;
-    out.polygon_id = (*style).polygon_id;
-    out.vertex_count = (flags >> 16u) & 0xFFu;
+    out.shape_geometry = vec3<u32>(
+        flags & 0xFFu,
+        (*style).polygon_id,
+        (flags >> 16u) & 0xFFu,
+    );
 
     out.exposure_opacity = vec2<f32>((*style).exposure, (*style).opacity);
     let has_rounded_clip = (*style).rounded_clip_w > 0.0 && (*style).rounded_clip_h > 0.0;
@@ -2202,9 +2204,9 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         skewed_pos,
         half_size,
         radii,
-        in.shape_type,
-        in.polygon_id,
-        in.vertex_count,
+        in.shape_geometry.x,
+        in.shape_geometry.y,
+        in.shape_geometry.z,
         corner_smoothing
     );
 
@@ -2221,9 +2223,9 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         px_dy,
         dist,
         aa_iso,
-        in.shape_type,
-        in.polygon_id,
-        in.vertex_count,
+        in.shape_geometry.x,
+        in.shape_geometry.y,
+        in.shape_geometry.z,
         corner_smoothing,
     );
 
@@ -2305,7 +2307,7 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
         } else {
             fill_cov = shape_coverage(probe, bw.x);
         }
-    } else if in.shape_type == SHAPE_ROUNDED_RECT {
+    } else if in.shape_geometry.x == SHAPE_ROUNDED_RECT {
         fill_cov = min(inner_border_coverage(probe, bw, spans.y), shape_alpha);
     } else {
         let max_bw = max(max(bw.x, bw.y), max(bw.z, bw.w));
@@ -2392,12 +2394,12 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             // Outer spread grows the silhouette before blurring.
             let hs = half_size + vec2<f32>(s.spread);
             var cov: f32;
-            if (in.shape_type == SHAPE_ROUNDED_RECT) {
+            if (in.shape_geometry.x == SHAPE_ROUNDED_RECT) {
                 cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(radii, s.spread));
             } else {
                 let sd = calculate_shape_sdf(
                     shadow_pos, hs, max(radii + vec4<f32>(s.spread), vec4<f32>(0.0)),
-                    in.shape_type, in.polygon_id, in.vertex_count, corner_smoothing
+                    in.shape_geometry.x, in.shape_geometry.y, in.shape_geometry.z, corner_smoothing
                 );
                 cov = gaussian_coverage(sd, s.sigma);
             }
@@ -2524,12 +2526,12 @@ fn shade_quad(in: VertexOutput) -> vec4<f32> {
             }
             let hs = max(pad_half - vec2<f32>(s.spread), vec2<f32>(0.0));
             var inner_cov: f32;
-            if (in.shape_type == SHAPE_ROUNDED_RECT) {
+            if (in.shape_geometry.x == SHAPE_ROUNDED_RECT) {
                 inner_cov = rounded_box_shadow(hs, shadow_pos, s.sigma, spread_corner_radii(pad_radii, -s.spread));
             } else {
                 let sd = calculate_shape_sdf(
                     shadow_pos, hs, max(pad_radii - vec4<f32>(s.spread), vec4<f32>(0.0)),
-                    in.shape_type, in.polygon_id, in.vertex_count, corner_smoothing
+                    in.shape_geometry.x, in.shape_geometry.y, in.shape_geometry.z, corner_smoothing
                 );
                 inner_cov = gaussian_coverage(sd, s.sigma);
             }
@@ -2723,9 +2725,9 @@ fn fs_stencil_write(in: VertexOutput) -> @location(0) vec4<f32> {
         skewed_pos,
         half_size,
         radii,
-        in.shape_type,
-        in.polygon_id,
-        in.vertex_count,
+        in.shape_geometry.x,
+        in.shape_geometry.y,
+        in.shape_geometry.z,
         (*mat).corner_smoothing
     );
 
@@ -2769,9 +2771,9 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
         skewed_pos,
         half_size,
         radii,
-        in.shape_type,
-        in.polygon_id,
-        in.vertex_count,
+        in.shape_geometry.x,
+        in.shape_geometry.y,
+        in.shape_geometry.z,
         corner_smoothing
     );
 
@@ -2786,9 +2788,9 @@ fn fs_mask_write(in: VertexOutput) -> @location(0) vec4<f32> {
         px_dy,
         dist,
         coverage_footprint(dpdx(dist), dpdy(dist), px_dx, px_dy),
-        in.shape_type,
-        in.polygon_id,
-        in.vertex_count,
+        in.shape_geometry.x,
+        in.shape_geometry.y,
+        in.shape_geometry.z,
         corner_smoothing,
     );
     let feathered = 1.0 - smoothstep(-max(in.color.a, aa), 0.0, dist);

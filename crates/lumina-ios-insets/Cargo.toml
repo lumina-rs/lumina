@@ -1,0 +1,53 @@
+[package]
+name = "lumina-ios-insets"
+version = "0.1.0"
+edition = "2024"
+description = "Safe iOS UIView.safeAreaInsets reader for Lumina (isolates the single UiKitWindowHandle UIView pointer cast)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lumina-rs/lumina"
+rust-version = "1.94"
+
+[dependencies]
+tracing = "0.1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSEnumerator",
+    "NSNotification",
+    "NSObject",
+    "NSSet",
+    "NSString",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "UIApplication",
+    "UIGeometry",
+    "UIResponder",
+    "UIScene",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIView",
+    "UIWindow",
+    "UIWindowScene",
+] }
+raw-window-handle = "0.6"
+
+[lints.rust]
+# Only the single cast from `UiKitWindowHandle::ui_view` to `&UIView` carries a
+# local `#[allow(unsafe_code)]`; no `unsafe fn` is exported.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"

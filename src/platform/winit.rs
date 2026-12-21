@@ -89,10 +89,10 @@ pub fn apply_cursor(window: &Window, cursor: Option<CursorStyle>) {
 #[inline]
 pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
     apply_cursor(window, output.cursor);
-    // On Android, `AndroidIme` (`android-text-input`) owns the hidden input
-    // view and `InputMethodManager`; calling winit's `set_ime_allowed` would
-    // pop the keyboard against NativeActivity's own view and fight it.
-    #[cfg(not(target_os = "android"))]
+    // On Android and iOS, Lumina's dedicated soft-keyboard drivers
+    // (`AndroidIme` / `IosIme`) own the hidden input view and OS IME lifecycle;
+    // calling winit's `set_ime_allowed` would fight them.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         window.set_ime_allowed(output.ime_allowed);
         if let Some(rect) = output.ime_cursor_rect {
@@ -104,7 +104,7 @@ pub fn apply(window: &Window, output: &crate::api::PlatformOutput) {
 /// Anchors the IME candidate window at the given caret rectangle.
 ///
 /// The rect is logical; winit converts to physical at the platform boundary.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[inline]
 fn apply_ime_cursor_rect(window: &Window, rect: &crate::layout::Rect) {
     window.set_ime_cursor_area(
@@ -271,9 +271,9 @@ mod identity {
 #[derive(Debug, Clone, Default)]
 pub struct WinitState {
     last_cursor: Option<CursorStyle>,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     last_ime_allowed: bool,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     last_ime_cursor_rect: Option<crate::layout::Rect>,
 }
 
@@ -290,7 +290,7 @@ impl WinitState {
             apply_cursor(window, output.cursor);
             self.last_cursor = output.cursor;
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             if output.ime_allowed != self.last_ime_allowed {
                 window.set_ime_allowed(output.ime_allowed);

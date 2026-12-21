@@ -53,16 +53,20 @@ impl SyncResult {
 /// Device limits to request from `adapter`.
 ///
 /// The WebGPU defaults are the baseline, so shaders keep validating against a
-/// portable envelope on every machine. Texture dimensions and buffer alignments
-/// come from the adapter instead, because the defaults exceed what some
-/// conformant drivers report: V3DV on Raspberry Pi caps 2D textures at 4096
-/// where the default asks for 8192, and a device request that asks for more
-/// than the adapter offers fails outright.
+/// portable envelope on every machine. Texture dimensions, buffer alignments,
+/// and inter-stage shader variable counts are clamped to what the adapter
+/// supports, because conformant mobile drivers can report tighter ceilings than
+/// WebGPU's desktop defaults (V3DV on Raspberry Pi caps 2D textures at 4096 vs
+/// 8192; iOS Metal caps `max_inter_stage_shader_variables` at 15 vs 16).
 pub fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let adapter_limits = adapter.limits();
-    wgpu::Limits::default()
+    let mut limits = wgpu::Limits::default()
         .using_resolution(adapter_limits.clone())
-        .using_alignment(adapter_limits)
+        .using_alignment(adapter_limits.clone());
+    limits.max_inter_stage_shader_variables = limits
+        .max_inter_stage_shader_variables
+        .min(adapter_limits.max_inter_stage_shader_variables);
+    limits
 }
 
 /// Resolves the initial [`wgpu::Backends`] set and whether secondary-backend

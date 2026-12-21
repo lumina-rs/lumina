@@ -95,6 +95,10 @@ pub mod winit;
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod android;
 
+// iOS soft-keyboard IME driver and UIScene bridge (translator also compiled for host tests).
+#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+pub mod ios;
+
 // The user's display preferences, read from the system on every target.
 pub(crate) mod preferences;
 
@@ -110,10 +114,10 @@ pub mod input;
 #[cfg(all(target_os = "linux", feature = "platform-logind"))]
 pub mod session;
 
-// Desktop integration module (desktop only — not wasm32 or Android;
+// Desktop integration module (desktop only — not wasm32, Android, or iOS;
 // clipboard alone also lives here)
 #[cfg(all(
-    not(any(target_arch = "wasm32", target_os = "android")),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     any(feature = "desktop", feature = "clipboard")
 ))]
 pub mod desktop;
@@ -139,12 +143,12 @@ pub use session::{
 
 // Re-export desktop types for convenience
 #[cfg(all(
-    not(any(target_arch = "wasm32", target_os = "android")),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "clipboard"
 ))]
 pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
 #[cfg(all(
-    not(any(target_arch = "wasm32", target_os = "android")),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "desktop"
 ))]
 pub use desktop::{

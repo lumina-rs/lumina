@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/lumina-android-insets", "crates/lumina-macros"]
+members = [".", "crates/lumina-android-insets", "crates/lumina-ios-insets", "crates/lumina-macros"]
 
 [package]
 name = "lumina-engine"
@@ -225,7 +225,9 @@ proptest = "1.11"
 accesskit_consumer = "0.38"
 # Host unit tests for `platform::android::ime::AndroidImeTranslator`.
 android-text-input = "0.1"
-# Host unit tests for `text::renderer::AndroidFallback`.
+# Host unit tests for `platform::ios::ime::IosImeTranslator`.
+ios-text-input = "0.1"
+# Host unit tests for `text::renderer::{AndroidFallback, IosFallback}`.
 unicode-script = "0.5"
 # Safe zero-`unsafe` global counting allocator for deterministic CI allocation budgets.
 dhat = "0.3"
@@ -285,13 +287,21 @@ android-text-input = "0.1"
 # Already transitive via cosmic-text; direct for `AndroidFallback`'s script table.
 unicode-script = { version = "0.5", optional = true }
 
-# Native non-web runtime dependency (synchronous GPU init on desktop and Android)
+# iOS UIKit glue — `ios-text-input` for soft-keyboard IME + keyboard occlusion
+# and `lumina-ios-insets` for `UIView.safeAreaInsets`. Zero cost on non-iOS targets.
+[target.'cfg(target_os = "ios")'.dependencies]
+lumina-ios-insets = { version = "0.1", path = "crates/lumina-ios-insets" }
+ios-text-input = "0.1"
+# Already transitive via cosmic-text; direct for `IosFallback`'s script table.
+unicode-script = { version = "0.5", optional = true }
+
+# Native non-web runtime dependency (synchronous GPU init on desktop, Android, and iOS)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Synchronous GPU init for the native AppLoop runner (block on async adapter/device)
 pollster = "1.0.1"
 
-# Desktop integration dependencies (not available on wasm32 or Android)
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+# Desktop integration dependencies (not available on wasm32, Android, or iOS)
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # Native file dialogs (open/save/message)
 rfd = { version = "0.16.0", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 # System tray icon with context menu. Default features off: `libxdo` links an
