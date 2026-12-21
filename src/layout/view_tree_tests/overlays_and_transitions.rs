@@ -1642,6 +1642,30 @@ fn has_pending_overlay_animation_reports_freshly_inserted_overlay() {
     );
 }
 
+#[test]
+fn has_pending_overlay_animation_reports_overlay_closed_before_first_tick() {
+    use crate::layout::OverlayLayer;
+
+    let mut tree = ViewTree::new(View::new()).unwrap();
+    tree.set_overlay(OverlayLayer::new(
+        "instant-close",
+        ViewTree::new(View::new()).unwrap(),
+    ));
+    // Closing before the first tick leaves `animation_progress == 0.0` with
+    // `is_closing == true`. The scheduler must still wake up so
+    // `update_overlay_animations` removes it instead of leaking a blocking
+    // overlay until an unrelated event arrives.
+    tree.close_overlay("instant-close");
+    assert!(
+        tree.has_pending_overlay_animation(),
+        "closing overlay at progress 0.0 must still request removal tick"
+    );
+
+    tree.update_overlay_animations(0.016);
+    assert_eq!(tree.overlay_count(), 0);
+    assert!(!tree.has_pending_overlay_animation());
+}
+
 // === Resolver overlay exit animation ===
 
 /// Test resolver that declares a mutable set of overlay keys, so a test can add

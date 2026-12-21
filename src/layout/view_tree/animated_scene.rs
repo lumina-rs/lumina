@@ -443,7 +443,11 @@ impl ViewTree {
                 return true;
             }
             if o.is_closing {
-                o.animation_progress > EPSILON
+                // Any closing overlay still in `self.overlays` owes at least
+                // one `update_overlay_animations` pass to finish its exit
+                // spring and/or be removed — even if it was closed at
+                // `animation_progress == 0.0` before its first entry tick.
+                true
             } else {
                 o.animation_progress < 1.0 - EPSILON
             }
