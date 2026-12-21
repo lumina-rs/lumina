@@ -5,8 +5,6 @@
 //! and minimized crash repro so fixed fuzz findings can never regress on
 //! stable CI.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::path::Path;
 
 use lumina::backend::fuzz_downsample_rgba8_half;

@@ -2,8 +2,6 @@
 //! external crate's perspective (using default `#[derive(lumina::Store)]`
 //! hygiene without `#[store(crate = ...)]`).
 
-#![cfg(all(feature = "macros", not(target_arch = "wasm32")))]
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 

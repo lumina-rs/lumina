@@ -7,8 +7,6 @@
 //! uniqueness, non-wedged reactive nodes, and zero cleanup/effect leaks after
 //! teardown.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};

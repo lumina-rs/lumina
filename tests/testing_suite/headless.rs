@@ -3,7 +3,7 @@
 //! These tests require a GPU backend (hardware or software).
 //! Run with `cargo test --ignored` to execute GPU tests.
 
-mod common;
+use crate::common;
 
 use lumina::api::Color;
 use lumina::backend::headless::{HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError};
@@ -264,8 +264,8 @@ fn svg_cache_keeps_stale_entries_however_much_is_in_use() {
 /// The checked-in raster fixtures: one image encoded twice. Both decode to
 /// 96×64 with a white disc on the left, a green block on the right, and a
 /// dark band along the bottom edge.
-const FIXTURE_PNG: &[u8] = include_bytes!("fixtures/images/gradient_shapes.png");
-const FIXTURE_WEBP: &[u8] = include_bytes!("fixtures/images/gradient_shapes.webp");
+const FIXTURE_PNG: &[u8] = include_bytes!("../fixtures/images/gradient_shapes.png");
+const FIXTURE_WEBP: &[u8] = include_bytes!("../fixtures/images/gradient_shapes.webp");
 
 /// Equal content shares one raster texture; different content does not.
 #[test]

@@ -457,15 +457,17 @@ opt-level = 3
 panic = "abort"
 strip = "symbols"
 
-# Fast incremental dev builds with optimized dependencies. Line tables keep
-# file:line in panics and backtraces; full DWARF adds only the variable-level
-# info a debugger reads, and is ~95% of a debug binary.
+# Fast incremental dev builds with optimized dependencies. Keeping the crate at
+# `opt-level = 0` avoids invalidating neighboring CGUs on single-file edits, and
+# `opt-level = 2` on dependencies matches sibling Lumina repos so sccache shares
+# compiled registry crates across checkouts. Line tables keep file:line in
+# panics and backtraces without the ~95% full-DWARF overhead.
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 2
 debug = false
 
 # Profile for profiling (release with debug info)
@@ -732,13 +734,7 @@ path = "tests/platform/linux.rs"
 required-features = ["testing", "platform-drm"]
 
 [[test]]
-name = "headless"
-required-features = ["testing"]
-
-# Glass probe mirror: GPU checks that what the glass fit jobs render through
-# matches what an app renders.
-[[test]]
-name = "glass_mirror"
+name = "testing_suite"
 required-features = ["testing"]
 
 # Glass fit jobs, run one at a time by name against a reference set
@@ -756,10 +752,6 @@ test = false
 name = "text_calibration"
 required-features = ["testing", "text"]
 test = false
-
-[[test]]
-name = "performance"
-required-features = ["testing"]
 
 # Windowed surface release/resume verification: needs a display server and the
 # OS main thread on macOS (`harness = false`), so `test = false` keeps it out of

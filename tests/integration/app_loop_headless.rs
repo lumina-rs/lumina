@@ -2,8 +2,6 @@
 //! `AppLoop` headless capture (`render_to_png`, `render_to_png_bytes`, virtual
 //! clock stepping, 2x scale, and video frame dumps).
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::time::Duration;
 
 use lumina::app_loop::{App, AppLoop, FrameCx, SnapConfig};

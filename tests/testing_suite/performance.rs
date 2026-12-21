@@ -3,8 +3,6 @@
 //! These tests verify that bind group caching and buffer pooling work correctly,
 //! eliminating per-frame GPU allocations.
 
-mod common;
-
 use lumina::backend::headless::{HeadlessConfig, HeadlessContext};
 
 // Note: BlurPipeline intentionally does NOT cache texture bind groups. Its
