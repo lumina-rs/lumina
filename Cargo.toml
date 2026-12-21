@@ -27,6 +27,7 @@ exclude = [
     "!docs/reference/",
     "docs/reference/*",
     "!docs/reference/LIMITS.md",
+    "fuzz/",
     "proptest-regressions/",
     "scripts/",
 ]

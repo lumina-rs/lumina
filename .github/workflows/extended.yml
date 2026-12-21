@@ -164,3 +164,36 @@ jobs:
         env: { RUSTFLAGS: "-D warnings" }
       - run: cargo check --target aarch64-linux-android --no-default-features --features text,default-fonts,svg,vulkan
         env: { RUSTFLAGS: "-D warnings" }
+
+  # Miri verification over pure-CPU reactive graph (`Rc<RefCell<...>>`
+  # aliasing), motion continuity, and math modules. Runs with full isolation
+  # and leak detection enabled:
+  # - `--skip proptests`: proptest probes `getcwd` for regression files under isolation.
+  # - `--skip computed_cycle_hits_guard`: deliberately constructs an `Rc` cycle to test the cycle panic guard.
+  # - `--skip spring_moves_each_axis_as_its_own_spring` / `--skip the_longest_spring_pulls_on_nothing_and_keeps_its_velocity`:
+  #   assert bitwise float `==` across `exp`/`sin` calls where Miri injects intentional ULP nondeterminism.
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: >
+          cargo miri test --no-default-features --lib --
+          --skip proptests
+          --skip computed_cycle_hits_guard
+          --skip spring_moves_each_axis_as_its_own_spring
+          --skip the_longest_spring_pulls_on_nothing_and_keeps_its_velocity
+          api::state::
+          continuity::
+          math::spring::
+          math::keyframe::
+          math::quaternion::
+          math::corner_radius::
+          math::pixel_snap::
+          math::projection::
+          math::animation_events::

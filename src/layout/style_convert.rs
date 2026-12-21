@@ -9,6 +9,46 @@ use crate::api::{
     JustifyContent, Overflow, Position, ResolvedDirection, TrackBound,
 };
 
+/// Maximum logical pixel magnitude forwarded to Taffy layout nodes.
+///
+/// Covers multi-hundred-thousand-row virtualized scroll containers while staying
+/// far below `f32::MAX` so flex/grid sums and percentage multiplications can
+/// never overflow to `Inf`/`NaN` and trip Taffy's layout assertions.
+const MAX_TAFFY_LENGTH_PX: f32 = 1.0e7;
+
+/// Maximum percentage magnitude forwarded to Taffy layout nodes (100,000% = 1000×).
+const MAX_TAFFY_PERCENT: f32 = 1.0e5;
+
+/// Sanitizes a signed pixel length for Taffy (`margin`, `inset`), mapping
+/// non-finite values to `0.0` and clamping extreme magnitudes.
+#[inline]
+fn sanitize_signed_px(px: f32) -> f32 {
+    if px.is_finite() {
+        px.clamp(-MAX_TAFFY_LENGTH_PX, MAX_TAFFY_LENGTH_PX)
+    } else {
+        0.0
+    }
+}
+
+/// Sanitizes a non-negative pixel length for Taffy (`padding`, `border`, `gap`,
+/// `flex_grow`, `flex_shrink`), mapping non-finite or negative values to `0.0`.
+#[inline]
+fn sanitize_non_negative_px(px: f32) -> f32 {
+    if px.is_finite() {
+        px.clamp(0.0, MAX_TAFFY_LENGTH_PX)
+    } else {
+        0.0
+    }
+}
+
+/// Sanitizes a percentage value (`0..=100` scale) before dividing by `100.0`
+/// for Taffy.
+#[inline]
+fn sanitize_percent_ratio(p: f32) -> Option<f32> {
+    p.is_finite()
+        .then(|| p.clamp(-MAX_TAFFY_PERCENT, MAX_TAFFY_PERCENT) / 100.0)
+}
+
 /// Converts a Lumina Style to a Taffy Style using its standalone direction.
 ///
 /// For styles inside a [`ViewTree`](super::ViewTree), prefer
@@ -73,12 +113,12 @@ pub fn convert_style_to_taffy_with_direction(
         align_items: convert_align_items(style.align_items),
         align_content: convert_align_content(style.align_content),
         align_self: style.align_self.map(convert_align_items),
-        flex_grow: style.flex_grow,
-        flex_shrink,
+        flex_grow: sanitize_non_negative_px(style.flex_grow),
+        flex_shrink: sanitize_non_negative_px(flex_shrink),
         flex_basis: convert_dimension(style.flex_basis),
         gap: Size {
-            width: LengthPercentage::length(style.column_gap_px()),
-            height: LengthPercentage::length(style.row_gap_px()),
+            width: LengthPercentage::length(sanitize_non_negative_px(style.column_gap_px())),
+            height: LengthPercentage::length(sanitize_non_negative_px(style.row_gap_px())),
         },
         grid_template_columns: convert_track_list(style.grid_template_columns()),
         grid_template_rows: convert_track_list(style.grid_template_rows()),
@@ -91,28 +131,28 @@ pub fn convert_style_to_taffy_with_direction(
             let (pt, pr, pb, pl) = callout_padding_offsets(style);
             let [top, right, bottom, left] = style.padding_px_for(resolved_direction);
             taffy::Rect {
-                top: LengthPercentage::length(top + pt),
-                right: LengthPercentage::length(right + pr),
-                bottom: LengthPercentage::length(bottom + pb),
-                left: LengthPercentage::length(left + pl),
+                top: LengthPercentage::length(sanitize_non_negative_px(top + pt)),
+                right: LengthPercentage::length(sanitize_non_negative_px(right + pr)),
+                bottom: LengthPercentage::length(sanitize_non_negative_px(bottom + pb)),
+                left: LengthPercentage::length(sanitize_non_negative_px(left + pl)),
             }
         },
         border: {
             let [top, right, bottom, left] = style.border_widths_for(resolved_direction);
             taffy::Rect {
-                top: LengthPercentage::length(top),
-                right: LengthPercentage::length(right),
-                bottom: LengthPercentage::length(bottom),
-                left: LengthPercentage::length(left),
+                top: LengthPercentage::length(sanitize_non_negative_px(top)),
+                right: LengthPercentage::length(sanitize_non_negative_px(right)),
+                bottom: LengthPercentage::length(sanitize_non_negative_px(bottom)),
+                left: LengthPercentage::length(sanitize_non_negative_px(left)),
             }
         },
         margin: {
             let [top, right, bottom, left] = style.margin_px_for(resolved_direction);
             taffy::Rect {
-                top: LengthPercentageAuto::length(top),
-                right: LengthPercentageAuto::length(right),
-                bottom: LengthPercentageAuto::length(bottom),
-                left: LengthPercentageAuto::length(left),
+                top: LengthPercentageAuto::length(sanitize_signed_px(top)),
+                right: LengthPercentageAuto::length(sanitize_signed_px(right)),
+                bottom: LengthPercentageAuto::length(sanitize_signed_px(bottom)),
+                left: LengthPercentageAuto::length(sanitize_signed_px(left)),
             }
         },
         overflow: {
@@ -315,9 +355,12 @@ pub fn convert_position(pos: Position) -> taffy::style::Position {
 /// Converts an inset Dimension to Taffy's LengthPercentageAuto.
 pub fn convert_inset(inset: crate::api::Dimension) -> LengthPercentageAuto {
     match inset {
-        crate::api::Dimension::Px(px) => LengthPercentageAuto::length(px),
-        crate::api::Dimension::Percent(p) => LengthPercentageAuto::percent(p / 100.0),
-        crate::api::Dimension::Auto => LengthPercentageAuto::auto(),
+        crate::api::Dimension::Px(px) if px.is_finite() => {
+            LengthPercentageAuto::length(sanitize_signed_px(px))
+        }
+        crate::api::Dimension::Percent(p) => sanitize_percent_ratio(p)
+            .map_or_else(LengthPercentageAuto::auto, LengthPercentageAuto::percent),
+        crate::api::Dimension::Px(_) | crate::api::Dimension::Auto => LengthPercentageAuto::auto(),
     }
 }
 
@@ -325,8 +368,13 @@ pub fn convert_inset(inset: crate::api::Dimension) -> LengthPercentageAuto {
 pub fn convert_dimension(dim: Dimension) -> taffy::Dimension {
     match dim {
         Dimension::Auto => taffy::Dimension::auto(),
-        Dimension::Px(px) => taffy::Dimension::length(px),
-        Dimension::Percent(p) => taffy::Dimension::percent(p / 100.0),
+        Dimension::Px(px) if px.is_finite() => {
+            taffy::Dimension::length(sanitize_non_negative_px(px))
+        }
+        Dimension::Percent(p) => {
+            sanitize_percent_ratio(p).map_or_else(taffy::Dimension::auto, taffy::Dimension::percent)
+        }
+        Dimension::Px(_) => taffy::Dimension::auto(),
     }
 }
 
@@ -336,8 +384,14 @@ pub fn convert_dimension(dim: Dimension) -> taffy::Dimension {
 pub fn convert_length_auto(dim: Dimension) -> taffy::LengthPercentageAuto {
     match dim {
         Dimension::Auto => taffy::LengthPercentageAuto::auto(),
-        Dimension::Px(px) => taffy::LengthPercentageAuto::length(px),
-        Dimension::Percent(p) => taffy::LengthPercentageAuto::percent(p / 100.0),
+        Dimension::Px(px) if px.is_finite() => {
+            taffy::LengthPercentageAuto::length(sanitize_non_negative_px(px))
+        }
+        Dimension::Percent(p) => sanitize_percent_ratio(p).map_or_else(
+            taffy::LengthPercentageAuto::auto,
+            taffy::LengthPercentageAuto::percent,
+        ),
+        Dimension::Px(_) => taffy::LengthPercentageAuto::auto(),
     }
 }
 

@@ -213,6 +213,8 @@ pub use renderer::{
 };
 pub use screenshot::{Screenshot, ScreenshotError};
 pub use style_buffer::{StyleBuffer, StyleError};
+#[doc(hidden)]
+pub use textures::fuzz_downsample_rgba8_half;
 #[cfg(feature = "svg")]
 pub use textures::rasterize_svg_to_straight_alpha;
 pub use textures::{

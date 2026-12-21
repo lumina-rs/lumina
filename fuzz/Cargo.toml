@@ -1,0 +1,36 @@
+[package]
+name = "lumina-engine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+lumina = { package = "lumina-engine", path = "..", default-features = false, features = ["text", "default-fonts", "svg", "raster-images"] }
+
+[[bin]]
+name = "fuzz_layout_tree"
+path = "fuzz_targets/fuzz_layout_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_media_decode"
+path = "fuzz_targets/fuzz_media_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_text_shaping"
+path = "fuzz_targets/fuzz_text_shaping.rs"
+test = false
+doc = false
+bench = false

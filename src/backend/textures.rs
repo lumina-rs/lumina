@@ -2140,6 +2140,13 @@ fn downsample_rgba8_half(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, 
     (dst, dst_w, dst_h)
 }
 
+/// Fuzzing & regression-corpus entry point for the pure-CPU RGBA8 2×2 mipmap
+/// downsampler.
+#[doc(hidden)]
+pub fn fuzz_downsample_rgba8_half(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    downsample_rgba8_half(src, width, height)
+}
+
 fn generate_mipmaps(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,

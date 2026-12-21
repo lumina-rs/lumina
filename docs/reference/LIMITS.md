@@ -1452,3 +1452,25 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** inactive entries with the oldest `last_used_rebuild` stamp are dropped via O(N)
   selection (`select_nth_unstable_by`); a later remount re-measures normally with identical layout
 - **Tested by:** `text_measurement_cache_retains_across_unmount_and_evicts_past_limit`
+
+### `MAX_TAFFY_LENGTH_PX`
+
+`src/layout/style_convert.rs`
+
+- **Value:** `1.0e7`
+- **Unit:** logical pixels
+- **Bounds:** magnitude of any pixel length (`width`, `height`, `min`/`max`, `padding`, `margin`, `border`, `inset`, `gap`) forwarded from `Style` into Taffy layout
+- **Derived from:** accommodates multi-hundred-thousand-row virtualized scroll containers (~300k rows × 32 px) while staying 31 orders of magnitude below `f32::MAX` so flex/grid sums and percentage multiplications can never overflow to `Inf`/`NaN` and trip Taffy's layout assertions
+- **Past it:** finite lengths clamp to `±MAX_TAFFY_LENGTH_PX` (or `0.0..=MAX_TAFFY_LENGTH_PX` for non-negative fields like sizes, padding, borders, and gaps); non-finite (`NaN`/`Inf`) dimensions fall back to `auto` (`0.0` for scalar fields)
+- **Tested by:** `replay_layout_tree_corpus`
+
+### `MAX_TAFFY_PERCENT`
+
+`src/layout/style_convert.rs`
+
+- **Value:** `1.0e5`
+- **Unit:** percent (`1000×`)
+- **Bounds:** magnitude of any `Dimension::Percent` forwarded from `Style` into Taffy layout
+- **Derived from:** paired with `MAX_TAFFY_LENGTH_PX` (`1e7 × 1e3 = 1e10 ≪ f32::MAX`) so percentage resolution in Taffy never overflows `f32` to `Inf`/`NaN`
+- **Past it:** finite percentages clamp to `±MAX_TAFFY_PERCENT`; non-finite (`NaN`/`Inf`) percentages fall back to `auto`
+- **Tested by:** `replay_layout_tree_corpus`
