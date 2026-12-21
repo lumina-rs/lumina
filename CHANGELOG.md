@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Deferred touch focus and IME summon until release or long-press (`ViewTree`):** `PointerType::Touch` presses now defer focus changes, background blur, and `request_ime_summon()` until clean pointer lift or `dispatch_long_press`, and cancel them whenever touch-scroll arbitration, pan, or drag steals the gesture — preventing touch-scrolling over text inputs from popping up the soft keyboard or blurring an active field mid-scroll.
+- **Android Emulator debug-build Vulkan crash (`primary_instance`):** start `wgpu::InstanceFlags` empty (honouring `WGPU_DEBUG` / `WGPU_VALIDATION` via `with_env()`) on `target_os = "android"` instead of enabling `InstanceFlags::DEBUG` in debug builds, avoiding a `SIGSEGV` inside Android Emulator's `vulkan.ranchu.so` (`vk_common_SetDebugUtilsObjectNameEXT`).
+
 ## [0.2.1] - 2026-12-21
 
 ### Added

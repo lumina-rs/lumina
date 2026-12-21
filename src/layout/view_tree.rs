@@ -277,6 +277,9 @@ pub struct ViewTree {
     pub(super) press_owner: Option<super::view_tree_events::PressOwner>,
     /// The pressed state and ripples the current press set.
     pub(super) press_feedback: super::view_tree_events::PressFeedback,
+    /// Focus change deferred from a touch press until lift or long-press so
+    /// touch-scrolling over an input never focuses it or summons the keyboard.
+    pub(super) pending_touch_focus: Option<super::view_tree_events::PendingTouchFocus>,
     /// View that has captured all pointer events (for drag operations)
     pub(super) captured_view: Option<ViewId>,
     /// Non-blocking overlays already open when a main-tree press landed outside
@@ -637,6 +640,7 @@ impl ViewTree {
             // Transient pointer state
             press_owner: None,
             press_feedback: Default::default(),
+            pending_touch_focus: None,
             captured_view: None,
             outside_press_overlays: Vec::new(),
             scroll_latch: None,

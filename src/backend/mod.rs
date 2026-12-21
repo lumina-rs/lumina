@@ -85,8 +85,18 @@ pub(crate) fn initial_backends(env_override: Option<wgpu::Backends>) -> (wgpu::B
 /// fall back to [`secondary_instance`] if no primary adapter is available.
 pub(crate) fn primary_instance() -> (wgpu::Instance, bool) {
     let (backends, allow_fallback) = initial_backends(wgpu::Backends::from_env());
+    // Android APKs do not bundle Vulkan validation layers, and Android
+    // Emulator's `vulkan.ranchu.so` segfaults inside
+    // `vk_common_SetDebugUtilsObjectNameEXT` when `InstanceFlags::DEBUG`
+    // labels objects in debug builds. Start empty on Android while still
+    // honouring `WGPU_DEBUG` / `WGPU_VALIDATION` via `with_env()`.
+    #[cfg(target_os = "android")]
+    let flags = wgpu::InstanceFlags::empty().with_env();
+    #[cfg(not(target_os = "android"))]
+    let flags = wgpu::InstanceFlags::from_build_config().with_env();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
+        flags,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     (instance, allow_fallback)

@@ -90,6 +90,7 @@ impl ViewTree {
                     Some(crate::layout::view_tree_events::PressOwner { view, ..owner });
             }
             layer.tree.press_feedback = old_tree.press_feedback.clone();
+            layer.tree.pending_touch_focus = old_tree.pending_touch_focus.clone();
             layer.tree.scroll_latch = old_tree.scroll_latch.clone();
             if let Some(old_id) = old_tree.captured_view
                 && let Some(key) = Self::find_key_for_id(&old_tree.key_to_id, old_id)

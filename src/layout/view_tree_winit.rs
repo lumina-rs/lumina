@@ -1643,14 +1643,114 @@ mod touch_tests {
 
         tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
         assert!(ctx.is_pressed("btn"), "touch-down must press");
-        assert!(ctx.is_focused("btn"), "touch-down must focus");
+        assert!(
+            !ctx.is_focused("btn"),
+            "touch-down must defer focus until release confirms a tap rather than a scroll"
+        );
 
         // A finger always wobbles a little; within slop it is still a tap.
         tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 52.0, 27.0);
+        assert!(
+            !ctx.is_focused("btn"),
+            "focus stays deferred while finger is down"
+        );
         tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 52.0, 27.0);
         assert!(!ctx.is_pressed("btn"), "release must clear the press");
+        assert!(ctx.is_focused("btn"), "touch lift must commit focus");
         assert!(!ctx.is_hovered("btn"), "touch lift must clear hover");
         assert_eq!(clicks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn touch_scroll_over_ime_input_never_focuses_or_summons_ime() {
+        let input = View::new()
+            .key("field")
+            .focusable(true)
+            .ime_content(crate::ImeContentType::default())
+            .on_ime(|_| EventResult::Consume)
+            .style(Style::new().width(200.0).height(50.0));
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(|_| EventResult::Consume)
+            .child(input);
+        let mut tree = ViewTree::new(scroller).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut ctx = InteractionContext::new();
+
+        // Touch down inside the IME field and drag vertically past slop to scroll.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 50.0, 25.0);
+        assert!(!ctx.is_focused("field"));
+        assert!(!ctx.take_ime_summon());
+
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 50.0, 60.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 50.0, 90.0);
+        assert!(
+            !ctx.is_focused("field"),
+            "touch-scroll starting on an input must never focus it"
+        );
+        assert!(
+            !ctx.take_ime_summon(),
+            "touch-scroll must never summon the soft keyboard"
+        );
+
+        // A clean tap on the same input DOES focus it.
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Ended, 50.0, 25.0);
+        assert!(ctx.is_focused("field"), "clean tap must focus the input");
+
+        // Scrolling over the already-focused field must not re-summon a dismissed keyboard.
+        let _ = ctx.take_ime_summon();
+        tree.handle_touch(&mut ctx, 3, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 3, TouchPhase::Moved, 50.0, 65.0);
+        tree.handle_touch(&mut ctx, 3, TouchPhase::Ended, 50.0, 95.0);
+        assert!(
+            !ctx.take_ime_summon(),
+            "scrolling over an already-focused field must not re-summon IME"
+        );
+
+        // A clean re-tap on the already-focused field DOES re-summon IME.
+        tree.handle_touch(&mut ctx, 4, TouchPhase::Started, 50.0, 25.0);
+        tree.handle_touch(&mut ctx, 4, TouchPhase::Ended, 50.0, 25.0);
+        assert!(
+            ctx.take_ime_summon(),
+            "clean tap on already-focused IME field must re-summon IME"
+        );
+    }
+
+    #[test]
+    fn touch_scroll_on_background_preserves_focus_while_tap_blurs() {
+        let input = View::new()
+            .key("field")
+            .focusable(true)
+            .ime_content(crate::ImeContentType::default())
+            .style(Style::new().width(200.0).height(50.0));
+        let scroller = View::new()
+            .key("scroller")
+            .style(Style::new().width(400.0).height(300.0))
+            .on_scroll(|_| EventResult::Consume)
+            .child(input);
+        let mut tree = ViewTree::new(scroller).expect("tree");
+        tree.compute_layout(400.0, 300.0).unwrap();
+        let mut ctx = InteractionContext::new();
+        ctx.set_focused(Some("field"));
+
+        // Swipe-scroll starting on blank background below the field keeps focus.
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Started, 200.0, 180.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Moved, 200.0, 120.0);
+        tree.handle_touch(&mut ctx, 1, TouchPhase::Ended, 200.0, 90.0);
+        assert!(
+            ctx.is_focused("field"),
+            "scrolling on blank background must not blur the focused field"
+        );
+
+        // A clean tap on blank background blurs the focused field.
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Started, 200.0, 180.0);
+        tree.handle_touch(&mut ctx, 2, TouchPhase::Ended, 200.0, 180.0);
+        assert!(
+            ctx.focused().is_none(),
+            "tapping blank background must blur the focused field"
+        );
     }
 
     #[test]

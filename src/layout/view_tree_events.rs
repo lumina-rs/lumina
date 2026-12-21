@@ -44,6 +44,20 @@ pub(super) struct PressOwner {
     pub(super) consumed_press: bool,
 }
 
+/// Focus change deferred from a `PointerType::Touch` press until release or
+/// long-press so touch-scrolling over an input never focuses it or pops the
+/// soft keyboard, and scrolling on blank background never blurs an active
+/// field mid-scroll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingTouchFocus {
+    /// Key of the nearest focusable view on the press path, or `None` when
+    /// pressing non-focusable background to blur on tap lift.
+    pub(super) key: Option<std::borrow::Cow<'static, str>>,
+    /// Whether the pressed view already held focus and wants IME, so a clean
+    /// tap re-summons a previously dismissed soft keyboard.
+    pub(super) re_summon_ime: bool,
+}
+
 /// A stop in the Tab order: a focusable view and the key focus knows it by.
 type TabStop = (ViewId, String);
 
@@ -1004,6 +1018,7 @@ impl ViewTree {
         // the matching up/click reuses it.
         event.click_count = self.update_click_count(event.button, event.x, event.y);
         self.clear_press_feedback(state);
+        self.pending_touch_focus = None;
 
         // Focus goes to the nearest focusable view on the path, independent
         // of which view owns the press: pressing a tile focuses the pane it
@@ -1015,6 +1030,11 @@ impl ViewTree {
         // system (selection handles, floating edit toolbars, combobox menus
         // driven by an underlying input) so pressing inside them must not
         // blur or clear the currently focused control.
+        //
+        // Touch presses defer focus and IME summon until release or long-press:
+        // a finger landing on an input may be starting a vertical scroll, and
+        // focusing on `PointerDown` would immediately pop up the soft keyboard
+        // before scroll arbitration can steal the gesture.
         if !preserve_focus {
             let focused_view = path
                 .iter()
@@ -1023,19 +1043,24 @@ impl ViewTree {
             let focus_key = focused_view
                 .and_then(|view| view.get_key())
                 .map(|key| std::borrow::Cow::Owned(key.to_owned()));
-            // A press on the field that already has focus asks for the soft
-            // keyboard again: it can have been dismissed without the field
-            // losing focus.
-            if let Some(view) = focused_view
-                && state
+            let re_summon_ime = focused_view.is_some_and(|view| {
+                state
                     .focused()
                     .is_some_and(|focused| Some(focused) == view.get_key())
-                && self.focused_view_wants_ime(state)
-            {
-                state.request_ime_summon();
+                    && self.focused_view_wants_ime(state)
+            });
+            if event.pointer_type == PointerType::Touch {
+                self.pending_touch_focus = Some(PendingTouchFocus {
+                    key: focus_key,
+                    re_summon_ime,
+                });
+            } else {
+                if re_summon_ime {
+                    state.request_ime_summon();
+                }
+                self.change_focus(state, focus_key);
+                state.set_focus_visible(false);
             }
-            self.change_focus(state, focus_key);
-            state.set_focus_visible(false);
         }
 
         let walk = if exclusive { &path[..1] } else { &path[..] };
@@ -1207,6 +1232,7 @@ impl ViewTree {
         let was_captured = self.captured_view.is_some();
         self.clear_press_feedback(state);
         let owner = self.press_owner.take();
+        let pending_touch_focus = self.pending_touch_focus.take();
         let release_path = hit_path(self, event.x, event.y);
 
         // on_pointer_up fires first — it's a hardware-level event ("button
@@ -1235,6 +1261,30 @@ impl ViewTree {
             self.handle_result(result, id);
         }
         let pointer_up_handled = pointer_up.is_some();
+
+        // Commit deferred touch focus now that the finger lifted without being
+        // stolen by a scroll, pan, drag, or long-press. Focusing a view follows
+        // press-drag-cancel (release must still land on that view); tapping
+        // non-focusable background blurs on lift.
+        if let Some(pending) = pending_touch_focus {
+            let should_commit = match pending.key.as_deref() {
+                Some(target_key) => release_path
+                    .iter()
+                    .filter_map(|&id| self.view_at(id))
+                    .any(|view| view.get_key() == Some(target_key)),
+                None => true,
+            };
+            if should_commit {
+                if pending.re_summon_ime
+                    && state.focused() == pending.key.as_deref()
+                    && self.focused_view_wants_ime(state)
+                {
+                    state.request_ime_summon();
+                }
+                self.change_focus(state, pending.key);
+                state.set_focus_visible(false);
+            }
+        }
 
         // Press-drag-cancel: a release outside the owner clicks nothing.
         let Some(owner) = owner.filter(|owner| release_path.contains(&owner.view)) else {
@@ -1329,6 +1379,12 @@ impl ViewTree {
     ) -> Option<EventResult> {
         let hit = self.node_at(event.x, event.y)?;
         let path = path_to_root(self, hit);
+        if let Some(pending) = self.pending_touch_focus.take()
+            && pending.key.is_some()
+        {
+            self.change_focus(state, pending.key);
+            state.set_focus_visible(false);
+        }
         let (owner_id, result) = self.bubble_pointer_handler(
             &path,
             |h| h.on_long_press.as_ref(),
@@ -1418,6 +1474,7 @@ impl ViewTree {
         let had_gesture = target.is_some();
         self.captured_view = None;
         self.press_owner = None;
+        self.pending_touch_focus = None;
 
         match result {
             Some(result) => !matches!(result, EventResult::Propagate),
@@ -2635,6 +2692,7 @@ impl ViewTree {
 
         // Active drag that completed or cancelled — full cleanup
         self.press_owner = None;
+        self.pending_touch_focus = None;
         self.press_feedback = PressFeedback::default();
         state.clear_pressed();
         true
@@ -2653,6 +2711,7 @@ impl ViewTree {
         self.drag_interaction = None;
         self.captured_view = None;
         self.press_owner = None;
+        self.pending_touch_focus = None;
         self.press_feedback = PressFeedback::default();
         state.clear_pressed();
         true
@@ -2869,6 +2928,7 @@ impl ViewTree {
                         self.drag_interaction = None;
                         self.clear_press_feedback(state);
                         self.press_owner = None;
+                        self.pending_touch_focus = None;
                         self.captured_view = Some(pan_view);
                         if let Some(pan) = self.pan_interaction.as_mut() {
                             pan.activate();
