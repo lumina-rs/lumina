@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Web accessibility caret field-identity handoff (`ImeFieldIdentity`):** added `ImeFieldIdentity` and `PlatformOutput::ime_field_identity` so the focused editable field's accessible name (including `labelled_by` caption resolution), description, placeholder, role, direction, and ARIA states flow from `ViewTree` onto `WebIme`'s active `<input>`/`<textarea>` before focus (and follow `<input>` ↔ `<textarea>` switches while clearing on disable), while `WebAccessibilityBridge` hides the focused field's shadow twin (`aria-hidden="true"`, `tabindex="-1"`) until editing ends.
+- **Web `LuminaApp::last_fidelity_report()`:** wired `Compositor::take_fidelity_report()` and `warn_on_start` into `LuminaApp::render_internal` and exposed `LuminaApp::last_fidelity_report()`, bringing the standalone web bridge to parity with `Renderer` and `HeadlessContext`.
+
 ### Fixed
+- **Blurred text shadow inter-glyph overlap seams:** multi-glyph blurred text shadow runs (`shadow_blur >= 0.5`) now accumulate per-glyph 32-tap shadow coverages additively into a reusable `R8Unorm` per-run coverage target (`fs_shadow_coverage`) and composite the run's shadow once with `shadow_color` (`shadow_composite.wgsl`), eliminating dark overlap compounding between neighbouring glyphs while keeping single-glyph and hard shadows on the direct/fused zero-overhead path.
 - **Odd-pixel offscreen layer corner anti-aliasing parity:** raised the SDF `coverage_footprint` / `aa_iso` gradient floor from `0.5 * spans.x` to `spans.x` in `sdf.wgsl`, making isotropic transforms 2×2-block-parity independent so corners in odd-origin offscreen layers match direct rendering across `1×`, `1.5×`, and `2×` scale factors.
 - **`Gradient::focal()` shader support:** wired radial gradient focal points (`params1.xy`) into `sdf.wgsl`'s `gradient_compute_radial_t` using the SVG/Canvas2D focal-circle solution with `||f|| <= 0.999` clamping, and defaulted unset `focal` to `center` so calling `.center(...)` without `.focal(...)` stays uniform.
 - **Interaction-group ripple & reveal propagation:** pressing or hovering an `interaction_group()` (such as a `checkbox`, `toggle`, or `radio` label) now propagates ripples to `follow_group(InteractionState::Pressed)` descendants and reveal highlights (enter/move/leave) to `follow_group(InteractionState::Hover)` descendants.

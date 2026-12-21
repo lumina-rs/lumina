@@ -48,8 +48,8 @@ mod control;
 mod keys;
 
 use control::{
-    ControlKind, TextControl, apply_content_attributes, apply_mode_attributes, control_kind_for,
-    style_control,
+    ControlKind, TextControl, apply_content_attributes, apply_field_identity,
+    apply_mode_attributes, clear_field_identity, control_kind_for, style_control,
 };
 pub(crate) use keys::{is_clipboard_combo, redispatch_to_canvas};
 
@@ -63,7 +63,7 @@ use wasm_bindgen::prelude::Closure;
 use web_time::Instant;
 
 use crate::api::events::{KeyEvent, Modifiers};
-use crate::api::ime::{ImeContentType, ImeEvent, ImeSurroundingText};
+use crate::api::ime::{ImeContentType, ImeEvent, ImeFieldIdentity, ImeSurroundingText};
 use crate::api::ime_driver::{
     TextEditOp, TextInputEvent, byte_to_utf16_index, diff_replacement, forwarded_key_from_web_name,
 };
@@ -129,6 +129,9 @@ struct SharedState {
     caret_rect: Option<Rect>,
     /// Last content type applied, to skip redundant attribute writes.
     content_type: Option<ImeContentType>,
+    /// Last accessibility field identity applied, to skip redundant DOM writes
+    /// and re-apply across `<input>` ↔ `<textarea>` switches.
+    field_identity: Option<ImeFieldIdentity>,
     /// Which hidden control is currently active.
     active: ControlKind,
     /// The surrounding-text window currently mirrored into the active control's
@@ -216,8 +219,8 @@ impl WebIme {
         for control in [&input, &textarea] {
             style_control(control)?;
             apply_mode_attributes(control, mode)?;
+            control.set_inactive(true);
         }
-        textarea.set_inactive(true);
 
         // Siblings of the canvas so they have real layout boxes: browsers place
         // the IME candidate window at the focused element's caret, so it must
@@ -243,6 +246,7 @@ impl WebIme {
             composition_ended_at: None,
             caret_rect: None,
             content_type: None,
+            field_identity: None,
             active: ControlKind::Input,
             mirror: None,
             mode,
@@ -333,7 +337,9 @@ impl WebIme {
             state.enabled = true;
             state.push(TextInputEvent::Ime(ImeEvent::Enabled));
         }
-        let _ = self.active_control().element().focus();
+        let active = self.active_control();
+        active.set_inactive(false);
+        let _ = active.element().focus();
         self.state.borrow_mut().keyboard_owed = !user_activation_is_active();
     }
 
@@ -403,9 +409,17 @@ impl WebIme {
             state.keyboard_owed = false;
             state.push(TextInputEvent::Ime(ImeEvent::Disabled));
         }
-        self.state.borrow_mut().mirror = None;
+        {
+            let mut state = self.state.borrow_mut();
+            state.mirror = None;
+            state.field_identity = None;
+        }
         self.input.set_value("");
         self.textarea.set_value("");
+        clear_field_identity(&self.input);
+        clear_field_identity(&self.textarea);
+        self.input.set_inactive(true);
+        self.textarea.set_inactive(true);
         let _ = self.active_control().element().blur();
         // Winit's keyboard listeners live on the canvas; without DOM focus
         // there, plain typing would go dead after leaving a text field.
@@ -449,14 +463,37 @@ impl WebIme {
         if prev_kind != next_kind {
             let previous = self.control_for(prev_kind);
             previous.set_value("");
+            clear_field_identity(previous);
             previous.set_inactive(true);
-            active.set_inactive(false);
+            if was_enabled {
+                active.set_inactive(false);
+            }
+            let identity = self.state.borrow().field_identity.clone();
+            apply_field_identity(active, identity.as_ref());
         }
         apply_content_attributes(active, self.mode(), content);
         if prev_kind != next_kind && was_enabled {
             let _ = active.element().focus();
             self.state.borrow_mut().keyboard_owed = !user_activation_is_active();
         }
+    }
+
+    /// Applies the focused field's accessibility identity (accessible name,
+    /// description, placeholder, role, states, direction) to the active hidden
+    /// control.
+    ///
+    /// Called before [`enable`](Self::enable) so screen readers announce the
+    /// field's identity immediately when DOM focus moves onto the control, and
+    /// on subsequent frames if the field's states change while editing.
+    pub fn set_field_identity(&self, identity: Option<&ImeFieldIdentity>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.field_identity.as_ref() == identity {
+                return;
+            }
+            state.field_identity = identity.cloned();
+        }
+        apply_field_identity(self.active_control(), identity);
     }
 
     /// Mirrors the focused field's text and selection into the active hidden

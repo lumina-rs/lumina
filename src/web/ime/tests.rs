@@ -389,3 +389,82 @@ fn caret_rect_positions_control_and_drop_removes_dom_nodes() {
     );
     canvas.remove();
 }
+
+/// Field identity travels onto the active control before focus, follows
+/// `<input>` ↔ `<textarea>` switches while clearing the previous control, and
+/// clears + hides both controls when editing ends.
+#[wasm_bindgen_test]
+fn field_identity_follows_active_control_and_clears_on_disable() {
+    let canvas = canvas();
+    canvas.set_attribute("tabindex", "-1").unwrap();
+    let ime = WebIme::with_mode(&canvas, WebInputMode::Desktop).unwrap();
+
+    // Both controls start hidden until a text field takes focus.
+    assert_eq!(
+        ime.input.element().get_attribute("aria-hidden").as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        ime.textarea
+            .element()
+            .get_attribute("aria-hidden")
+            .as_deref(),
+        Some("true")
+    );
+
+    let mut identity = ImeFieldIdentity::default();
+    identity.label = Some("Display name".to_string());
+    identity.placeholder = Some("Enter name".to_string());
+    identity.required = true;
+    ime.set_content_type(ImeContentType::new(ImeContentKind::Text));
+    ime.set_field_identity(Some(&identity));
+    ime.enable();
+
+    let input_el = ime.input.element();
+    assert_eq!(input_el.get_attribute("aria-hidden"), None);
+    assert_eq!(
+        input_el.get_attribute("aria-label").as_deref(),
+        Some("Display name")
+    );
+    assert_eq!(
+        input_el.get_attribute("placeholder").as_deref(),
+        Some("Enter name")
+    );
+    assert_eq!(
+        input_el.get_attribute("aria-required").as_deref(),
+        Some("true")
+    );
+
+    // Switching to multiline carries the identity to <textarea> and clears <input>.
+    ime.set_content_type(ImeContentType::new(ImeContentKind::Text).multiline());
+    let textarea_el = ime.textarea.element();
+    assert_eq!(input_el.get_attribute("aria-label"), None);
+    assert_eq!(
+        input_el.get_attribute("aria-hidden").as_deref(),
+        Some("true")
+    );
+    assert_eq!(textarea_el.get_attribute("aria-hidden"), None);
+    assert_eq!(
+        textarea_el.get_attribute("aria-label").as_deref(),
+        Some("Display name")
+    );
+    assert_eq!(
+        textarea_el.get_attribute("aria-required").as_deref(),
+        Some("true")
+    );
+
+    // Disabling strips identity and hides both controls again.
+    ime.disable();
+    assert_eq!(textarea_el.get_attribute("aria-label"), None);
+    assert_eq!(
+        textarea_el.get_attribute("aria-hidden").as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        input_el.get_attribute("aria-hidden").as_deref(),
+        Some("true")
+    );
+
+    drop(ime);
+    canvas.remove();
+}

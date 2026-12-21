@@ -428,14 +428,10 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     }
     let background = Color::rgb(124, 149, 170);
 
-    // The whole line: every glyph's fill over the shadows of all of them.
-    // Where two glyphs' blurs meet, each glyph's shadow lies over the other's
-    // at 0.6, and a coverage `u` read at full alpha cannot say how it splits
-    // between them: the line's shadow there lies between 0.6 × u (one glyph's
-    // alone) and 1 − (1 − u)^0.6 (many glyphs' faint ones). It is read off the
-    // frame, the three channels' readings combined by least squares (one
-    // channel's 8 bits leave the others' prediction a level adrift), and held
-    // to those bounds; the fill lies over it.
+    // The whole line: every glyph's fill over the single per-run blurred
+    // shadow coverage map. Neighbouring glyphs' blurs accumulate additively
+    // into an R8Unorm coverage target and composite once with shadow_color.a
+    // (0.6), so overlapping blurs never compound past 0.6 × coverage.
     let mut ctx = context();
     let line = Label::new("Soft Shadow");
     let frame = draw(&mut ctx, background, &[(line, &shadowed)]);
@@ -443,41 +439,17 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
     let plain = coverage_of(&mut ctx, line);
     let soft = inked(&mut ctx, line, &shadow_alone);
     let ground = linear_rgb(background);
-    let edge = 0.5 / 255.0;
     frame.assert_stores(
         TWO_BLENDS,
-        "white text over the shadows of all its glyphs",
+        "white text over the per-run blurred shadow of all its glyphs",
         |x, y| {
             let (u, p) = (
                 soft.at(i64::from(x), i64::from(y)),
                 plain.at(i64::from(x), i64::from(y)),
             );
-            if p >= 1.0 - edge {
-                return Some(WHITE);
-            }
-            // Each channel stores ground × (1 − shadow) × (1 − p) + p.
-            let stored = frame.linear(x, y);
-            let (along, norm) = (0..3).fold((0.0, 0.0), |(along, norm), c| {
-                let weight = (1.0 - p) * ground[c];
-                (along + weight * (stored[c] - p), norm + weight * weight)
-            });
-            let stored = 1.0 - along / norm;
-            let u = u.clamp(0.0, 1.0);
-            let (least, most) = (0.6 * u, 1.0 - (1.0 - u).powf(0.6));
-            let shadow = stored.clamp(least, most.max(least));
-            Some(over(over(ground, BLACK, shadow), WHITE, p))
+            Some(over(over(ground, BLACK, 0.6 * u), WHITE, p))
         },
     );
-
-    // The glyph is the first in its context, on the atlas's first shelf: a
-    // sample at its top edge blends in the gutter above it, as on any shelf.
-    let mut ctx = context();
-    // One glyph: a line's glyphs lay their shadows over each other where
-    // their blurs meet, which this average of one glyph does not model.
-    let glyph = Label::new("S");
-    let frame = draw(&mut ctx, background, &[(glyph, &shadowed)]);
-    let plain = coverage_of(&mut ctx, glyph);
-    let soft = inked(&mut ctx, glyph, &shadow_alone);
 
     let taps: Vec<[f32; 2]> = (0..32)
         .map(|i| {
@@ -485,6 +457,50 @@ fn a_blurred_shadow_averages_the_glyph_over_its_disk() {
             [BLUR * radius * angle.cos(), BLUR * radius * angle.sin()]
         })
         .collect();
+    // Verify the whole multi-glyph line's shadow coverage matches the 32-tap
+    // Vogel disk average of the whole line's plain coverage (no dark seams
+    // where adjacent glyphs' blurs overlap).
+    let bilinear_line = |px: f32, py: f32| -> f32 {
+        let (u, v) = (px - 0.5, py - 0.5);
+        let (x, y) = (u.floor() as i64, v.floor() as i64);
+        let (fx, fy) = (u - u.floor(), v - v.floor());
+        let row = |y| plain.at(x, y) * (1.0 - fx) + plain.at(x + 1, y) * fx;
+        row(y) * (1.0 - fy) + row(y + 1) * fy
+    };
+    let (mut line_squares, mut line_worst) = (0.0f32, (0.0f32, 0u32, 0u32));
+    for (x, y) in frame.coordinates() {
+        let (cx, cy) = (x as f32 + 0.5 - OFFSET, y as f32 + 0.5 - OFFSET);
+        let expected = (taps
+            .iter()
+            .map(|[tx, ty]| bilinear_line(cx + tx, cy + ty))
+            .sum::<f32>()
+            / 32.0)
+            .min(1.0);
+        let off = (soft.at(i64::from(x), i64::from(y)) - expected).abs();
+        line_squares += off * off;
+        if off > line_worst.0 {
+            line_worst = (off, x, y);
+        }
+    }
+    let line_rms = (line_squares / (260.0 * 60.0)).sqrt();
+    assert!(
+        line_rms < 0.003 && line_worst.0 < 0.015,
+        "multi-glyph blurred shadow coverage matches the whole line averaged over the disk: \
+         off by {line_rms:.4} RMS, by {:.4} at worst at ({}, {})",
+        line_worst.0,
+        line_worst.1,
+        line_worst.2
+    );
+
+    // The glyph is the first in its context, on the atlas's first shelf: a
+    // sample at its top edge blends in the gutter above it, as on any shelf.
+    let mut ctx = context();
+    // One glyph stays on the direct fast path (no per-run coverage target).
+    let glyph = Label::new("S");
+    let frame = draw(&mut ctx, background, &[(glyph, &shadowed)]);
+    let plain = coverage_of(&mut ctx, glyph);
+    let soft = inked(&mut ctx, glyph, &shadow_alone);
+
     // Bilinear between the texel centres around the point, which the plain
     // render stores at the pixel centres.
     let bilinear = |px: f32, py: f32| -> f32 {

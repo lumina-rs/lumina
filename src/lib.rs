@@ -144,6 +144,7 @@ pub use api::{
     ImeContentKind,
     ImeContentType,
     ImeEvent,
+    ImeFieldIdentity,
     ImeHandler,
     ImeState,
     ImeSurroundingText,

@@ -424,6 +424,12 @@ pub struct WebAccessibilityBridge {
     live_regions: WebLiveRegions,
     /// Tracks live-region nodes across delivered frames.
     live_tracker: LiveAnnouncementTracker,
+    /// Last DOM focus owner published, so flipping between `Bridge` and
+    /// `TextInput` republishes even when the tree itself did not mutate.
+    last_focus_owner: Option<DomFocusOwner>,
+    /// Last focused view published, so focus moves republish even when the
+    /// tree itself did not mutate.
+    last_focused: Option<ViewId>,
 }
 
 impl WebAccessibilityBridge {
@@ -544,6 +550,8 @@ impl WebAccessibilityBridge {
             last_rect: None,
             live_regions,
             live_tracker: LiveAnnouncementTracker::default(),
+            last_focus_owner: None,
+            last_focused: None,
         };
         bridge.attach_listeners()?;
         Ok(bridge)
@@ -592,11 +600,17 @@ impl WebAccessibilityBridge {
         focused: Option<ViewId>,
         focus_owner: DomFocusOwner,
     ) -> WebA11yResult<()> {
-        if !self.gate.take(tree) {
+        let tree_changed = self.gate.take(tree);
+        let focus_changed =
+            self.last_focus_owner != Some(focus_owner) || self.last_focused != focused;
+        if !tree_changed && !focus_changed {
             return Ok(());
         }
         let result = self.publish(&PublishedTrees::of(tree), focused, focus_owner);
-        if result.is_err() {
+        if result.is_ok() {
+            self.last_focus_owner = Some(focus_owner);
+            self.last_focused = focused;
+        } else {
             self.gate.mark_dirty();
         }
         result
@@ -695,9 +709,14 @@ impl WebAccessibilityBridge {
             }
             seen.insert(node.id);
 
-            let tabindex =
-                takes_focus(node).then(|| if tab_stop == Some(node.id) { "0" } else { "-1" });
-            let (attributes, text) = attributes_for(node, tabindex, origin);
+            let hidden_for_ime =
+                focus_owner == DomFocusOwner::TextInput && focused_id == Some(node.id);
+            let tabindex = if hidden_for_ime {
+                Some("-1")
+            } else {
+                takes_focus(node).then(|| if tab_stop == Some(node.id) { "0" } else { "-1" })
+            };
+            let (attributes, text) = attributes_for(node, tabindex, origin, hidden_for_ime);
             let shadow = self.shadow_for(node)?;
             apply_attributes(shadow, attributes)?;
             apply_text(&shadow.element, text.as_deref(), !node.children.is_empty());
@@ -1122,12 +1141,17 @@ fn attributes_for(
     node: &PublishedNode<'_>,
     tabindex: Option<&'static str>,
     origin: (f32, f32),
+    hidden_for_ime: bool,
 ) -> (Vec<(&'static str, Cow<'static, str>)>, Option<String>) {
     let attrs: &AccessibilityAttrs = &node.attrs;
     let mut out: Vec<(&'static str, Cow<'static, str>)> = Vec::with_capacity(16);
     let mut push = |name: &'static str, value: Cow<'static, str>| out.push((name, value));
     let owned = |s: &str| Cow::Owned(s.to_owned());
     let flag = |b: bool| Cow::Borrowed(if b { "true" } else { "false" });
+
+    if hidden_for_ime {
+        push("aria-hidden", Cow::Borrowed("true"));
+    }
 
     if let Some(role) = role_to_aria_string(attrs.role) {
         push("role", Cow::Borrowed(role));
@@ -1887,7 +1911,9 @@ mod tests {
     }
 
     /// While the text-input driver holds focus for a text field, the bridge
-    /// leaves DOM focus where it is.
+    /// leaves DOM focus where it is and hides its shadow twin (`aria-hidden`
+    /// and `tabindex="-1"`) so screen readers do not see two textboxes, then
+    /// restores the twin when editing ends.
     #[wasm_bindgen_test]
     fn the_bridge_leaves_focus_with_the_text_input() {
         let container = create_test_container("focus-owner-test");
@@ -1911,8 +1937,18 @@ mod tests {
             .unwrap();
 
         let field = bridge.element_for_key(None, "field").unwrap();
-        assert_eq!(attr(field, "tabindex").as_deref(), Some("0"));
+        assert_eq!(attr(field, "aria-hidden").as_deref(), Some("true"));
+        assert_eq!(attr(field, "tabindex").as_deref(), Some("-1"));
         assert_ne!(document().active_element().as_ref(), Some(field));
+
+        // When editing ends (without mutating the tree), the shadow twin is
+        // exposed again and rejoins the tab order.
+        bridge
+            .update(&tree, focused, DomFocusOwner::Bridge)
+            .unwrap();
+        let field = bridge.element_for_key(None, "field").unwrap();
+        assert_eq!(attr(field, "aria-hidden"), None);
+        assert_eq!(attr(field, "tabindex").as_deref(), Some("0"));
         finish(bridge);
     }
 

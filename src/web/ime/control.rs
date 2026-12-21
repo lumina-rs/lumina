@@ -4,7 +4,7 @@
 //! `type="password"` isolation; multiline fields use `<textarea>` so line
 //! breaks survive in the surrounding-text mirror and selection.
 
-use crate::api::ime::{ImeAction, ImeContentKind, ImeContentType};
+use crate::api::ime::{ImeAction, ImeContentKind, ImeContentType, ImeFieldIdentity};
 
 use super::{WebImeError, WebImeResult, WebInputMode};
 
@@ -214,6 +214,75 @@ pub(super) fn apply_content_attributes(
     }
 }
 
+/// Applies the focused field's accessibility identity and states to the active
+/// hidden control, or strips them when `identity` is `None`.
+///
+/// Uses `aria-readonly` rather than the HTML `readonly` attribute so mobile
+/// browsers do not suppress input events on widgets that manage read-only
+/// semantics themselves.
+pub(super) fn apply_field_identity(control: &TextControl, identity: Option<&ImeFieldIdentity>) {
+    let el = control.element();
+    let set_or_remove = |name: &str, value: Option<&str>| {
+        if let Some(value) = value {
+            let _ = el.set_attribute(name, value);
+        } else {
+            let _ = el.remove_attribute(name);
+        }
+    };
+
+    let Some(identity) = identity else {
+        for name in [
+            "aria-label",
+            "aria-description",
+            "placeholder",
+            "aria-readonly",
+            "aria-required",
+            "aria-disabled",
+            "role",
+            "aria-haspopup",
+            "aria-expanded",
+            "dir",
+        ] {
+            let _ = el.remove_attribute(name);
+        }
+        return;
+    };
+
+    set_or_remove("aria-label", identity.label.as_deref());
+    set_or_remove("aria-description", identity.description.as_deref());
+    set_or_remove("placeholder", identity.placeholder.as_deref());
+    set_or_remove("aria-readonly", identity.read_only.then_some("true"));
+    set_or_remove("aria-required", identity.required.then_some("true"));
+    set_or_remove("aria-disabled", identity.disabled.then_some("true"));
+    set_or_remove(
+        "role",
+        identity.role.and_then(crate::a11y::role_to_aria_string),
+    );
+    set_or_remove(
+        "aria-haspopup",
+        identity
+            .has_popup
+            .map(crate::a11y::has_popup_to_aria_string),
+    );
+    set_or_remove(
+        "aria-expanded",
+        identity
+            .expanded
+            .map(|expanded| if expanded { "true" } else { "false" }),
+    );
+    set_or_remove(
+        "dir",
+        identity
+            .direction
+            .map(|dir| if dir.is_rtl() { "rtl" } else { "ltr" }),
+    );
+}
+
+/// Removes all field-identity ARIA attributes from `control`.
+pub(super) fn clear_field_identity(control: &TextControl) {
+    apply_field_identity(control, None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +445,62 @@ mod tests {
             textarea.element().get_attribute("enterkeyhint").as_deref(),
             Some("enter")
         );
+    }
+
+    #[wasm_bindgen_test]
+    fn apply_and_clear_field_identity_mirror_aria_attributes() {
+        use crate::a11y::{HasPopup, Role};
+        use crate::api::ResolvedDirection;
+
+        let input = make_input();
+        let el = input.element();
+        let mut identity = ImeFieldIdentity::default();
+        identity.label = Some("Search".to_string());
+        identity.description = Some("Search docs".to_string());
+        identity.placeholder = Some("Type a query".to_string());
+        identity.read_only = true;
+        identity.required = true;
+        identity.disabled = true;
+        identity.role = Some(Role::ComboBox);
+        identity.has_popup = Some(HasPopup::Listbox);
+        identity.expanded = Some(false);
+        identity.direction = Some(ResolvedDirection::Rtl);
+
+        apply_field_identity(&input, Some(&identity));
+        assert_eq!(el.get_attribute("aria-label").as_deref(), Some("Search"));
+        assert_eq!(
+            el.get_attribute("aria-description").as_deref(),
+            Some("Search docs")
+        );
+        assert_eq!(
+            el.get_attribute("placeholder").as_deref(),
+            Some("Type a query")
+        );
+        assert_eq!(el.get_attribute("aria-readonly").as_deref(), Some("true"));
+        assert_eq!(el.get_attribute("aria-required").as_deref(), Some("true"));
+        assert_eq!(el.get_attribute("aria-disabled").as_deref(), Some("true"));
+        assert_eq!(el.get_attribute("role").as_deref(), Some("combobox"));
+        assert_eq!(
+            el.get_attribute("aria-haspopup").as_deref(),
+            Some("listbox")
+        );
+        assert_eq!(el.get_attribute("aria-expanded").as_deref(), Some("false"));
+        assert_eq!(el.get_attribute("dir").as_deref(), Some("rtl"));
+
+        clear_field_identity(&input);
+        for attr in [
+            "aria-label",
+            "aria-description",
+            "placeholder",
+            "aria-readonly",
+            "aria-required",
+            "aria-disabled",
+            "role",
+            "aria-haspopup",
+            "aria-expanded",
+            "dir",
+        ] {
+            assert_eq!(el.get_attribute(attr), None, "{attr} should be cleared");
+        }
     }
 }

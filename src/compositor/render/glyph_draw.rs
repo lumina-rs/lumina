@@ -9,10 +9,14 @@ use std::ops::Range;
 
 use crate::api::text_content::VibrantTextConfig;
 use crate::backend::BlendSpace;
-use crate::backend::pipelines::{TextUniforms, VibrantTextUniforms};
+use crate::backend::buffers::{GlyphLayer, NO_CLIP, StyledTextInstance};
+use crate::backend::glyph_style_buffer::GlyphStyleBuffer;
+use crate::backend::pipelines::{ShadowCompositeUniforms, TextUniforms, VibrantTextUniforms};
 use crate::compositor::compositor::GlyphSource;
+use crate::compositor::damage::physical_glyph_bounds;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
+use crate::engine::DamageRegion;
 
 /// Where a plain-glyph pass reads its atlas and vertex-instance buffer.
 pub(crate) enum PlainGlyphSource<'a> {
@@ -237,29 +241,187 @@ pub(crate) fn draw_glyph_pass(
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
-            let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
-                .with_blend_space(blend_space)
-                .with_glyph_contrast(resources.text.glyph_contrast);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let cpu_instances = styled_instances_for_source(resources, source);
+            let segments = cpu_instances
+                .map(|slice| partition_styled_segments(slice, glyph_styles, spec.instances.clone()))
+                .filter(|segs| {
+                    segs.iter()
+                        .any(|seg| matches!(seg, StyledSegment::BlurredShadow { .. }))
+                });
+
             let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
 
-            let mut pass = begin_glyph_pass(
-                encoder,
-                spec.target,
-                spec.label,
-                spec.load_op,
-                viewport,
-                spec.explicit_viewport,
-                clamped_scissor,
-                timestamp_writes,
-            );
-            pass.set_pipeline(pipeline.pipeline());
-            pass.set_bind_group(0, &uniform_bg, &[]);
-            pass.set_bind_group(1, &atlas_bg, &[]);
-            pass.set_bind_group(2, &style_bg, &[]);
-            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
-            buffer.draw(&mut pass, spec.instances);
+            let Some(segments) = segments else {
+                // Fast path: hard shadows, single-glyph shadows, outlines, and fills.
+                let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
+                    .with_blend_space(blend_space)
+                    .with_glyph_contrast(resources.text.glyph_contrast);
+                let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+
+                let mut pass = begin_glyph_pass(
+                    encoder,
+                    spec.target,
+                    spec.label,
+                    spec.load_op,
+                    viewport,
+                    spec.explicit_viewport,
+                    clamped_scissor,
+                    timestamp_writes,
+                );
+                pass.set_pipeline(pipeline.pipeline());
+                pass.set_bind_group(0, &uniform_bg, &[]);
+                pass.set_bind_group(1, &atlas_bg, &[]);
+                pass.set_bind_group(2, &style_bg, &[]);
+                pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                buffer.draw(&mut pass, spec.instances);
+                return Ok(());
+            };
+
+            let cpu_slice = cpu_instances.unwrap_or(&[]);
+            let direct_uniforms = TextUniforms::new(viewport, spec.viewport_offset)
+                .with_blend_space(blend_space)
+                .with_glyph_contrast(resources.text.glyph_contrast);
+            let direct_uniform_bg = pipeline.create_uniform_bind_group(device, &direct_uniforms);
+            let scissor_arr = clamped_scissor.map(|(x, y, w, h)| [x, y, w, h]);
+            let mut target_load_op = spec.load_op;
+            let mut ts_writes = timestamp_writes;
+
+            for segment in segments {
+                match segment {
+                    StyledSegment::Direct(range) => {
+                        let load_op = std::mem::replace(&mut target_load_op, wgpu::LoadOp::Load);
+                        let mut pass = begin_glyph_pass(
+                            encoder,
+                            spec.target,
+                            spec.label,
+                            load_op,
+                            viewport,
+                            spec.explicit_viewport,
+                            clamped_scissor,
+                            ts_writes.take(),
+                        );
+                        pass.set_pipeline(pipeline.pipeline());
+                        pass.set_bind_group(0, &direct_uniform_bg, &[]);
+                        pass.set_bind_group(1, &atlas_bg, &[]);
+                        pass.set_bind_group(2, &style_bg, &[]);
+                        pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                        buffer.draw(&mut pass, range);
+                    }
+                    StyledSegment::BlurredShadow {
+                        range,
+                        shadow_color,
+                    } => {
+                        let bounds = shadow_run_rt_bounds(
+                            &cpu_slice[range.start as usize..range.end as usize],
+                            spec.viewport_offset,
+                            (spec.width, spec.height),
+                            scissor_arr,
+                        );
+                        if bounds.width == 0 || bounds.height == 0 {
+                            continue;
+                        }
+                        let Ok((coverage_view, coverage_bg)) = pipeline
+                            .acquire_shadow_coverage_target(device, bounds.width, bounds.height)
+                        else {
+                            // Past device max texture dimension — fall back to direct draw.
+                            let load_op =
+                                std::mem::replace(&mut target_load_op, wgpu::LoadOp::Load);
+                            let mut pass = begin_glyph_pass(
+                                encoder,
+                                spec.target,
+                                spec.label,
+                                load_op,
+                                viewport,
+                                spec.explicit_viewport,
+                                clamped_scissor,
+                                ts_writes.take(),
+                            );
+                            pass.set_pipeline(pipeline.pipeline());
+                            pass.set_bind_group(0, &direct_uniform_bg, &[]);
+                            pass.set_bind_group(1, &atlas_bg, &[]);
+                            pass.set_bind_group(2, &style_bg, &[]);
+                            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                            buffer.draw(&mut pass, range);
+                            continue;
+                        };
+
+                        // Pass 1: accumulate blurred shadow coverages additively into R8Unorm.
+                        let cov_viewport = [bounds.width as f32, bounds.height as f32];
+                        let cov_offset = [
+                            spec.viewport_offset[0] + bounds.x as f32,
+                            spec.viewport_offset[1] + bounds.y as f32,
+                        ];
+                        let cov_uniforms = TextUniforms::new(cov_viewport, cov_offset);
+                        let cov_uniform_bg =
+                            pipeline.create_uniform_bind_group(device, &cov_uniforms);
+                        {
+                            let mut pass = begin_glyph_pass(
+                                encoder,
+                                &coverage_view,
+                                "Styled Text Shadow Coverage Pass",
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                cov_viewport,
+                                true,
+                                Some((0, 0, bounds.width, bounds.height)),
+                                None,
+                            );
+                            pass.set_pipeline(pipeline.shadow_coverage_pipeline());
+                            pass.set_bind_group(0, &cov_uniform_bg, &[]);
+                            pass.set_bind_group(1, &atlas_bg, &[]);
+                            pass.set_bind_group(2, &style_bg, &[]);
+                            pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                            buffer.draw(&mut pass, range);
+                        }
+
+                        // Pass 2: composite the run's shadow coverage once with shadow_color.
+                        let comp_uniforms = ShadowCompositeUniforms::new(
+                            [
+                                bounds.x as f32,
+                                bounds.y as f32,
+                                bounds.width as f32,
+                                bounds.height as f32,
+                            ],
+                            viewport,
+                            cov_viewport,
+                            shadow_color,
+                            blend_space,
+                        );
+                        let comp_uniform_bg = pipeline
+                            .create_shadow_composite_uniform_bind_group(device, &comp_uniforms);
+                        let load_op = std::mem::replace(&mut target_load_op, wgpu::LoadOp::Load);
+                        let mut pass = begin_glyph_pass(
+                            encoder,
+                            spec.target,
+                            "Styled Text Shadow Composite Pass",
+                            load_op,
+                            viewport,
+                            spec.explicit_viewport,
+                            clamped_scissor,
+                            ts_writes.take(),
+                        );
+                        pass.set_pipeline(pipeline.shadow_composite_pipeline());
+                        pass.set_bind_group(0, &comp_uniform_bg, &[]);
+                        pass.set_bind_group(1, &coverage_bg, &[]);
+                        pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
+                        pass.draw(0..6, 0..1);
+                    }
+                }
+            }
+
+            // Honour a Clear load_op even when every shadow segment was clipped off-screen.
+            if matches!(target_load_op, wgpu::LoadOp::Clear(_)) {
+                let _pass = begin_glyph_pass(
+                    encoder,
+                    spec.target,
+                    spec.label,
+                    target_load_op,
+                    viewport,
+                    spec.explicit_viewport,
+                    clamped_scissor,
+                    ts_writes.take(),
+                );
+            }
         }
         #[cfg(feature = "text-sdf")]
         GlyphDrawKind::Scalable { source } => {
@@ -674,5 +836,318 @@ pub(crate) fn encode_prepared_glyph_draw<'a>(
                 buffer.draw(pass, prepared.instances.clone());
             }
         }
+    }
+}
+
+/// Minimum `shadow_blur` radius (in pixels) that `styled_text.wgsl::shadow_alpha`
+/// treats as a blurred (32-tap) shadow rather than a hard shadow.
+const BLURRED_SHADOW_MIN_RADIUS: f32 = 0.5;
+
+#[derive(Debug, Clone, PartialEq)]
+enum StyledSegment {
+    /// Drawn directly into the destination target with `fs_main`.
+    Direct(Range<u32>),
+    /// Two or more consecutive blurred shadow glyphs sharing `shadow_color`,
+    /// accumulated into an `R8Unorm` coverage target and composited once.
+    BlurredShadow {
+        range: Range<u32>,
+        shadow_color: [f32; 4],
+    },
+}
+
+fn styled_instances_for_source(
+    resources: &CompositorResources,
+    source: GlyphSource,
+) -> Option<&[StyledTextInstance]> {
+    match source {
+        GlyphSource::Frame => resources
+            .text
+            .styled_text_instance_buffer
+            .as_ref()
+            .map(|buf| buf.cached_instances()),
+        GlyphSource::TransformedTree => Some(resources.text.rtt_styled_instances.as_slice()),
+    }
+}
+
+/// Returns `true` when `range` in `GlyphSource::Frame`'s styled text buffer
+/// contains at least one multi-glyph blurred shadow group that needs the
+/// per-run coverage target (preventing pass fusion with the preceding quads).
+pub(crate) fn styled_run_has_multi_glyph_blurred_shadow(
+    resources: &CompositorResources,
+    range: Range<u32>,
+) -> bool {
+    let Some(instances) = styled_instances_for_source(resources, GlyphSource::Frame) else {
+        return false;
+    };
+    let Some(glyph_styles) = resources.text.glyph_styles.as_ref() else {
+        return false;
+    };
+    has_multi_glyph_blurred_shadow(instances, glyph_styles, range)
+}
+
+fn blurred_shadow_color_with(
+    inst: &StyledTextInstance,
+    style_at: &impl Fn(u32) -> Option<crate::backend::glyph_style_buffer::GlyphStyle>,
+) -> Option<[f32; 4]> {
+    if inst.layer != GlyphLayer::Shadow as u32 {
+        return None;
+    }
+    let style = style_at(inst.style)?;
+    (style.shadow_blur >= BLURRED_SHADOW_MIN_RADIUS && style.shadow_color[3] > 0.0)
+        .then_some(style.shadow_color)
+}
+
+fn has_multi_glyph_blurred_shadow(
+    instances: &[StyledTextInstance],
+    glyph_styles: &GlyphStyleBuffer,
+    range: Range<u32>,
+) -> bool {
+    has_multi_glyph_blurred_shadow_with(instances, range, &|row| glyph_styles.get(row).copied())
+}
+
+fn has_multi_glyph_blurred_shadow_with(
+    instances: &[StyledTextInstance],
+    range: Range<u32>,
+    style_at: &impl Fn(u32) -> Option<crate::backend::glyph_style_buffer::GlyphStyle>,
+) -> bool {
+    let start = range.start as usize;
+    let end = (range.end as usize).min(instances.len());
+    if start + 1 >= end {
+        return false;
+    }
+    let mut prev_color: Option<[f32; 4]> = None;
+    for inst in &instances[start..end] {
+        let color = blurred_shadow_color_with(inst, style_at);
+        if color.is_some() && color == prev_color {
+            return true;
+        }
+        prev_color = color;
+    }
+    false
+}
+
+fn partition_styled_segments(
+    instances: &[StyledTextInstance],
+    glyph_styles: &GlyphStyleBuffer,
+    range: Range<u32>,
+) -> Vec<StyledSegment> {
+    partition_styled_segments_with(instances, range, &|row| glyph_styles.get(row).copied())
+}
+
+fn partition_styled_segments_with(
+    instances: &[StyledTextInstance],
+    range: Range<u32>,
+    style_at: &impl Fn(u32) -> Option<crate::backend::glyph_style_buffer::GlyphStyle>,
+) -> Vec<StyledSegment> {
+    let mut segments: Vec<StyledSegment> = Vec::new();
+    let start = range.start as usize;
+    let end = (range.end as usize).min(instances.len());
+    if start >= end {
+        return segments;
+    }
+
+    let push_direct = |segments: &mut Vec<StyledSegment>, a: u32, b: u32| {
+        if a >= b {
+            return;
+        }
+        if let Some(StyledSegment::Direct(prev)) = segments.last_mut()
+            && prev.end == a
+        {
+            prev.end = b;
+            return;
+        }
+        segments.push(StyledSegment::Direct(a..b));
+    };
+
+    let mut i = start;
+    while i < end {
+        if let Some(color) = blurred_shadow_color_with(&instances[i], style_at) {
+            let group_start = i;
+            i += 1;
+            while i < end && blurred_shadow_color_with(&instances[i], style_at) == Some(color) {
+                i += 1;
+            }
+            if i - group_start >= 2 {
+                segments.push(StyledSegment::BlurredShadow {
+                    range: group_start as u32..i as u32,
+                    shadow_color: color,
+                });
+            } else {
+                push_direct(&mut segments, group_start as u32, i as u32);
+            }
+        } else {
+            let direct_start = i;
+            i += 1;
+            while i < end && blurred_shadow_color_with(&instances[i], style_at).is_none() {
+                i += 1;
+            }
+            push_direct(&mut segments, direct_start as u32, i as u32);
+        }
+    }
+
+    segments
+}
+
+/// Tight render-target pixel AABB of `instances`, transformed into render-target
+/// coordinates by subtracting `viewport_offset` and intersected with the active
+/// clip rects and scissor.
+fn shadow_run_rt_bounds(
+    instances: &[StyledTextInstance],
+    viewport_offset: [f32; 2],
+    viewport: (u32, u32),
+    extra_scissor: Option<[u32; 4]>,
+) -> DamageRegion {
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+
+    for inst in instances {
+        let pos_rt = [
+            inst.position[0] - viewport_offset[0],
+            inst.position[1] - viewport_offset[1],
+        ];
+        let clip_rt = if inst.clip_rect == NO_CLIP {
+            NO_CLIP
+        } else {
+            [
+                inst.clip_rect[0] - viewport_offset[0],
+                inst.clip_rect[1] - viewport_offset[1],
+                inst.clip_rect[2],
+                inst.clip_rect[3],
+            ]
+        };
+        let rect = physical_glyph_bounds(
+            pos_rt,
+            inst.size,
+            inst.transform,
+            inst.origin,
+            clip_rt,
+            viewport,
+            extra_scissor,
+        );
+        if rect.width == 0 || rect.height == 0 {
+            continue;
+        }
+        min_x = min_x.min(rect.x);
+        min_y = min_y.min(rect.y);
+        max_x = max_x.max(rect.x.saturating_add(rect.width));
+        max_y = max_y.max(rect.y.saturating_add(rect.height));
+    }
+
+    if min_x >= max_x || min_y >= max_y {
+        DamageRegion::new(0, 0, 0, 0)
+    } else {
+        DamageRegion::new(min_x, min_y, max_x - min_x, max_y - min_y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::glyph_style_buffer::GlyphStyle;
+
+    fn inst(layer: GlyphLayer, style: u32, pos: [f32; 2], size: [f32; 2]) -> StyledTextInstance {
+        let mut s = StyledTextInstance::new(pos, size, [0.0, 0.0, 10.0, 10.0]);
+        s.layer = layer as u32;
+        s.style = style;
+        s
+    }
+
+    fn style(blur: f32, shadow_color: [f32; 4]) -> GlyphStyle {
+        GlyphStyle {
+            shadow_color,
+            shadow_blur: blur,
+            ..GlyphStyle::plain([1.0, 1.0, 1.0, 1.0], [0.0; 4])
+        }
+    }
+
+    #[test]
+    fn single_glyph_and_hard_shadows_stay_on_direct_fast_path() {
+        let black_soft = style(4.0, [0.0, 0.0, 0.0, 0.6]);
+        let black_hard = style(0.0, [0.0, 0.0, 0.0, 0.6]);
+        let styles = [black_soft, black_hard];
+        let lookup = |row: u32| styles.get(row as usize).copied();
+
+        let single = [
+            inst(GlyphLayer::Shadow, 0, [10.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Fill, 0, [10.0, 10.0], [20.0, 20.0]),
+        ];
+        assert!(!has_multi_glyph_blurred_shadow_with(&single, 0..2, &lookup));
+        assert_eq!(
+            partition_styled_segments_with(&single, 0..2, &lookup),
+            vec![StyledSegment::Direct(0..2)]
+        );
+
+        let hard_multi = [
+            inst(GlyphLayer::Shadow, 1, [10.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Shadow, 1, [30.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Fill, 1, [10.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Fill, 1, [30.0, 10.0], [20.0, 20.0]),
+        ];
+        assert!(!has_multi_glyph_blurred_shadow_with(
+            &hard_multi,
+            0..4,
+            &lookup
+        ));
+    }
+
+    #[test]
+    fn multi_glyph_blurred_shadows_group_by_shared_shadow_color() {
+        let shadow_a = [0.0, 0.0, 0.0, 0.6];
+        let shadow_b = [0.2, 0.0, 0.0, 0.5];
+        // Rows 0 and 1 have different fill colours (rich text spans) but the
+        // exact same shadow_color and blur — they must coalesce into one group.
+        let mut span_a1 = style(4.0, shadow_a);
+        span_a1.fill = [1.0, 0.0, 0.0, 1.0];
+        let mut span_a2 = style(4.0, shadow_a);
+        span_a2.fill = [0.0, 0.0, 1.0, 1.0];
+        let span_b = style(3.0, shadow_b);
+        let styles = [span_a1, span_a2, span_b];
+        let lookup = |row: u32| styles.get(row as usize).copied();
+
+        let instances = [
+            inst(GlyphLayer::Shadow, 0, [10.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Shadow, 1, [25.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Outline, 0, [10.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Fill, 0, [10.0, 10.0], [20.0, 20.0]),
+            inst(GlyphLayer::Shadow, 2, [10.0, 50.0], [20.0, 20.0]),
+            inst(GlyphLayer::Shadow, 2, [25.0, 50.0], [20.0, 20.0]),
+            inst(GlyphLayer::Fill, 2, [10.0, 50.0], [20.0, 20.0]),
+        ];
+
+        assert!(has_multi_glyph_blurred_shadow_with(
+            &instances,
+            0..7,
+            &lookup
+        ));
+        assert_eq!(
+            partition_styled_segments_with(&instances, 0..7, &lookup),
+            vec![
+                StyledSegment::BlurredShadow {
+                    range: 0..2,
+                    shadow_color: shadow_a,
+                },
+                StyledSegment::Direct(2..4),
+                StyledSegment::BlurredShadow {
+                    range: 4..6,
+                    shadow_color: shadow_b,
+                },
+                StyledSegment::Direct(6..7),
+            ]
+        );
+    }
+
+    #[test]
+    fn shadow_run_rt_bounds_applies_viewport_offset_and_clip() {
+        let mut a = inst(GlyphLayer::Shadow, 0, [110.0, 220.0], [20.0, 30.0]);
+        let mut b = inst(GlyphLayer::Shadow, 0, [130.0, 225.0], [25.0, 30.0]);
+        a.clip_rect = [100.0, 200.0, 45.0, 100.0];
+        b.clip_rect = [100.0, 200.0, 45.0, 100.0];
+
+        let bounds = shadow_run_rt_bounds(&[a, b], [100.0, 200.0], (200, 200), None);
+        // x: [10 - 1, min(55 + 1, 45)] = [9, 45] => width 36
+        // y: [20 - 1, 55 + 1] = [19, 56] => height 37
+        assert_eq!(bounds, DamageRegion::new(9, 19, 36, 37));
     }
 }

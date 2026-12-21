@@ -41,8 +41,11 @@
 //! ([`View::text_edit_info`](crate::api::View::text_edit_info)), never from an
 //! attribute. On desktop the frame that draws the text publishes it as
 //! AccessKit text runs: its lines, characters and caret as drawn. The reader
-//! then announces caret moves itself, as the user's own settings ask. The ARIA
-//! bridge publishes a field's value but not yet its caret.
+//! then announces caret moves itself, as the user's own settings ask. On the
+//! web, while a field is edited, `WebIme`'s focused `<input>` or `<textarea>`
+//! carries the field's identity and states (sent through `PlatformOutput`) and
+//! mirrors its text/selection so browsers announce caret moves natively while
+//! the ARIA bridge hides its shadow twin until editing ends.
 
 mod action;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]

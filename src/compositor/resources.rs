@@ -945,6 +945,12 @@ impl<T: bytemuck::Pod> InstanceBuffer<T> {
         }
     }
 
+    /// Returns the CPU-side slice last uploaded via [`upload_delta`](Self::upload_delta).
+    #[cfg(feature = "text")]
+    pub(crate) fn cached_instances(&self) -> &[T] {
+        &self.previous
+    }
+
     /// Returns the number of instances currently in the buffer.
     ///
     /// This is set after each `upload()` call and represents the number
@@ -1228,6 +1234,11 @@ pub(crate) struct TextResources {
     pub rtt_styled_text_instance_buffer:
         Option<InstanceBuffer<crate::backend::buffers::StyledTextInstance>>,
 
+    /// CPU mirror of `rtt_styled_text_instance_buffer` for the current frame,
+    /// used by the blurred-shadow coverage pass to partition multi-glyph shadow
+    /// runs and compute their tight physical bounds.
+    pub rtt_styled_instances: Vec<crate::backend::buffers::StyledTextInstance>,
+
     /// SDF text rendering pipeline for resolution-independent text
     #[cfg(feature = "text-sdf")]
     pub sdf_text_pipeline: Option<SdfTextPipeline>,
@@ -1281,6 +1292,7 @@ impl TextResources {
             extra_text_instance_buffer: None,
             rtt_text_instance_buffer: None,
             rtt_styled_text_instance_buffer: None,
+            rtt_styled_instances: Vec::new(),
             #[cfg(feature = "text-sdf")]
             sdf_text_pipeline: None,
             #[cfg(feature = "text-sdf")]
@@ -1318,6 +1330,7 @@ impl TextResources {
         {
             buffer.begin_frame();
         }
+        self.rtt_styled_instances.clear();
         #[cfg(feature = "text-sdf")]
         for buffer in [
             self.sdf_text_instance_buffer.as_mut(),

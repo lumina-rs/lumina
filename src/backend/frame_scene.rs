@@ -56,6 +56,8 @@ pub(crate) struct FrameScene<'r> {
     cursor: Option<CursorStyle>,
     /// The focused view's text input, when it wants IME.
     ime: Option<FocusedIme>,
+    /// Accessibility identity of the focused IME view, when it wants IME.
+    ime_field_identity: Option<crate::api::ImeFieldIdentity>,
     /// Prepared text the frame draws over its scene, such as IME preedit.
     #[cfg(feature = "text")]
     text_instances: Option<&'r [crate::TextInstance]>,
@@ -588,6 +590,11 @@ impl<'r> FrameScene<'r> {
         self.ime.take()
     }
 
+    /// The focused IME view's accessibility identity, when it wants IME.
+    pub(crate) fn take_ime_field_identity(&mut self) -> Option<crate::api::ImeFieldIdentity> {
+        self.ime_field_identity.take()
+    }
+
     /// Records into `target.encoder` everything the frame draws.
     ///
     /// The images of transformed trees are rendered first and join the flat
@@ -833,6 +840,7 @@ impl<'r> FrameScene<'r> {
         }
         if let Some(ime) = tree.focused_ime(interaction) {
             self.ime = Some(ime);
+            self.ime_field_identity = tree.focused_ime_identity(interaction);
         }
     }
 

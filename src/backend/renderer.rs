@@ -2396,6 +2396,7 @@ impl<'window> Renderer<'window> {
         };
         if output.ime_allowed {
             ime.set_content_type(output.ime_content_type.unwrap_or_default());
+            ime.set_field_identity(output.ime_field_identity.as_ref());
         }
         if output.ime_allowed != self.web_ime_allowed {
             self.web_ime_allowed = output.ime_allowed;

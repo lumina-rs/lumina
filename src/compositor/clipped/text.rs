@@ -1004,6 +1004,17 @@ pub(super) fn prepare_leading_glyph_runs(
     for run in band.runs() {
         match *run {
             TextRun::Glyphs(glyphs) => {
+                // Multi-glyph blurred shadows render through a per-run R8Unorm
+                // coverage target before compositing onto the destination, so
+                // they cannot fuse into the preceding quad render pass.
+                if glyphs.lane == GlyphLane::Styled
+                    && crate::compositor::render::glyph_draw::styled_run_has_multi_glyph_blurred_shadow(
+                        resources,
+                        glyphs.start..glyphs.start + glyphs.count,
+                    )
+                {
+                    break;
+                }
                 if let Some(p) = prepare_frame_glyph_run(
                     resources,
                     device,

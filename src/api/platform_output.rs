@@ -107,6 +107,13 @@ pub struct PlatformOutput {
     /// Meaningful only with `ime_allowed`; a platform whose keyboard cannot
     /// be dismissed independently of focus ignores it.
     pub ime_summon: bool,
+
+    /// Accessibility identity (name, placeholder, description, role, states)
+    /// of the focused editable view, for platform text-input controls that
+    /// hold DOM focus during editing.
+    ///
+    /// `None` when no editable view with an IME handler is focused.
+    pub ime_field_identity: Option<super::ime::ImeFieldIdentity>,
 }
 
 impl PlatformOutput {

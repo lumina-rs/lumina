@@ -84,7 +84,8 @@ pub use foreign_texture::{ForeignTextureError, ForeignTextureId};
 pub use gesture::{DEFAULT_PAN_EDGE_WIDTH, PanAxis, PanEdge, PanGesture, PanPhase};
 pub use gpu_canvas::{CanvasContext, CanvasFormat, GpuCanvas, GpuCanvasId};
 pub use ime::{
-    ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeState, ImeSurroundingText, PreeditStyle,
+    ImeAction, ImeContentKind, ImeContentType, ImeEvent, ImeFieldIdentity, ImeState,
+    ImeSurroundingText, PreeditStyle,
 };
 pub use ime_driver::{TextEditOp, TextInputEvent};
 pub use perspective::PerspectiveCamera;

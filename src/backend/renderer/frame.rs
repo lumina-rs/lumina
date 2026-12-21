@@ -633,6 +633,7 @@ impl<'r, 'window> Frame<'r, 'window> {
         let mut scene = std::mem::take(&mut self.scene);
         let platform_cursor = scene.cursor();
         let ime = scene.take_ime();
+        let ime_field_identity = scene.take_ime_field_identity();
 
         // With HDR, the frame renders into the Rgba16Float intermediate,
         // which a final pass resolves to the swapchain surface.
@@ -806,6 +807,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             // A summon rides the output of the press that asked for it.
             ime_summon: false,
             ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
+            ime_field_identity,
         })
     }
 }

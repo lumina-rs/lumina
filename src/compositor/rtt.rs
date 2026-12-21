@@ -866,6 +866,16 @@ impl Compositor {
             let range = self.append_rtt_glyphs(&glyphs, "rtt-styled", |resources| {
                 resources.text.rtt_styled_text_instance_buffer.as_mut()
             })?;
+            if let Some(resources) = self.resources.as_mut() {
+                debug_assert_eq!(
+                    resources.text.rtt_styled_instances.len(),
+                    range.start as usize
+                );
+                resources
+                    .text
+                    .rtt_styled_instances
+                    .extend_from_slice(&glyphs);
+            }
             let device = self
                 .state
                 .stored_device

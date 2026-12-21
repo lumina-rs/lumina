@@ -129,6 +129,8 @@ pub struct LuminaApp {
     /// Notes a change to a display preference; read again before the next
     /// frame. The page's own animation loop draws, so it wakes nothing.
     preferences: Option<crate::web::preferences::PreferenceWatcher>,
+    /// Fidelity report from the most recently rendered frame.
+    last_fidelity: crate::compositor::FidelityReport,
 }
 
 /// Internal handle for different signal types.
@@ -212,6 +214,7 @@ impl LuminaApp {
             next_buffer_id: 1,
             mousemove_closure: Some(mousemove_closure),
             preferences: crate::web::preferences::PreferenceWatcher::new(|| {}),
+            last_fidelity: crate::compositor::FidelityReport::default(),
         })
     }
 
@@ -722,6 +725,10 @@ impl LuminaApp {
             )
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
+        let report = self.compositor.take_fidelity_report();
+        crate::compositor::warn_on_start(&report, &self.last_fidelity);
+        self.last_fidelity = report;
+
         // Submit and present
         self.context
             .queue()
@@ -977,6 +984,13 @@ impl LuminaApp {
     /// Get mutable access to the compositor (for advanced Rust usage).
     pub fn compositor_mut(&mut self) -> &mut Compositor {
         &mut self.compositor
+    }
+
+    /// Returns the [`FidelityReport`](crate::compositor::FidelityReport) from
+    /// the most recently rendered frame, detailing any resources dropped or
+    /// degraded when hitting device limits.
+    pub fn last_fidelity_report(&self) -> crate::compositor::FidelityReport {
+        self.last_fidelity
     }
 }
 

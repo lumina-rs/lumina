@@ -448,6 +448,47 @@ pub struct ImeSurroundingText {
     pub selection: (usize, usize),
 }
 
+/// Accessibility identity and states of the focused editable field, published
+/// through [`PlatformOutput::ime_field_identity`](crate::api::PlatformOutput::ime_field_identity).
+///
+/// While a text field is being edited on the web, the text-input driver's
+/// `<input>` or `<textarea>` holds DOM focus so the browser can drive IME
+/// composition, soft keyboards, and native caret/selection announcements, while
+/// the accessibility bridge hides its own twin (`aria-hidden="true"`). Passing
+/// the field's name and states through `PlatformOutput` gives the focused
+/// control a single source of truth from the [`ViewTree`](crate::layout::ViewTree)
+/// without reading back from the bridge's DOM.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ImeFieldIdentity {
+    /// Accessible name (`aria-label`), resolved from
+    /// [`AccessibilityAttrs::label`](crate::a11y::AccessibilityAttrs::label) or,
+    /// when unset, the text/label of the view named by
+    /// [`AccessibilityAttrs::labelled_by`](crate::a11y::AccessibilityAttrs::labelled_by).
+    pub label: Option<String>,
+    /// Extended description (`aria-description`).
+    pub description: Option<String>,
+    /// Placeholder text (`placeholder`).
+    pub placeholder: Option<String>,
+    /// Whether the field is read-only (`aria-readonly="true"`).
+    pub read_only: bool,
+    /// Whether input is required (`aria-required="true"`).
+    pub required: bool,
+    /// Whether the field is disabled (`aria-disabled="true"`).
+    pub disabled: bool,
+    /// Semantic role when distinct from a plain text box (e.g.
+    /// [`Role::ComboBox`](crate::a11y::Role::ComboBox)).
+    pub role: Option<crate::a11y::Role>,
+    /// Popup type opened by the control (`aria-haspopup`), e.g. a combobox's
+    /// listbox.
+    pub has_popup: Option<crate::a11y::HasPopup>,
+    /// Expansion state (`aria-expanded`), e.g. whether a combobox's popup is
+    /// open.
+    pub expanded: Option<bool>,
+    /// Resolved inline/reading direction (`dir="ltr"` / `dir="rtl"`).
+    pub direction: Option<crate::api::ResolvedDirection>,
+}
+
 /// Style configuration for preedit text rendering.
 ///
 /// Preedit text (the provisional text during IME composition) is typically

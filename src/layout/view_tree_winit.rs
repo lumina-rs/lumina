@@ -340,7 +340,10 @@ impl ViewTree {
                 .unwrap_or_else(|| self.hovered_cursor(state))
         };
 
-        let ime = self.focused_ime(state);
+        let focused_ime_target = self.focused_ime_view(state);
+        let ime = focused_ime_target.and_then(|(tree, id)| tree.ime_state_of_view(id));
+        let ime_field_identity =
+            focused_ime_target.and_then(|(tree, id)| tree.ime_field_identity_of_view(id));
 
         PlatformOutput {
             cursor: Some(cursor),
@@ -352,6 +355,7 @@ impl ViewTree {
             ime_content_type: ime.as_ref().and_then(|i| i.content_type),
             ime_summon: ime.is_some() && state.take_ime_summon(),
             ime_surrounding_text: ime.and_then(|i| i.surrounding_text),
+            ime_field_identity,
         }
     }
 
@@ -371,18 +375,87 @@ impl ViewTree {
     /// [`PlatformOutput`](crate::api::PlatformOutput); this accessor exists
     /// for embedders composing the layers manually.
     pub fn focused_ime(&self, state: &super::InteractionContext) -> Option<FocusedIme> {
+        let (tree, id) = self.focused_ime_view(state)?;
+        tree.ime_state_of_view(id)
+    }
+
+    /// Returns the accessibility identity of the focused editable view, or
+    /// `None` when no IME-enabled view is focused.
+    pub(crate) fn focused_ime_identity(
+        &self,
+        state: &super::InteractionContext,
+    ) -> Option<crate::api::ime::ImeFieldIdentity> {
+        let (tree, id) = self.focused_ime_view(state)?;
+        tree.ime_field_identity_of_view(id)
+    }
+
+    /// Finds the focused view across overlay trees (front-to-back) and the main tree.
+    fn focused_ime_view(
+        &self,
+        state: &super::InteractionContext,
+    ) -> Option<(&Self, crate::api::ViewId)> {
         let focused_key = state.focused()?;
 
         // Check overlay trees first (front-to-back)
         for overlay in self.overlays.iter().rev() {
             if let Some(id) = overlay.tree.find_view_by_key(focused_key) {
-                return overlay.tree.ime_state_of_view(id);
+                return Some((&overlay.tree, id));
             }
         }
 
         // Fall back to main tree
         let id = self.find_view_by_key(focused_key)?;
-        self.ime_state_of_view(id)
+        Some((self, id))
+    }
+
+    /// Builds the [`ImeFieldIdentity`](crate::api::ime::ImeFieldIdentity) for a
+    /// view with an IME handler, or `None` if it has no IME handler.
+    fn ime_field_identity_of_view(
+        &self,
+        view_id: crate::api::ViewId,
+    ) -> Option<crate::api::ime::ImeFieldIdentity> {
+        use crate::a11y::{Role, published_attrs};
+        use crate::api::ime::ImeFieldIdentity;
+
+        let view = self.view_at(view_id)?;
+        let has_handler = view.handlers.as_ref().is_some_and(|h| h.on_ime.is_some());
+        if !has_handler {
+            return None;
+        }
+
+        let attrs = published_attrs(view);
+        let label = attrs.label.clone().or_else(|| {
+            let caption_key = attrs.labelled_by.as_deref()?;
+            let caption_id = self.find_view_by_key(caption_key)?;
+            let caption = self.view_at(caption_id)?;
+            let caption_attrs = published_attrs(caption);
+            caption_attrs
+                .published_value()
+                .map(std::borrow::Cow::into_owned)
+                .or_else(|| caption_attrs.label.clone())
+        });
+        let role = match attrs.role {
+            Role::GenericContainer | Role::TextField => None,
+            other => Some(other),
+        };
+        let direction = Some(
+            attrs
+                .direction
+                .unwrap_or_else(|| self.resolved_direction(view_id)),
+        );
+
+        Some(ImeFieldIdentity {
+            label,
+            description: attrs.description.clone(),
+            placeholder: attrs.placeholder.clone(),
+            read_only: !attrs.editable,
+            required: attrs.required,
+            disabled: attrs.disabled,
+            role,
+            has_popup: attrs.has_popup,
+            expanded: attrs.expanded,
+            direction,
+        })
     }
 
     /// Builds the [`FocusedIme`] state for a view, or `None` if it has no
@@ -1297,7 +1370,69 @@ mod ime_tests {
         assert!(!output.ime_allowed);
         assert!(output.ime_content_type.is_none());
         assert!(output.ime_surrounding_text.is_none());
+        assert!(output.ime_field_identity.is_none());
         assert!(!tree.focused_view_wants_ime(&focused("btn")));
+    }
+
+    #[test]
+    fn focused_ime_field_publishes_accessibility_identity_and_states() {
+        use crate::a11y::{HasPopup, Role};
+        use crate::api::ResolvedDirection;
+
+        let mut field = View::new()
+            .key("search")
+            .on_ime(|_| crate::api::EventResult::Consume);
+        {
+            let a11y = field.a11y_mut();
+            a11y.role = Role::ComboBox;
+            a11y.label = Some("Search issues".to_string());
+            a11y.description = Some("Type to filter open issues".to_string());
+            a11y.placeholder = Some("Filter...".to_string());
+            a11y.required = true;
+            a11y.has_popup = Some(HasPopup::Listbox);
+            a11y.expanded = Some(true);
+            a11y.direction = Some(ResolvedDirection::Rtl);
+        }
+        let tree = ViewTree::new(View::new().child(field)).expect("tree");
+
+        let output = tree.platform_output(&focused("search"));
+        let identity = output.ime_field_identity.expect("field identity");
+        assert_eq!(identity.label.as_deref(), Some("Search issues"));
+        assert_eq!(
+            identity.description.as_deref(),
+            Some("Type to filter open issues")
+        );
+        assert_eq!(identity.placeholder.as_deref(), Some("Filter..."));
+        assert!(!identity.read_only);
+        assert!(identity.required);
+        assert!(!identity.disabled);
+        assert_eq!(identity.role, Some(Role::ComboBox));
+        assert_eq!(identity.has_popup, Some(HasPopup::Listbox));
+        assert_eq!(identity.expanded, Some(true));
+        assert_eq!(identity.direction, Some(ResolvedDirection::Rtl));
+    }
+
+    #[test]
+    fn focused_ime_field_resolves_labelled_by_caption_and_readonly() {
+        use crate::a11y::Role;
+
+        let caption = View::new().key("email-caption").text("Email address");
+        let mut field = View::new()
+            .key("email")
+            .role(Role::TextField)
+            .a11y_labelled_by("email-caption")
+            .on_ime(|_| crate::api::EventResult::Consume);
+        field.a11y_mut().editable = false;
+        let tree = ViewTree::new(View::new().child(caption).child(field)).expect("tree");
+
+        let output = tree.platform_output(&focused("email"));
+        let identity = output.ime_field_identity.expect("field identity");
+        assert_eq!(identity.label.as_deref(), Some("Email address"));
+        assert!(identity.read_only);
+        assert_eq!(
+            identity.role, None,
+            "plain TextField uses native textbox role"
+        );
     }
 
     #[test]

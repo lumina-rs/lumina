@@ -367,3 +367,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let on_paper = !raw && in.outline_width <= 0.0;
     return vec4<f32>(mix(fill, stroke, ring_a), select(alpha, matched, on_paper));
 }
+
+// Accumulates blurred shadow coverage (without shadow_color.a) into an R8Unorm
+// per-run scratch target under additive blending (hardware-saturated at 1.0).
+// Because crisp glyphs in a run have disjoint supports, convolution linearity
+// makes the additive sum of per-glyph blurred coverages equal to the blurred
+// coverage of the whole run, eliminating overlapping shadow seams between
+// neighbouring glyphs.
+@fragment
+fn fs_shadow_coverage(in: VertexOutput) -> @location(0) vec4<f32> {
+    if outside_clip_rect(in.clip_position.xy + uniforms.viewport_offset, in.clip_rect) {
+        discard;
+    }
+    let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
+    return vec4<f32>(shadow_a, 0.0, 0.0, 0.0);
+}

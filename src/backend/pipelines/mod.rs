@@ -95,6 +95,8 @@ pub use sdf::{
     SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilCompare,
     StencilMode, Uniforms,
 };
+#[cfg(feature = "text")]
+pub(crate) use text::ShadowCompositeUniforms;
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 
