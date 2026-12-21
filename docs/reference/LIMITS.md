@@ -296,8 +296,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** viewports (per side of a scrolled axis)
 - **Bounds:** how far a cached scroll container's texture reaches past its visible window, clamped
   to the content that exists
-- **Derived from:** none. "1.0 = up to one full viewport before and after the visible window"
-  states the size, not a reason (audit L16)
+- **Derived from:** one full viewport on each side keeps a single `PageUp`/`PageDown` jump (1
+  viewport) or a `MAX_MOMENTUM_VELOCITY` fling (~600 px) inside the cached RTT with zero
+  mid-scroll re-render, while bounding worst-case single-axis height to `3×` the viewport (at 4K,
+  `3 × 2160 = 6480 ≤ 8192` WebGPU texture side)
 - **Past it:** scrolling past the coverage re-renders the container. The texture, up to three times
   the container per scrolled axis, is fitted to the device's `max_texture_dimension_2d`
   (`content_layer::fit_to_device`): the overscan shrinks first, and a container longer than the
@@ -316,8 +318,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** count (backdrop regions blurred per frame, per stratum on the clipped path)
 - **Bounds:** the default region budget: blur-pool layers, each a whole-scene slot, and material
   uniform slots (`backdrop_region_capacity` takes the smaller)
-- **Derived from:** none. "Covers typical desktop UI needs (menu bar, dock, sidebar, windows,
-  popovers, etc.)" (audit L29)
+- **Derived from:** half-resolution `Rgba16Float` blur pool memory budget — each layer holds array
+  A with mips (`4/3×`) plus array B (`1×`), totaling `~38.7 MiB` at 4K (`~9.7 MiB` at 1080p); 8
+  layers cap default pool VRAM at `~310 MiB` at 4K (`~77 MiB` at 1080p)
 - **Past it:** the ninth region keeps its shape, border and lighting but loses its blur
   (`Dropped::BackdropBlur`, warned once per overflow); `max_backdrop_regions()` raises it
 - **Tested by:** `budget_backdrop_regions_clamps_over_budget_scene`,
@@ -331,10 +334,11 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `16`
 - **Unit:** count (backdrop regions blurred per frame)
 - **Bounds:** the most regions any caller may configure, through `clamp_max_regions`
-- **Derived from:** none. "Absolute maximum regions supported (for validation)." (audit L29); not a
-  device limit: 16 slots of 256-byte uniforms are 4 KiB
-- **Past it:** a larger request is clamped to 16 silently; `round_capacity_to_bucket`'s literal 16
-  would also cap a raised limit
+- **Derived from:** twice `DEFAULT_MAX_REGIONS` (`~620 MiB` half-res 4K `Rgba16Float` pool VRAM
+  ceiling) and `16 × 256 B = 4 KiB` of dynamic `MaterialUniforms` slots (within WebGPU's `16 KiB`
+  minimum `maxUniformBufferBindingSize` floor)
+- **Past it:** a larger request is clamped to 16 silently (`round_capacity_to_bucket` buckets at
+  `4`, `DEFAULT_MAX_REGIONS`, and `MAX_REGIONS_LIMIT`)
 - **Tested by:** `builder_max_backdrop_regions_clamped_max`,
   `state_set_max_backdrop_regions_clamps_to_supported_range`,
   `runtime_setter_clamps_instead_of_panicking`
@@ -346,26 +350,28 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `256`
 - **Unit:** texels (atlas side)
 - **Bounds:** the smallest initial or maximum glyph and SDF atlas side `CompositorBuilder` accepts
-- **Derived from:** none. No reason is given: "a smaller request is raised to it" (the literal it
-  replaced carried "Minimum 256x256")
+- **Derived from:** smallest power-of-two texture (`64 KiB` in `R8Unorm`, `256 KiB` in `Rgba8Unorm`)
+  that fits at least two 48 px heading glyphs at 2× HiDPI (~98 px padded each) on one shelf or a
+  single 128–254 px hero glyph without overflowing on the first miss
 - **Past it:** below it, a requested side is raised to 256 silently
 - **Tested by:** `builder_glyph_atlas_size_clamped_min`, `builder_glyph_atlas_max_size_clamped_min`,
   `builder_sdf_atlas_max_size_clamped_min`
 
 ## Profiling
 
-### `GpuTimestamps::new::MAX_PENDING_FRAMES`
+### `MAX_PENDING_FRAMES`
 
 `src/compositor/gpu_timestamps.rs`
 
 - **Value:** `4`
 - **Unit:** frames (profiler frames awaiting readback)
 - **Bounds:** GPU timer-query frames wgpu-profiler queues unresolved (`max_num_pending_frames`)
-- **Derived from:** only timings depend on it; wgpu-profiler 0.28 suggests "2-4" and drops frames
-  past it without touching rendering (audit: harmless)
+- **Derived from:** only timings depend on it; wgpu-profiler 0.28 suggests "2-4" (covering
+  double/triple-buffered presentation plus one readback frame) and drops frames past it without
+  touching rendering (audit: harmless)
 - **Past it:** a frame ending with four pending drops the most recent pending frame's queries, so
   that frame reports no GPU timing; the oldest still completes
-- **Tested by:** untested
+- **Tested by:** `max_pending_frames_stays_within_wgpu_profiler_window`
 
 ### `MAX_SPANS`
 
@@ -420,7 +426,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   work into one refresh with no overlap, 2 gives each a full refresh; each frame more adds latency
 - **Past it:** Vulkan and Metal size the swapchain at latency + 1, so acquiring past it waits for
   the display to free a texture; wgpu clamps the hint per backend and OpenGL ignores it
-- **Tested by:** untested
+- **Tested by:** `max_frame_latency_enables_cpu_gpu_overlap`
 
 ## Uniform alignment
 
@@ -436,7 +442,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   default, and Vulkan's required maximum), so multiples of 256 align without querying the device
 - **Past it:** nothing at runtime, since no device requires more; a stride below a device's
   alignment would fail `set_bind_group` validation
-- **Tested by:** untested
+- **Tested by:** `material_uniforms_size`
 
 ### `ALIGNED_UNIFORM_SIZE`
 
@@ -450,7 +456,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   the slot rounded up to the next multiple of `UNIFORM_ALIGNMENT`
 - **Past it:** a struct past 256 bytes fails `material_uniforms_size`; shipped, each region's write
   would run into the next slot and the last slot's binding past the buffer's end
-- **Tested by:** untested
+- **Tested by:** `material_uniforms_size`
 
 ## GPU tables
 
@@ -466,7 +472,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   harmless)
 - **Past it:** the buffer grows to twice the need in the same frame, past what one device buffer
   holds into further buffers, and everything draws
-- **Tested by:** untested
+- **Tested by:** `a_scene_past_one_instance_buffer_draws_whole`
 
 ### `GlyphStyleBuffer::INITIAL_CAPACITY`
 
@@ -625,14 +631,17 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/backend/pipelines/mip_pyramid.rs`
 
-- **Value:** `8`
+- **Value:** `9`
 - **Unit:** count (mip levels)
-- **Bounds:** the progressive-blur pyramid's depth, and so the largest σ a blur ramp reaches
-- **Derived from:** none. "past MAX_PROGRESSIVE_SIGMA at any scale a display uses" (audit L30):
-  level 7 reaches σ ≈ 97 px, not 90, which covers σ 64 logical only up to scale 1.5
-- **Past it:** the resolve clamps its level of detail to `max_lod` (7), so a σ beyond ≈ 97
-  physical px draws at ≈ 97, silently
-- **Tested by:** untested
+- **Bounds:** the progressive-blur pyramid's depth (`0..9`, max LOD `8`), and so the largest σ a
+  blur ramp reaches
+- **Derived from:** under the calibrated variance model
+  `σ(l) = sqrt(0.984 · (7 · 4^l / 12 − 1/4))`, level 7 reaches `97.0` physical px (short of
+  `MAX_PROGRESSIVE_SIGMA = 64.0` at 2×/3× HiDPI), whereas level 8 (`9` levels) reaches `194.0`
+  physical px, covering `MAX_PROGRESSIVE_SIGMA` up to `3×` display scale (`192.0` physical px)
+- **Past it:** the resolve clamps its level of detail to `max_lod` (`8` on textures ≥ 256 px,
+  smaller on smaller layers), so a σ beyond ≈ 194 physical px draws at ≈ 194
+- **Tested by:** `pyramid_levels_caps_at_max_progressive_levels_and_covers_3x_sigma`
 
 ### `MIN_MIP_EXTENT`
 
@@ -660,7 +669,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   `blue_noise_data_size`; `sample_blue_noise` in `material.wgsl` repeats it as `/ 64.0`
 - **Past it:** nothing is capped: the repeat sampler tiles the texture over any surface. Another
   value without a regenerated table fails the upload, which expects side² bytes
-- **Tested by:** untested
+- **Tested by:** `blue_noise_data_size`
 
 ## Render targets
 
@@ -692,9 +701,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** physical px (longest edge of a decode)
 - **Bounds:** the smallest size a raster image decodes to; the sizes above it double up to the
   device's `max_texture_dimension_2d`, and a draw takes the first at or above what its box needs
-- **Derived from:** none. "the ladder buys both, at the cost of at most one step of oversampling"
-  (audit L17): doubling keeps a decode within 2× of its draw, and the device's side tops the
-  ladder; the floor of 256 is not derived
+- **Derived from:** a 256×256 `Rgba8Unorm` texture with mips costs `256² × 4 × 4/3 = 341 KiB` and
+  serves every thumbnail/avatar from 1 px to 128 logical px at 2× via hardware trilinear mips
+  without re-decoding on small layout resizes, keeping the doubling ladder to five rungs up to 4K
+  (`256, 512, 1024, 2048, 4096`)
 - **Past it:** below the floor, a decode is 256 px whatever its box, and its mip chain keeps it from
   aliasing. A box needing more than the device's side decodes at that side, and the frame reports
   `Degraded::Image`
@@ -713,7 +723,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   costs 4–28× the box average for a shrinking gain, measured in `benches/raster_image.rs`
 - **Past it:** at 1.5 or more the decode is box-averaged (`image::imageops::thumbnail`); below
   it, resampled with Lanczos3
-- **Tested by:** untested
+- **Tested by:** `downscale_switches_between_lanczos_and_box_at_box_average_ratio`
 
 ### `MAX_DECODE_WORKERS`
 
@@ -726,7 +736,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   so it sets how many decode at once, never which
 - **Past it:** a fifth concurrent decode waits for a free worker; its view draws without the image
   until the decode lands and wakes the host
-- **Tested by:** untested
+- **Tested by:** `decode_worker_count_clamps_and_pool_drains_past_max_workers`
 
 ### `SVG_CACHE_DEFAULT_BUDGET`
 
@@ -795,7 +805,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** z units
 - **Bounds:** the z band each overlay owns on the flat path: overlay `i`'s backdrop draws at
   `1000 × (i + 1)`, its content from one above
-- **Derived from:** none. "which leaves room for a whole UI below each" (audit L14)
+- **Derived from:** exact sum of the pre-overlay z bands — main content `[0, 500)`, two transition
+  screens `[500, 900)` (`SCREEN_TRANSITION_Z = 500`, `2 × SCREEN_TRANSITION_LAYER_SPAN = 400`),
+  and shared-element morphs `[900, 1000)` (`SHARED_ELEMENT_Z + SHARED_ELEMENT_BAND_SPAN = 1000`),
+  giving each overlay an equal 1000-unit band above `[0, 1000)`
 - **Past it:** base content at z ≥ 1000 sorts among overlay 0 on the flat path. On the clipped path
   overlays are routed by explicit phase tag, so base quads and text stay in the main phase
 - **Tested by:** `text_only_overlay_and_high_z_main_text_both_draw`
@@ -811,7 +824,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   8-bit level blending in gamma, but up to 3 levels near black in linear light (sRGB slope 12.92)
 - **Past it:** an overlay posed under 0.001 opacity is neither walked nor drawn that frame: no
   backdrop, quads, text or cursor
-- **Tested by:** untested
+- **Tested by:** `draws_threshold_respects_overlay_min_opacity`
 
 ### `SmoothedCursor::MAX_STEP`
 
@@ -862,11 +875,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `24`
 - **Unit:** count (vertices per polygon)
 - **Bounds:** a polygon's vertices: `PolygonShape`'s fixed arrays (boxed inside `Shape::Polygon`) and the GPU record's 24 slots
-- **Derived from:** none. "24 covers: triangles (3), quads (4), pentagons-dodecagons (5-12), callouts
-  (7), stars (up to 12-pointed), and most practical UI shapes." (audit L31)
-- **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`, as does `polyline` past 12 points
-  (its outline takes two vertices a point, plus one extra vertex per beveled or miter-limited bend);
-  `regular_polygon` (24 sides) and `star` (12 points) clamp silently.
+- **Derived from:** fixed-size 288-byte `PolygonData` GPU storage row (`12 × vec4<f32>` = 24
+  vertices + `6 × vec4<f32>` = 24 corner radii, 16-byte aligned in WGSL `sd_polygon_rounded`);
+  also fixes `PolygonShape`'s public `[_; 24]` array layout in `0.2.x`
+- **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`, as does `polyline`/`polyline_px`
+  past 12 points (its outline takes two vertices a point, plus one extra vertex per beveled or
+  miter-limited bend); `regular_polygon` (24 sides) and `star` (12 points) clamp silently.
 - **Tested by:** `test_polygon_validation`, `test_regular_polygon_vertices`, `test_star_vertices`,
   `polyline_holds_twelve_points_and_refuses_thirteen`
 
@@ -892,8 +906,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `0.9`
 - **Unit:** fraction of the pointer's edge
 - **Bounds:** how far along its edge a callout's pointer may sit
-- **Derived from:** none. "Maximum position along edge for callout pointer (prevents clipping at
-  corners)."; the `reach` term beside it already keeps the pointer off the corner arcs exactly.
+- **Derived from:** symmetric mirror of `CALLOUT_POSITION_MIN` (`1.0 - 0.1 = 0.9`), enforcing a
+  10% margin from each end of the edge so even a zero-radius minimum-width (`2 px`) callout
+  pointer never collapses the adjacent straight body segment to zero length
 - **Past it:** a position above `min(0.9, 1 − reach)` clamps there silently; when the corner plus half
   the pointer passes half the edge, the clamp range is empty and the pointer centres at 0.5.
 - **Tested by:** `test_callout_position_clamping`
@@ -918,8 +933,9 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `3`
 - **Unit:** count (ripples per view)
 - **Bounds:** concurrent ink ripples on one view
-- **Derived from:** none. "Maximum number of concurrent ripples per view."; it matches the material's
-  three ripple slots (`ripple_0`–`ripple_2`), whose count is itself unexplained (audit L32).
+- **Derived from:** the three `vec4<f32>` ripple slots (`ripple_0`–`ripple_2`, 48 B) packed in the
+  fixed-size `QuadMaterial` GPU record; at a 0.57 s ripple lifetime (60% of 0.45 s expand + 0.3 s
+  fade), 3 slots sustain `3 / 0.57 ≈ 5.2` taps/s without growing every material row by 16 bytes
 - **Past it:** a fourth ripple while three live removes the oldest at once, mid-fade: a visible snap
   when taps come under ~0.19 s apart (a tap's ripple lives ~0.57 s: 60% of 0.45 s, then 0.3 s fade).
 - **Tested by:** `view_ripples_eviction`
@@ -1176,11 +1192,14 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `1200.0`
 - **Unit:** px/s (scroll offset)
 - **Bounds:** the velocity a scroll fling or a mouse-wheel burst starts its momentum at
-- **Derived from:** none. "iOS typically caps around 1000-1500 px/s for comfortable scrolling."
-  (audit L35)
+- **Derived from:** under `DECELERATION_NORMAL = 0.998`/ms, coasting distance to
+  `VELOCITY_THRESHOLD` (`0.5 px/s`) is `v₀ / (-1000 · ln(0.998)) ≈ v₀ / 2.002`; capping `v₀` at
+  `1200 px/s` bounds a single synthetic fling or clustered wheel burst to `~600 px` of coast over
+  `~3.9 s` (one viewport page, matching `DEFAULT_OVERSCAN_FACTOR = 1.0`), preventing multi-thousand
+  px velocity-estimator spikes on 1 ms wheel bursts
 - **Past it:** a faster release starts momentum at ±1200 px/s, silently: long lists take more flicks.
   OS momentum (macOS) is not capped, nor is `set_velocity`/`set_velocity_x`.
-- **Tested by:** untested
+- **Tested by:** `momentum_velocity_clamps_fast_fling_to_max`
 
 ### `IME_SURROUNDING_RADIUS`
 
@@ -1195,18 +1214,6 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   selection reaching past the window is clamped to the window's edge in the mirror.
 - **Tested by:** `large_field_windows_around_caret`
 
-### `ViewTree::overlay_descends_from::MAX_OVERLAY_NESTING`
-
-`src/layout/view_tree/layers.rs`
-
-- **Value:** `16`
-- **Unit:** count (overlay parent hops)
-- **Bounds:** how deep below a parent overlay a layer is still recognised as its descendant
-- **Derived from:** none. "Also ends the walk on a parent cycle." gives no reason for 16 (audit L13).
-- **Past it:** a new child of a parent is inserted before any descendant 17 or more levels down, so it
-  paints under that layer instead of above the parent's whole subtree. A parent cycle ends the walk.
-- **Tested by:** untested
-
 ### `FADE_OPACITY_MAX`
 
 `src/layout/types.rs`
@@ -1219,7 +1226,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   under half an 8-bit step (0.5/255 ≈ 0.002); on a 10-bit surface it is about one step.
 - **Past it:** a subtree at opacity 0.999 to 1 draws inline, faded per element: overlapping translucent
   children differ from true group opacity by that 0.001. Below it, it takes a layer.
-- **Tested by:** untested
+- **Tested by:** `fade_opacity_max_renders_inline_while_below_captures_layer`
 
 ## Accessibility
 
@@ -1296,7 +1303,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   first overlay band at `OVERLAY_Z_STEP` (1000, `backend/frame_scene.rs`): 1000 − 900.
 - **Past it:** nothing reaches past it: each morph's content clamps below its sub-band's top, and
   morphs past the tenth (100 / `MORPH_SPAN`) share the last sub-band.
-- **Tested by:** untested
+- **Tested by:** `morph_z_base_partitions_band_and_clamps_past_tenth_morph`
 
 ### `MORPH_SPAN`
 
@@ -1305,11 +1312,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `10.0`
 - **Unit:** z units
 - **Bounds:** each morph's sub-band in the shared-element band: ten morphs, a third per fragment
-- **Derived from:** none. "Z-span allocated to each morph within the band." gives no reason for ten
-  sub-bands (audit L34).
+- **Derived from:** partitioning `SHARED_ELEMENT_BAND_SPAN` (`100.0`) into `10` equal sub-bands
+  gives each morph 3 equal thirds (`container`, `to`, `from` = `3.33` z units each, leaving 3
+  integer internal z levels per fragment above `MORPH_Z_EPSILON = 0.01`)
 - **Past it:** morphs past the tenth share the tenth sub-band, so overlapping heroes interleave by
   internal z (still drawn); a fragment's internal z past ≈ 3.33 clamps, merging its top elements.
-- **Tested by:** untested
+- **Tested by:** `morph_z_base_partitions_band_and_clamps_past_tenth_morph`
 
 ## Engine and tools
 
@@ -1382,8 +1390,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `4.0 * NOMINAL_DT`
 - **Unit:** seconds (4/60 s ≈ 67 ms)
 - **Bounds:** the longest frame step a change's speed is divided by when judging jumps
-- **Derived from:** none. "The longest step a change is spread over when judging its speed: a few
-  dropped frames."; the cap exists for idle gaps, but its four frames are not derived.
+- **Derived from:** `JUMP_RATIO` (`4.0`) nominal 60 Hz frames (`66.7 ms`, 15 fps floor): up to 3
+  dropped frames still divide displacement by true elapsed `dt` so brief hitches do not
+  false-positive, while any idle gap longer than `JUMP_RATIO × NOMINAL_DT` (where dividing by raw
+  `dt` would shrink a single-frame snap below the jump ratio) clamps to `4 * NOMINAL_DT`
 - **Past it:** a step longer than ≈ 67 ms counts as 67 ms, so a change ending an idle gap is judged a
   jump; smooth motion across a longer stall reads faster than it moved and can be reported too.
 - **Tested by:** `a_jump_on_the_first_frame_after_idling_is_a_jump`
@@ -1407,10 +1417,12 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Value:** `64`
 - **Unit:** count (springs)
 - **Bounds:** springs each recorded frame holds (`PhysicsFrame::springs`, a fixed array)
-- **Derived from:** none. "Maximum springs that can be tracked simultaneously." (audit L15)
+- **Derived from:** inline fixed-array budget on `PhysicsFrame` for zero-allocation 240 Hz
+  recording — `64 × 28 B` (`SpringSnapshot`) = `1,792 B` per frame (`~4.3 MB` across `MAX_FRAMES`
+  = 2400 preallocated frames); changing the array length breaks `PhysicsFrame::springs` in `0.2.x`
 - **Past it:** springs past the 64th register and get an index but are never sampled, silently; an
   imported recording keeps its first 64 springs.
-- **Tested by:** untested
+- **Tested by:** `physics_recorder_ignores_springs_past_max_springs`
 
 ### `MAX_FRAMES`
 

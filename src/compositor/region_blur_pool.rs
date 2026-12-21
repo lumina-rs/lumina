@@ -28,11 +28,21 @@ use crate::backend::render_targets::round_to_bucket;
 // Constants
 // ============================================================================
 
-/// Default maximum number of backdrop regions.
-/// Covers typical desktop UI needs (menu bar, dock, sidebar, windows, popovers, etc.)
+/// Default maximum number of backdrop regions blurred per frame (or per stratum
+/// on the clipped path).
+///
+/// Sized by the half-resolution `Rgba16Float` blur pool VRAM budget: each region
+/// layer holds array A (with mip chain, `4/3×`) plus array B (`1×`), totaling
+/// `~38.7 MiB` at 4K (`~9.7 MiB` at 1080p); `8` layers cap default pool memory
+/// at `~310 MiB` at 4K (`~77 MiB` at 1080p).
 pub const DEFAULT_MAX_REGIONS: usize = 8;
 
-/// Absolute maximum regions supported (for validation).
+/// Maximum backdrop regions any caller may configure via [`clamp_max_regions`].
+///
+/// Caps opt-in half-resolution 4K `Rgba16Float` blur pool memory at `~620 MiB`
+/// (`16 × ~38.7 MiB`) and keeps the material dynamic uniform table at
+/// `16 × 256 B = 4 KiB` (well within WebGPU's `16 KiB` minimum uniform binding
+/// floor).
 pub const MAX_REGIONS_LIMIT: usize = 16;
 
 /// Clamps a requested region capacity into the supported `1..=`[`MAX_REGIONS_LIMIT`] range.
@@ -44,15 +54,16 @@ pub fn clamp_max_regions(max_regions: usize) -> usize {
     max_regions.clamp(1, MAX_REGIONS_LIMIT)
 }
 
-/// Rounds capacity up to the nearest bucket (4, 8, or 16).
+/// Rounds capacity up to the nearest bucket (`4`, [`DEFAULT_MAX_REGIONS`], or
+/// [`MAX_REGIONS_LIMIT`]).
 #[inline]
 fn round_capacity_to_bucket(capacity: usize) -> usize {
     if capacity <= 4 {
         4
-    } else if capacity <= 8 {
-        8
+    } else if capacity <= DEFAULT_MAX_REGIONS {
+        DEFAULT_MAX_REGIONS
     } else {
-        16
+        MAX_REGIONS_LIMIT
     }
 }
 

@@ -1522,6 +1522,13 @@ mod tests {
         // + glass_fill_color(4) + tint(4) + rim_fill_color(4) + rim(4) = 60 x f32
         assert_eq!(std::mem::size_of::<MaterialUniforms>(), 240);
         assert!(std::mem::size_of::<MaterialUniforms>() as u64 <= ALIGNED_UNIFORM_SIZE);
+        assert_eq!(UNIFORM_ALIGNMENT, 256);
+        assert!(UNIFORM_ALIGNMENT.is_power_of_two());
+        assert_eq!(ALIGNED_UNIFORM_SIZE % UNIFORM_ALIGNMENT, 0);
+        assert_eq!(
+            std::mem::size_of::<RegionUniformSlots>(),
+            ALIGNED_UNIFORM_SIZE as usize * crate::compositor::MAX_REGIONS_LIMIT
+        );
     }
 
     /// A region count past what any pool holds is clamped, and the uniform

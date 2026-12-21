@@ -3679,4 +3679,20 @@ mod tests {
             "origin frozen at {from_lines} lines, destination reflowed to {to_lines}"
         );
     }
+
+    #[test]
+    fn morph_z_base_partitions_band_and_clamps_past_tenth_morph() {
+        let sub_bands = (SHARED_ELEMENT_BAND_SPAN / MORPH_SPAN) as usize;
+        assert_eq!(sub_bands, 10);
+        for i in 0..sub_bands {
+            let base = SharedElementTransition::morph_z_base(i);
+            assert_eq!(base, SHARED_ELEMENT_Z + i as f32 * MORPH_SPAN);
+            assert!(base + MORPH_SPAN <= SHARED_ELEMENT_Z + SHARED_ELEMENT_BAND_SPAN);
+        }
+        // Morphs past the tenth share the final sub-band, staying strictly below overlays (1000).
+        let last_base = SHARED_ELEMENT_Z + (sub_bands - 1) as f32 * MORPH_SPAN;
+        for i in sub_bands..(sub_bands + 5) {
+            assert_eq!(SharedElementTransition::morph_z_base(i), last_base);
+        }
+    }
 }

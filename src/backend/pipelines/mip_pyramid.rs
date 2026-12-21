@@ -21,12 +21,15 @@ use bytemuck::{Pod, Zeroable};
 use crate::api::BlurRamp;
 use crate::backend::BlendSpace;
 
-/// Levels a progressive-blur pyramid may hold. Level 7 blurs to a
-/// Gaussian-equivalent σ of about 90 px, past [`MAX_PROGRESSIVE_SIGMA`] at
-/// any scale a display uses.
+/// Levels a progressive-blur pyramid may hold (`0..9`, max LOD `8`).
+///
+/// Under the calibrated variance model `σ(l) = sqrt(PYRAMID_VARIANCE_SCALE · (7·4^l / 12 − 1/4))`,
+/// level 7 reaches `σ ≈ 97.0` physical px (short of [`MAX_PROGRESSIVE_SIGMA`] at 2×/3× HiDPI),
+/// while level 8 (`9` levels) reaches `σ ≈ 194.0` physical px — covering
+/// [`MAX_PROGRESSIVE_SIGMA`] (`64.0` logical px) up to `3×` display scale (`192.0` physical px).
 ///
 /// [`MAX_PROGRESSIVE_SIGMA`]: crate::api::MAX_PROGRESSIVE_SIGMA
-pub const MAX_PROGRESSIVE_LEVELS: u32 = 8;
+pub const MAX_PROGRESSIVE_LEVELS: u32 = 9;
 
 /// Measured multiplier on the pyramid's variance model.
 ///
@@ -493,6 +496,42 @@ impl MipPyramidPipeline {
             &uniform_group,
             &source_group,
             "Mip Pyramid Resolve Pass",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pyramid_levels_caps_at_max_progressive_levels_and_covers_3x_sigma() {
+        // Textures larger than 2^(MAX_PROGRESSIVE_LEVELS - 1) cap at MAX_PROGRESSIVE_LEVELS,
+        // while smaller textures keep only their own full mip chain.
+        assert_eq!(pyramid_levels(4096, 4096), MAX_PROGRESSIVE_LEVELS);
+        assert_eq!(pyramid_levels(1024, 32), MAX_PROGRESSIVE_LEVELS);
+        assert_eq!(pyramid_levels(64, 64), 7);
+        assert_eq!(pyramid_levels(1, 1), 1);
+
+        // Top level must reach MAX_PROGRESSIVE_SIGMA at 3x HiDPI (192 physical px),
+        // while one level fewer falls short of 2x/3x.
+        let top_lod = (MAX_PROGRESSIVE_LEVELS - 1) as i32;
+        let top_var =
+            f64::from(PYRAMID_VARIANCE_SCALE) * (7.0 * 4.0_f64.powi(top_lod) / 12.0 - 0.25);
+        let prev_var =
+            f64::from(PYRAMID_VARIANCE_SCALE) * (7.0 * 4.0_f64.powi(top_lod - 1) / 12.0 - 0.25);
+        let sigma_3x = 3.0 * f64::from(crate::api::MAX_PROGRESSIVE_SIGMA);
+        assert!(
+            top_var.sqrt() >= sigma_3x,
+            "top level {} reaches σ={:.2}, below 3x MAX_PROGRESSIVE_SIGMA ({sigma_3x})",
+            top_lod,
+            top_var.sqrt()
+        );
+        assert!(
+            prev_var.sqrt() < sigma_3x,
+            "level {} already reaches 3x sigma ({:.2}); MAX_PROGRESSIVE_LEVELS would be oversized",
+            top_lod - 1,
+            prev_var.sqrt()
         );
     }
 }

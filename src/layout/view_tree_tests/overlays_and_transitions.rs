@@ -2158,3 +2158,51 @@ fn view_alpha_mask_convenience_method() {
     assert_eq!(view.style.alpha_mask_ref(), Some(&Shape::Ellipse));
     assert!((view.style.alpha_mask_feather_val() - 6.0).abs() < f32::EPSILON);
 }
+
+#[test]
+fn overlay_descends_from_handles_deep_nesting_and_cycles() {
+    let mut tree = ViewTree::new(View::new()).expect("tree");
+
+    // Build a 20-level deep overlay chain (past the former 16-hop limit).
+    let root_overlay = OverlayLayer::new("level-0", ViewTree::new(View::new()).expect("o0"));
+    tree.set_overlay(root_overlay);
+    for depth in 1..=20 {
+        let layer = OverlayLayer::new(
+            format!("level-{depth}"),
+            ViewTree::new(View::new()).expect("overlay"),
+        )
+        .parent(format!("level-{}", depth - 1));
+        tree.set_overlay(layer);
+    }
+
+    // A new sibling attached to level-0 must insert AFTER level-20 (end of
+    // level-0's whole descendant subtree), never underneath level-17..level-20.
+    let sibling = OverlayLayer::new("level-0-sibling", ViewTree::new(View::new()).expect("sib"))
+        .parent("level-0");
+    tree.set_overlay(sibling);
+    let keys: Vec<&str> = tree.overlays().map(|o| o.key.as_str()).collect();
+    let idx_deep = keys
+        .iter()
+        .position(|&k| k == "level-20")
+        .expect("level-20");
+    let idx_sib = keys
+        .iter()
+        .position(|&k| k == "level-0-sibling")
+        .expect("sibling");
+    assert!(
+        idx_sib > idx_deep,
+        "sibling attached to level-0 must paint above level-20 (got order {keys:?})"
+    );
+
+    // A parent cycle (`a -> b -> a`, formed by reparenting `a` onto its child
+    // `b`) must still terminate cleanly without hanging.
+    let mut cyc = ViewTree::new(View::new()).expect("cyc");
+    cyc.set_overlay(OverlayLayer::new(
+        "a",
+        ViewTree::new(View::new()).expect("a"),
+    ));
+    cyc.set_overlay(OverlayLayer::new("b", ViewTree::new(View::new()).expect("b")).parent("a"));
+    cyc.set_overlay(OverlayLayer::new("a", ViewTree::new(View::new()).expect("a")).parent("b"));
+    cyc.set_overlay(OverlayLayer::new("c", ViewTree::new(View::new()).expect("c")).parent("a"));
+    assert_eq!(cyc.overlays().count(), 3);
+}

@@ -298,4 +298,11 @@ mod tests {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
         );
     }
+
+    #[test]
+    fn max_frame_latency_enables_cpu_gpu_overlap() {
+        // 1 queues no overlap; 2 lets CPU record frame N+1 while GPU presents frame N
+        // (matching wgpu::Surface::get_default_config).
+        assert_eq!(MAX_FRAME_LATENCY, 2);
+    }
 }

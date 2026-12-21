@@ -224,6 +224,12 @@ pub(crate) fn downscale_to_step(image: image::RgbaImage, step: u32) -> image::Rg
 /// scroll fed without starving the frame it is feeding.
 const MAX_DECODE_WORKERS: usize = 4;
 
+/// Worker count for `cores` logical CPUs: leaves one core for the UI/render
+/// thread and caps background decoding at [`MAX_DECODE_WORKERS`].
+fn worker_count_for(cores: usize) -> usize {
+    cores.saturating_sub(1).clamp(1, MAX_DECODE_WORKERS)
+}
+
 /// One image to decode, and the box that decides how much of it to keep.
 struct DecodeJob {
     hash: u64,
@@ -282,9 +288,7 @@ impl RasterDecoder {
         let (done_tx, finished) = channel::<DecodeOutcome>();
         let job_rx = Arc::new(Mutex::new(job_rx));
 
-        let count = std::thread::available_parallelism().map_or(1, |n| {
-            n.get().saturating_sub(1).clamp(1, MAX_DECODE_WORKERS)
-        });
+        let count = std::thread::available_parallelism().map_or(1, |n| worker_count_for(n.get()));
         let workers: Vec<_> = (0..count)
             .filter_map(|i| {
                 let jobs = Arc::clone(&job_rx);
@@ -882,5 +886,81 @@ mod tests {
         let source = image::RgbaImage::new(4000, 3);
         let scaled = downscale_to_step(source, 256);
         assert_eq!(scaled.dimensions(), (256, 1));
+    }
+
+    #[test]
+    fn downscale_switches_between_lanczos_and_box_at_box_average_ratio() {
+        // High-contrast vertical stripes distinguish Lanczos3 ringing from box
+        // averaging (`thumbnail`) on either side of BOX_AVERAGE_RATIO (1.5).
+        let make_stripes = |w: u32, h: u32| {
+            image::RgbaImage::from_fn(w, h, |x, _| {
+                if x % 2 == 0 {
+                    image::Rgba([255, 255, 255, 255])
+                } else {
+                    image::Rgba([0, 0, 0, 255])
+                }
+            })
+        };
+
+        // At 1.5x (= BOX_AVERAGE_RATIO): takes the box-average `thumbnail` path.
+        let at_ratio = make_stripes(150, 150);
+        let expected_box = image::imageops::thumbnail(&at_ratio, 100, 100);
+        let got_box = downscale_to_step(at_ratio, 100);
+        assert_eq!(got_box.as_raw(), expected_box.as_raw());
+
+        // Below 1.5x (1.4x): takes Lanczos3, matching `resize(..., Lanczos3)`.
+        let below_ratio = make_stripes(140, 140);
+        let expected_lanczos = image::imageops::resize(
+            &below_ratio,
+            100,
+            100,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let got_lanczos = downscale_to_step(below_ratio, 100);
+        assert_eq!(got_lanczos.as_raw(), expected_lanczos.as_raw());
+    }
+
+    #[test]
+    fn decode_worker_count_clamps_and_pool_drains_past_max_workers() {
+        assert_eq!(worker_count_for(0), 1);
+        assert_eq!(worker_count_for(1), 1);
+        assert_eq!(worker_count_for(2), 1);
+        assert_eq!(worker_count_for(3), 2);
+        assert_eq!(worker_count_for(MAX_DECODE_WORKERS + 1), MAX_DECODE_WORKERS);
+        assert_eq!(worker_count_for(64), MAX_DECODE_WORKERS);
+
+        // Submit more concurrent jobs than MAX_DECODE_WORKERS; the unbounded
+        // queue must drain every job without dropping any.
+        let wake: RedrawWaker = Arc::new(|| {});
+        let mut decoder = RasterDecoder::new(wake).expect("worker pool");
+        let job_count = MAX_DECODE_WORKERS + 2;
+        for i in 0..job_count {
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                8,
+                8,
+                image::Rgba([i as u8 * 30, 100, 200, 255]),
+            ))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+            let data: Arc<[u8]> = Arc::from(png);
+            assert!(decoder.request(i as u64 + 1, None, &data, (8, 8), ImageFit::Fill, 4096));
+        }
+
+        let mut completed = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while completed.len() < job_count && std::time::Instant::now() < deadline {
+            completed.extend(decoder.collect());
+            if completed.len() < job_count {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        assert_eq!(
+            completed.len(),
+            job_count,
+            "all {} queued decodes must complete past MAX_DECODE_WORKERS ({})",
+            job_count,
+            MAX_DECODE_WORKERS
+        );
     }
 }

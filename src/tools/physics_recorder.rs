@@ -1456,4 +1456,36 @@ mod tests {
         recorder.play();
         assert_eq!(recorder.playback_position_ms(), Some(10000));
     }
+
+    #[test]
+    fn physics_recorder_ignores_springs_past_max_springs() {
+        let mut recorder = PhysicsRecorder::new();
+        let total = MAX_SPRINGS + 4;
+        for i in 0..total {
+            assert_eq!(recorder.register_1d(format!("s{i}"), Transition::SMOOTH), i);
+        }
+        assert_eq!(recorder.spring_count(), total);
+
+        recorder.start();
+        recorder.record(0.0, |i| SpringSnapshot::from_1d(i as f32, 0.0, 1.0, true));
+        assert_eq!(recorder.frame_count(), 1);
+        let frame = recorder.frame_at(0).expect("recorded frame");
+        assert_eq!(frame.springs().len(), MAX_SPRINGS);
+        assert_eq!(
+            frame.spring(MAX_SPRINGS - 1).unwrap().position[0],
+            (MAX_SPRINGS - 1) as f32
+        );
+        assert!(frame.spring(MAX_SPRINGS).is_none());
+
+        // Deserialized frames carrying more than MAX_SPRINGS snapshots also clamp cleanly.
+        let mut oversupplied = PhysicsFrameSerde::from(frame);
+        oversupplied
+            .springs
+            .push(SpringSnapshot::from_1d(99.0, 0.0, 99.0, false));
+        oversupplied
+            .springs
+            .push(SpringSnapshot::from_1d(100.0, 0.0, 100.0, false));
+        let clamped = PhysicsFrame::from(oversupplied);
+        assert_eq!(clamped.springs().len(), MAX_SPRINGS);
+    }
 }

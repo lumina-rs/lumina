@@ -182,10 +182,11 @@ impl ViewTree {
     }
 
     fn overlay_descends_from(&self, layer: &OverlayLayer, ancestor: &str) -> bool {
-        // Also ends the walk on a parent cycle.
-        const MAX_OVERLAY_NESTING: usize = 16;
+        // Any acyclic parent chain has at most `self.overlays.len()` hops;
+        // bounding the walk by the active overlay count handles arbitrary
+        // nesting depth while still terminating on a parent cycle.
         let mut parent = layer.parent.as_deref();
-        for _ in 0..MAX_OVERLAY_NESTING {
+        for _ in 0..self.overlays.len() {
             match parent {
                 Some(p) if p == ancestor => return true,
                 Some(p) => {

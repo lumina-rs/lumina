@@ -102,6 +102,47 @@ fn node_transform_opacity_renders_subtree_in_a_fade_region() {
 }
 
 #[test]
+fn fade_opacity_max_renders_inline_while_below_captures_layer() {
+    use crate::layout::types::FADE_OPACITY_MAX;
+
+    let root = View::new().key("box").style(
+        Style::new()
+            .width(100.0)
+            .height(100.0)
+            .background(Color::RED),
+    );
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(800.0, 600.0).expect("layout");
+
+    // At FADE_OPACITY_MAX (0.999), the subtree renders inline with no fade layer.
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            opacity: FADE_OPACITY_MAX,
+            ..Default::default()
+        },
+    ));
+    let inline_scene = gen_scene(&mut tree);
+    assert!(
+        faded_quad(&inline_scene, is_red).is_none(),
+        "opacity >= FADE_OPACITY_MAX must render inline without allocating a fade layer"
+    );
+
+    // Just below FADE_OPACITY_MAX, the subtree captures a group-opacity fade layer.
+    assert!(tree.set_node_transform_by_key(
+        "box",
+        NodeTransform {
+            opacity: FADE_OPACITY_MAX - 0.01,
+            ..Default::default()
+        },
+    ));
+    let layered_scene = gen_scene(&mut tree);
+    let (region, _) = faded_quad(&layered_scene, is_red)
+        .expect("opacity < FADE_OPACITY_MAX must capture a fade layer");
+    assert!((region.opacity - (FADE_OPACITY_MAX - 0.01)).abs() < 1e-6);
+}
+
+#[test]
 fn node_transform_opacity_cascades_to_keyed_child() {
     // A faded ancestor dims its whole subtree, INCLUDING separately-keyed
     // children (which otherwise replay their own scene-cache fragment). The

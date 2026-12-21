@@ -2444,6 +2444,38 @@ mod tests {
         assert!((scroller.child_translation_x() - 88.0).abs() < 0.01);
     }
 
+    #[test]
+    fn momentum_velocity_clamps_fast_fling_to_max() {
+        // Fast positive fling (500 px over 10 ms = 50,000 px/s) clamps to +MAX_MOMENTUM_VELOCITY.
+        let mut s = Scroller::new().with_manual_clock();
+        s.set_vertical_bounds(50_000.0, 400.0);
+        s.apply_delta(10.0, true, ScrollPhase::Started);
+        s.advance_time(0.01);
+        s.apply_delta(500.0, true, ScrollPhase::Moved);
+        s.advance_time(0.001);
+        s.apply_delta(0.0, true, ScrollPhase::Ended);
+        assert_eq!(s.velocity(), MAX_MOMENTUM_VELOCITY);
+
+        // Fast negative fling clamps to -MAX_MOMENTUM_VELOCITY.
+        let mut neg = Scroller::new().with_manual_clock();
+        neg.set_vertical_bounds(50_000.0, 400.0);
+        neg.scroll_to(25_000.0, false);
+        neg.apply_delta(-10.0, true, ScrollPhase::Started);
+        neg.advance_time(0.01);
+        neg.apply_delta(-500.0, true, ScrollPhase::Moved);
+        neg.advance_time(0.001);
+        neg.apply_delta(0.0, true, ScrollPhase::Ended);
+        assert_eq!(neg.velocity(), -MAX_MOMENTUM_VELOCITY);
+
+        // Fast mouse-wheel burst (ScrollPhase::Unknown, precise = false) also clamps.
+        let mut wheel = Scroller::new().with_manual_clock();
+        wheel.set_vertical_bounds(50_000.0, 400.0);
+        wheel.apply_delta(120.0, false, ScrollPhase::Unknown);
+        wheel.advance_time(0.01);
+        wheel.apply_delta(120.0, false, ScrollPhase::Unknown);
+        assert_eq!(wheel.velocity(), MAX_MOMENTUM_VELOCITY);
+    }
+
     // -------------------------------------------------------------------------
     // Test helpers
     // -------------------------------------------------------------------------

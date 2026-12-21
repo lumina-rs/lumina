@@ -66,6 +66,14 @@ pub struct GpuTimestamps {
     needs_resolve: bool,
 }
 
+/// Maximum profiler frames whose timer queries may wait unresolved at once.
+///
+/// Past this count `wgpu-profiler` drops the newest pending frame's timings
+/// without affecting rendering; 4 covers double/triple-buffered presentation
+/// plus one readback frame (`wgpu-profiler` 0.28 suggests 2–4).
+#[cfg(feature = "gpu-profiler")]
+const MAX_PENDING_FRAMES: usize = 4;
+
 #[cfg(feature = "gpu-profiler")]
 impl GpuTimestamps {
     /// Attempts to create a GPU timestamp profiler, logging whether the device
@@ -100,9 +108,6 @@ impl GpuTimestamps {
         device: &wgpu::Device,
         timestamp_period: f32,
     ) -> Result<Self, wgpu_profiler::CreationError> {
-        // Frames whose timer queries may wait unresolved at once; past it
-        // wgpu-profiler drops the newest frames' timings, never content.
-        const MAX_PENDING_FRAMES: usize = 4;
         let profiler = wgpu_profiler::GpuProfiler::new(
             device,
             wgpu_profiler::GpuProfilerSettings {
@@ -631,5 +636,12 @@ mod tests {
         // Two disjoint bursts: [0, 1ms] and [3ms, 5ms] -> 3ms total
         let disjoint = [(0.003, 0.005), (0.0, 0.001)];
         assert!((merged_interval_duration_us(&disjoint) - 3_000.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn max_pending_frames_stays_within_wgpu_profiler_window() {
+        // Covers double/triple-buffered presentation plus one readback frame
+        // within wgpu-profiler's recommended 2..=4 pending-frame window.
+        assert!((2..=4).contains(&MAX_PENDING_FRAMES));
     }
 }
