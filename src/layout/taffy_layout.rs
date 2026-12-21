@@ -231,6 +231,18 @@ impl Layout {
         available_space: Size<AvailableSpace>,
         measurer: &mut M,
     ) -> Result<(), LayoutError> {
+        self.compute_with_dyn_text_measurer(root, available_space, measurer)
+    }
+
+    // Erase `M` before entering Taffy so `compute_layout_with_measure` (and
+    // Taffy's grid track-sizing iterators) monomorphize once inside `lumina`
+    // rather than in every downstream crate and mock-measurer test binary.
+    pub(in crate::layout) fn compute_with_dyn_text_measurer(
+        &mut self,
+        root: NodeId,
+        available_space: Size<AvailableSpace>,
+        measurer: &mut dyn super::TextMeasurer,
+    ) -> Result<(), LayoutError> {
         self.taffy.compute_layout_with_measure(
             root,
             available_space,

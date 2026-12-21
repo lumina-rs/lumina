@@ -75,6 +75,15 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<(), LayoutError> {
+        self.compute_layout_with_dyn_text(width, height, text_measurer)
+    }
+
+    pub(crate) fn compute_layout_with_dyn_text(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut dyn TextMeasurer,
+    ) -> Result<(), LayoutError> {
         let _span =
             tracing::trace_span!("ViewTree::compute_layout_with_text", width, height).entered();
         self.compute_layout_with_text_internal(width, height, text_measurer)?;
@@ -83,11 +92,11 @@ impl ViewTree {
 
     /// Resolves the overlay layers against the main tree's current bounds and
     /// reconciles the open and closing set without laying out the overlay trees.
-    pub(in crate::layout) fn resolve_overlays_with_text<M: TextMeasurer>(
+    pub(in crate::layout) fn resolve_overlays_with_text(
         &mut self,
         width: f32,
         height: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) {
         if let Some(resolver) = self.overlay_resolver.take() {
             // Call resolver with shared reference to self
@@ -190,11 +199,11 @@ impl ViewTree {
 
     /// Resolves the overlay layers against the main tree's current bounds,
     /// reconciles the open and closing set, and lays every overlay tree out.
-    pub(in crate::layout) fn layout_overlays_with_text<M: TextMeasurer>(
+    pub(in crate::layout) fn layout_overlays_with_text(
         &mut self,
         width: f32,
         height: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         self.resolve_overlays_with_text(width, height, text_measurer);
 
@@ -225,6 +234,15 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut M,
     ) -> Result<bool, LayoutError> {
+        self.layout_pending_overlays_with_dyn_text(width, height, text_measurer)
+    }
+
+    fn layout_pending_overlays_with_dyn_text(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_measurer: &mut dyn TextMeasurer,
+    ) -> Result<bool, LayoutError> {
         if !self.overlays_need_text_layout {
             return Ok(false);
         }
@@ -242,11 +260,11 @@ impl ViewTree {
     ///
     /// This is called by `compute_layout_with_text` and can be used directly
     /// when you don't want automatic overlay discovery.
-    fn compute_layout_with_text_internal<M: TextMeasurer>(
+    fn compute_layout_with_text_internal(
         &mut self,
         width: f32,
         height: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         self.layout_main_with_text(width, height, text_measurer)?;
         self.finish_layout_with_text(text_measurer);
@@ -255,11 +273,11 @@ impl ViewTree {
 
     /// Lays this tree out as written, rebuilding the layout tree first if the
     /// views changed since it was last synced.
-    pub(in crate::layout) fn layout_main_with_text<M: TextMeasurer>(
+    pub(in crate::layout) fn layout_main_with_text(
         &mut self,
         width: f32,
         height: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         let prev_viewport = self.layout_viewport.replace((width, height));
         self.viewport_changed = prev_viewport != Some((width, height));
@@ -328,14 +346,14 @@ impl ViewTree {
 
     /// Runs the layout algorithm over the synced layout tree, measuring
     /// wrapping text, and refreshes everything read from its result.
-    pub(in crate::layout) fn run_layout_with_text<M: TextMeasurer>(
+    pub(in crate::layout) fn run_layout_with_text(
         &mut self,
         width: f32,
         height: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         if let Some(root) = self.root_node {
-            self.layout.compute_with_text_measurer(
+            self.layout.compute_with_dyn_text_measurer(
                 root,
                 Size {
                     width: AvailableSpace::Definite(width),
@@ -350,9 +368,9 @@ impl ViewTree {
     }
 
     /// The tail of a main-tree layout that reads its final bounds.
-    pub(in crate::layout) fn finish_layout_with_text<M: TextMeasurer>(
+    pub(in crate::layout) fn finish_layout_with_text(
         &mut self,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) {
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist.
@@ -378,7 +396,7 @@ impl ViewTree {
     /// The morph then composites it with an identity-scale rect-map (no
     /// anisotropic stretch), cross-fading against the other endpoint exactly as
     /// a frozen fragment would.
-    fn reflow_shared_morphs<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
+    fn reflow_shared_morphs(&mut self, text_measurer: &mut dyn TextMeasurer) {
         let Some(transition) = self.shared_element_transition.as_deref_mut() else {
             return;
         };
@@ -418,11 +436,11 @@ impl ViewTree {
     /// so the fragment is in `(0, 0, w, h)` space and the morph places it with a
     /// unit-scale rect-map. Returns `None` if layout fails (the endpoint keeps
     /// its previous fragment for the frame).
-    fn reflow_endpoint_fragment<M: TextMeasurer>(
+    fn reflow_endpoint_fragment(
         &mut self,
         rect: Rect,
         state: &crate::layout::InteractionContext,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Option<crate::layout::shared_element::FrozenFragment> {
         let w = rect.width.max(0.0);
         let h = rect.height.max(0.0);
@@ -449,7 +467,7 @@ impl ViewTree {
     /// entries from recently unmounted subtrees are retained up to
     /// [`TEXT_MEASUREMENT_CACHE_MAX_RETAINED_ENTRIES`] (oldest evicted first)
     /// so workspace switches reuse warm measurements.
-    fn measure_text_runs<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
+    fn measure_text_runs(&mut self, text_measurer: &mut dyn TextMeasurer) {
         self.text_measurements.clear();
         let mut stale = std::mem::take(&mut self.text_measurement_cache);
         let mut live = HashMap::with_capacity(stale.len());
@@ -490,7 +508,7 @@ impl ViewTree {
     ///
     /// [`TextAlign`]: crate::api::text_content::TextAlign
     /// [`TextValign`]: crate::api::text_content::TextValign
-    fn refresh_wrapped_text_measurements<M: TextMeasurer>(&mut self, text_measurer: &mut M) {
+    fn refresh_wrapped_text_measurements(&mut self, text_measurer: &mut dyn TextMeasurer) {
         self.wrapped_text_measurements.clear();
         measure_wrapped_runs(
             &self.root,

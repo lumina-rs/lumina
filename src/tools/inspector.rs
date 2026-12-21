@@ -1053,7 +1053,7 @@ impl Inspector {
     }
 
     /// Builds a ViewTree for the badge, with proper text measurement.
-    fn build_badge_tree<M: TextMeasurer>(&self, text_measurer: &mut M) -> Option<ViewTree> {
+    fn build_badge_tree(&self, text_measurer: &mut dyn TextMeasurer) -> Option<ViewTree> {
         if !self.enabled || !self.config.show_badge {
             return None;
         }
@@ -1082,7 +1082,7 @@ impl Inspector {
             );
 
         let mut tree = ViewTree::new(badge).ok()?;
-        tree.compute_layout_with_text(300.0, 40.0, text_measurer)
+        tree.compute_layout_with_dyn_text(300.0, 40.0, text_measurer)
             .ok()?;
         Some(tree)
     }
@@ -1129,6 +1129,16 @@ impl Inspector {
         viewport_width: f32,
         viewport_height: f32,
         text_measurer: &mut M,
+    ) -> InspectorOverlay {
+        self.render_overlay_dyn(view_tree, viewport_width, viewport_height, text_measurer)
+    }
+
+    fn render_overlay_dyn(
+        &self,
+        view_tree: &ViewTree,
+        viewport_width: f32,
+        viewport_height: f32,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> InspectorOverlay {
         if !self.enabled {
             return InspectorOverlay {
@@ -1198,11 +1208,11 @@ impl Inspector {
     }
 
     /// Builds a ViewTree for the info panel, using real text measurement.
-    fn build_info_panel_tree<M: TextMeasurer>(
+    fn build_info_panel_tree(
         &self,
         data: &InspectorData,
         panel_width: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Option<ViewTree> {
         let body_size = 12.0;
         let label_color = Color::linear(0.6, 0.65, 0.7, 1.0);
@@ -1249,7 +1259,7 @@ impl Inspector {
             .children(children);
 
         let mut tree = ViewTree::new(panel).ok()?;
-        tree.compute_layout_with_text(panel_width, f32::INFINITY, text_measurer)
+        tree.compute_layout_with_dyn_text(panel_width, f32::INFINITY, text_measurer)
             .ok()?;
         Some(tree)
     }

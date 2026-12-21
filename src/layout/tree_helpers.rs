@@ -69,11 +69,11 @@ pub struct DiffStats {
 /// afterwards belongs to runs the tree no longer has. Runs without a key
 /// (never the case for a built tree, which auto-keys every view) are
 /// measured uncached.
-pub(super) fn measure_text_runs<M: TextMeasurer>(
+pub(super) fn measure_text_runs(
     view: &View,
     inherited_font_family: Option<&str>,
     inherited_typography: crate::api::TextMetricOverrides,
-    measurer: &mut M,
+    measurer: &mut dyn TextMeasurer,
     current_rebuild: u64,
     stale: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
     live: &mut HashMap<Cow<'static, str>, CachedTextMeasurement>,
@@ -179,10 +179,10 @@ pub(super) fn measure_text_runs<M: TextMeasurer>(
 /// Measures `tc` at `max_width`, routing rich/italic/feature runs through
 /// [`TextMeasurer::measure_rich_text`] and uniform plain runs through
 /// [`TextMeasurer::measure_text`].
-fn measure_tc<M: TextMeasurer>(
+fn measure_tc(
     tc: &crate::api::text_content::TextContent,
     metrics: crate::api::text_content::ResolvedTextMetrics,
-    measurer: &mut M,
+    measurer: &mut dyn TextMeasurer,
     max_width: Option<f32>,
     font_weight: Option<u16>,
     font_family: Option<&str>,
@@ -214,10 +214,10 @@ fn measure_tc<M: TextMeasurer>(
 /// A wrapping run's size at zero width: its longest word, the narrowest a
 /// flex or grid parent may squeeze it. Measured once with the intrinsic size
 /// so taffy's min-content probes are answered from the pre-pass.
-fn measure_min_content<M: TextMeasurer>(
+fn measure_min_content(
     tc: &crate::api::text_content::TextContent,
     metrics: crate::api::text_content::ResolvedTextMetrics,
-    measurer: &mut M,
+    measurer: &mut dyn TextMeasurer,
     font_weight: Option<u16>,
     font_family: Option<&str>,
 ) -> (f32, f32) {
@@ -233,11 +233,11 @@ fn measure_min_content<M: TextMeasurer>(
 /// in `wrapped` (see `ViewTree::refresh_wrapped_text_measurements`). Runs
 /// that fit on the line their `intrinsic` measurement describes are skipped.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn measure_wrapped_runs<M: TextMeasurer>(
+pub(super) fn measure_wrapped_runs(
     view: &View,
     inherited_font_family: Option<&str>,
     inherited_typography: crate::api::TextMetricOverrides,
-    measurer: &mut M,
+    measurer: &mut dyn TextMeasurer,
     layout: &Layout,
     view_to_node: &HashMap<ViewId, NodeId>,
     view_to_text_node: &HashMap<ViewId, NodeId>,

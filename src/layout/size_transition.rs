@@ -224,12 +224,12 @@ impl SizeSpring {
 
 /// Lays out one tree (main or overlay) with its size springs ticked and applied,
 /// returning the held-pass FLIP bounds when a size spring is in motion.
-fn layout_tree_with_sizes<M: TextMeasurer>(
+fn layout_tree_with_sizes(
     tree: &mut ViewTree,
     width: f32,
     height: f32,
     dt: f32,
-    text_measurer: &mut M,
+    text_measurer: &mut dyn TextMeasurer,
 ) -> Result<Option<HashMap<Cow<'static, str>, Rect>>, LayoutError> {
     tree.layout_main_with_text(width, height, text_measurer)?;
     let flip_bounds = if !tree.sizes_in_motion
@@ -273,6 +273,17 @@ impl InteractionContext {
         height: f32,
         dt: f32,
         text_measurer: &mut M,
+    ) -> Result<(), LayoutError> {
+        self.layout_frame_dyn(tree, width, height, dt, text_measurer)
+    }
+
+    fn layout_frame_dyn(
+        &mut self,
+        tree: &mut ViewTree,
+        width: f32,
+        height: f32,
+        dt: f32,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         let flip_bounds = layout_tree_with_sizes(tree, width, height, dt, text_measurer)?;
         tree.resolve_overlays_with_text(width, height, text_measurer);
@@ -395,12 +406,12 @@ impl ViewTree {
     /// Aims the size springs at the natural pass, and while any is in flight
     /// runs the held and animated passes. Returns the held bounds of the
     /// children that FLIP, when the held pass ran.
-    fn animate_sizes<M: TextMeasurer>(
+    fn animate_sizes(
         &mut self,
         width: f32,
         height: f32,
         dt: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<Option<HashMap<Cow<'static, str>, Rect>>, LayoutError> {
         let (entries, moving) = self.aim_size_springs(width, height, text_measurer)?;
         self.sizes_in_motion = !moving.is_empty();
@@ -519,11 +530,11 @@ impl ViewTree {
     /// animating view reflowed its container does not start a competing spring
     /// of its own; instead it tracks the shallower spring's reflow on every
     /// frame.
-    fn aim_size_springs<M: TextMeasurer>(
+    fn aim_size_springs(
         &mut self,
         width: f32,
         height: f32,
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(Vec<NaturalEntry>, Vec<MovingView>), LayoutError> {
         let ambient = self.design_tokens().motion.transition();
         let reduce = self.motion_preference().prefers_reduced();
@@ -823,12 +834,12 @@ impl ViewTree {
     /// the pin is expressed as the equivalent percentage against the parent's
     /// natural basis so the view keeps its zero intrinsic contribution and does
     /// not inflate an auto-basis flex ancestor while in flight.
-    fn relayout_pinned<M: TextMeasurer>(
+    fn relayout_pinned(
         &mut self,
         width: f32,
         height: f32,
         pins: &[Pin],
-        text_measurer: &mut M,
+        text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         let mut written = Vec::with_capacity(pins.len());
         for &(id, [pin_width, pin_height], [basis_w, basis_h]) in pins {
