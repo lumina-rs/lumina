@@ -334,3 +334,43 @@ pub fn run_all() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Renders a deterministic 2× Retina snapshot of the default editorial triad
+/// in `scheme` to `path` (`--snap-dark <path>` / `--snap-light <path>`).
+pub fn render_snapshot(scheme: ColorScheme, path: &str) -> Result<(), String> {
+    let mut renderer = pollster::block_on(Renderer::new_headless(
+        BENCH_W,
+        BENCH_H,
+        BENCH_SCALE,
+        RendererConfig::default(),
+    ))
+    .map_err(|e| format!("new_headless failed: {e}"))?;
+
+    let mut app = DesktopShellApp::new_with_scheme(scheme);
+    app.init_with_renderer(&mut renderer)
+        .map_err(|e| format!("init_with_renderer failed: {e}"))?;
+    app.state.set_scheme_override(match scheme {
+        ColorScheme::Dark => crate::state::SchemeOverride::Dark,
+        ColorScheme::Light => crate::state::SchemeOverride::Light,
+    });
+
+    let mut time = 0.0_f64;
+    for _ in 0..20 {
+        let _ = app
+            .step_and_render(&mut renderer, DT, time)
+            .map_err(|e| format!("warmup render failed: {e}"))?;
+        time += DT as f64;
+    }
+
+    renderer.request_screenshot();
+    let _ = app
+        .step_and_render(&mut renderer, DT, time)
+        .map_err(|e| format!("snapshot render failed: {e}"))?;
+    let shot = renderer
+        .take_screenshot()
+        .ok_or_else(|| "take_screenshot returned None".to_string())?
+        .map_err(|e| format!("take_screenshot failed: {e}"))?;
+    let png = shot.to_png().map_err(|e| format!("to_png failed: {e}"))?;
+    std::fs::write(path, png).map_err(|e| format!("write {path} failed: {e}"))?;
+    Ok(())
+}

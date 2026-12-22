@@ -177,12 +177,12 @@ impl WindowId {
         }
     }
 
-    /// Concise subtitle describing what compositor seam the window exercises.
+    /// Concise product-grade subtitle describing what the window presents.
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::LiveGpu => "ForeignTextureId · Zero-copy shared device",
-            Self::Activity => "cache_scroll_content · 250 rows",
-            Self::Inspector => "Measured glass · Live shell controls",
+            Self::LiveGpu => "Shared GPU surface",
+            Self::Activity => "250 events · Cached scroll",
+            Self::Inspector => "Appearance & shell controls",
         }
     }
 }

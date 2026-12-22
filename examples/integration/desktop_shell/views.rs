@@ -225,6 +225,22 @@ pub fn build_wallpaper_periodic(state: &DesktopState, theme: &DesktopTheme, phas
     )
 }
 
+fn focus_ring_override(theme: &DesktopTheme) -> StyleOverride {
+    StyleOverride::new()
+        .outline(2.5, theme.focus_ring)
+        .outline_offset(1.0)
+}
+
+fn bar_separator(theme: &DesktopTheme) -> View {
+    View::new().style(
+        Style::new()
+            .width(1.0)
+            .height(14.0)
+            .margin_inline(2.0)
+            .background(theme.divider),
+    )
+}
+
 /// Builds the top Menu Bar (`desktop-menubar`, `z = 90`).
 pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue) -> View {
     let mut bar_style = Style::new()
@@ -261,7 +277,7 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
                 .inline_gradient(
                     Gradient::linear(135.0)
                         .stop(theme.accent, 0.0)
-                        .stop(Color::hex(0xA78BFA), 1.0)
+                        .stop(Color::hex(0x6366F1), 1.0)
                         .build(),
                 )
                 .center(),
@@ -269,8 +285,8 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
         .child(
             View::new().style(
                 Style::new()
-                    .width(7.0)
-                    .height(7.0)
+                    .width(6.0)
+                    .height(6.0)
                     .shape(Shape::Ellipse)
                     .background(Color::WHITE.with_alpha(0.92)),
             ),
@@ -290,17 +306,16 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
             View::new()
                 .text("·")
                 .text_tier(TextTier::Callout)
-                .text_color(theme.text_muted),
+                .text_color(theme.text_tertiary),
         )
         .child(
             View::new()
                 .text(focused_title)
                 .text_tier(TextTier::Callout)
-                .text_weight(FontWeight::Medium)
                 .text_color(theme.text_secondary),
         )
-        .child(View::new().style(Style::new().width(8.0).height(1.0)))
-        .child(menu_chip(
+        .child(bar_separator(theme))
+        .child(menu_item(
             "mb-tile",
             "Tile",
             false,
@@ -308,7 +323,7 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
             actions,
             ShellAction::Tile,
         ))
-        .child(menu_chip(
+        .child(menu_item(
             "mb-cascade",
             "Cascade",
             false,
@@ -316,7 +331,7 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
             actions,
             ShellAction::Cascade,
         ))
-        .child(menu_chip(
+        .child(menu_item(
             "mb-reset",
             "Reset",
             false,
@@ -326,23 +341,21 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
         ));
 
     let active = state.needs_animation();
-    let pacing_pill = View::new()
+    let pacing_status = View::new()
         .key("mb-pacing")
         .style(
             Style::new()
                 .row()
                 .align(AlignItems::Center)
-                .gap(Space::Xs)
+                .gap(Space::Sm)
                 .padding_inline(Space::Sm)
-                .height(22.0)
-                .corner_radius(Radius::Full)
-                .background(theme.chip_bg),
+                .height(22.0),
         )
         .child(
             View::new().style(
                 Style::new()
-                    .width(7.0)
-                    .height(7.0)
+                    .width(6.0)
+                    .height(6.0)
                     .shape(Shape::Ellipse)
                     .background(if active {
                         theme.status_active
@@ -368,9 +381,10 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
     };
 
     let right = View::new()
-        .style(Style::new().row().align(AlignItems::Center).gap(Space::Sm))
-        .child(pacing_pill)
-        .child(menu_chip(
+        .style(Style::new().row().align(AlignItems::Center).gap(Space::Xs))
+        .child(pacing_status)
+        .child(bar_separator(theme))
+        .child(menu_item(
             "mb-scheme",
             scheme_label,
             false,
@@ -378,9 +392,9 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
             actions,
             ShellAction::CycleScheme,
         ))
-        .child(menu_chip(
+        .child(menu_item(
             "mb-hud",
-            "HUD (O)",
+            "HUD",
             state.hud_open,
             theme,
             actions,
@@ -394,7 +408,10 @@ pub fn build_menu_bar(state: &DesktopState, theme: &DesktopTheme, actions: &Acti
         .child(right)
 }
 
-fn menu_chip(
+/// Quiet menu-bar item following `GlassTheme::menu_bar` and `UX_PATTERNS` toolbar
+/// grammar: transparent at rest, `background_overlay` on hover/press, and subtle
+/// `selection` highlight only when toggled active.
+fn menu_item(
     key: &'static str,
     label: &str,
     selected: bool,
@@ -404,42 +421,46 @@ fn menu_chip(
 ) -> View {
     let q = Rc::clone(actions);
     let bg = if selected {
-        theme.accent_soft
+        theme.selection
     } else {
-        theme.chip_bg
+        Color::TRANSPARENT
     };
     let fg = if selected {
-        theme.accent
+        theme.text_primary
     } else {
         theme.text_secondary
     };
+    let mut style = Style::new()
+        .height(22.0)
+        .padding_inline(Space::Md)
+        .corner_radius(Radius::Md)
+        .background(bg)
+        .center()
+        .cursor(CursorStyle::Pointer);
+    if selected {
+        style = style.border(1.0, theme.selection_border);
+    }
+
+    let mut label_view = View::new()
+        .text(label)
+        .text_tier(TextTier::Callout)
+        .text_color(fg);
+    if selected {
+        label_view = label_view.text_weight(FontWeight::SemiBold);
+    }
+
     View::new()
         .key(key)
         .role(Role::Button)
         .label(label)
+        .a11y_checked(selected)
+        .focusable(true)
         .on_click(move || emit(&q, action))
-        .style(
-            Style::new()
-                .height(22.0)
-                .padding_inline(Space::Sm)
-                .corner_radius(Radius::Full)
-                .background(bg)
-                .center()
-                .cursor(CursorStyle::Pointer),
-        )
-        .hover_style(StyleOverride::new().background(theme.chip_hover))
-        .pressed_style(StyleOverride::new().background(theme.chip_pressed))
-        .child(
-            View::new()
-                .text(label)
-                .text_tier(TextTier::Caption)
-                .text_weight(if selected {
-                    FontWeight::SemiBold
-                } else {
-                    FontWeight::Medium
-                })
-                .text_color(fg),
-        )
+        .style(style)
+        .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+        .pressed_style(StyleOverride::new().background_overlay(theme.press_overlay))
+        .focused_style(focus_ring_override(theme))
+        .child(label_view)
 }
 
 /// Builds the background, border, and analytical SDF drop shadow leaf (`{key}-bg`)
@@ -462,9 +483,10 @@ pub fn build_window_bg(state: &DesktopState, win: &WindowState, theme: &DesktopT
         .width_percent(100.0)
         .height_percent(100.0)
         .z_index(0.0)
-        .corner_radius(Radius::Lg)
-        .border(1.0, border_col);
+        .corner_radius(Radius::Xl);
 
+    // Glass surfaces carry their own measured inner specular rim (`GlassTheme::panel`
+    // uses `border_width: 0.0`); opaque windows and solid fallback take a 1px hairline.
     if win.id == WindowId::Inspector {
         if let Some(mat) = theme.inspector_material_with_shadow(focus_t) {
             bg_style = bg_style.with_material(mat);
@@ -472,12 +494,14 @@ pub fn build_window_bg(state: &DesktopState, win: &WindowState, theme: &DesktopT
             let (blur, color, offset) = theme.window_shadow_params(focus_t);
             bg_style = bg_style
                 .background(theme.chrome_solid)
+                .border(1.0, border_col)
                 .shadow(blur, color, offset);
         }
     } else {
         let (blur, color, offset) = theme.window_shadow_params(focus_t);
         bg_style = bg_style
             .background(theme.window_surface)
+            .border(1.0, border_col)
             .shadow(blur, color, offset);
     }
 
@@ -575,10 +599,9 @@ fn build_titlebar(
                 .key(key)
                 .role(Role::Button)
                 .label(label)
-                .on_pointer_down(move |_| {
-                    emit(&q, action);
-                    EventResult::Consume
-                })
+                .focusable(true)
+                .on_pointer_down(|_| EventResult::Consume)
+                .on_click(move || emit(&q, action))
                 .style(
                     Style::new()
                         .width(12.0)
@@ -587,12 +610,19 @@ fn build_titlebar(
                         .background(fill)
                         .cursor(CursorStyle::Pointer),
                 )
-                .hover_style(StyleOverride::new().background(hover).scale(1.12))
+                .hover_style(StyleOverride::new().background(hover).scale(1.10))
                 .pressed_style(StyleOverride::new().scale(0.92))
+                .focused_style(focus_ring_override(theme))
         };
 
     let controls = View::new()
-        .style(Style::new().row().align(AlignItems::Center).gap(Space::Sm))
+        .style(
+            Style::new()
+                .row()
+                .align(AlignItems::Center)
+                .gap(Space::Md)
+                .flex_shrink(0.0),
+        )
         .child(traffic_dot(
             format!("{}-close", id.view_key()),
             "Close window",
@@ -615,30 +645,34 @@ fn build_titlebar(
             ShellAction::Maximize(id),
         ));
 
+    let mut title_text = View::new()
+        .text(id.title())
+        .text_tier(TextTier::Subheading)
+        .text_color(if is_focused {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        });
+    if is_focused {
+        title_text = title_text.text_weight(FontWeight::SemiBold);
+    }
+
     let title_block = View::new()
         .style(
             Style::new()
                 .row()
                 .align(AlignItems::Center)
-                .gap(Space::Sm)
-                .flex_grow(1.0),
+                .gap(Space::Md)
+                .flex_grow(1.0)
+                .min_width(0.0)
+                .overflow(Overflow::Hidden),
         )
-        .child(
-            View::new()
-                .text(id.title())
-                .text_tier(TextTier::Subheading)
-                .text_weight(FontWeight::SemiBold)
-                .text_color(if is_focused {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                }),
-        )
+        .child(title_text)
         .child(
             View::new()
                 .text(id.subtitle())
                 .text_tier(TextTier::Caption)
-                .text_color(theme.text_muted),
+                .text_color(theme.text_tertiary),
         );
 
     let mut row = View::new()
@@ -663,16 +697,34 @@ fn build_titlebar(
                 .row()
                 .align(AlignItems::Center)
                 .gap(Space::Md)
-                .padding_inline(Space::Md)
+                .padding_inline(Space::Lg)
                 .border_bottom(1.0, theme.divider)
                 .cursor(CursorStyle::Grab),
         )
+        .pressed_style(StyleOverride::new().cursor(CursorStyle::Grabbing))
         .child(controls)
         .child(title_block);
 
     if id == WindowId::LiveGpu {
         let q_play = Rc::clone(actions);
         let playing = state.live_canvas_playing;
+        let mut play_style = Style::new()
+            .height(22.0)
+            .flex_shrink(0.0)
+            .padding_inline(Space::Md)
+            .corner_radius(Radius::Md)
+            .background(if playing {
+                theme.selection
+            } else {
+                theme.surface_subtle
+            })
+            .center()
+            .cursor(CursorStyle::Pointer);
+        if playing {
+            play_style = play_style.border(1.0, theme.selection_border);
+        } else {
+            play_style = play_style.border(1.0, theme.border_inactive);
+        }
         row = row.child(
             View::new()
                 .key("live-gpu-play-btn")
@@ -682,31 +734,19 @@ fn build_titlebar(
                 } else {
                     "Play Live GPU canvas"
                 })
-                .on_pointer_down(move |_| {
-                    emit(&q_play, ShellAction::ToggleLiveCanvas);
-                    EventResult::Consume
-                })
-                .style(
-                    Style::new()
-                        .height(22.0)
-                        .padding_inline(Space::Sm)
-                        .corner_radius(Radius::Full)
-                        .background(if playing {
-                            theme.accent_soft
-                        } else {
-                            theme.chip_bg
-                        })
-                        .center()
-                        .cursor(CursorStyle::Pointer),
-                )
-                .hover_style(StyleOverride::new().background(theme.chip_hover))
+                .focusable(true)
+                .on_pointer_down(|_| EventResult::Consume)
+                .on_click(move || emit(&q_play, ShellAction::ToggleLiveCanvas))
+                .style(play_style)
+                .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+                .pressed_style(StyleOverride::new().background_overlay(theme.press_overlay))
+                .focused_style(focus_ring_override(theme))
                 .child(
                     View::new()
                         .text(if playing { "Pause" } else { "Play" })
                         .text_tier(TextTier::Caption)
-                        .text_weight(FontWeight::SemiBold)
                         .text_color(if playing {
-                            theme.accent
+                            theme.text_primary
                         } else {
                             theme.text_secondary
                         }),
@@ -755,8 +795,9 @@ fn build_live_gpu_body(
         .style(
             Style::new()
                 .width_percent(100.0)
-                .height(26.0)
+                .height(24.0)
                 .flex_shrink(0.0)
+                .padding_inline(Space::Sm)
                 .row()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween),
@@ -765,13 +806,24 @@ fn build_live_gpu_body(
             View::new()
                 .text(status_text)
                 .text_tier(TextTier::Caption)
-                .text_color(theme.text_muted),
+                .text_color(theme.text_tertiary),
         )
         .child(
             View::new()
                 .key("live-gpu-space-hint")
+                .role(Role::Button)
+                .label("Toggle Live GPU canvas")
+                .focusable(true)
                 .on_click(move || emit(&q_toggle, ShellAction::ToggleLiveCanvas))
-                .style(Style::new().cursor(CursorStyle::Pointer))
+                .style(
+                    Style::new()
+                        .padding_vh(Space::Xs, Space::Sm)
+                        .corner_radius(Radius::Sm)
+                        .cursor(CursorStyle::Pointer),
+                )
+                .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+                .pressed_style(StyleOverride::new().background_overlay(theme.press_overlay))
+                .focused_style(focus_ring_override(theme))
                 .child(
                     View::new()
                         .text("Space to toggle")
@@ -815,22 +867,21 @@ fn build_activity_body(
                 .row()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween)
-                .padding_inline(Space::Md)
+                .padding_inline(Space::Lg)
                 .background(theme.surface_subtle)
                 .border_bottom(1.0, theme.divider),
         )
         .child(
             View::new()
-                .text("SUBSYSTEM · COMPOSITOR EVENT")
-                .text_tier(TextTier::Caption)
-                .text_weight(FontWeight::SemiBold)
-                .text_color(theme.text_muted),
+                .text("Subsystem · Event")
+                .text_tier(TextTier::Footnote)
+                .text_color(theme.text_secondary),
         )
         .child(
             View::new()
-                .text(format!("{} rows", state.activity_log.len()))
-                .text_tier(TextTier::Caption)
-                .text_color(theme.text_muted),
+                .text(format!("{} events", state.activity_log.len()))
+                .text_tier(TextTier::Footnote)
+                .text_color(theme.text_tertiary),
         );
 
     let q_scroll = Rc::clone(actions);
@@ -856,7 +907,7 @@ fn build_activity_body(
                 .column()
                 .overflow(Overflow::Scroll)
                 .cache_scroll_content(!sizing)
-                .padding_inline(Space::Md)
+                .padding_inline(Space::Lg)
                 .padding_block(Space::Xs),
         );
 
@@ -911,7 +962,7 @@ fn build_activity_body(
                 View::new()
                     .text(&entry.detail)
                     .text_tier(TextTier::Caption)
-                    .text_color(theme.text_muted),
+                    .text_color(theme.text_tertiary),
             );
         scroll_list = scroll_list.child(row);
     }
@@ -942,68 +993,150 @@ fn build_activity_body(
 }
 
 fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue) -> View {
+    // Section labels use `TextTier::Footnote` (the ramp's section-header role)
+    // in `text_secondary`, letting the ramp supply its weight and tracking.
     let section_label = |text: &'static str| {
         View::new()
             .text(text)
-            .text_tier(TextTier::Caption)
-            .text_weight(FontWeight::SemiBold)
+            .text_tier(TextTier::Footnote)
             .text_color(theme.text_secondary)
     };
 
-    let segment_track = || {
-        Style::new()
-            .width_percent(100.0)
-            .row()
-            .padding(Space::Px(3.0))
-            .gap(Space::Xs)
-            .corner_radius(Radius::Md)
-            .background(theme.chip_bg)
-            .border(1.0, theme.divider)
+    // Segmented control geometry matching `lumina-ui/src/widgets/segmented_control.rs`
+    // at `ControlSize::Small`: recessed track (`Radius::Md` = 6px, `Space::Xs` = 2px
+    // inset) with concentric inner segments (`Radius::Sm` = 4px) and `selection` +
+    // `selection_border` active pills so accent stays calm punctuation, not prose.
+    let segment_track = |label: &'static str| {
+        View::new().role(Role::Group).label(label).style(
+            Style::new()
+                .width_percent(100.0)
+                .height(28.0)
+                .row()
+                .align(AlignItems::Center)
+                .padding(Space::Xs)
+                .gap(Space::Xs)
+                .corner_radius(Radius::Md)
+                .background(theme.input_surface)
+                .border(1.0, theme.border_inactive),
+        )
     };
 
     let segment_btn = |key: String, label: &'static str, active: bool, action: ShellAction| {
         let q = Rc::clone(actions);
-        let bg = if active {
-            theme.accent
-        } else {
-            Color::TRANSPARENT
-        };
-        let fg = if active {
-            theme.on_accent
-        } else {
-            theme.text_primary
-        };
+        let mut style = Style::new()
+            .flex_grow(1.0)
+            .min_width(0.0)
+            .height_percent(100.0)
+            .corner_radius(Radius::Sm)
+            .background(if active {
+                theme.selection
+            } else {
+                Color::TRANSPARENT
+            })
+            .center()
+            .cursor(CursorStyle::Pointer);
+        if active {
+            style = style.border(1.0, theme.selection_border);
+        }
+
+        let mut text = View::new()
+            .text(label)
+            .text_tier(TextTier::Callout)
+            .text_color(if active {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            });
+        if active {
+            text = text.text_weight(FontWeight::SemiBold);
+        }
+
         View::new()
             .key(key)
-            .role(Role::Button)
+            .role(Role::RadioButton)
             .label(label)
+            .a11y_checked(active)
+            .focusable(true)
+            .on_click(move || emit(&q, action))
+            .style(style)
+            .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+            .pressed_style(
+                StyleOverride::new()
+                    .background_overlay(theme.press_overlay)
+                    .scale(0.98),
+            )
+            .focused_style(focus_ring_override(theme))
+            .child(text)
+    };
+
+    // Independent boolean toggles sit as two distinct `Role::Switch` controls
+    // rather than inside a mutually exclusive segmented track (`UX_PATTERNS` §4).
+    let toggle_btn = |key: &'static str, label: &'static str, on: bool, action: ShellAction| {
+        let q = Rc::clone(actions);
+        let mut label_view = View::new()
+            .text(label)
+            .text_tier(TextTier::Callout)
+            .text_color(if on {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            });
+        if on {
+            label_view = label_view.text_weight(FontWeight::SemiBold);
+        }
+        View::new()
+            .key(key)
+            .role(Role::Switch)
+            .label(label)
+            .a11y_checked(on)
+            .focusable(true)
             .on_click(move || emit(&q, action))
             .style(
                 Style::new()
                     .flex_grow(1.0)
-                    .height(26.0)
-                    .corner_radius(Radius::Sm)
-                    .background(bg)
-                    .center()
+                    .min_width(0.0)
+                    .height(28.0)
+                    .row()
+                    .align(AlignItems::Center)
+                    .justify(JustifyContent::Center)
+                    .gap(Space::Sm)
+                    .corner_radius(Radius::Md)
+                    .background(if on {
+                        theme.selection
+                    } else {
+                        theme.input_surface
+                    })
+                    .border(
+                        1.0,
+                        if on {
+                            theme.selection_border
+                        } else {
+                            theme.border_inactive
+                        },
+                    )
                     .cursor(CursorStyle::Pointer),
             )
-            .hover_style(StyleOverride::new().background(if active {
-                theme.accent
-            } else {
-                theme.chip_hover
-            }))
-            .pressed_style(StyleOverride::new().scale(0.97))
-            .child(
-                View::new()
-                    .text(label)
-                    .text_tier(TextTier::Control)
-                    .text_weight(if active {
-                        FontWeight::SemiBold
-                    } else {
-                        FontWeight::Medium
-                    })
-                    .text_color(fg),
+            .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+            .pressed_style(
+                StyleOverride::new()
+                    .background_overlay(theme.press_overlay)
+                    .scale(0.98),
             )
+            .focused_style(focus_ring_override(theme))
+            .child(
+                View::new().style(
+                    Style::new()
+                        .width(6.0)
+                        .height(6.0)
+                        .shape(Shape::Ellipse)
+                        .background(if on {
+                            theme.status_active
+                        } else {
+                            theme.status_idle
+                        }),
+                ),
+            )
+            .child(label_view)
     };
 
     let group = |label: &'static str, control: View| {
@@ -1013,14 +1146,13 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
                     .width_percent(100.0)
                     .flex_shrink(0.0)
                     .column()
-                    .gap(Space::Xs),
+                    .gap(Space::Sm),
             )
             .child(section_label(label))
             .child(control)
     };
 
-    let scheme_row = View::new()
-        .style(segment_track())
+    let scheme_row = segment_track("Appearance")
         .child(segment_btn(
             "insp-scheme-sys".to_string(),
             "System",
@@ -1040,7 +1172,7 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
             ShellAction::SetScheme(SchemeOverride::Dark),
         ));
 
-    let mut glass_row = View::new().style(segment_track());
+    let mut glass_row = segment_track("Glass Material");
     for preset in GlassPreset::ALL {
         glass_row = glass_row.child(segment_btn(
             format!("insp-glass-{}", preset.label()),
@@ -1050,7 +1182,7 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         ));
     }
 
-    let mut wp_row = View::new().style(segment_track());
+    let mut wp_row = segment_track("Wallpaper");
     for preset in WallpaperPreset::ALL {
         wp_row = wp_row.child(segment_btn(
             format!("insp-wp-{}", preset.label()),
@@ -1060,7 +1192,7 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         ));
     }
 
-    let mut spring_row = View::new().style(segment_track());
+    let mut spring_row = segment_track("Spring Feel");
     for feel in SpringFeel::ALL {
         spring_row = spring_row.child(segment_btn(
             format!("insp-spring-{}", feel.label()),
@@ -1071,9 +1203,9 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
     }
 
     let toggle_row = View::new()
-        .style(segment_track())
-        .child(segment_btn(
-            "insp-drift".to_string(),
+        .style(Style::new().width_percent(100.0).row().gap(Space::Md))
+        .child(toggle_btn(
+            "insp-drift",
             if state.ambient_drift {
                 "Drift: On"
             } else {
@@ -1082,22 +1214,22 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
             state.ambient_drift,
             ShellAction::ToggleAmbientDrift,
         ))
-        .child(segment_btn(
-            "insp-canvas".to_string(),
+        .child(toggle_btn(
+            "insp-canvas",
             if state.live_canvas_playing {
-                "GPU: Playing"
+                "Live GPU: On"
             } else {
-                "GPU: Paused"
+                "Live GPU: Paused"
             },
             state.live_canvas_playing,
             ShellAction::ToggleLiveCanvas,
         ));
 
     let hint = View::new()
-        .style(Style::new().flex_shrink(0.0))
-        .text("Drag titlebars (NodeTransform) · Tab switcher · O telemetry HUD")
-        .text_tier(TextTier::Caption)
-        .text_color(theme.text_muted);
+        .style(Style::new().flex_shrink(0.0).padding_top(Space::Xs))
+        .text("Drag titlebars · Tab switcher · O telemetry")
+        .text_tier(TextTier::Footnote)
+        .text_color(theme.text_tertiary);
 
     let q_scroll = Rc::clone(actions);
     let scroll = View::new()
@@ -1119,14 +1251,14 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
                 .min_height(0.0)
                 .column()
                 .overflow(Overflow::Scroll)
-                .padding(Space::Md)
-                .gap(Space::Sm),
+                .padding_vh(Space::Md, Space::Lg)
+                .gap(Space::Md),
         )
-        .child(group("COLOR SCHEME", scheme_row))
-        .child(group("GLASS MATERIAL", glass_row))
-        .child(group("WALLPAPER · GRADIENT::PERIOD_PX", wp_row))
-        .child(group("SPRING PHYSICS", spring_row))
-        .child(group("MOTION & IDLE POWER", toggle_row))
+        .child(group("Appearance", scheme_row))
+        .child(group("Glass Material", glass_row))
+        .child(group("Wallpaper", wp_row))
+        .child(group("Spring Feel", spring_row))
+        .child(group("Motion & Power", toggle_row))
         .child(View::new().style(Style::new().flex_grow(1.0)))
         .child(hint);
 
@@ -1275,14 +1407,15 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
         .align(AlignItems::Center)
         .justify(JustifyContent::SpaceAround)
         .padding_inline(Space::Md)
-        .corner_radius(Radius::Xl)
-        .border(1.0, theme.border_active)
+        .corner_radius(Radius::Px(18.0))
         .filter(theme.chrome_shadow());
 
     if let Some(mat) = theme.dock_material() {
         dock_style = dock_style.with_material(mat);
     } else {
-        dock_style = dock_style.background(theme.chrome_solid);
+        dock_style = dock_style
+            .background(theme.chrome_solid)
+            .border(1.0, theme.border_active);
     }
 
     let items: [(&'static str, Option<WindowId>, ShellAction); 4] = [
@@ -1318,7 +1451,7 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
         let dot_color = if is_focused {
             theme.accent
         } else if is_open {
-            theme.text_muted
+            theme.text_tertiary
         } else {
             Color::TRANSPARENT
         };
@@ -1329,6 +1462,7 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
             .key(DOCK_TILE_KEYS[idx])
             .role(Role::Button)
             .label(label)
+            .focusable(true)
             .on_click(move || emit(&q_click, action))
             .on_mouse_enter(move |_| {
                 emit(&q_enter, ShellAction::DockHover(Some(idx)));
@@ -1346,15 +1480,17 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
                     .align(AlignItems::Center)
                     .justify(JustifyContent::Center)
                     .gap(Space::Xs)
+                    .corner_radius(Radius::Lg)
                     .cursor(CursorStyle::Pointer),
             )
             .pressed_style(StyleOverride::new().scale(0.94))
+            .focused_style(focus_ring_override(theme))
             .child(icon)
             .child(
                 View::new().style(
                     Style::new()
-                        .width(5.0)
-                        .height(5.0)
+                        .width(4.0)
+                        .height(4.0)
                         .shape(Shape::Ellipse)
                         .background(dot_color),
                 ),
@@ -1366,14 +1502,19 @@ fn build_dock(state: &DesktopState, theme: &DesktopTheme, actions: &ActionQueue)
 }
 
 /// Procedural SDF dock icons (zero external bitmap assets).
+///
+/// Uses `Radius::Lg` (10px), concentric with the floating dock's `18px` radius
+/// and `Space::Md` (8px) inset, with a subtle inner specular hairline.
 fn build_dock_icon(index: usize) -> View {
+    let icon_rim = Color::WHITE.with_alpha(0.22);
     match index {
         0 => View::new()
             .style(
                 Style::new()
                     .width(40.0)
                     .height(40.0)
-                    .corner_radius(Radius::Md)
+                    .corner_radius(Radius::Lg)
+                    .border(1.0, icon_rim)
                     .inline_gradient(
                         Gradient::linear(135.0)
                             .stop(Color::hex(0x0EA5E9), 0.0)
@@ -1407,7 +1548,8 @@ fn build_dock_icon(index: usize) -> View {
                 Style::new()
                     .width(40.0)
                     .height(40.0)
-                    .corner_radius(Radius::Md)
+                    .corner_radius(Radius::Lg)
+                    .border(1.0, icon_rim)
                     .inline_gradient(
                         Gradient::linear(135.0)
                             .stop(Color::hex(0x10B981), 0.0)
@@ -1452,7 +1594,8 @@ fn build_dock_icon(index: usize) -> View {
                 Style::new()
                     .width(40.0)
                     .height(40.0)
-                    .corner_radius(Radius::Md)
+                    .corner_radius(Radius::Lg)
+                    .border(1.0, icon_rim)
                     .inline_gradient(
                         Gradient::linear(135.0)
                             .stop(Color::hex(0x8B5CF6), 0.0)
@@ -1476,7 +1619,8 @@ fn build_dock_icon(index: usize) -> View {
                 Style::new()
                     .width(40.0)
                     .height(40.0)
-                    .corner_radius(Radius::Md)
+                    .corner_radius(Radius::Lg)
+                    .border(1.0, icon_rim)
                     .inline_gradient(
                         Gradient::linear(135.0)
                             .stop(Color::hex(0xF59E0B), 0.0)
@@ -1512,6 +1656,9 @@ fn build_dock_icon(index: usize) -> View {
 }
 
 /// Fixed wrapper slot (`dock-tooltip-slot`) for O(1) `patch_subtree` tooltip updates.
+///
+/// Matches `GlassTheme::tooltip_theme`: auto-sized capsule (`padding_vh(5, 14)`,
+/// `Radius::Full`, `border_width: 0.0` over `GlassVariant::Tooltip`).
 pub fn build_dock_tooltip_slot(state: &DesktopState, theme: &DesktopTheme) -> View {
     let mut slot = View::new().key("dock-tooltip-slot").style(
         Style::new()
@@ -1529,36 +1676,44 @@ pub fn build_dock_tooltip_slot(state: &DesktopState, theme: &DesktopTheme) -> Vi
         };
 
         const DOCK_W: f32 = 264.0;
-        const TIP_W: f32 = 120.0;
+        const ANCHOR_W: f32 = 160.0;
         let dock_x = (state.viewport.0 - DOCK_W) * 0.5;
         let item_cx = dock_x + 28.0 + idx as f32 * 60.0 + 14.0;
-        let tip_x = (item_cx - TIP_W * 0.5).clamp(12.0, state.viewport.0 - TIP_W - 12.0);
+        let anchor_x = (item_cx - ANCHOR_W * 0.5).clamp(12.0, state.viewport.0 - ANCHOR_W - 12.0);
         let tip_y = state.viewport.1 - 110.0;
 
-        let mut style = Style::new()
-            .position(Position::Absolute)
-            .left(tip_x)
-            .top(tip_y)
-            .width(TIP_W)
-            .height(26.0)
+        let mut pill_style = Style::new()
+            .padding_vh(Space::Px(5.0), Space::Px(14.0))
             .corner_radius(Radius::Full)
-            .border(1.0, theme.border_inactive)
             .center();
 
         if let Some(mat) = theme.tooltip_material() {
-            style = style.with_material(mat);
+            pill_style = pill_style.with_material(mat);
         } else {
-            style = style.background(theme.chrome_solid);
+            pill_style = pill_style
+                .background(theme.chrome_solid)
+                .border(1.0, theme.border_inactive);
         }
 
         slot = slot.child(
-            View::new().key("dock-tooltip").style(style).child(
-                View::new()
-                    .text(label)
-                    .text_tier(TextTier::Caption)
-                    .text_weight(FontWeight::Medium)
-                    .text_color(theme.text_primary),
-            ),
+            View::new()
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(anchor_x)
+                        .top(tip_y)
+                        .width(ANCHOR_W)
+                        .row()
+                        .justify(JustifyContent::Center),
+                )
+                .child(
+                    View::new().key("dock-tooltip").style(pill_style).child(
+                        View::new()
+                            .text(label)
+                            .text_tier(TextTier::Caption)
+                            .text_color(theme.text_primary),
+                    ),
+                ),
         );
     }
     slot
@@ -1585,9 +1740,9 @@ pub fn build_snap_preview_slot(state: &DesktopState, theme: &DesktopTheme) -> Vi
                         .top(r.y)
                         .width(r.width)
                         .height(r.height)
-                        .corner_radius(Radius::Lg)
+                        .corner_radius(Radius::Xl)
                         .background(theme.snap_fill())
-                        .border(2.0, theme.accent.with_alpha(0.78))
+                        .border(1.5, theme.selection_border)
                         .center(),
                 )
                 .child(
@@ -1645,13 +1800,14 @@ pub fn build_switcher_hud_slot(
         .padding(Space::Md)
         .gap(Space::Md)
         .corner_radius(Radius::Xl)
-        .border(1.0, theme.border_active)
         .filter(theme.chrome_shadow());
 
     if let Some(mat) = theme.menu_material() {
         style = style.with_material(mat);
     } else {
-        style = style.background(theme.chrome_solid);
+        style = style
+            .background(theme.chrome_solid)
+            .border(1.0, theme.border_active);
     }
 
     let mut cards = View::new().style(
@@ -1659,7 +1815,7 @@ pub fn build_switcher_hud_slot(
             .width_percent(100.0)
             .flex_grow(1.0)
             .row()
-            .gap(Space::Sm),
+            .gap(Space::Md),
     );
 
     for (idx, &id) in state.mru.iter().enumerate() {
@@ -1682,6 +1838,8 @@ pub fn build_switcher_hud_slot(
                 .key(format!("switcher-{}", id.view_key()))
                 .role(Role::Button)
                 .label(id.title())
+                .a11y_checked(selected)
+                .focusable(true)
                 .on_click(move || emit(&q, ShellAction::PickSwitcher(id)))
                 .style(
                     Style::new()
@@ -1691,35 +1849,42 @@ pub fn build_switcher_hud_slot(
                         .justify(JustifyContent::Center)
                         .gap(Space::Xs)
                         .padding(Space::Sm)
-                        .corner_radius(Radius::Lg)
+                        .corner_radius(Radius::Md)
                         .background(if selected {
-                            theme.accent_soft
+                            theme.selection
                         } else {
-                            theme.chip_bg
+                            theme.surface_subtle
                         })
                         .border(
-                            if selected { 2.0 } else { 1.0 },
+                            1.0,
                             if selected {
-                                theme.accent
+                                theme.selection_border
                             } else {
                                 theme.divider
                             },
                         )
                         .cursor(CursorStyle::Pointer),
                 )
+                .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+                .pressed_style(StyleOverride::new().background_overlay(theme.press_overlay))
+                .focused_style(focus_ring_override(theme))
                 .child(build_dock_icon(id.index()))
                 .child(
                     View::new()
                         .text(id.title())
                         .text_tier(TextTier::Control)
-                        .text_weight(FontWeight::SemiBold)
+                        .text_weight(if selected {
+                            FontWeight::SemiBold
+                        } else {
+                            FontWeight::Medium
+                        })
                         .text_color(theme.text_primary),
                 )
                 .child(
                     View::new()
                         .text(status)
-                        .text_tier(TextTier::Caption)
-                        .text_color(theme.text_muted),
+                        .text_tier(TextTier::Footnote)
+                        .text_color(theme.text_tertiary),
                 ),
         );
     }
@@ -1732,8 +1897,8 @@ pub fn build_switcher_hud_slot(
             .child(
                 View::new()
                     .text("Tab: next window · Enter or Click: focus · Esc: dismiss")
-                    .text_tier(TextTier::Caption)
-                    .text_color(theme.text_muted),
+                    .text_tier(TextTier::Footnote)
+                    .text_color(theme.text_tertiary),
             ),
     );
     slot
@@ -1766,16 +1931,17 @@ pub fn build_compositor_hud_slot(
         .top(y)
         .width(HUD_W)
         .column()
-        .padding(Space::Md)
-        .gap(Space::Xs)
-        .corner_radius(Radius::Lg)
-        .border(1.0, theme.border_active)
+        .padding(Space::Lg)
+        .gap(Space::Sm)
+        .corner_radius(Radius::Xl)
         .filter(theme.chrome_shadow());
 
     if let Some(mat) = theme.menu_material() {
         style = style.with_material(mat);
     } else {
-        style = style.background(theme.chrome_solid);
+        style = style
+            .background(theme.chrome_solid)
+            .border(1.0, theme.border_active);
     }
 
     let kv = |k: &'static str, v: String| {
@@ -1790,13 +1956,13 @@ pub fn build_compositor_hud_slot(
                 View::new()
                     .text(k)
                     .text_tier(TextTier::Caption)
-                    .text_color(theme.text_muted),
+                    .text_color(theme.text_tertiary),
             )
             .child(
                 View::new()
                     .text(v)
                     .text_tier(TextTier::Caption)
-                    .text_weight(FontWeight::SemiBold)
+                    .text_weight(FontWeight::Medium)
                     .text_color(theme.text_primary),
             )
     };
@@ -1813,10 +1979,9 @@ pub fn build_compositor_hud_slot(
         .style(style)
         .child(
             View::new()
-                .text("COMPOSITOR TELEMETRY")
-                .text_tier(TextTier::Caption)
-                .text_weight(FontWeight::SemiBold)
-                .text_color(theme.accent),
+                .text("Compositor Telemetry")
+                .text_tier(TextTier::Footnote)
+                .text_color(theme.text_secondary),
         )
         .child(kv(
             "Damage",
@@ -1843,7 +2008,7 @@ pub fn build_compositor_hud_slot(
                 state.active_drag,
                 Some(crate::state::ActiveDrag::Move { .. })
             ) {
-                "NodeTransform (0 layout)".to_string()
+                "Zero-layout drag".to_string()
             } else {
                 "Ready".to_string()
             },
@@ -1857,18 +2022,22 @@ pub fn build_compositor_hud_slot(
                 .key("hud-debug-overlay")
                 .role(Role::Button)
                 .label("Cycle GPU Debug Overlay")
+                .focusable(true)
                 .on_click(move || emit(&q, ShellAction::CycleDebugOverlay))
                 .style(
                     Style::new()
                         .width_percent(100.0)
-                        .height(24.0)
+                        .height(26.0)
                         .margin_top(4.0)
                         .corner_radius(Radius::Md)
-                        .background(theme.chip_bg)
+                        .background(theme.surface_subtle)
+                        .border(1.0, theme.border_inactive)
                         .center()
                         .cursor(CursorStyle::Pointer),
                 )
-                .hover_style(StyleOverride::new().background(theme.chip_hover))
+                .hover_style(StyleOverride::new().background_overlay(theme.hover_overlay))
+                .pressed_style(StyleOverride::new().background_overlay(theme.press_overlay))
+                .focused_style(focus_ring_override(theme))
                 .child(
                     View::new()
                         .text(format!("Shader Overlay (G): {}", state.debug_overlay_label))

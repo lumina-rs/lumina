@@ -1,14 +1,66 @@
-//! Visual palette, procedural wallpaper recipes, measured glass surfaces,
-//! and focus-interpolated elevation shadows for `desktop_shell`.
+//! Visual palette, `GlassTheme`-aligned `DesignTokens`, procedural wallpaper
+//! recipes, measured glass surfaces, and focus-interpolated elevation shadows
+//! for `desktop_shell`.
 
+use std::time::Duration;
+
+use lumina::api::design::{DesignTokens, MotionProfile, RadiusScale, TypeRamp, TypeScale};
 use lumina::api::{Filter, FilterChain};
 use lumina::backend::gradients::{Gradient, GradientDefinition};
-use lumina::{Color, ColorScheme, GlassVariant, Material};
+use lumina::{Color, ColorScheme, GlassVariant, Material, TextTier};
 
-use crate::state::{EntryAccent, GlassPreset, WallpaperPreset};
+use crate::state::{EntryAccent, GlassPreset, SpringFeel, WallpaperPreset};
 
-/// Complete resolved color and material palette for the current scheme and
-/// glass preference.
+/// Builds `lumina-ui`'s `GlassTheme` desktop [`DesignTokens`]: compact 13pt
+/// desktop type ramp, `RadiusScale` (`sm=4, md=6, lg=10, xl=14`), and ambient
+/// spring profile synced with the active [`SpringFeel`].
+pub fn desktop_design_tokens(spring_feel: SpringFeel) -> DesignTokens {
+    let type_scale = TypeScale {
+        ramp: TypeRamp::neutral()
+            .with_size(TextTier::Display, 26.0)
+            .with_size(TextTier::Title, 22.0)
+            .with_size(TextTier::Subtitle, 17.0)
+            .with_size(TextTier::Heading, 15.0)
+            .with_size(TextTier::Subheading, 13.0)
+            .with_size(TextTier::Body, 13.0)
+            .with_size(TextTier::Control, 13.0)
+            .with_size(TextTier::Callout, 12.0)
+            .with_size(TextTier::Caption, 12.0)
+            .with_size(TextTier::Footnote, 10.0),
+        ..TypeScale::default()
+    };
+    let radii = RadiusScale {
+        none: 0.0,
+        sm: 4.0,
+        md: 6.0,
+        lg: 10.0,
+        xl: 14.0,
+        full: 9999.0,
+    };
+    let motion = match spring_feel {
+        SpringFeel::Crisp => MotionProfile {
+            spring_duration: Duration::from_millis(240),
+            spring_bounce: 0.12,
+        },
+        SpringFeel::Bouncy => MotionProfile {
+            spring_duration: Duration::from_millis(360),
+            spring_bounce: 0.28,
+        },
+        SpringFeel::ReducedMotion => MotionProfile {
+            spring_duration: Duration::from_millis(1),
+            spring_bounce: 0.0,
+        },
+    };
+    DesignTokens {
+        type_scale,
+        radii,
+        motion,
+        ..DesignTokens::default()
+    }
+}
+
+/// Complete resolved color and material palette matching `lumina-ui`'s
+/// `GlassTheme` Light and Dark WCAG AA tokens.
 #[derive(Debug, Clone)]
 pub struct DesktopTheme {
     /// Active light or dark scheme.
@@ -19,32 +71,34 @@ pub struct DesktopTheme {
     pub glass_preset: GlassPreset,
     /// Solid window body fill for opaque content windows (Live GPU, Activity).
     pub window_surface: Color,
-    /// Slightly recessed surface for list headers, wells, and inset cards.
+    /// Recessed non-blurring nested surface (list headers, inactive toggle wells).
     pub surface_subtle: Color,
-    /// Window border hairline when focused.
+    /// Recessed control-track fill for segmented controls (`GlassTheme::input_surface`).
+    pub input_surface: Color,
+    /// Window border hairline when focused (`GlassTheme::border_strong`).
     pub border_active: Color,
-    /// Window border hairline when unfocused.
+    /// Window border hairline when unfocused (`GlassTheme::border`).
     pub border_inactive: Color,
-    /// Subtle internal divider line.
+    /// Subtle internal divider line (`GlassTheme::divider`).
     pub divider: Color,
-    /// Primary legible ink.
+    /// Primary legible ink (`GlassTheme::text`).
     pub text_primary: Color,
-    /// Secondary descriptive ink.
+    /// Secondary descriptive ink (`GlassTheme::text_secondary`).
     pub text_secondary: Color,
-    /// Muted caption / metadata ink.
-    pub text_muted: Color,
-    /// Brand accent color (active pills, selection rings, focus indicators).
+    /// Tertiary caption / metadata ink (`GlassTheme::text_tertiary`).
+    pub text_tertiary: Color,
+    /// Single system blue accent per polarity (`GlassTheme::primary`).
     pub accent: Color,
-    /// Subtle tinted fill behind active segmented controls / pills.
-    pub accent_soft: Color,
-    /// Ink painted over a solid `accent` button fill.
-    pub on_accent: Color,
-    /// Neutral chip/button resting fill.
-    pub chip_bg: Color,
-    /// Neutral chip/button hover fill.
-    pub chip_hover: Color,
-    /// Neutral chip/button pressed fill.
-    pub chip_pressed: Color,
+    /// Translucent accent fill for active segments, toggles, and switcher selection (`GlassTheme::selection`).
+    pub selection: Color,
+    /// Subtle accent hairline rim around active segmented/toggle pills (`accent @ 55%`).
+    pub selection_border: Color,
+    /// Keyboard focus outline color (`GlassTheme::focus_ring`).
+    pub focus_ring: Color,
+    /// Composited hover tint (`StyleOverride::background_overlay`).
+    pub hover_overlay: Color,
+    /// Composited press tint (`StyleOverride::background_overlay`).
+    pub press_overlay: Color,
     /// Traffic-light close dot.
     pub traffic_close: Color,
     /// Traffic-light minimize dot.
@@ -53,97 +107,106 @@ pub struct DesktopTheme {
     pub traffic_max: Color,
     /// Muted traffic-light fill for unfocused windows.
     pub traffic_unfocused: Color,
-    /// Status green (Live GPU running / active pacing).
+    /// Semantic success green (`GlassTheme::success`) for active pacing / live GPU.
     pub status_active: Color,
-    /// Status neutral (idle zero-redraw sleep).
+    /// Neutral idle indicator ink.
     pub status_idle: Color,
     /// Fallback solid surface for chrome when reduced transparency is active.
     pub chrome_solid: Color,
 }
 
 impl DesktopTheme {
-    /// Resolves a balanced Light or Dark studio palette.
+    /// Resolves `GlassTheme`'s calibrated Light or Dark palette.
     pub fn resolve(scheme: ColorScheme, solid_fallback: bool, glass_preset: GlassPreset) -> Self {
         match scheme {
-            ColorScheme::Dark => Self {
-                scheme,
-                solid_fallback,
-                glass_preset,
-                window_surface: Color::srgba(0.085, 0.098, 0.135, 0.96),
-                surface_subtle: Color::srgba(0.125, 0.145, 0.195, 0.85),
-                border_active: Color::WHITE.with_alpha(0.20),
-                border_inactive: Color::WHITE.with_alpha(0.09),
-                divider: Color::WHITE.with_alpha(0.08),
-                text_primary: Color::srgb(0.95, 0.96, 0.98),
-                text_secondary: Color::srgb(0.74, 0.78, 0.86),
-                text_muted: Color::srgb(0.54, 0.59, 0.69),
-                accent: Color::hex(0x66A8FF),
-                accent_soft: Color::hex(0x66A8FF).with_alpha(0.22),
-                on_accent: Color::hex(0x091120),
-                chip_bg: Color::WHITE.with_alpha(0.07),
-                chip_hover: Color::WHITE.with_alpha(0.14),
-                chip_pressed: Color::WHITE.with_alpha(0.20),
-                traffic_close: Color::hex(0xFF5F57),
-                traffic_min: Color::hex(0xFEBC2E),
-                traffic_max: Color::hex(0x28C840),
-                traffic_unfocused: Color::WHITE.with_alpha(0.18),
-                status_active: Color::hex(0x34D399),
-                status_idle: Color::srgb(0.48, 0.54, 0.64),
-                chrome_solid: Color::srgba(0.11, 0.13, 0.18, 0.97),
-            },
-            ColorScheme::Light => Self {
-                scheme,
-                solid_fallback,
-                glass_preset,
-                window_surface: Color::srgba(0.97, 0.975, 0.99, 0.96),
-                surface_subtle: Color::srgba(0.91, 0.925, 0.955, 0.86),
-                border_active: Color::BLACK.with_alpha(0.16),
-                border_inactive: Color::BLACK.with_alpha(0.08),
-                divider: Color::BLACK.with_alpha(0.07),
-                text_primary: Color::srgb(0.09, 0.11, 0.16),
-                text_secondary: Color::srgb(0.27, 0.31, 0.40),
-                text_muted: Color::srgb(0.45, 0.49, 0.58),
-                accent: Color::hex(0x2563EB),
-                accent_soft: Color::hex(0x2563EB).with_alpha(0.15),
-                on_accent: Color::WHITE,
-                chip_bg: Color::BLACK.with_alpha(0.055),
-                chip_hover: Color::BLACK.with_alpha(0.11),
-                chip_pressed: Color::BLACK.with_alpha(0.16),
-                traffic_close: Color::hex(0xFF5F57),
-                traffic_min: Color::hex(0xFEBC2E),
-                traffic_max: Color::hex(0x28C840),
-                traffic_unfocused: Color::BLACK.with_alpha(0.15),
-                status_active: Color::hex(0x10B981),
-                status_idle: Color::srgb(0.55, 0.60, 0.68),
-                chrome_solid: Color::srgba(0.95, 0.96, 0.985, 0.97),
-            },
+            ColorScheme::Dark => {
+                let accent = Color::hex(0x0A74E6);
+                Self {
+                    scheme,
+                    solid_fallback,
+                    glass_preset,
+                    window_surface: Color::hex(0x1C1C24).with_alpha(0.95),
+                    surface_subtle: Color::WHITE.with_alpha(0.055),
+                    input_surface: Color::hex(0x14141C).with_alpha(0.60),
+                    border_active: Color::WHITE.with_alpha(0.18),
+                    border_inactive: Color::WHITE.with_alpha(0.12),
+                    divider: Color::WHITE.with_alpha(0.08),
+                    text_primary: Color::WHITE,
+                    text_secondary: Color::WHITE.with_alpha(0.65),
+                    text_tertiary: Color::WHITE.with_alpha(0.42),
+                    accent,
+                    selection: accent.with_alpha(0.30),
+                    selection_border: accent.with_alpha(0.55),
+                    focus_ring: accent.with_alpha(0.85),
+                    hover_overlay: Color::WHITE.with_alpha(0.10),
+                    press_overlay: Color::WHITE.with_alpha(0.16),
+                    traffic_close: Color::hex(0xFF5F57),
+                    traffic_min: Color::hex(0xFEBC2E),
+                    traffic_max: Color::hex(0x28C840),
+                    traffic_unfocused: Color::WHITE.with_alpha(0.18),
+                    status_active: Color::hex(0x30D158),
+                    status_idle: Color::WHITE.with_alpha(0.42),
+                    chrome_solid: Color::hex(0x1C1C24).with_alpha(0.96),
+                }
+            }
+            ColorScheme::Light => {
+                let accent = Color::hex(0x0066CC);
+                Self {
+                    scheme,
+                    solid_fallback,
+                    glass_preset,
+                    window_surface: Color::hex(0xF7F8FA).with_alpha(0.96),
+                    surface_subtle: Color::BLACK.with_alpha(0.045),
+                    input_surface: Color::BLACK.with_alpha(0.055),
+                    border_active: Color::BLACK.with_alpha(0.18),
+                    border_inactive: Color::BLACK.with_alpha(0.11),
+                    divider: Color::BLACK.with_alpha(0.08),
+                    text_primary: Color::hex(0x14141A),
+                    text_secondary: Color::hex(0x454552),
+                    text_tertiary: Color::hex(0x636370),
+                    accent,
+                    selection: accent.with_alpha(0.20),
+                    selection_border: accent.with_alpha(0.55),
+                    focus_ring: accent.with_alpha(0.85),
+                    hover_overlay: Color::BLACK.with_alpha(0.06),
+                    press_overlay: Color::BLACK.with_alpha(0.11),
+                    traffic_close: Color::hex(0xFF5F57),
+                    traffic_min: Color::hex(0xFEBC2E),
+                    traffic_max: Color::hex(0x28C840),
+                    traffic_unfocused: Color::BLACK.with_alpha(0.15),
+                    status_active: Color::hex(0x147A38),
+                    status_idle: Color::hex(0x636370),
+                    chrome_solid: Color::hex(0xF2F2F7).with_alpha(0.96),
+                }
+            }
         }
     }
 
-    /// Accent color for Activity stream subsystem tags.
+    /// Semantic subsystem accent colors aligned with `GlassTheme`.
     pub fn entry_accent(&self, accent: EntryAccent) -> Color {
         match (self.scheme, accent) {
-            (ColorScheme::Dark, EntryAccent::Compositor) => Color::hex(0x7CC4FA),
+            (ColorScheme::Dark, EntryAccent::Compositor) => Color::hex(0x64D2FF),
             (ColorScheme::Dark, EntryAccent::Window) => Color::hex(0xA78BFA),
-            (ColorScheme::Dark, EntryAccent::Gpu) => Color::hex(0x34D399),
-            (ColorScheme::Dark, EntryAccent::Theme) => Color::hex(0xFBBF24),
-            (ColorScheme::Light, EntryAccent::Compositor) => Color::hex(0x0369A1),
+            (ColorScheme::Dark, EntryAccent::Gpu) => Color::hex(0x30D158),
+            (ColorScheme::Dark, EntryAccent::Theme) => Color::hex(0xFF9F0A),
+            (ColorScheme::Light, EntryAccent::Compositor) => Color::hex(0x0066CC),
             (ColorScheme::Light, EntryAccent::Window) => Color::hex(0x6D28D9),
-            (ColorScheme::Light, EntryAccent::Gpu) => Color::hex(0x047857),
-            (ColorScheme::Light, EntryAccent::Theme) => Color::hex(0xB45309),
+            (ColorScheme::Light, EntryAccent::Gpu) => Color::hex(0x147A38),
+            (ColorScheme::Light, EntryAccent::Theme) => Color::hex(0x9A5B00),
         }
     }
 
-    /// Analytical SDF drop-shadow parameters `(softness, color, offset)` for
-    /// desktop windows — rendered directly in the SDF quad pass with zero
-    /// offscreen `FilterLayer` RTT or Gaussian blur passes.
+    /// Focus-interpolated analytical SDF drop-shadow parameters
+    /// `(softness, color, offset)` matching `GlassTheme::shadow_preset`
+    /// (`Md` unfocused → `Xl` focused), rendered directly in the SDF quad pass
+    /// with zero offscreen `FilterLayer` RTT or Gaussian blur passes.
     pub fn window_shadow_params(&self, focus_t: f32) -> (f32, Color, [f32; 2]) {
         let t = focus_t.clamp(0.0, 1.0);
-        let y_off = 6.0 + t * 10.0;
-        let blur = 16.0 + t * 18.0;
+        let y_off = 3.0 + t * 7.0;
+        let blur = 12.0 + t * 20.0;
         let alpha = match self.scheme {
-            ColorScheme::Dark => 0.34 + t * 0.24,
-            ColorScheme::Light => 0.14 + t * 0.14,
+            ColorScheme::Dark => 0.36 + t * 0.19,
+            ColorScheme::Light => 0.15 + t * 0.11,
         };
         (blur, Color::BLACK.with_alpha(alpha), [0.0, y_off])
     }

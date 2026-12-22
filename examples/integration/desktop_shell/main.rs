@@ -53,6 +53,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 use canvas::ForeignFieldRenderer;
 use state::{DOCK_TILE_KEYS, DesktopState, DirtyMask, DragUpdate, TITLEBAR_HEIGHT, WindowId};
+use theme::desktop_design_tokens;
 use views::{
     ActionQueue, ForeignViewport, ShellAction, build_compositor_hud_slot, build_desktop_tree,
     build_dock_tooltip_slot, build_menu_bar, build_snap_preview_slot, build_switcher_hud_slot,
@@ -116,6 +117,7 @@ impl DesktopShellApp {
             prefs.motion.prefers_reduced(),
         );
         self.last_scheme = self.state.effective_scheme();
+        renderer.set_design_tokens(desktop_design_tokens(self.state.spring_feel));
 
         let (w, h) = renderer.size();
         self.state.resize_viewport(w, h);
@@ -552,7 +554,7 @@ impl DesktopShellApp {
         }
     }
 
-    fn drain_actions(&mut self, _renderer: &mut lumina::Renderer) {
+    fn drain_actions(&mut self, renderer: &mut lumina::Renderer) {
         let pending: Vec<ShellAction> = self.actions.borrow_mut().drain(..).collect();
         for action in pending {
             match action {
@@ -591,7 +593,10 @@ impl DesktopShellApp {
                 ShellAction::SetGlass(g) => self.state.set_glass_preset(g),
                 ShellAction::SetWallpaper(w) => self.state.set_wallpaper(w),
                 ShellAction::ToggleAmbientDrift => self.state.toggle_ambient_drift(),
-                ShellAction::SetSpringFeel(f) => self.state.set_spring_feel(f),
+                ShellAction::SetSpringFeel(f) => {
+                    self.state.set_spring_feel(f);
+                    renderer.set_design_tokens(desktop_design_tokens(self.state.spring_feel));
+                }
                 ShellAction::ToggleLiveCanvas => self.state.toggle_live_canvas(),
                 ShellAction::ToggleHud => self.state.toggle_hud(),
                 ShellAction::Scroll { key, delta_y } => {
@@ -607,7 +612,7 @@ impl DesktopShellApp {
                     }
                 }
                 #[cfg(feature = "debug-overlay")]
-                ShellAction::CycleDebugOverlay => self.cycle_debug_overlay(_renderer),
+                ShellAction::CycleDebugOverlay => self.cycle_debug_overlay(renderer),
             }
         }
     }
@@ -773,9 +778,29 @@ impl App for DesktopShellApp {
 
 fn main() {
     tracing_subscriber::fmt::init();
-    if std::env::args().any(|a| a == "--bench") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--bench") {
         if let Err(err) = bench::run_all() {
             eprintln!("desktop_shell --bench failed: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(pos) = args
+        .iter()
+        .position(|a| a == "--snap-dark" || a == "--snap-light")
+    {
+        let scheme = if args[pos] == "--snap-dark" {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+        let path = args
+            .get(pos + 1)
+            .map(String::as_str)
+            .unwrap_or("/tmp/desktop_shell_snap.png");
+        if let Err(err) = bench::render_snapshot(scheme, path) {
+            eprintln!("desktop_shell snapshot failed: {err}");
             std::process::exit(1);
         }
         return;
@@ -804,6 +829,7 @@ mod tests {
         };
         let root = build_desktop_tree(&state, foreign, 0.0, 0.0, &actions);
         let mut tree = ViewTree::new(root).expect("build tree");
+        tree.set_design_tokens(desktop_design_tokens(state.spring_feel));
         tree.compute_layout(1280.0, 800.0).expect("layout tree");
 
         let insp = state.window(WindowId::Inspector).restored_rect;
@@ -863,6 +889,7 @@ mod tests {
         };
         let root = build_desktop_tree(&state, foreign, 12.0, 0.0, &actions);
         let mut tree = ViewTree::new(root).expect("build full dark + switcher + hud tree");
+        tree.set_design_tokens(desktop_design_tokens(state.spring_feel));
         tree.compute_layout(1280.0, 800.0)
             .expect("layout full tree");
 
@@ -881,6 +908,7 @@ mod tests {
         };
         let root = build_desktop_tree(&state, foreign, 0.0, 0.0, &actions);
         let mut tree = ViewTree::new(root).expect("build tree");
+        tree.set_design_tokens(desktop_design_tokens(state.spring_feel));
         tree.compute_layout(1280.0, 800.0).expect("layout tree");
 
         let act_win = state.window(WindowId::Activity).restored_rect;
