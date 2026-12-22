@@ -3,17 +3,22 @@
 //! A cohesive, audio-reactive visualizer built on Lumina's SDF shapes, gradients,
 //! optical glass materials, and temporal feedback pipeline:
 //!
-//! - **48-bin simulated spectrum** — Kick punch, harmonic swells, hi-hat sparkle,
-//!   and multi-bar musical phrasing driving a 360° radial frequency crown with peak caps
-//! - **Luminous harmonic core** — Layered volumetric halos, gradient energy orb,
-//!   and counter-rotating `Shape::Arc` orbital filigree
+//! - **48-bin simulated spectrum + 48-vertex spectral corona** — Kick punch,
+//!   harmonic swells, hi-hat sparkle, and multi-bar musical phrasing driving a
+//!   360° radial frequency crown with peak caps and an arbitrary-vertex filled
+//!   spectral silhouette (`Shape::polygon`)
+//! - **Luminous harmonic core & 64-point waveform ring** — Layered volumetric
+//!   halos, counter-rotating `Shape::Arc` orbital filigree, and a continuous
+//!   GPU-evaluated radial harmonic waveform (`Shape::polyline`)
 //! - **Spatial 2D curl-flow ribbons** — Particles advected along a coherent vortex +
-//!   curl field, drawing distance-sampled tapered capsule ribbons
+//!   curl field, rendered as seamless GPU `Shape::polyline` streamlines
 //! - **Bass shockwaves & light sparks** — Expanding harmonic rings and velocity-aligned
 //!   sparks with frame-rate-independent exponential drag
-//! - **Optical glass lens (`B`)** — Refracting convex-lens aperture framing the core
+//! - **36-vertex audio-reactive optical glass lens (`B`)** — Refracting organic
+//!   liquid-glass polygon aperture framing the core
 //! - **Audio-reactive, dt-normalized feedback (`F`)** — Additive Tunnel, Trails,
-//!   Psychedelic swirl, and liquid Ripple modes with crisp `RenderLayer::Overlay` HUD
+//!   Psychedelic swirl, and liquid Ripple modes with crisp `RenderLayer::Overlay`
+//!   HUD and live 64-point energy sparkline
 //!
 //! Controls:
 //!   1/2/3      - Audio mood: Ambient / Pulse / Chaos
@@ -22,6 +27,7 @@
 //!   F          - Cycle feedback mode (Off / Tunnel / Trails / Psychedelic / Ripple)
 //!   B          - Toggle optical glass lens (active when feedback is Off)
 //!   G          - Toggle harmonic core & radial spectrum geometry
+//!   W          - Toggle harmonic waveform ring & spectral corona
 //!   T          - Toggle flow ribbons
 //!   H          - Toggle HUD visibility
 //!   F9         - Toggle live profiler overlay (`--features profiler`)
@@ -40,7 +46,8 @@ use lumina::backend::gradients::Gradient;
 use lumina::compositor::{BackdropConfig, FeedbackConfig, WarpMode};
 use lumina::math::spring_step;
 use lumina::{
-    Color, DisplacementShape, Material, Quad, Radius, RenderLayer, Shape, Style, Transition,
+    Color, DisplacementShape, JoinStyle, Material, Quad, Radius, RenderLayer, Shape, Style,
+    Transition,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -50,9 +57,14 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 // ============================================================================
 
 const SPECTRUM_BINS: usize = 48;
-const RIBBON_POINTS: usize = 10;
+const GLASS_LENS_VERTICES: usize = 36;
+const CORONA_VERTICES: usize = SPECTRUM_BINS;
+const WAVEFORM_POINTS: usize = 64;
+const ENERGY_HISTORY_LEN: usize = 64;
+const ENERGY_SAMPLE_INTERVAL: f32 = 1.0 / 40.0;
+const RIBBON_POINTS: usize = 12;
 /// Minimum travel distance in logical pixels before recording a new ribbon vertex.
-const RIBBON_MIN_STEP_PX: f32 = 10.0;
+const RIBBON_MIN_STEP_PX: f32 = 9.0;
 const FPS_WINDOW_SECS: f32 = 0.5;
 
 /// Complexity levels: (nebula_clouds, bg_flow_particles, fg_flow_particles).
@@ -739,6 +751,7 @@ struct VisualizerApp {
     complexity_level: usize,
     enable_trails: bool,
     enable_geometry: bool,
+    enable_waveform: bool,
     enable_glass_lens: bool,
     show_hud: bool,
     #[cfg(all(feature = "profiler", feature = "text"))]
@@ -746,6 +759,10 @@ struct VisualizerApp {
     feedback_mode: FeedbackMode,
     paused: bool,
     anim_time: f64,
+
+    // Rolling energy history for the 64-point HUD sparkline
+    energy_history: VecDeque<f32>,
+    energy_sample_accum: f32,
 
     // FPS tracking
     fps_frames: u32,
@@ -771,6 +788,7 @@ impl VisualizerApp {
             complexity_level,
             enable_trails: true,
             enable_geometry: true,
+            enable_waveform: true,
             enable_glass_lens: true,
             show_hud: true,
             #[cfg(all(feature = "profiler", feature = "text"))]
@@ -778,6 +796,8 @@ impl VisualizerApp {
             feedback_mode: FeedbackMode::from_env(),
             paused: false,
             anim_time: 0.0,
+            energy_history: VecDeque::from(vec![0.18; ENERGY_HISTORY_LEN]),
+            energy_sample_accum: 0.0,
             fps_frames: 0,
             fps_accum: 0.0,
             current_fps: 60.0,
@@ -808,6 +828,16 @@ impl VisualizerApp {
         let dt = dt.clamp(0.0, 0.05);
         self.anim_time += f64::from(dt);
         self.audio.update(dt);
+
+        self.energy_sample_accum += dt;
+        while self.energy_sample_accum >= ENERGY_SAMPLE_INTERVAL {
+            self.energy_sample_accum -= ENERGY_SAMPLE_INTERVAL;
+            let sample = (self.audio.energy * 0.78 + self.audio.beat_pulse * 0.28).clamp(0.0, 1.0);
+            self.energy_history.push_back(sample);
+            while self.energy_history.len() > ENERGY_HISTORY_LEN {
+                self.energy_history.pop_front();
+            }
+        }
 
         let t = self.anim_time;
         for c in &mut self.clouds {
@@ -910,9 +940,23 @@ impl VisualizerApp {
         // Layer 1 (Optical Glass Aperture, only when Feedback is Off)
         // ====================================================================
         if glass_active {
-            // Sleek circular optical crystal lens framing the harmonic core,
-            // refracting the ribbons and nebula clouds drifting behind it.
+            // 36-vertex audio-reactive organic liquid-glass aperture framing the
+            // harmonic core, refracting the ribbons and nebula clouds behind it.
             let lens_r = min_dim * (0.205 + self.audio.bass * 0.018);
+            let base_norm = 0.405_f32;
+            let quad_side = lens_r / base_norm;
+            let t_f32 = t as f32;
+            let mut lens_verts = Vec::with_capacity(GLASS_LENS_VERTICES);
+            for i in 0..GLASS_LENS_VERTICES {
+                let angle = (i as f32 / GLASS_LENS_VERTICES as f32) * TAU;
+                let wave = (0.016 + 0.028 * self.audio.bass) * (angle * 3.0 + t_f32 * 1.1).cos()
+                    + (0.010 + 0.020 * self.audio.mids) * (angle * 5.0 - t_f32 * 1.7).sin()
+                    + 0.012 * self.audio.highs * (angle * 7.0 + t_f32 * 2.6).cos()
+                    + 0.016 * self.audio.beat_pulse * (angle * 2.0 - t_f32 * 0.8).cos();
+                let r = (base_norm + wave).clamp(0.32, 0.485);
+                lens_verts.push((0.5 + angle.cos() * r, 0.5 + angle.sin() * r));
+            }
+            let lens_shape = Shape::polygon(&lens_verts).unwrap_or(Shape::Ellipse);
             let lens_cfg = BackdropConfig::default()
                 .blur_radius(14.0)
                 .vibrancy(1.45)
@@ -922,13 +966,13 @@ impl VisualizerApp {
             let rim_col = self.palette.sample(0.75, 0.75 + energy * 0.25, t);
             quads.push(
                 Quad::new()
-                    .at(cx - lens_r, cy - lens_r)
-                    .size(lens_r * 2.0, lens_r * 2.0)
+                    .at(cx - quad_side * 0.5, cy - quad_side * 0.5)
+                    .size(quad_side, quad_side)
                     .z(10.0)
                     .layer(RenderLayer::Foreground)
                     .with_style(
                         Style::new()
-                            .shape(Shape::Ellipse)
+                            .shape(lens_shape)
                             .background(Color::TRANSPARENT)
                             .with_material(
                                 Material::new()
@@ -1058,13 +1102,106 @@ impl VisualizerApp {
             let crown_rot = (t * 0.06).rem_euclid(f64::from(TAU)) as f32;
             let bar_thickness = (min_dim * 0.0055).clamp(2.4, 4.4);
 
-            for i in 0..SPECTRUM_BINS {
-                let sym = if i < SPECTRUM_BINS / 2 {
-                    i * 2
-                } else {
-                    (SPECTRUM_BINS - 1 - i) * 2 + 1
+            // 48-vertex translucent spectral corona silhouette + 64-point harmonic waveform ring
+            if self.enable_waveform {
+                // 48-vertex closed polygon (1:1 with the mirrored spectrum bins) fitted
+                // to the current frame's actual peak radius to keep fragment area tight.
+                let mut bin_radii = [0.0_f32; CORONA_VERTICES];
+                let mut frame_max_r = ring_base_r + 12.0;
+                for (i, slot) in bin_radii.iter_mut().enumerate() {
+                    let sym = Self::mirrored_bin(i);
+                    let val = self.audio.bins[sym];
+                    let r_px = ring_base_r + 6.0 + val.powf(1.25) * max_bar_len * 0.94;
+                    *slot = r_px;
+                    frame_max_r = frame_max_r.max(r_px);
                 }
-                .min(SPECTRUM_BINS - 1);
+                let corona_side = (frame_max_r + 6.0) / 0.48;
+                let mut corona_verts = Vec::with_capacity(CORONA_VERTICES);
+                for (i, &r_px) in bin_radii.iter().enumerate() {
+                    let r_norm = (r_px / corona_side).clamp(0.05, 0.485);
+                    let angle = (i as f32 / CORONA_VERTICES as f32) * TAU + crown_rot;
+                    corona_verts.push((0.5 + angle.cos() * r_norm, 0.5 + angle.sin() * r_norm));
+                }
+                if let Ok(corona_shape) = Shape::polygon(&corona_verts) {
+                    let ring_stop = (ring_base_r / (corona_side * 0.5)).clamp(0.15, 0.80);
+                    let inner_col = self.palette.sample(0.28, 0.52 + energy * 0.30, t);
+                    let outer_col = self.palette.sample(0.72, 0.68 + energy * 0.28, t);
+                    let rim_col = self.palette.sample(0.84, 0.78 + energy * 0.22, t);
+                    let corona_grad = Gradient::radial()
+                        .stop(inner_col.with_alpha(0.0), 0.0)
+                        .stop(inner_col.with_alpha(0.0), (ring_stop * 0.92).max(0.05))
+                        .stop(inner_col.with_alpha(0.19 * add_atten), ring_stop)
+                        .stop(
+                            outer_col.with_alpha(0.12 * add_atten),
+                            (ring_stop + 0.22).min(0.92),
+                        )
+                        .stop(outer_col.with_alpha(0.04 * add_atten), 1.0)
+                        .build();
+                    quads.push(
+                        Quad::new()
+                            .at(cx - corona_side * 0.5, cy - corona_side * 0.5)
+                            .size(corona_side, corona_side)
+                            .z(16.5)
+                            .layer(fg_layer)
+                            .with_style(
+                                Style::new()
+                                    .shape(corona_shape)
+                                    .inline_gradient(corona_grad)
+                                    .border(
+                                        1.1,
+                                        rim_col.with_alpha((0.30 + energy * 0.22) * add_atten),
+                                    ),
+                            ),
+                    );
+                }
+
+                // 96-point closed GPU-evaluated radial harmonic oscilloscope waveform
+                let wave_base_r = core_r * 0.94;
+                let wave_max_amp = core_r * 0.22;
+                let wave_side = (wave_base_r + wave_max_amp + 10.0) / 0.46;
+                let t_f32 = t as f32;
+                let wave_rot = (t * 0.22).rem_euclid(f64::from(TAU)) as f32;
+                let mut wave_pts = Vec::with_capacity(WAVEFORM_POINTS + 1);
+                for i in 0..=WAVEFORM_POINTS {
+                    let frac = (i % WAVEFORM_POINTS) as f32 / WAVEFORM_POINTS as f32;
+                    let angle = frac * TAU + crown_rot;
+                    let bin_idx = ((frac * SPECTRUM_BINS as f32) as usize) % SPECTRUM_BINS;
+                    let local_bin = self.audio.bins[Self::mirrored_bin(bin_idx)];
+                    let disp = (0.40 * self.audio.bass * (angle * 3.0 + t_f32 * 4.2).sin()
+                        + 0.34 * self.audio.mids * (angle * 7.0 - t_f32 * 6.5).cos()
+                        + 0.26 * self.audio.highs * (angle * 13.0 + t_f32 * 11.0).sin()
+                        + 0.22 * self.audio.beat_pulse * (angle * 5.0 - t_f32 * 8.0).sin())
+                        * (0.45 + local_bin * 0.65);
+                    let r_px = wave_base_r + disp * wave_max_amp;
+                    let r_norm = (r_px / wave_side).clamp(0.14, 0.465);
+                    wave_pts.push((0.5 + angle.cos() * r_norm, 0.5 + angle.sin() * r_norm));
+                }
+                let stroke_w = 1.9 + self.audio.beat_pulse * 1.1;
+                if let Ok(wave_shape) = Shape::polyline(&wave_pts, stroke_w, JoinStyle::Round) {
+                    let c0 = self.palette.sample(0.10, 0.80 + energy * 0.20, t);
+                    let c1 = self.palette.sample(0.45, 0.85 + energy * 0.15, t);
+                    let c2 = self.palette.sample(0.82, 0.82 + energy * 0.18, t);
+                    let alpha = (0.72 + energy * 0.24) * add_atten.max(0.65);
+                    let wave_grad = Gradient::conic()
+                        .start_angle(wave_rot.to_degrees())
+                        .stop(c0.with_alpha(alpha), 0.0)
+                        .stop(c1.with_alpha(alpha), 0.33)
+                        .stop(c2.with_alpha(alpha), 0.66)
+                        .stop(c0.with_alpha(alpha), 1.0)
+                        .build();
+                    quads.push(
+                        Quad::new()
+                            .at(cx - wave_side * 0.5, cy - wave_side * 0.5)
+                            .size(wave_side, wave_side)
+                            .z(17.2)
+                            .layer(fg_layer)
+                            .with_style(Style::new().shape(wave_shape).inline_gradient(wave_grad)),
+                    );
+                }
+            }
+
+            for i in 0..SPECTRUM_BINS {
+                let sym = Self::mirrored_bin(i);
                 let val = self.audio.bins[sym];
                 let peak = self.audio.peak_caps[sym];
                 let pal_t = sym as f32 / (SPECTRUM_BINS - 1) as f32;
@@ -1194,9 +1331,96 @@ impl VisualizerApp {
                     .corner_radius(12.0)
                     .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.14)),
             );
+
+            // 64-point live energy sparkline embedded on the right side of the HUD pill
+            if hud_w >= 540.0 && self.energy_history.len() >= 2 {
+                let box_w = 140.0;
+                let box_h = 32.0;
+                let box_x = hud_x + hud_w - box_w - 12.0;
+                let box_y = hud_y + (hud_h - box_h) * 0.5;
+                quads.push(
+                    Quad::new()
+                        .at(box_x, box_y)
+                        .size(box_w, box_h)
+                        .z(0.5)
+                        .layer(RenderLayer::Overlay)
+                        .color(Color::srgba(0.02, 0.03, 0.06, 0.62))
+                        .corner_radius(7.0)
+                        .border(0.75, Color::srgba(1.0, 1.0, 1.0, 0.10)),
+                );
+
+                let pad_x = 5.0;
+                let pad_y = 4.0;
+                let plot_w = box_w - pad_x * 2.0;
+                let plot_h = box_h - pad_y * 2.0;
+                let count = self.energy_history.len();
+                let denom = (count - 1).max(1) as f32;
+                let pts: Vec<(f32, f32)> = self
+                    .energy_history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &val)| {
+                        let x = 0.02 + 0.96 * (i as f32 / denom);
+                        let y = 0.88 - val.clamp(0.0, 1.0) * 0.74;
+                        (x, y)
+                    })
+                    .collect();
+                if let Ok(spark_shape) = Shape::polyline(&pts, 1.7, JoinStyle::Round) {
+                    let left_col = self.palette.sample(0.20, 0.55, t);
+                    let mid_col = self.palette.sample(0.55, 0.78, t);
+                    let head_col =
+                        self.palette
+                            .sample(0.85, 0.86 + self.audio.beat_pulse * 0.14, t);
+                    let spark_grad = Gradient::linear(0.0)
+                        .stop(left_col.with_alpha(0.32), 0.0)
+                        .stop(mid_col.with_alpha(0.82), 0.62)
+                        .stop(head_col.with_alpha(0.98), 1.0)
+                        .build();
+                    quads.push(
+                        Quad::new()
+                            .at(box_x + pad_x, box_y + pad_y)
+                            .size(plot_w, plot_h)
+                            .z(1.0)
+                            .layer(RenderLayer::Overlay)
+                            .with_style(
+                                Style::new().shape(spark_shape).inline_gradient(spark_grad),
+                            ),
+                    );
+
+                    // Glowing live sample dot at the rightmost sparkline vertex
+                    if let Some(&(hx, hy)) = pts.last() {
+                        let dot_r = 2.4 + self.audio.beat_pulse * 0.9;
+                        quads.push(
+                            Quad::new()
+                                .at(
+                                    box_x + pad_x + hx * plot_w - dot_r,
+                                    box_y + pad_y + hy * plot_h - dot_r,
+                                )
+                                .size(dot_r * 2.0, dot_r * 2.0)
+                                .z(1.5)
+                                .layer(RenderLayer::Overlay)
+                                .with_style(
+                                    Style::new()
+                                        .shape(Shape::Ellipse)
+                                        .background(head_col.with_alpha(0.98)),
+                                ),
+                        );
+                    }
+                }
+            }
         }
 
         quads
+    }
+
+    #[inline]
+    fn mirrored_bin(i: usize) -> usize {
+        if i < SPECTRUM_BINS / 2 {
+            i * 2
+        } else {
+            (SPECTRUM_BINS - 1 - i) * 2 + 1
+        }
+        .min(SPECTRUM_BINS - 1)
     }
 
     fn push_flow_particles(&self, quads: &mut Vec<Quad>, foreground: bool, z: f32) {
@@ -1233,39 +1457,67 @@ impl VisualizerApp {
             let lut_idx = ((p.palette_t * 15.0).round() as usize).min(15);
             let col = palette_lut[lut_idx];
 
-            // Connected tapered capsule segments along the distance-sampled trail
+            // Single analytical GPU polyline fitted to the ribbon's tight AABB:
+            // seamless round bends with zero translucent overlap knots.
             if self.enable_trails && p.trail.len() >= 2 {
-                let seg_count = p.trail.len() - 1;
+                let mut raw_pts = Vec::with_capacity(p.trail.len() + 1);
                 let mut prev = (p.x, p.y);
-                for (idx, &pt) in p.trail.iter().enumerate() {
-                    let dx = pt.0 - prev.0;
-                    let dy = pt.1 - prev.1;
-                    let dist = dx.hypot(dy);
+                raw_pts.push(prev);
+                for &pt in &p.trail {
+                    let dist = (pt.0 - prev.0).hypot(pt.1 - prev.1);
                     if dist > 0.5 && dist < 140.0 {
-                        let fade = (1.0 - idx as f32 / (seg_count as f32 + 1.0)).powf(1.5);
-                        // Quantize radius to 0.5px steps so StyleBuffer shares rows across ribbons
-                        let thick = ((head_size * 0.65 * fade).max(0.8) * 2.0).round() * 0.5;
-                        let seg_len = dist + thick;
-                        let mx = (prev.0 + pt.0) * 0.5;
-                        let my = (prev.1 + pt.1) * 0.5;
-                        let angle_deg = dy.atan2(dx).to_degrees();
-                        let seg_alpha = ((base_alpha * fade * 0.58) * 16.0).round() / 16.0;
+                        raw_pts.push(pt);
+                        prev = pt;
+                    } else if dist >= 140.0 {
+                        break;
+                    }
+                }
+                if raw_pts.len() >= 2 {
+                    let ribbon_w = (head_size * 0.56).clamp(1.2, 3.4);
+                    let pad = ribbon_w + 2.0;
+                    let mut min_x = f32::INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for &(px, py) in &raw_pts {
+                        min_x = min_x.min(px);
+                        min_y = min_y.min(py);
+                        max_x = max_x.max(px);
+                        max_y = max_y.max(py);
+                    }
+                    let bx = min_x - pad;
+                    let by = min_y - pad;
+                    let bw = (max_x - min_x + pad * 2.0).max(pad * 2.0);
+                    let bh = (max_y - min_y + pad * 2.0).max(pad * 2.0);
+                    let inv_w = 1.0 / bw;
+                    let inv_h = 1.0 / bh;
+                    let norm_pts: Vec<(f32, f32)> = raw_pts
+                        .iter()
+                        .map(|&(px, py)| ((px - bx) * inv_w, (py - by) * inv_h))
+                        .collect();
+                    if let Ok(ribbon_shape) = Shape::polyline(&norm_pts, ribbon_w, JoinStyle::Round)
+                    {
+                        let head = raw_pts[0];
+                        let tail = raw_pts[raw_pts.len() - 1];
+                        let angle_deg = (tail.1 - head.1).atan2(tail.0 - head.0).to_degrees();
+                        let ribbon_grad = Gradient::linear(angle_deg)
+                            .stop(col.with_alpha(base_alpha * 0.72), 0.0)
+                            .stop(col.with_alpha(base_alpha * 0.34), 0.45)
+                            .stop(col.with_alpha(0.0), 1.0)
+                            .build();
                         quads.push(
                             Quad::new()
-                                .at(mx - seg_len * 0.5, my - thick * 0.5)
-                                .size(seg_len, thick)
+                                .at(bx, by)
+                                .size(bw, bh)
                                 .z(z)
                                 .layer(layer)
                                 .with_style(
                                     Style::new()
-                                        .background(col.with_alpha(seg_alpha))
-                                        .corner_radius(Radius::Px(thick * 0.5))
-                                        .rotate_degrees(angle_deg)
-                                        .transform_origin(0.5, 0.5),
+                                        .shape(ribbon_shape)
+                                        .inline_gradient(ribbon_grad),
                                 ),
                         );
                     }
-                    prev = pt;
                 }
             }
 
@@ -1308,13 +1560,14 @@ impl VisualizerApp {
 
     fn print_status(&self) {
         println!(
-            "Mood: {} | Palette: {} | Complexity: {}/5 | Feedback: {} | Glass: {} | Geo: {} | Ribbons: {}",
+            "Mood: {} | Palette: {} | Complexity: {}/5 | Feedback: {} | Glass: {} | Geo: {} | Wave: {} | Ribbons: {}",
             self.audio.mood.name(),
             self.palette.name(),
             self.complexity_level + 1,
             self.feedback_mode.name(),
             self.glass_status_label(),
             if self.enable_geometry { "ON" } else { "OFF" },
+            if self.enable_waveform { "ON" } else { "OFF" },
             if self.enable_trails { "ON" } else { "OFF" },
         );
     }
@@ -1336,6 +1589,7 @@ impl App for VisualizerApp {
         println!("  F          Feedback: Off / Tunnel / Trails / Psychedelic / Ripple");
         println!("  B          Optical glass lens (when Feedback is Off)");
         println!("  G          Toggle core & radial spectrum");
+        println!("  W          Toggle harmonic waveform & spectral corona");
         println!("  T          Toggle flow ribbons");
         println!("  H          Toggle HUD");
         #[cfg(feature = "profiler")]
@@ -1411,6 +1665,11 @@ impl App for VisualizerApp {
                     }
                     PhysicalKey::Code(KeyCode::KeyG) => {
                         self.enable_geometry = !self.enable_geometry;
+                        self.print_status();
+                        cx.request_frame();
+                    }
+                    PhysicalKey::Code(KeyCode::KeyW) => {
+                        self.enable_waveform = !self.enable_waveform;
                         self.print_status();
                         cx.request_frame();
                     }
@@ -1502,9 +1761,9 @@ impl App for VisualizerApp {
                 .layer(RenderLayer::Overlay)
                 .queue();
             #[cfg(feature = "profiler")]
-            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  F9: Profiler  |  Space: Pause  |  Q/Esc: Quit";
+            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  W: Wave  |  T: Ribbons  |  H: HUD  |  F9: Profiler  |  Space: Pause";
             #[cfg(not(feature = "profiler"))]
-            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  T: Ribbons  |  H: HUD  |  Space: Pause  |  Q/Esc: Quit";
+            let hint_line = "1-3: Mood  |  Left/Right: Palette  |  Up/Down: Density  |  F: Feedback  |  B: Glass  |  G: Core  |  W: Wave  |  T: Ribbons  |  H: HUD  |  Space: Pause  |  Q/Esc: Quit";
             frame
                 .renderer
                 .text(hint_line)
