@@ -51,6 +51,8 @@ Build on it and rendering stops being your problem. You build your application.
 - **Real-time background blur** with multi-pass Gaussian
 - **High-quality soft shadows** using a 32-tap Vogel Disk blur for smooth, Gaussian-like falloff
 - **Per-corner radius** for asymmetric rounded rectangles
+- **Arbitrary-vertex GPU polygons & analytical polylines** (`Shape::polygon`, `Shape::Polyline`) evaluated directly in the fragment shader with zero vertex-count cap
+- **Transparent window compositing** (`RendererConfig::transparent`, `AppLoop::transparent`) with premultiplied alpha negotiation across Metal, Wayland, X11, and WebGPU
 - **HDR support** for OLED and wide-gamut displays
 - **120fps+ rendering** with proper frame pacing
 
@@ -175,7 +177,7 @@ Not an afterthought. Not a checkbox. Real accessibility:
 
 ```toml
 [dependencies]
-lumina-engine = "0.2"   # imported in Rust as `use lumina::…`
+lumina-engine = "0.3"   # imported in Rust as `use lumina::…`
 ```
 
 ```rust

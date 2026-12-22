@@ -83,17 +83,13 @@ fn create_scene(width: f32, height: f32, time: f64) -> Vec<Quad> {
         );
 
         // Inner accent strip (different z)
+        let [sr, sg, sb, _] = color.to_srgba();
         quads.push(
             Quad::new()
                 .at(x + 10.0, y + bob + 100.0)
                 .z(z + 0.5)
                 .size(170.0, 30.0)
-                .color(Color::srgba(
-                    color.r * 0.7,
-                    color.g * 0.7,
-                    color.b * 0.7,
-                    0.8,
-                ))
+                .color(Color::srgba(sr * 0.7, sg * 0.7, sb * 0.7, 0.8))
                 .corner_radii([6.0, 6.0, 6.0, 6.0]),
         );
     }

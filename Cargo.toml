@@ -3,7 +3,7 @@ members = [".", "crates/lumina-android-insets", "crates/lumina-ios-insets", "cra
 
 [package]
 name = "lumina-engine"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 description = "A high-fidelity, pure Rust UI compositor for the post-C++ era"
 license = "MIT OR Apache-2.0"
