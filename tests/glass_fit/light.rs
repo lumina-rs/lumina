@@ -115,11 +115,11 @@ impl RimParams {
     fn interior(base: &Material) -> Self {
         let cfg = BackdropConfig::from_material(base.quad());
         let f = cfg.glass_fill_color;
-        let gray = (f.r + f.g + f.b) / 3.0;
+        let gray = (f.linear_r() + f.linear_g() + f.linear_b()) / 3.0;
         Self {
             width: 0.8,
             fill_gray: linear_to_srgb(gray),
-            fill_alpha: f.a,
+            fill_alpha: f.alpha(),
             brightness: cfg.brightness,
         }
     }

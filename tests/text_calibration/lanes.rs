@@ -117,10 +117,10 @@ impl Lane {
         item.height = height - y;
         item.font_size = specimen.size;
         item.line_height = specimen.size * 1.25;
-        item.color = [ink.r, ink.g, ink.b, 1.0];
+        item.color = [ink.linear_r(), ink.linear_g(), ink.linear_b(), 1.0];
         // Stated, as a tree states it for text on a solid fill: a
         // linear target's lanes are measured as an interface draws them.
-        item.paper = Some([paper.r, paper.g, paper.b]);
+        item.paper = Some([paper.linear_r(), paper.linear_g(), paper.linear_b()]);
         item.font_family = Some(specimen.face.family.clone());
         item.font_weight = Some(specimen.face.weight);
         item.scalable = self.scalable();
@@ -134,9 +134,9 @@ fn clear(paper: [u8; 3]) -> wgpu::Color {
     let [r, g, b] = paper;
     let paper = Color::rgb(r, g, b);
     wgpu::Color {
-        r: f64::from(paper.r),
-        g: f64::from(paper.g),
-        b: f64::from(paper.b),
+        r: f64::from(paper.linear_r()),
+        g: f64::from(paper.linear_g()),
+        b: f64::from(paper.linear_b()),
         a: 1.0,
     }
 }

@@ -201,8 +201,8 @@ impl ColourParams {
         let cfg = BackdropConfig::from_material(material.quad());
         let f = cfg.glass_fill_color;
         Self {
-            fill_gray: linear_to_srgb((f.r + f.g + f.b) / 3.0),
-            fill_alpha: f.a,
+            fill_gray: linear_to_srgb((f.linear_r() + f.linear_g() + f.linear_b()) / 3.0),
+            fill_alpha: f.alpha(),
             vibrancy: cfg.vibrancy,
             brightness: cfg.brightness,
             effect_strength: cfg.effect_strength,
