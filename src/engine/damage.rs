@@ -318,7 +318,13 @@ impl DamageTracker {
     ///
     /// The region will be clamped to the viewport bounds.
     pub fn mark_damaged(&mut self, region: DamageRegion) {
-        tracing::trace!(?region, "Damage region marked");
+        tracing::trace!(
+            x = region.x,
+            y = region.y,
+            w = region.width,
+            h = region.height,
+            "Damage region marked"
+        );
         if self.full_redraw {
             return; // Already doing full redraw, no need to track
         }

@@ -90,7 +90,7 @@ Run this per crate in publish order. For a large breaking minor (e.g. `0.2.0`), 
 
 ### 2. Version bump & changelog
 - Update `version` in `Cargo.toml` (and tighten sibling dependency version floors if the release depends on a newly added patch API).
-- On minor/breaking bumps (e.g. `0.1` → `0.2`), also bump sibling dependency version pins in any standalone `[workspace]` example manifests (e.g. `examples/*/Cargo.toml`) so they stay on the same minor series as the parent crate.
+- On **every** release (minor and patch), keep all standalone `[workspace]` example manifests (`examples/*/Cargo.toml`, e.g. `lumina-ui/examples/{form_demo_web,navigation_demo_web,form_demo_android,form_demo_ios}/Cargo.toml`) pinned to the latest published sibling crate versions (and never leave a stale tracked `Cargo.lock` inside library repo example subdirectories).
 - In `CHANGELOG.md`, move `## [Unreleased]` entries under `## [X.Y.Z] - YYYY-MM-DD` and leave a fresh `## [Unreleased]` heading at the top.
 
 ### 3. Inspect the package before publishing
@@ -121,20 +121,23 @@ cargo owner --add github:lumina-rs:publishers <crate-name>
 ### 6. GitHub Release
 Create a GitHub Release for tag `vX.Y.Z` with that release's `CHANGELOG.md` section as the body. For binary tools (`lumina-builder`, `cargo-ship-cli`), attach the packaged release artifacts.
 
-### 7. Refresh website WASM demos & downstream lockfiles
-Run this **strictly after** every crate in the release is confirmed live in the crates.io sparse index (pushing `lumina-website` early causes GitHub Pages to resolve the previous crate versions; the `pre-push` hook also blocks pushing `lumina-website` while any upstream repo has unpushed commits or any demo lockfile lags behind a sibling `Cargo.toml` version):
+### 7. Refresh website WASM demos & all downstream examples
+Run this **strictly after** every crate in the release is confirmed live in the crates.io sparse index (pushing `lumina-website` early causes GitHub Pages to resolve the previous crate versions; the `pre-push` hook also blocks pushing `lumina-website` while any upstream repo has unpushed commits or any demo manifest/lockfile lags behind a sibling `Cargo.toml` version):
 ```bash
-# On minor/breaking bumps (e.g. 0.1 -> 0.2), update the version requirements in
-# demo/Cargo.toml, widgets-app/Cargo.toml, and builder-app/Cargo.toml first.
+# On every release (minor and patch), update the version requirements in
+# demo/Cargo.toml, widgets-app/Cargo.toml, builder-app/Cargo.toml, and
+# trace-app/Cargo.toml to the latest published crate versions, then refresh lockfiles:
 cargo update --manifest-path ../lumina-website/demo/Cargo.toml -p lumina-engine -p lumina-ui
 cargo update --manifest-path ../lumina-website/widgets-app/Cargo.toml -p lumina-engine -p lumina-ui
-cargo update --manifest-path ../lumina-website/builder-app/Cargo.toml -p lumina-engine -p lumina-ui -p lumina-builder
+cargo update --manifest-path ../lumina-website/builder-app/Cargo.toml -p lumina-engine -p lumina-devtools -p lumina-ui -p lumina-builder
+cargo update --manifest-path ../lumina-website/trace-app/Cargo.toml -p lumina-engine -p lumina-devtools -p lumina-ui
 
 cargo check --manifest-path ../lumina-website/demo/Cargo.toml --target wasm32-unknown-unknown
 cargo check --manifest-path ../lumina-website/widgets-app/Cargo.toml --target wasm32-unknown-unknown
 cargo check --manifest-path ../lumina-website/builder-app/Cargo.toml --target wasm32-unknown-unknown
+cargo check --manifest-path ../lumina-website/trace-app/Cargo.toml --target wasm32-unknown-unknown
 ```
-Commit the updated `demo/Cargo.lock`, `widgets-app/Cargo.lock`, and `builder-app/Cargo.lock` (plus any manifest bumps) and push `lumina-website` last so `Deploy Pages` rebuilds the landing-page demo, full widget gallery, and embedded Builder WASM app against the newly published crates. Update any local untracked sibling `Cargo.lock` files (such as `lumina-builder/Cargo.lock`) as well.
+Commit the updated `Cargo.toml` and `Cargo.lock` files across `demo/`, `widgets-app/`, `builder-app/`, and `trace-app/` and push `lumina-website` last so `Deploy Pages` rebuilds every browser example against the newly published crates. Update any local untracked sibling `Cargo.lock` files (such as `lumina-builder/Cargo.lock` and standalone example directories) as well.
 
 ## Cross-Repo Development After `0.1.0`
 

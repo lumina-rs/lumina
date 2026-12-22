@@ -806,6 +806,12 @@ impl<A: App> Runner<A> {
             }
             renderer.begin_profiler_frame();
         }
+        let _frame_span = crate::trace_frame_span(
+            renderer.compositor().frame_number(),
+            width.max(0.0) as u32,
+            height.max(0.0) as u32,
+        )
+        .entered();
         let mut frame = FrameCx {
             renderer,
             time,
@@ -814,6 +820,7 @@ impl<A: App> Runner<A> {
             height,
         };
         let result = self.app.render(&mut frame);
+        drop(_frame_span);
 
         pacer.observe_frame_result(&result, now);
 

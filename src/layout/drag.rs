@@ -122,7 +122,7 @@ impl DragInteraction {
         threshold: f32,
     ) -> Self {
         tracing::trace!(
-            source_id = ?source_id,
+            view_id = source_id.0,
             type_name = data.type_name(),
             threshold,
             "DragInteraction::new — pending"
@@ -237,12 +237,12 @@ impl DragInteraction {
         if old_target != new_target {
             // Left old target
             if let Some(old_id) = old_target {
-                tracing::trace!(target_id = ?old_id, "DragInteraction — left target");
+                tracing::trace!(view_id = old_id.0, "DragInteraction — left target");
                 actions.push(DragAction::LeftTarget { target_id: old_id });
             }
             // Entered new target
             if let Some(new_id) = new_target {
-                tracing::trace!(target_id = ?new_id, "DragInteraction — entered target");
+                tracing::trace!(view_id = new_id.0, "DragInteraction — entered target");
                 actions.push(DragAction::EnteredTarget { target_id: new_id });
             }
             self.current_target = new_target;
@@ -270,10 +270,7 @@ impl DragInteraction {
             }
             Phase::Active => {
                 if let Some(target_id) = self.current_target {
-                    tracing::trace!(
-                        target_id = ?target_id,
-                        "DragInteraction — dropped on target"
-                    );
+                    tracing::trace!(view_id = target_id.0, "DragInteraction — dropped on target");
                     actions.push(DragAction::Dropped {
                         target_id,
                         data: self.data,

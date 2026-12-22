@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`View::get_style(&self) -> &Style`:** read-only accessor for a view's `Style` alongside `id()`, `child_views()`, `get_key()`, and `text_content()`.
 - **`CursorPosition::is_active(&self)` and `CursorPosition::clear(&self)`:** distinguishes an active pointer position from an untouched `CursorPosition::new()` or a pointer that left the window.
 - **Transparent window compositing (`RendererConfig::transparent`, `RendererConfig::with_transparent`, `AppLoop::transparent`, `WebContext::from_canvas_with_transparent`, `Renderer::surface_alpha_mode`, `Compositor::set_surface_alpha_mode`, `BlendSpace::clear_color_premultiplied`, `HdrResolve::set_alpha_mode`):** negotiates `CompositeAlphaMode::PreMultiplied` on macOS Metal (`wgpu 31`), Wayland, X11, and WebGPU (falling back cleanly to `PostMultiplied` with un-premultiplied final blit/tonemap or `Inherit`), premultiplies translucent clears in the target blend space, un-premultiplies before non-linear HDR tone mapping/PQ encoding, and un-premultiplies `PreMultiplied` swapchain screenshots back to straight RGBA8.
+- **Frame-level tracing anchor (`TRACE_FRAME_SPAN_NAME`, `trace_frame_span`):** added the canonical `lumina.frame` top-level tracing span helper, entered automatically by `AppLoop` on every redraw and available to custom `Renderer`/`Compositor` embedders for per-frame trace correlation.
+
+### Changed
+- **Structured numeric tracing fields for flight-recorder tools:** emitted typed numeric coordinates (`x`, `y`, `w`, `h`) on `DamageTracker::mark_damaged`, numeric `view_id` fields on `DragInteraction` state transitions, `frame` on `Frame::present`, aligned `frame`/`gpu_frame` on `FrameCapture::trace_summary` GPU pass timings, and numeric `material_count` on `trace_quad_upload`.
 
 ## [0.2.2] - 2026-12-21
 

@@ -534,7 +534,11 @@ impl<'r, 'window> Frame<'r, 'window> {
     /// # Errors
     /// Returns an error if rendering fails.
     pub fn present(mut self) -> Result<crate::api::PlatformOutput, RenderError> {
-        let _span = tracing::trace_span!("Frame::present").entered();
+        let _span = tracing::trace_span!(
+            "Frame::present",
+            frame = self.renderer.compositor.frame_number
+        )
+        .entered();
 
         // Fallback fonts that finished fetching since the last frame load
         // before any shaping, so this frame renders with the new coverage.

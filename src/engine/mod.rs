@@ -24,6 +24,27 @@ pub use pacer::{DecideInputs, FramePacer, Pace};
 
 pub use crate::backend::cursors::{CursorPosition, LateUniforms};
 
+/// Canonical span name for a top-level rendered frame.
+///
+/// Trace visualizers and flight recorders group nested spans, damage events,
+/// layout diffs, and GPU pass timings by this enclosing span.
+pub const TRACE_FRAME_SPAN_NAME: &str = "lumina.frame";
+
+/// Opens the canonical top-level tracing span for a rendered frame.
+///
+/// [`AppLoop`](crate::app_loop::AppLoop) and `lumina-ui`'s app runner enter
+/// this span automatically on every redraw. Callers driving [`Renderer`](crate::Renderer)
+/// or [`Compositor`](crate::Compositor) from a custom event loop can enter it
+/// at the start of each frame so flight-recorder dumps (`lumina-devtools`'s
+/// `trace-capture` feature) group input, layout, damage, and GPU timings under
+/// the same frame boundary.
+///
+/// Zero-cost when no `tracing` subscriber enables `TRACE` for `lumina::engine`.
+#[inline]
+pub fn trace_frame_span(frame: u64, width: u32, height: u32) -> tracing::Span {
+    tracing::trace_span!(TRACE_FRAME_SPAN_NAME, frame, width, height)
+}
+
 /// The main engine that drives the simulation and render loops.
 ///
 /// The Engine provides:
@@ -683,5 +704,24 @@ mod tests {
         // Both should work without error
         engine_60hz.tick_animations(&mut state_60);
         engine_240hz.tick_animations(&mut state_240);
+    }
+
+    #[test]
+    fn test_trace_frame_span_metadata_and_fields() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let span = trace_frame_span(42, 1280, 720);
+            let meta = span
+                .metadata()
+                .expect("trace_frame_span should have metadata");
+            assert_eq!(meta.name(), TRACE_FRAME_SPAN_NAME);
+            assert_eq!(*meta.level(), tracing::Level::TRACE);
+            assert!(meta.fields().field("frame").is_some());
+            assert!(meta.fields().field("width").is_some());
+            assert!(meta.fields().field("height").is_some());
+        });
     }
 }

@@ -352,6 +352,7 @@ pub use api::{BloomConfig, DisplayEncoding, DisplayTarget, HdrConfig, ToneMapOpe
 pub use engine::{
     ActivityState, CursorPosition, DamageRegion, DamageStats, DamageTracker, DecideInputs, Engine,
     FramePacer, InterpolatedQuad, InterpolatedState, LateUniforms, Pace, QuadState,
+    TRACE_FRAME_SPAN_NAME, trace_frame_span,
 };
 
 #[cfg(feature = "raster-images")]

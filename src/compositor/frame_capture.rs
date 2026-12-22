@@ -174,14 +174,23 @@ impl FrameCapture {
             "frame capture summary"
         );
 
-        // Emit per-pass GPU timing when available
+        // Emit per-pass GPU timing when available (one-frame delayed readback)
         #[cfg(feature = "gpu-profiler")]
         if let Some(ref timing) = self.gpu_timing {
+            let gpu_frame = self.frame_number.saturating_sub(1);
             for pass in &timing.passes {
-                tracing::debug!(gpu_us = pass.gpu_us, pass = pass.label, "GPU pass timing");
+                tracing::debug!(
+                    frame = self.frame_number,
+                    gpu_frame,
+                    gpu_us = pass.gpu_us,
+                    pass = pass.label,
+                    "GPU pass timing"
+                );
             }
             if let Some(total) = gpu_total_us {
                 tracing::debug!(
+                    frame = self.frame_number,
+                    gpu_frame,
                     gpu_total_us = total,
                     passes = timing.passes.len(),
                     "GPU frame timing"

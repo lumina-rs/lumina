@@ -118,6 +118,7 @@ pub fn trace_quad_upload(instances: &[QuadInstance], batch_count: u32, buffer_na
         z_min = summary.z_range.0,
         z_max = summary.z_range.1,
         has_blur = summary.has_blur,
+        material_count = summary.material_ids.len() as u32,
         materials = ?summary.material_ids,
         buffer = summary.buffer_name,
         "quad buffer upload"
