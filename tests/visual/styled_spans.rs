@@ -16,10 +16,10 @@ const DARK_BG: Color = Color::rgb(18, 20, 28);
 
 fn wgpu_color(c: Color) -> wgpu::Color {
     wgpu::Color {
-        r: f64::from(c.r),
-        g: f64::from(c.g),
-        b: f64::from(c.b),
-        a: f64::from(c.a),
+        r: f64::from(c.linear_r()),
+        g: f64::from(c.linear_g()),
+        b: f64::from(c.linear_b()),
+        a: f64::from(c.alpha()),
     }
 }
 

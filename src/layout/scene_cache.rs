@@ -243,7 +243,7 @@ pub(super) fn hash_traversal_context(
     // must invalidate the fragment even when `paper` is unchanged or unknown
     // (e.g. inside material/backdrop panels).
     inherited_text_color
-        .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
+        .map(|c| c.to_linear_rgba().map(f32::to_bits))
         .hash(&mut hasher);
 
     // Inherited font family and typography: a keyed subtree's cached text

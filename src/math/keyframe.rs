@@ -136,12 +136,14 @@ impl<const N: usize> Interpolate for [f32; N] {
 impl Interpolate for Color {
     #[inline]
     fn lerp(&self, other: &Self, t: f32) -> Self {
-        Color {
-            r: self.r + (other.r - self.r) * t,
-            g: self.g + (other.g - self.g) * t,
-            b: self.b + (other.b - self.b) * t,
-            a: self.a + (other.a - self.a) * t,
-        }
+        let [sr, sg, sb, sa] = self.to_linear_rgba();
+        let [or, og, ob, oa] = other.to_linear_rgba();
+        Color::linear(
+            sr + (or - sr) * t,
+            sg + (og - sg) * t,
+            sb + (ob - sb) * t,
+            sa + (oa - sa) * t,
+        )
     }
 }
 
@@ -632,9 +634,9 @@ mod tests {
         let red = Color::linear_rgb(1.0, 0.0, 0.0);
         let blue = Color::linear_rgb(0.0, 0.0, 1.0);
         let purple = Interpolate::lerp(&red, &blue, 0.5);
-        assert!((purple.r - 0.5).abs() < 0.001);
-        assert!((purple.g - 0.0).abs() < 0.001);
-        assert!((purple.b - 0.5).abs() < 0.001);
+        assert!((purple.linear_r() - 0.5).abs() < 0.001);
+        assert!((purple.linear_g() - 0.0).abs() < 0.001);
+        assert!((purple.linear_b() - 0.5).abs() < 0.001);
     }
 
     // === Keyframe tests ===

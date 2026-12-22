@@ -943,14 +943,14 @@ fn style_apply_override_gradient_blends_stopwise() {
     let stops = mid
         .inline_gradient_ref()
         .expect("gradient survives the override");
-    assert!((stops.stops[0].color.b - 0.5).abs() < 1e-6);
-    assert!((stops.stops[1].color.b - 0.5).abs() < 1e-6);
+    assert!((stops.stops[0].color.linear_b() - 0.5).abs() < 1e-6);
+    assert!((stops.stops[1].color.linear_b() - 0.5).abs() < 1e-6);
 
     let done = base.apply_override(&hover, 1.0);
     let stops = done
         .inline_gradient_ref()
         .expect("gradient survives the override");
-    assert!((stops.stops[0].color.b - 1.0).abs() < 1e-6);
+    assert!((stops.stops[0].color.linear_b() - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -970,7 +970,7 @@ fn style_apply_override_gradient_blends_from_flat_background() {
     let stops = mid
         .inline_gradient_ref()
         .expect("override installs a gradient");
-    assert!((stops.stops[0].color.r - 0.5).abs() < 1e-6);
+    assert!((stops.stops[0].color.linear_r() - 0.5).abs() < 1e-6);
     assert_eq!(stops.stops.len(), 2);
 }
 
@@ -1030,9 +1030,9 @@ fn style_apply_override_brightness_lighten() {
 
     let result = base.apply_override(&so, 1.0);
     // Should be lightened toward white
-    assert!(result.background.r > 0.5);
-    assert!(result.background.g > 0.5);
-    assert!(result.background.b > 0.5);
+    assert!(result.background.linear_r() > 0.5);
+    assert!(result.background.linear_g() > 0.5);
+    assert!(result.background.linear_b() > 0.5);
 }
 
 #[test]
@@ -1042,9 +1042,9 @@ fn style_apply_override_brightness_darken() {
 
     let result = base.apply_override(&so, 1.0);
     // Should be darkened toward black
-    assert!(result.background.r < 0.5);
-    assert!(result.background.g < 0.5);
-    assert!(result.background.b < 0.5);
+    assert!(result.background.linear_r() < 0.5);
+    assert!(result.background.linear_g() < 0.5);
+    assert!(result.background.linear_b() < 0.5);
 }
 
 #[test]
@@ -1056,8 +1056,8 @@ fn style_apply_override_brightness_darkens_simple_gradient() {
     let so = StyleOverride::new().brightness(-0.5);
 
     let result = base.apply_override(&so, 1.0);
-    assert!(result.gradient_start_val().r < 0.5);
-    assert!(result.gradient_end_val().r < 0.8);
+    assert!(result.gradient_start_val().linear_r() < 0.5);
+    assert!(result.gradient_end_val().linear_r() < 0.8);
 }
 
 #[test]
@@ -1074,10 +1074,10 @@ fn style_apply_override_brightness_darkens_inline_gradient_stops() {
     let gradient = result
         .inline_gradient_ref()
         .expect("inline gradient preserved");
-    assert!(gradient.stops[0].color.r < 0.5);
-    assert!(gradient.stops[1].color.r < 0.8);
+    assert!(gradient.stops[0].color.linear_r() < 0.5);
+    assert!(gradient.stops[1].color.linear_r() < 0.8);
     // Alpha untouched.
-    assert_eq!(gradient.stops[0].color.a, 1.0);
+    assert_eq!(gradient.stops[0].color.alpha(), 1.0);
 }
 
 /// Gradient stops hold straight alpha, so a translucent stop lightens toward
@@ -1119,10 +1119,10 @@ fn style_apply_override_background_overlay_on_transparent_reproduces_overlay() {
     assert_eq!(at_zero, Color::TRANSPARENT);
 
     let at_half = base.apply_override(&so, 0.5).background;
-    assert!((at_half.a - 0.025).abs() < 1e-6);
-    assert!((at_half.r - 1.0).abs() < 1e-6);
-    assert!((at_half.g - 1.0).abs() < 1e-6);
-    assert!((at_half.b - 1.0).abs() < 1e-6);
+    assert!((at_half.alpha() - 0.025).abs() < 1e-6);
+    assert!((at_half.linear_r() - 1.0).abs() < 1e-6);
+    assert!((at_half.linear_g() - 1.0).abs() < 1e-6);
+    assert!((at_half.linear_b() - 1.0).abs() < 1e-6);
 
     let at_one = base.apply_override(&so, 1.0).background;
     assert_eq!(at_one, overlay);
@@ -1177,7 +1177,7 @@ fn style_apply_override_background_overlay_is_monotonic_on_opaque_and_translucen
         let hover = StyleOverride::new().background_overlay(overlay);
 
         let mut prev_luma: Option<f32> = None;
-        let mut prev_alpha = base_bg.a;
+        let mut prev_alpha = base_bg.alpha();
         let mut first_luma = 0.0;
         let mut last_luma = 0.0;
 
@@ -1185,11 +1185,11 @@ fn style_apply_override_background_overlay_is_monotonic_on_opaque_and_translucen
             let t = step as f32 / 20.0;
             let bg = base.apply_override(&hover, t).background;
             assert!(
-                bg.a + 1e-6 >= prev_alpha,
+                bg.alpha() + 1e-6 >= prev_alpha,
                 "{name}: alpha dropped at t={t:.2} ({prev_alpha} -> {})",
-                bg.a
+                bg.alpha()
             );
-            prev_alpha = bg.a;
+            prev_alpha = bg.alpha();
 
             let luma = srgb_luma_over(bg, backdrop);
             if step == 0 {
@@ -1268,8 +1268,8 @@ fn style_apply_override_saturation_desaturate() {
 
     let result = base.apply_override(&so, 1.0);
     // Should be grayscale (r ≈ g ≈ b)
-    let diff = (result.background.r - result.background.g).abs()
-        + (result.background.g - result.background.b).abs();
+    let diff = (result.background.linear_r() - result.background.linear_g()).abs()
+        + (result.background.linear_g() - result.background.linear_b()).abs();
     assert!(diff < 0.01);
 }
 
@@ -1294,10 +1294,10 @@ fn style_apply_override_interactive_button() {
     // Note: lerp(other, 1.0) may differ from `other` by 1 ULP due to float arithmetic
     let result_1 = base.apply_override(&hover, 1.0);
     let expected = Color::hex(0x60A5FA);
-    assert!((result_1.background.r - expected.r).abs() < 1e-6);
-    assert!((result_1.background.g - expected.g).abs() < 1e-6);
-    assert!((result_1.background.b - expected.b).abs() < 1e-6);
-    assert!((result_1.background.a - expected.a).abs() < 1e-6);
+    assert!((result_1.background.linear_r() - expected.linear_r()).abs() < 1e-6);
+    assert!((result_1.background.linear_g() - expected.linear_g()).abs() < 1e-6);
+    assert!((result_1.background.linear_b() - expected.linear_b()).abs() < 1e-6);
+    assert!((result_1.background.alpha() - expected.alpha()).abs() < 1e-6);
     assert_eq!(result_1.translation, [0.0, -2.0]);
     assert_eq!(result_1.text_color, Some(Color::WHITE));
 }
@@ -2317,11 +2317,14 @@ mod lerp_shadows {
         assert_eq!(mid.len(), 2);
         assert_eq!(mid[0], resting[0]);
         assert_eq!(mid[1].blur, 12.0, "geometry comes from the only real entry");
-        assert!((mid[1].color.a - 0.4).abs() < 1e-6, "alpha halfway to 0.8");
+        assert!(
+            (mid[1].color.alpha() - 0.4).abs() < 1e-6,
+            "alpha halfway to 0.8"
+        );
 
         let quarter = lerp_shadows(&focused, &resting, 0.25);
         assert!(
-            (quarter[1].color.a - 0.6).abs() < 1e-6,
+            (quarter[1].color.alpha() - 0.6).abs() < 1e-6,
             "fades out the other way"
         );
     }
@@ -2333,12 +2336,13 @@ mod lerp_shadows {
         let at_start = lerp_shadows(&from, &to, 0.0);
         assert_eq!(at_start[0], from[0]);
         assert_eq!(
-            at_start[1].color.a, 0.0,
+            at_start[1].color.alpha(),
+            0.0,
             "the extra shadow starts invisible"
         );
         assert_eq!(lerp_shadows(&from, &to, 1.0), to.to_vec());
         assert_eq!(lerp_shadows(&to, &from, 1.0)[0], from[0]);
-        assert_eq!(lerp_shadows(&to, &from, 1.0)[1].color.a, 0.0);
+        assert_eq!(lerp_shadows(&to, &from, 1.0)[1].color.alpha(), 0.0);
     }
 }
 

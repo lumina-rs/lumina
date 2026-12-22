@@ -145,7 +145,7 @@ fn check_glass_tint_lies_over_finished_glass(harness: &mut CompositorTestHarness
                     continue;
                 }
                 checked += 1;
-                let expected = over(untinted.linear(x, y), linear_rgb(tint), tint.a);
+                let expected = over(untinted.linear(x, y), linear_rgb(tint), tint.alpha());
                 assert!(
                     stores(tinted.at(x, y), expected),
                     "{name}: ({x}, {y}) reads {:?} tinted, where the tint over {:?} gives {:?}",
@@ -355,7 +355,7 @@ fn check_glass_shadows_darken_or_light_the_field(harness: &mut CompositorTestHar
                     y as f32 + 0.5 - centre[1] - offset[1],
                 ];
                 let coverage = rounded_box_shadow(half, p, softness / 2.0, [PANEL.radius; 4]);
-                over(field_rgb, color, shadow.a * coverage)
+                over(field_rgb, color, shadow.alpha() * coverage)
             } else {
                 continue;
             };
@@ -434,7 +434,7 @@ fn check_caustic_shadow_tints_from_scene_under_it(harness: &mut CompositorTestHa
             y as f32 + 0.5 - centre[1] - offset[1],
         ];
         let coverage = rounded_box_shadow(half, p, softness / 2.0, [PANEL.radius; 4]);
-        let expected = over(field(x), tint, shadow.a * coverage);
+        let expected = over(field(x), tint, shadow.alpha() * coverage);
         if !stores(frame.at(x as u32, y), expected) {
             wrong.push((x as u32, y, expected));
         }

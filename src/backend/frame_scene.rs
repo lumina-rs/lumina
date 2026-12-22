@@ -914,7 +914,7 @@ fn overlay_backdrop(
     }
     let mut style = Style::new();
     if let Some(mut color) = backdrop.color {
-        color.a *= pose.opacity;
+        color = color.with_alpha(color.alpha() * pose.opacity);
         style = style.background(color);
     }
     if backdrop.blur_radius > 0.0 {
@@ -1122,9 +1122,9 @@ mod tests {
         assert_eq!(q.position, [0.0, 0.0, OVERLAY_Z_STEP * 3.0]);
         assert_eq!(q.size, [800.0, 600.0]);
         assert!(
-            (q.style.background.a - 0.4).abs() < 1e-5,
+            (q.style.background.alpha() - 0.4).abs() < 1e-5,
             "expected alpha 0.4, got {}",
-            q.style.background.a
+            q.style.background.alpha()
         );
         assert!(q.style.backdrop);
         assert!(

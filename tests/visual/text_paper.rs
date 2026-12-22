@@ -130,7 +130,10 @@ fn encoded(linear: f32) -> f32 {
 /// How far, in levels, the stated function leaves `ink` on `paper` from the
 /// encoded blend at its worst coverage and channel.
 fn stated_shortfall(ink: Color, paper: Color) -> f32 {
-    let (ink, paper) = ([ink.r, ink.g, ink.b], [paper.r, paper.g, paper.b]);
+    let (ink, paper) = (
+        [ink.linear_r(), ink.linear_g(), ink.linear_b()],
+        [paper.linear_r(), paper.linear_g(), paper.linear_b()],
+    );
     let mut worst = 0.0_f32;
     for step in 0..=255 {
         let coverage = step as f32 / 255.0;

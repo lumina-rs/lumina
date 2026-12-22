@@ -23,9 +23,9 @@ fn harness(width: u32, height: u32) -> CompositorTestHarness {
 
 fn clear() -> wgpu::Color {
     wgpu::Color {
-        r: BG.r as f64,
-        g: BG.g as f64,
-        b: BG.b as f64,
+        r: BG.linear_r() as f64,
+        g: BG.linear_g() as f64,
+        b: BG.linear_b() as f64,
         a: 1.0,
     }
 }
@@ -331,7 +331,7 @@ fn multi_viewtree_layering() {
             .chain([layer(&scrim, 500.0)])
             .chain(modal.iter().map(|quad| layer(quad, 1000.0)))
             .collect();
-        let scene = Scene::new([BG.r, BG.g, BG.b], layers);
+        let scene = Scene::new([BG.linear_r(), BG.linear_g(), BG.linear_b()], layers);
         frame.assert_stores(1, "the modal over its scrim", |x, y| scene.at(x, y));
     }
 }

@@ -1102,13 +1102,17 @@ impl QueuedText {
             return [0.0; 4];
         }
         if let Some(paper) = self.paper {
-            return [paper.r, paper.g, paper.b, 1.0];
+            return [paper.linear_r(), paper.linear_g(), paper.linear_b(), 1.0];
         }
         let ink = self.style.map_or(self.color, |style| {
             let [r, g, b, a] = style.fill;
             Color::linear(r, g, b, a)
         });
-        let assumed = crate::math::text_blend::assumed_paper([ink.r, ink.g, ink.b]);
+        let assumed = crate::math::text_blend::assumed_paper([
+            ink.linear_r(),
+            ink.linear_g(),
+            ink.linear_b(),
+        ]);
         let [r, g, b] = assumed.paper;
         [r, g, b, assumed.strength]
     }

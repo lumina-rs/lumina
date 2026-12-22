@@ -938,7 +938,7 @@ mod tests {
         let result = base.apply_override(&so, 1.0);
         // The override multiplies the base opacity; the colour is untouched.
         assert!((result.opacity - 0.5).abs() < 0.001);
-        assert_eq!(result.background.a, 1.0);
+        assert_eq!(result.background.alpha(), 1.0);
     }
 
     #[test]
@@ -979,7 +979,7 @@ mod tests {
         assert!((result.outline_width_val() - 3.0).abs() < 0.001);
         assert!((result.outline_offset_val() - 2.0).abs() < 0.001);
         // Outline color should be Blue (lerp from default transparent)
-        assert!((result.outline_color_val().b - Color::BLUE.b).abs() < 0.001);
+        assert!((result.outline_color_val().linear_b() - Color::BLUE.linear_b()).abs() < 0.001);
     }
 
     #[test]
@@ -1002,7 +1002,7 @@ mod tests {
         let top = result.border_edges()[0].unwrap();
         assert!((top.0 - 2.0).abs() < 0.001);
         let c = top.1;
-        assert!((c.r - Color::RED.r).abs() < 0.001);
+        assert!((c.linear_r() - Color::RED.linear_r()).abs() < 0.001);
     }
 
     #[test]

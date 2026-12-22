@@ -42,10 +42,7 @@ enum SavedValue {
     Opacity(f32),
     Text(String),
     FontSize(f32),
-    TextColors {
-        style: Option<Color>,
-        content: Option<Option<Color>>,
-    },
+    TextColor(Option<Color>),
 }
 
 impl SavedValue {
@@ -75,10 +72,7 @@ impl SavedValue {
             LivePropertyField::Opacity => Self::Opacity(view.style.opacity),
             LivePropertyField::Text => Self::Text(view.text_content.as_deref()?.text.clone()),
             LivePropertyField::FontSize => Self::FontSize(view.text_content.as_deref()?.font_size),
-            LivePropertyField::TextColor => Self::TextColors {
-                style: view.style.text_color,
-                content: view.text_content.as_deref().map(|tc| tc.color),
-            },
+            LivePropertyField::TextColor => Self::TextColor(view.style.text_color),
         })
     }
 
@@ -112,13 +106,8 @@ impl SavedValue {
                     tc.font_size = s;
                 }
             }
-            Self::TextColors { style, content } => {
+            Self::TextColor(style) => {
                 view.style.text_color = style;
-                if let Some(tc_color) = content
-                    && let Some(tc) = view.text_content.as_deref_mut()
-                {
-                    tc.color = tc_color;
-                }
             }
         }
     }
@@ -368,11 +357,7 @@ fn apply_sanitized_property(view: &mut View, prop: &LiveProperty) -> bool {
             tc.font_size = *size;
         }
         LiveProperty::TextColor(c) => {
-            let color = srgba_to_color(*c);
-            view.style.text_color = Some(color);
-            if let Some(tc) = view.text_content.as_deref_mut() {
-                tc.color = Some(color);
-            }
+            view.style.text_color = Some(srgba_to_color(*c));
         }
     }
     true
@@ -391,12 +376,7 @@ fn build_style_snapshot(
     total_override_count: usize,
 ) -> LiveStyleSnapshot {
     let (border_width, border_color) = representative_border(view.style.border_edges());
-    let text_color = view
-        .text_content
-        .as_deref()
-        .and_then(|tc| tc.color)
-        .or(view.style.text_color)
-        .map(Color::to_srgba);
+    let text_color = view.style.text_color.map(Color::to_srgba);
 
     LiveStyleSnapshot {
         id: view.id().0,

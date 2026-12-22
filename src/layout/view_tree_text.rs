@@ -561,7 +561,7 @@ mod tests {
         let tree = make_tree_with_text(root, 200.0, 50.0);
         let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
-        assert!((items[0].color[0] - Color::RED.r).abs() < 0.001);
+        assert!((items[0].color[0] - Color::RED.linear_r()).abs() < 0.001);
     }
 
     #[test]
@@ -597,7 +597,7 @@ mod tests {
         let tree = make_tree_with_text(root, 200.0, 100.0);
         let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
-        assert!((items[0].color[1] - Color::GREEN.g).abs() < 0.001);
+        assert!((items[0].color[1] - Color::GREEN.linear_g()).abs() < 0.001);
     }
 
     #[test]
@@ -619,7 +619,7 @@ mod tests {
         let items = flat_text(&tree, None, true);
         assert_eq!(items.len(), 1);
         // Child's explicit BLUE should win over parent's RED
-        assert!((items[0].color[2] - Color::BLUE.b).abs() < 0.001);
+        assert!((items[0].color[2] - Color::BLUE.linear_b()).abs() < 0.001);
     }
 
     // === Inheritable Style::font_family ===

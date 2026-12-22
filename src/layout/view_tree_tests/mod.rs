@@ -93,9 +93,13 @@ fn composited_text_alpha(
 }
 
 fn is_red(q: &crate::api::Quad) -> bool {
-    q.style.background.r > 0.5 && q.style.background.g < 0.3 && q.style.background.b < 0.3
+    q.style.background.linear_r() > 0.5
+        && q.style.background.linear_g() < 0.3
+        && q.style.background.linear_b() < 0.3
 }
 
 fn is_blue(q: &crate::api::Quad) -> bool {
-    q.style.background.b > 0.5 && q.style.background.r < 0.3 && q.style.background.g < 0.3
+    q.style.background.linear_b() > 0.5
+        && q.style.background.linear_r() < 0.3
+        && q.style.background.linear_g() < 0.3
 }

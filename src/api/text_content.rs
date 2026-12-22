@@ -636,16 +636,16 @@ impl SpanStyle {
         }
         if (opacity_mult - 1.0).abs() > f32::EPSILON {
             if let Some(ref mut c) = out.color {
-                c.a *= opacity_mult;
+                *c = c.with_alpha(c.alpha() * opacity_mult);
             }
             if let Some(ref mut c) = out.background {
-                c.a *= opacity_mult;
+                *c = c.with_alpha(c.alpha() * opacity_mult);
             }
             if let Some(ref mut c) = out.underline_color {
-                c.a *= opacity_mult;
+                *c = c.with_alpha(c.alpha() * opacity_mult);
             }
             if let Some(ref mut c) = out.strikethrough_color {
-                c.a *= opacity_mult;
+                *c = c.with_alpha(c.alpha() * opacity_mult);
             }
         }
         out
@@ -713,10 +713,9 @@ impl StyledSpan {
 fn hash_opt_color(color: Option<Color>, hasher: &mut impl Hasher) {
     color.is_some().hash(hasher);
     if let Some(c) = color {
-        c.r.to_bits().hash(hasher);
-        c.g.to_bits().hash(hasher);
-        c.b.to_bits().hash(hasher);
-        c.a.to_bits().hash(hasher);
+        for ch in c.to_linear_rgba() {
+            ch.to_bits().hash(hasher);
+        }
     }
 }
 
@@ -906,17 +905,19 @@ impl RichText {
 
                 // Color
                 if let Some(color) = style.color {
-                    let r = (color.r * 255.0) as u8;
-                    let g = (color.g * 255.0) as u8;
-                    let b = (color.b * 255.0) as u8;
+                    let [r, g, b, _] = color.to_linear_rgba();
+                    let r = (r * 255.0) as u8;
+                    let g = (g * 255.0) as u8;
+                    let b = (b * 255.0) as u8;
                     inline_styles.push(format!("color: rgb({r}, {g}, {b})"));
                 }
 
                 // Background color
                 if let Some(bg) = style.background {
-                    let r = (bg.r * 255.0) as u8;
-                    let g = (bg.g * 255.0) as u8;
-                    let b = (bg.b * 255.0) as u8;
+                    let [r, g, b, _] = bg.to_linear_rgba();
+                    let r = (r * 255.0) as u8;
+                    let g = (g * 255.0) as u8;
+                    let b = (b * 255.0) as u8;
                     inline_styles.push(format!("background-color: rgb({r}, {g}, {b})"));
                 }
 
@@ -1171,7 +1172,6 @@ impl TextOverflow {
 ///
 /// let content = TextContent::new("Hello, World!")
 ///     .font_size(16.0)
-///     .color(Color::BLACK)
 ///     .align(TextAlign::Center);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
@@ -1194,11 +1194,6 @@ pub struct TextContent {
     pub font_size: f32,
     /// Line height in logical pixels, resolved from the tier and overrides.
     pub line_height: f32,
-    /// Text color. When `None`, inherits from the nearest ancestor with a
-    /// `text_color` set (via [`Style::text_color`](crate::Style::text_color) or [`View::text_color`](crate::View::text_color)),
-    /// including hover/pressed style overrides. Falls back to [`Color::BLACK`]
-    /// if no ancestor provides a color.
-    pub color: Option<Color>,
     /// Explicit horizontal alignment within the View.
     ///
     /// When `None` (default), leaf text follows the view's flex alignment on
@@ -1418,7 +1413,6 @@ impl Default for TextContent {
             overrides: TextMetricOverrides::default(),
             font_size: body.size,
             line_height: body.line_height,
-            color: None,
             align: None,
             valign: None,
             overflow: TextOverflow::default(),
@@ -1610,17 +1604,6 @@ impl TextContent {
             weight,
             letter_spacing,
         }
-    }
-
-    /// Sets the text color.
-    ///
-    /// When set, this color takes priority over inherited text color from
-    /// ancestors. When not set (default), the color is inherited from the
-    /// nearest ancestor with a `text_color`.
-    #[inline]
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
     }
 
     /// Sets the horizontal text alignment, overriding flex alignment.
@@ -1939,7 +1922,6 @@ mod tests {
         assert_eq!(content.font_size, 14.0);
         assert!((content.line_height - 14.0 * 1.4).abs() < 1e-4);
         assert_eq!(content.weight, Some(FontWeight::Normal));
-        assert_eq!(content.color, None);
         assert_eq!(content.align, None);
         assert_eq!(content.valign, None);
         assert_eq!(content.overflow, TextOverflow::Wrap { max_lines: None });
@@ -1975,14 +1957,12 @@ mod tests {
     fn builder_chain() {
         let content = TextContent::new("Hello")
             .font_size(16.0)
-            .color(Color::WHITE)
             .align(TextAlign::Center)
             .valign(TextValign::Top)
             .overflow(TextOverflow::Ellipsis);
 
         assert_eq!(content.text, "Hello");
         assert_eq!(content.font_size, 16.0);
-        assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.align, Some(TextAlign::Center));
         assert_eq!(content.valign, Some(TextValign::Top));
         assert_eq!(content.overflow, TextOverflow::Ellipsis);
@@ -2070,7 +2050,7 @@ mod tests {
     fn text_shadow_custom_color() {
         let color = Color::linear(0.0, 0.0, 0.0, 0.5);
         let shadow = TextShadow::new(color, [1.0, 1.0]);
-        assert_eq!(shadow.color.a, 0.5);
+        assert_eq!(shadow.color.alpha(), 0.5);
     }
 
     // === TextOutline Tests ===
@@ -2165,14 +2145,12 @@ mod tests {
     fn text_content_full_builder_chain() {
         let content = TextContent::new("Styled Text")
             .font_size(24.0)
-            .color(Color::WHITE)
             .centered()
             .shadow(Color::BLACK.with_alpha(0.6), [2.0, 2.0])
             .outline(Color::BLACK, 1.0);
 
         assert_eq!(content.text, "Styled Text");
         assert_eq!(content.font_size, 24.0);
-        assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.align, Some(TextAlign::Center));
         assert!(content.shadow.is_some());
         assert!(content.outline.is_some());
@@ -2449,13 +2427,11 @@ mod tests {
     fn font_family_in_builder_chain() {
         let content = TextContent::new("Styled")
             .font_size(18.0)
-            .color(Color::WHITE)
             .font_family("Inter")
             .centered();
 
         assert_eq!(content.text, "Styled");
         assert_eq!(content.font_size, 18.0);
-        assert_eq!(content.color, Some(Color::WHITE));
         assert_eq!(content.font_family, Some("Inter".to_string()));
         assert_eq!(content.align, Some(TextAlign::Center));
     }

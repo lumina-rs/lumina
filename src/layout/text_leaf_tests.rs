@@ -433,8 +433,8 @@ fn rich_text_view_propagates_scaled_and_faded_spans() {
     assert_eq!(span.range, 5..11);
     assert_eq!(span.style.font_size, Some(24.0));
     assert_eq!(span.style.letter_spacing, Some(2.0));
-    assert!((span.style.color.unwrap().a - 0.5).abs() < 1e-4);
-    assert!((span.style.background.unwrap().a - 0.4).abs() < 1e-4);
-    assert!((span.style.underline_color.unwrap().a - 0.3).abs() < 1e-4);
-    assert!((span.style.strikethrough_color.unwrap().a - 0.2).abs() < 1e-4);
+    assert!((span.style.color.unwrap().alpha() - 0.5).abs() < 1e-4);
+    assert!((span.style.background.unwrap().alpha() - 0.4).abs() < 1e-4);
+    assert!((span.style.underline_color.unwrap().alpha() - 0.3).abs() < 1e-4);
+    assert!((span.style.strikethrough_color.unwrap().alpha() - 0.2).abs() < 1e-4);
 }

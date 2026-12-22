@@ -44,7 +44,7 @@
 //! ```
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use glam::Vec2;
 
@@ -74,6 +74,8 @@ struct CursorPositionInner {
     pressure: AtomicU32,
     /// Sequence number for detecting stale reads (optional advanced use)
     sequence: AtomicU64,
+    /// Whether a real pointer position has been written (`false` on untouched `new()`).
+    active: AtomicBool,
 }
 
 impl Default for CursorPosition {
@@ -83,7 +85,12 @@ impl Default for CursorPosition {
 }
 
 impl CursorPosition {
-    /// Creates a new cursor position at (0, 0) with pressure 1.0.
+    /// Creates a new inactive cursor position at (0, 0) with pressure 1.0.
+    ///
+    /// [`is_active`](Self::is_active) returns `false` until [`update`](Self::update)
+    /// or [`update_with_pressure`](Self::update_with_pressure) is called, so
+    /// cursor-lit materials do not drift toward `(0, 0)` before the pointer enters
+    /// the window.
     pub fn new() -> Self {
         Self {
             inner: Arc::new(CursorPositionInner {
@@ -91,11 +98,12 @@ impl CursorPosition {
                 y: AtomicU32::new(0.0_f32.to_bits()),
                 pressure: AtomicU32::new(1.0_f32.to_bits()),
                 sequence: AtomicU64::new(0),
+                active: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Creates a new cursor position at the specified coordinates.
+    /// Creates a new active cursor position at the specified coordinates.
     pub fn at(x: f32, y: f32) -> Self {
         Self {
             inner: Arc::new(CursorPositionInner {
@@ -103,19 +111,21 @@ impl CursorPosition {
                 y: AtomicU32::new(y.to_bits()),
                 pressure: AtomicU32::new(1.0_f32.to_bits()),
                 sequence: AtomicU64::new(0),
+                active: AtomicBool::new(true),
             }),
         }
     }
 
     /// Updates the cursor position (call from input thread).
     ///
-    /// Uses `Release` ordering to ensure the write is visible to
-    /// the render thread's `Acquire` read.
+    /// Marks the cursor as active and uses `Release` ordering so the write is
+    /// visible to the render thread's `Acquire` read.
     #[inline]
     pub fn update(&self, x: f32, y: f32) {
-        // Store x first, then y, then bump sequence
+        // Store x and y first, then mark active and bump sequence
         self.inner.x.store(x.to_bits(), Ordering::Release);
         self.inner.y.store(y.to_bits(), Ordering::Release);
+        self.inner.active.store(true, Ordering::Release);
         self.inner.sequence.fetch_add(1, Ordering::Release);
     }
 
@@ -127,7 +137,23 @@ impl CursorPosition {
         self.inner
             .pressure
             .store(pressure.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        self.inner.active.store(true, Ordering::Release);
         self.inner.sequence.fetch_add(1, Ordering::Release);
+    }
+
+    /// Marks the cursor inactive (e.g. when the pointer leaves the window).
+    #[inline]
+    pub fn clear(&self) {
+        self.inner.active.store(false, Ordering::Release);
+        self.inner.sequence.fetch_add(1, Ordering::Release);
+    }
+
+    /// Returns `true` if a real cursor position is present (constructed via
+    /// [`at`](Self::at) or updated via [`update`](Self::update) /
+    /// [`update_with_pressure`](Self::update_with_pressure), and not cleared).
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.inner.active.load(Ordering::Acquire)
     }
 
     /// Reads the current cursor position (call from render thread).

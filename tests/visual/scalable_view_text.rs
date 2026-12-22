@@ -69,9 +69,9 @@ fn clipped(
 ) -> Frame {
     harness.compositor_mut().queue_positioned_text(text);
     let clear = wgpu::Color {
-        r: f64::from(clear.r),
-        g: f64::from(clear.g),
-        b: f64::from(clear.b),
+        r: f64::from(clear.linear_r()),
+        g: f64::from(clear.linear_g()),
+        b: f64::from(clear.linear_b()),
         a: 1.0,
     };
     Frame::new(
@@ -137,7 +137,11 @@ fn scalable_view_text_rendering() {
 
         frame.assert_stores(1, "white SDF glyphs over the card", |x, y| {
             let c = sdf.at(i64::from(x), i64::from(y));
-            Some(over([card.r, card.g, card.b], [1.0; 3], c))
+            Some(over(
+                [card.linear_r(), card.linear_g(), card.linear_b()],
+                [1.0; 3],
+                c,
+            ))
         });
 
         let pixels = || (0..i64::from(H)).flat_map(|y| (0..i64::from(W)).map(move |x| (x, y)));

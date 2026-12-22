@@ -72,9 +72,9 @@ where
     queue(harness.compositor_mut());
     let (width, height) = harness.dimensions();
     let clear = wgpu::Color {
-        r: f64::from(clear.r),
-        g: f64::from(clear.g),
-        b: f64::from(clear.b),
+        r: f64::from(clear.linear_r()),
+        g: f64::from(clear.linear_g()),
+        b: f64::from(clear.linear_b()),
         a: 1.0,
     };
     Frame::new(

@@ -229,6 +229,40 @@ fn own_style_text_color_applies_without_interaction_state() {
 }
 
 #[test]
+fn view_text_color_inherits_css_style_to_descendants() {
+    let inherited_child = View::new().text("inherited").font_size(14.0);
+    let override_child = View::new()
+        .text("overridden")
+        .font_size(14.0)
+        .text_color(Color::BLUE);
+    let inherited_id = inherited_child.id();
+    let override_id = override_child.id();
+
+    let parent = View::new()
+        .text_color(Color::GREEN)
+        .style(Style::new().width(300.0).height(120.0))
+        .child(inherited_child)
+        .child(override_child);
+    assert!(parent.text_content().is_none());
+
+    let mut tree = ViewTree::new(parent).expect("failed to create view tree");
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(300.0, 120.0, &mut measurer)
+        .unwrap();
+
+    let items = tree.generate_positioned_text(None);
+    let find = |id| {
+        items
+            .iter()
+            .find(|t| t.view_id == id)
+            .expect("positioned text")
+            .color
+    };
+    assert_eq!(find(inherited_id), Color::GREEN.to_linear_rgba());
+    assert_eq!(find(override_id), Color::BLUE.to_linear_rgba());
+}
+
+#[test]
 fn text_scalable_flag_reaches_positioned_text() {
     // View::text_scalable() must survive layout and land on PositionedText —
     // the compositor partitions its SDF lane on exactly this field.
@@ -899,7 +933,7 @@ fn view_tree_generate_quads_with_opacity_transform() {
     assert_eq!(quads.len(), 1);
     // The fade is the quad's opacity; its colour is as authored.
     assert_eq!(quads[0].style.opacity, 0.5);
-    assert_eq!(quads[0].style.background.a, 1.0);
+    assert_eq!(quads[0].style.background.alpha(), 1.0);
 }
 
 #[test]

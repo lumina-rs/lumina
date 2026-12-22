@@ -255,9 +255,9 @@ fn assert_paints(frame: &[u8], paints: &[Paint], levels: u8, what: &str) {
                     let mix =
                         |top: f32, bottom: f32| top * paint.alpha + bottom * (1.0 - paint.alpha);
                     Color::linear(
-                        mix(paint.color.r, under.r),
-                        mix(paint.color.g, under.g),
-                        mix(paint.color.b, under.b),
+                        mix(paint.color.linear_r(), under.linear_r()),
+                        mix(paint.color.linear_g(), under.linear_g()),
+                        mix(paint.color.linear_b(), under.linear_b()),
                         1.0,
                     )
                 });

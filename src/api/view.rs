@@ -301,8 +301,16 @@ impl View {
     }
 
     /// Sets the style for this view.
+    ///
+    /// If [`View::text_color`](Self::text_color) was already called on this
+    /// view and `style.text_color` is `None`, the previously set text color is
+    /// preserved so builder chains can put `.text_color(...)` before or after
+    /// `.style(...)` freely.
     #[inline]
-    pub fn style(mut self, style: Style) -> Self {
+    pub fn style(mut self, mut style: Style) -> Self {
+        if style.text_color.is_none() {
+            style.text_color = self.style.text_color;
+        }
         self.style = style;
         self
     }
@@ -1086,6 +1094,12 @@ impl View {
     #[inline]
     pub fn child_views(&self) -> &[View] {
         &self.children
+    }
+
+    /// Returns a reference to this view's [`Style`].
+    #[inline]
+    pub fn get_style(&self) -> &Style {
+        &self.style
     }
 
     /// Sets a stable key for this view.

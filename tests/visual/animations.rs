@@ -43,16 +43,20 @@ fn srgb8(linear: f32) -> u8 {
 
 /// The sRGB bytes an sRGB target stores for the opaque `color`.
 fn encode(color: Color) -> [u8; 3] {
-    [srgb8(color.r), srgb8(color.g), srgb8(color.b)]
+    [
+        srgb8(color.linear_r()),
+        srgb8(color.linear_g()),
+        srgb8(color.linear_b()),
+    ]
 }
 
 /// The sRGB bytes of `color` at `alpha` over the opaque `ground`, blended in
 /// linear light as an sRGB target blends.
 fn over(color: Color, alpha: f32, ground: Color) -> [u8; 3] {
     encode(Color::linear(
-        color.r * alpha + ground.r * (1.0 - alpha),
-        color.g * alpha + ground.g * (1.0 - alpha),
-        color.b * alpha + ground.b * (1.0 - alpha),
+        color.linear_r() * alpha + ground.linear_r() * (1.0 - alpha),
+        color.linear_g() * alpha + ground.linear_g() * (1.0 - alpha),
+        color.linear_b() * alpha + ground.linear_b() * (1.0 - alpha),
         1.0,
     ))
 }

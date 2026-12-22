@@ -331,7 +331,7 @@ impl Filter {
                     o.to_bits().hash(hasher);
                 }
                 blur.to_bits().hash(hasher);
-                for c in [color.r, color.g, color.b, color.a] {
+                for c in color.to_linear_rgba() {
                     c.to_bits().hash(hasher);
                 }
             }

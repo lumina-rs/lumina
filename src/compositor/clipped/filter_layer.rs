@@ -697,7 +697,7 @@ impl Compositor {
                                 width: rtt_w,
                                 height: rtt_h,
                                 offset: [offset[0] * scale, offset[1] * scale],
-                                color: [color.r, color.g, color.b, color.a],
+                                color: color.to_linear_rgba(),
                                 filter_space: chain.filter_space,
                             },
                         );

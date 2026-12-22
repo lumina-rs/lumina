@@ -33,7 +33,7 @@ fn glass_fits_round_trip_through_quad_material() {
             assert_eq!(cfg.vibrancy, fit.vibrancy, "{label}");
             assert_eq!(cfg.brightness, fit.brightness, "{label}");
             assert_eq!(cfg.effect_strength, fit.effect_strength, "{label}");
-            assert_eq!(cfg.glass_fill_color.a, fit.fill_alpha, "{label}");
+            assert_eq!(cfg.glass_fill_color.alpha(), fit.fill_alpha, "{label}");
             assert_eq!(
                 cfg.filter_space,
                 crate::backend::BlendSpace::Srgb,

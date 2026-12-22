@@ -143,7 +143,7 @@ impl Shadowed {
                 over(
                     c,
                     linear_rgb(s.color),
-                    s.color.a * self.blurred(p, s, s.spread),
+                    s.color.alpha() * self.blurred(p, s, s.spread),
                 )
             })
         } else {
@@ -151,7 +151,7 @@ impl Shadowed {
                 .filter(|s| s.inset)
                 .fold(linear_rgb(self.fill), |c, s| {
                     let lit = self.blurred(p, s, -s.spread);
-                    over(c, linear_rgb(s.color), s.color.a * (1.0 - lit))
+                    over(c, linear_rgb(s.color), s.color.alpha() * (1.0 - lit))
                 })
         })
     }

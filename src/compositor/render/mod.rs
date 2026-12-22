@@ -69,13 +69,14 @@ impl Compositor {
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> SdfFrameUniforms {
         let uniforms = match (self.state.cursor_smoothing.as_mut(), cursor) {
-            (Some(smoother), Some(cursor)) => {
+            (Some(smoother), Some(cursor)) if cursor.is_active() => {
                 let (raw_x, raw_y, pressure) = cursor.read_with_pressure();
                 let (x, y) = smoother.sample(raw_x, raw_y, time);
                 let mut uniforms = SdfFrameUniforms::new(viewport_size, time, None);
                 uniforms.cursor_x = x;
                 uniforms.cursor_y = y;
                 uniforms.cursor_pressure = pressure;
+                uniforms.flags |= SdfFrameUniforms::FLAG_CURSOR_ACTIVE;
                 uniforms
             }
             _ => SdfFrameUniforms::new(viewport_size, time, cursor),

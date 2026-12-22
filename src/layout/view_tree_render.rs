@@ -2273,7 +2273,7 @@ mod tests {
         assert!((outline.style.outline_width_val() - 6.0).abs() < 1e-6);
         assert!((outline.style.outline_offset_val() - 10.0).abs() < 1e-6);
         assert!((outline.style.opacity - 0.5).abs() < 1e-6);
-        assert_eq!(outline.style.outline_color_val().a, 1.0);
+        assert_eq!(outline.style.outline_color_val().alpha(), 1.0);
     }
 
     // ==========================================================================

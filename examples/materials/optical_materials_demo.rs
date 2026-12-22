@@ -215,10 +215,10 @@ impl OpticalMaterialsApp {
 
             let base_color = if is_selected {
                 Color::srgba(
-                    (preset.fill_color.r * 1.1).min(1.0),
-                    (preset.fill_color.g * 1.1).min(1.0),
-                    (preset.fill_color.b * 1.1).min(1.0),
-                    preset.fill_color.a,
+                    (preset.fill_color.linear_r() * 1.1).min(1.0),
+                    (preset.fill_color.linear_g() * 1.1).min(1.0),
+                    (preset.fill_color.linear_b() * 1.1).min(1.0),
+                    preset.fill_color.alpha(),
                 )
             } else {
                 preset.fill_color

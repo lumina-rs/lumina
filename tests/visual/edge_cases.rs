@@ -397,7 +397,7 @@ fn backdrop_regions_at_the_frames_edges_blur_what_it_holds() {
     // lower-left region: ten pixels either side of it differ by a fraction
     // of the sharp step.
     let red = |x: u32| f32::from(at_edge.at(x, 181)[0]);
-    let step = f32::from(srgb_byte(yellow.r)) - f32::from(srgb_byte(blue.r));
+    let step = f32::from(srgb_byte(yellow.linear_r())) - f32::from(srgb_byte(blue.linear_r()));
     assert!(
         (red(61) - red(51)).abs() < step / 2.0,
         "the frost blurs the square's edge: red {} then {} across it, where the sharp step is {step}",

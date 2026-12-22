@@ -93,7 +93,8 @@ fn border_gradient_sets_a_uniform_border_width() {
         .expect("border_gradient must produce a uniform border");
     assert_eq!(width, 3.0);
     assert_eq!(
-        color.a, 0.0,
+        color.alpha(),
+        0.0,
         "edge colour stays transparent so the gradient shows on its own"
     );
     assert!(style.border_gradient_def().is_some());

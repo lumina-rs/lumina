@@ -1337,7 +1337,7 @@ fn view_tree_outline_only_view() {
 
     // Should be the outline clone of an element that paints nothing itself
     assert!(quads[0].style.is_outline_only());
-    assert_eq!(quads[0].style.background.a, 0.0);
+    assert_eq!(quads[0].style.background.alpha(), 0.0);
     assert!(!quads[0].style.has_visible_border());
 }
 

@@ -714,12 +714,16 @@ fn suppressed_shadowed_view_casts_no_shadow() {
 
     let casts_shadow = |quad: &Quad| {
         quad.style.opacity > 0.0
-            && (quad.style.box_shadows().iter().any(|s| s.color.a > 0.0)
+            && (quad
+                .style
+                .box_shadows()
+                .iter()
+                .any(|s| s.color.alpha() > 0.0)
                 || quad
                     .style
                     .inline_material
                     .as_ref()
-                    .is_some_and(|m| m.shadows().iter().any(|s| s.color.a > 0.0)))
+                    .is_some_and(|m| m.shadows().iter().any(|s| s.color.alpha() > 0.0)))
     };
     assert!(
         scene
@@ -1188,7 +1192,10 @@ fn text_takes_the_nearest_solid_fill_under_it_as_its_paper() {
         papers(root),
         [
             ("on the window".to_string(), Some([1.0; 3])),
-            ("on the button".to_string(), Some([blue.r, blue.g, blue.b])),
+            (
+                "on the button".to_string(),
+                Some([blue.linear_r(), blue.linear_g(), blue.linear_b()])
+            ),
             ("on itself".to_string(), Some([0.0; 3])),
         ]
     );

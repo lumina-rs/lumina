@@ -66,7 +66,10 @@ impl<'a> Layer<'a> {
                 } else {
                     return None;
                 };
-                Some(([color.r, color.g, color.b], color.a * coverage))
+                Some((
+                    [color.linear_r(), color.linear_g(), color.linear_b()],
+                    color.alpha() * coverage,
+                ))
             }),
         }
     }

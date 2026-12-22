@@ -6,7 +6,7 @@
 //! knows that colour wherever text sits on solid fills, which is most of an
 //! interface, and carries it down the tree as it goes.
 
-use crate::api::{Color, Style};
+use crate::api::Style;
 
 /// The paper `style`'s fill leaves for whatever is drawn over it, given the
 /// paper `beneath` the view. `style` is the view's effective style, its
@@ -29,7 +29,7 @@ pub(super) fn paper_over(style: &Style, beneath: Option<[f32; 3]>) -> Option<[f3
     if varies {
         return None;
     }
-    let Color { r, g, b, a } = style.background;
+    let [r, g, b, a] = style.background.to_linear_rgba();
     let fill = [r, g, b];
     let alpha = (a * style.opacity).clamp(0.0, 1.0);
     if alpha <= 0.0 {
@@ -44,12 +44,12 @@ pub(super) fn paper_over(style: &Style, beneath: Option<[f32; 3]>) -> Option<[f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::TextureId;
+    use crate::api::{Color, TextureId};
 
     const WHITE: [f32; 3] = [1.0; 3];
 
     fn rgb(color: Color) -> [f32; 3] {
-        [color.r, color.g, color.b]
+        [color.linear_r(), color.linear_g(), color.linear_b()]
     }
 
     #[test]

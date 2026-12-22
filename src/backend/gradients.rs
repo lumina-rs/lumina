@@ -237,16 +237,15 @@ impl GradientDefinition {
             .stops
             .iter()
             .zip(&to.stops)
-            .map(|(a, b)| GradientStop {
-                color: Color {
-                    r: mix(a.color.r, b.color.r),
-                    g: mix(a.color.g, b.color.g),
-                    b: mix(a.color.b, b.color.b),
-                    a: mix(a.color.a, b.color.a),
-                },
-                position: mix(a.position, b.position),
-                easing: mix(a.easing, b.easing),
-                _padding: [0.0; 2],
+            .map(|(a, b)| {
+                let [ar, ag, ab, aa] = a.color.to_linear_rgba();
+                let [br, bg, bb, ba] = b.color.to_linear_rgba();
+                GradientStop {
+                    color: Color::linear(mix(ar, br), mix(ag, bg), mix(ab, bb), mix(aa, ba)),
+                    position: mix(a.position, b.position),
+                    easing: mix(a.easing, b.easing),
+                    _padding: [0.0; 2],
+                }
             })
             .collect();
         Self {
@@ -1385,7 +1384,7 @@ mod tests {
         let mid = from.lerp(&to, 0.5);
         assert_eq!(mid.stops.len(), 2);
         for stop in &mid.stops {
-            assert!((stop.color.r - 0.5).abs() < 1e-6);
+            assert!((stop.color.linear_r() - 0.5).abs() < 1e-6);
         }
         assert_eq!(mid.gradient_type, from.gradient_type);
     }

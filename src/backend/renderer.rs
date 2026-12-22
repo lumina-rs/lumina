@@ -2167,6 +2167,10 @@ impl<'window> Renderer<'window> {
                 self.cursor.update(x, y);
                 true
             }
+            winit::event::WindowEvent::CursorLeft { .. } => {
+                self.cursor.clear();
+                true
+            }
             winit::event::WindowEvent::Touch(touch) => {
                 // A finger is the pointer on touch platforms: keep the
                 // late-latching cursor at the contact point so hover-driven

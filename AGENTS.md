@@ -454,7 +454,7 @@ See `docs/implementation_plans/` for active plans; fully finished plans live in 
 
 An MCP server in `lumina-devtools` (`<workspace>/lumina-devtools`) lets an agent drive a running app: list its elements, click, type, press keys and read back its frame. It drives an app that hosts the devtools server (`lumina_devtools::DevToolsServer`, a WebSocket on port 9229). lumina-ui's app runner hosts it under lumina-ui's `devtools` feature, so every lumina-ui app and example can be driven.
 
-**A lumina example cannot be driven.** `lumina-devtools` depends on lumina, so lumina cannot depend on it, and `AppLoop` hosts only the in-process F12 inspector. `launch` on a lumina example opens its window and reports that devtools is not available, with the `devtools` feature or with `devtools-server`. Verify a change to a lumina example or to the engine this way instead:
+**A lumina example cannot be driven.** `lumina-devtools` depends on lumina, so lumina cannot depend on it, and `AppLoop` hosts only the in-process F12 inspector. `launch` on a lumina example opens its window and reports that devtools is not available, even with the `devtools` feature. Verify a change to a lumina example or to the engine this way instead:
 
 - **How it looks at rest:** render the example's own frame windowlessly with `cargo run --release --example <example> -- --snap /tmp/<example>.png --scale 2` (add `--after-ms <ms>` for animated demos) and look at the image.
 - **How it behaves:** tests that send input through the tree's dispatch (`handle_key_event`, `handle_pointer_event`) and tick the springs, as `src/layout/pointer_bubbling_tests.rs` does, and a visual test for what it draws.

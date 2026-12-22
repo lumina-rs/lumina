@@ -1064,7 +1064,7 @@ fn compositor_edit_info_caret_zero_alpha_is_preserved() {
     let queued = &compositor.state.text.queued_text[0];
     let caret = queued.edit_info.as_ref().unwrap().caret.as_ref().unwrap();
     // Alpha should be preserved as 0.0 — the renderer checks this
-    assert!((caret.color.a - 0.0).abs() < f32::EPSILON);
+    assert!((caret.color.alpha() - 0.0).abs() < f32::EPSILON);
 }
 
 /// Repeated direct-path renders with per-frame-unique appearances must not

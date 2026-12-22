@@ -107,7 +107,10 @@ fn every_tier_in_the_neutral_ramp() {
 
     // Every pixel is the ink laid over the paper at some coverage, read back
     // as the nearest point on that line in linear light.
-    let (paper, ink) = ([PAPER.r, PAPER.g, PAPER.b], [INK.r, INK.g, INK.b]);
+    let (paper, ink) = (
+        [PAPER.linear_r(), PAPER.linear_g(), PAPER.linear_b()],
+        [INK.linear_r(), INK.linear_g(), INK.linear_b()],
+    );
     let span: Vec<f32> = (0..3).map(|i| ink[i] - paper[i]).collect();
     let coverage = |x: u32, y: u32| {
         let pixel = frame.linear(x, y);

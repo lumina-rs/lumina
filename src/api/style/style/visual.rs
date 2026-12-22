@@ -460,7 +460,7 @@ impl Style {
     /// paints nothing emits no quad, whatever its size.
     #[inline]
     pub fn paints(&self) -> bool {
-        self.background.a > 0.0
+        self.background.alpha() > 0.0
             || self.backdrop
             || self.has_visible_border()
             || self.material_id > 0
@@ -487,7 +487,7 @@ impl Style {
 
     #[inline]
     fn edge_visible(edge: Option<(f32, Color)>) -> bool {
-        matches!(edge, Some((w, c)) if w > 0.0 && c.a > 0.0)
+        matches!(edge, Some((w, c)) if w > 0.0 && c.alpha() > 0.0)
     }
 
     /// Sets a single drop shadow, replacing any existing shadow list.
@@ -1123,11 +1123,13 @@ impl Style {
         self
     }
 
-    /// Sets the default text color for this view's text content.
+    /// Sets the inherited text color for this view and its descendants.
     ///
-    /// When set, this overrides the TextContent.color during rendering.
-    /// Useful for interactive states that need to change text color on
-    /// hover, press, or disabled states.
+    /// Descendants without their own `text_color` inherit this color (CSS
+    /// `color` semantics). [`View::text_color`](crate::View::text_color) is a
+    /// shorthand that sets this same field. Useful for containers and
+    /// interactive states that change text color on hover, press, or disabled
+    /// states.
     ///
     /// # Example
     ///

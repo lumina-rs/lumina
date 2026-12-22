@@ -159,12 +159,7 @@ impl Compositor {
                 let mut ts = TextStyle::new().fill(item.color);
 
                 if let Some(shadow) = &item.shadow {
-                    let shadow_color = [
-                        shadow.color.r,
-                        shadow.color.g,
-                        shadow.color.b,
-                        shadow.color.a,
-                    ];
+                    let shadow_color = shadow.color.to_linear_rgba();
                     if shadow.blur > 0.0 {
                         ts = ts.shadow_blur(shadow_color, shadow.offset, shadow.blur);
                     } else {
@@ -173,12 +168,7 @@ impl Compositor {
                 }
 
                 if let Some(outline) = &item.outline {
-                    let outline_color = [
-                        outline.color.r,
-                        outline.color.g,
-                        outline.color.b,
-                        outline.color.a,
-                    ];
+                    let outline_color = outline.color.to_linear_rgba();
                     ts = ts.outline(outline_color, outline.width);
                 }
 

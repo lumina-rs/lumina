@@ -211,7 +211,7 @@ impl MaterialDef {
 
         // Add border if specified
         if let Some((width, color)) = self.border
-            && color.a > 0.0
+            && color.alpha() > 0.0
         {
             mat = mat.border(width, color);
         }

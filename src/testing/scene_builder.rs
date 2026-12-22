@@ -378,9 +378,9 @@ mod tests {
     #[test]
     fn test_hsv_to_color() {
         let red = hsv_to_color(0.0, 1.0, 1.0);
-        assert!((red.r - 1.0).abs() < 0.01);
-        assert!(red.g < 0.01);
-        assert!(red.b < 0.01);
+        assert!((red.linear_r() - 1.0).abs() < 0.01);
+        assert!(red.linear_g() < 0.01);
+        assert!(red.linear_b() < 0.01);
     }
 
     #[test]
@@ -388,8 +388,8 @@ mod tests {
         let black = Color::BLACK;
         let white = Color::WHITE;
         let mid = lerp_color(black, white, 0.5);
-        assert!((mid.r - 0.5).abs() < 0.01);
-        assert!((mid.g - 0.5).abs() < 0.01);
-        assert!((mid.b - 0.5).abs() < 0.01);
+        assert!((mid.linear_r() - 0.5).abs() < 0.01);
+        assert!((mid.linear_g() - 0.5).abs() < 0.01);
+        assert!((mid.linear_b() - 0.5).abs() < 0.01);
     }
 }

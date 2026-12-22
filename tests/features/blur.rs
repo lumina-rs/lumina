@@ -116,8 +116,8 @@ fn backdrop_config_reduced_transparency() {
     let fallback = config
         .solid_fallback_color
         .expect("the config names its fallback");
-    assert!((fallback.r - 0.9).abs() < 0.01);
-    assert!((fallback.a - 0.95).abs() < 0.01);
+    assert!((fallback.linear_r() - 0.9).abs() < 0.01);
+    assert!((fallback.alpha() - 0.95).abs() < 0.01);
 }
 
 // ============================================================================

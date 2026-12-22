@@ -267,8 +267,10 @@ struct FrameUniforms {
     debug_mode: u32,             // 0=none, 1=z_heatmap, 2=layer, 3=material, 4=wireframe
     blend_space: u32,            // 1 = raw (non-sRGB) target: encode output; 0 = sRGB view
     scale: f32,                  // Display scale factor (logical px -> physical px)
-    _pad_debug_c: u32,
+    flags: u32,                  // Bit 0 = FRAME_FLAG_CURSOR_ACTIVE
 }
+
+const FRAME_FLAG_CURSOR_ACTIVE: u32 = 1u;
 
 @group(2) @binding(0)
 var<uniform> frame: FrameUniforms;
@@ -736,7 +738,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         select(0.0, 1.0, outline_only),
         0.0,
     );
-    if (*mat).lighting_mode == LIGHTING_CURSOR {
+    if (*mat).lighting_mode == LIGHTING_CURSOR && (frame.flags & FRAME_FLAG_CURSOR_ACTIVE) != 0u {
         let cursor_phys = vec2<f32>(frame.cursor_x, frame.cursor_y) * frame.scale;
         out.cursor_local = project_cursor_to_quad(plane, origin_2d, instance.quad_size, cursor_phys);
     } else {
@@ -1892,7 +1894,10 @@ fn get_effective_light_position(
     if lighting_mode == LIGHTING_STATIC {
         return base_light_pos;
     } else if lighting_mode == LIGHTING_CURSOR {
-        return mix(base_light_pos, cursor_local, lighting_strength);
+        if (frame.flags & FRAME_FLAG_CURSOR_ACTIVE) != 0u {
+            return mix(base_light_pos, cursor_local, lighting_strength);
+        }
+        return base_light_pos;
     } else {
         // Animated mode: subtle circular motion
         let t = frame.time * 0.5;

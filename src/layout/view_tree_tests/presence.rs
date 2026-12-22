@@ -354,7 +354,10 @@ fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
     let ghost = find_quad(&scene, is_blue).expect("ghost renders after removal");
     assert_eq!(ghost.position[0], live_b.position[0]);
     assert_eq!(ghost.position[1], live_b.position[1]);
-    assert_eq!(ghost.style.background.a, live_b.style.background.a);
+    assert_eq!(
+        ghost.style.background.alpha(),
+        live_b.style.background.alpha()
+    );
 
     // Mid-exit: a fade away-state premultiplies the ghost's alpha by the
     // spring's progress.
@@ -375,7 +378,8 @@ fn presence_ghost_replays_frozen_quad_then_fades_then_expires() {
     );
     assert_eq!(ghost.position[0], live_b.position[0]);
     assert_eq!(
-        ghost.style.background.a, live_b.style.background.a,
+        ghost.style.background.alpha(),
+        live_b.style.background.alpha(),
         "flattened content keeps full alpha"
     );
 
@@ -621,7 +625,7 @@ fn presence_ghost_moves_its_own_filter_layer() {
             }))
     };
     let (live, ghost, slid) = ghost_mid_slide(cards);
-    let b_card = |q: &crate::api::Quad| q.style.background.r > 0.5 && q.position[0] > 50.0;
+    let b_card = |q: &crate::api::Quad| q.style.background.linear_r() > 0.5 && q.position[0] > 50.0;
     let b_chip = |q: &crate::api::Quad| is_blue(q) && q.position[0] > 50.0;
 
     assert_eq!(
@@ -830,7 +834,8 @@ fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
     let layer_opacity = |scene: &crate::layout::SceneOutput| {
         let (layer, quad) = faded_quad(scene, is_red).expect("entering a renders in a fade region");
         assert_eq!(
-            quad.style.background.a, 1.0,
+            quad.style.background.alpha(),
+            1.0,
             "the layer's content keeps full alpha"
         );
         layer.opacity
@@ -855,7 +860,7 @@ fn presence_pure_fade_stays_fresh_through_the_cached_scene_path() {
     let scene = tree.generate_clipped_scene(&state, 0.0);
     assert!(faded_quad(&scene, is_red).is_none());
     let quad = find_quad(&scene, is_red).expect("settled a renders inline");
-    assert_eq!(quad.style.background.a, 1.0);
+    assert_eq!(quad.style.background.alpha(), 1.0);
 }
 
 #[test]

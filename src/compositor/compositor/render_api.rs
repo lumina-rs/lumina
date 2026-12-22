@@ -129,10 +129,10 @@ impl Compositor {
         let wgpu_clear_color = clear_color
             .map(|c| {
                 self.resolved_clear_color(wgpu::Color {
-                    r: c.r as f64,
-                    g: c.g as f64,
-                    b: c.b as f64,
-                    a: c.a as f64,
+                    r: c.linear_r() as f64,
+                    g: c.linear_g() as f64,
+                    b: c.linear_b() as f64,
+                    a: c.alpha() as f64,
                 })
             })
             .unwrap_or(wgpu::Color::TRANSPARENT);

@@ -74,6 +74,7 @@ impl From<CacheKey> for GlyphKey {
 
 /// Where a glyph sits in an atlas, in texels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GlyphLocation {
     /// Left edge
     pub x: u32,
@@ -120,6 +121,7 @@ impl GlyphLocation {
 /// the glyph's pen position, so a glyph the atlas holds draws without being
 /// rasterized again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AtlasGlyph {
     /// Where the glyph's texels are.
     pub location: GlyphLocation,

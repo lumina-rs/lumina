@@ -731,7 +731,8 @@ fn format_px(v: f32) -> String {
 /// [`parse_hex_color`].
 fn color_to_hex(c: Color) -> String {
     let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let (r, g, b, a) = (to_u8(c.r), to_u8(c.g), to_u8(c.b), to_u8(c.a));
+    let [r, g, b, a] = c.to_linear_rgba();
+    let (r, g, b, a) = (to_u8(r), to_u8(g), to_u8(b), to_u8(a));
     if a == 255 {
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {
@@ -1255,33 +1256,33 @@ mod tests {
     #[test]
     fn test_parse_hex_color_rgb() {
         let color = parse_hex_color("#f00");
-        assert!((color.r - 1.0).abs() < 0.01);
-        assert!((color.g - 0.0).abs() < 0.01);
-        assert!((color.b - 0.0).abs() < 0.01);
-        assert!((color.a - 1.0).abs() < 0.01);
+        assert!((color.linear_r() - 1.0).abs() < 0.01);
+        assert!((color.linear_g() - 0.0).abs() < 0.01);
+        assert!((color.linear_b() - 0.0).abs() < 0.01);
+        assert!((color.alpha() - 1.0).abs() < 0.01);
     }
 
     #[test]
     fn test_parse_hex_color_rrggbb() {
         let color = parse_hex_color("#00ff00");
-        assert!((color.r - 0.0).abs() < 0.01);
-        assert!((color.g - 1.0).abs() < 0.01);
-        assert!((color.b - 0.0).abs() < 0.01);
+        assert!((color.linear_r() - 0.0).abs() < 0.01);
+        assert!((color.linear_g() - 1.0).abs() < 0.01);
+        assert!((color.linear_b() - 0.0).abs() < 0.01);
     }
 
     #[test]
     fn test_parse_hex_color_rrggbbaa() {
         let color = parse_hex_color("#ff000080");
-        assert!((color.r - 1.0).abs() < 0.01);
-        assert!((color.a - 0.5).abs() < 0.02);
+        assert!((color.linear_r() - 1.0).abs() < 0.01);
+        assert!((color.alpha() - 0.5).abs() < 0.02);
     }
 
     #[test]
     fn test_parse_hex_color_invalid_returns_magenta() {
         let color = parse_hex_color("invalid");
-        assert!((color.r - 1.0).abs() < 0.01);
-        assert!((color.g - 0.0).abs() < 0.01);
-        assert!((color.b - 1.0).abs() < 0.01);
+        assert!((color.linear_r() - 1.0).abs() < 0.01);
+        assert!((color.linear_g() - 0.0).abs() < 0.01);
+        assert!((color.linear_b() - 1.0).abs() < 0.01);
     }
 
     #[test]
@@ -1292,7 +1293,7 @@ mod tests {
         };
 
         let color = resolve_color("$primary", &palette);
-        assert!((color.r - 1.0).abs() < 0.01);
+        assert!((color.linear_r() - 1.0).abs() < 0.01);
     }
 
     // ==================== Dimension Parsing Tests ====================
@@ -1752,7 +1753,7 @@ mod tests {
         let palette = ColorPalette::default();
         let style = def.to_style(&palette);
 
-        assert!((style.background.r - 1.0).abs() < 0.01);
+        assert!((style.background.linear_r() - 1.0).abs() < 0.01);
     }
 
     #[test]
@@ -1816,7 +1817,7 @@ mod tests {
         assert_eq!(style.box_shadows().len(), 1);
         let shadow = style.box_shadows()[0];
         assert!((shadow.blur - 16.0).abs() < 0.01);
-        assert!((shadow.color.a - 0.5).abs() < 0.02);
+        assert!((shadow.color.alpha() - 0.5).abs() < 0.02);
         assert_eq!(shadow.offset, [4.0, 8.0]);
     }
 
@@ -1835,7 +1836,7 @@ mod tests {
         assert_eq!(outer.offset, [0.0, 6.0]);
         assert!((outer.blur - 8.0).abs() < 0.01);
         assert_eq!(outer.spread, 0.0);
-        assert!((outer.color.a - 0.3).abs() < 0.02); // 0x4d ≈ 0.30
+        assert!((outer.color.alpha() - 0.3).abs() < 0.02); // 0x4d ≈ 0.30
 
         let inset = style.box_shadows()[1];
         assert!(inset.inset);
@@ -1860,7 +1861,7 @@ mod tests {
         let s = style.box_shadows()[0];
         assert_eq!(s.offset, [0.0, 8.0]);
         assert!((s.blur - 12.0).abs() < 0.01);
-        assert!((s.color.r - 1.0).abs() < 0.01 && s.color.g < 0.01); // $error → red
+        assert!((s.color.linear_r() - 1.0).abs() < 0.01 && s.color.linear_g() < 0.01); // $error → red
     }
 
     #[test]
@@ -2043,6 +2044,6 @@ mod tests {
 
         let (bw, bc) = style.uniform_border().expect("should have uniform border");
         assert!((bw - 2.0).abs() < 0.01);
-        assert!((bc.r - 1.0).abs() < 0.01);
+        assert!((bc.linear_r() - 1.0).abs() < 0.01);
     }
 }

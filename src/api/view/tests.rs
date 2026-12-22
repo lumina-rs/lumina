@@ -245,18 +245,42 @@ fn view_line_height_creates_text_content_if_missing() {
 }
 
 #[test]
-fn view_text_color_sets_color() {
+fn view_text_color_sets_style_color() {
     let red = Color::linear_rgb(1.0, 0.0, 0.0);
     let view = View::new().text("Test").text_color(red);
-    let tc = view.text_content().expect("should have text content");
-    assert_eq!(tc.color, Some(red));
+    assert_eq!(view.style.text_color, Some(red));
 }
 
 #[test]
-fn view_text_color_creates_text_content_if_missing() {
+fn view_text_color_does_not_allocate_text_content() {
     let blue = Color::linear_rgb(0.0, 0.0, 1.0);
     let view = View::new().text_color(blue);
-    assert!(view.text_content().is_some());
+    assert!(view.text_content().is_none());
+    assert_eq!(view.style.text_color, Some(blue));
+}
+
+#[test]
+fn view_style_preserves_earlier_text_color_unless_overridden() {
+    let red = Color::linear_rgb(1.0, 0.0, 0.0);
+    let blue = Color::linear_rgb(0.0, 0.0, 1.0);
+
+    let preserved = View::new()
+        .text("Test")
+        .text_color(red)
+        .style(Style::new().pointer_events(false));
+    assert_eq!(preserved.style.text_color, Some(red));
+    assert!(!preserved.style.pointer_events);
+
+    let overridden = View::new()
+        .text("Test")
+        .text_color(red)
+        .style(Style::new().text_color(blue));
+    assert_eq!(overridden.style.text_color, Some(blue));
+
+    let after_style = View::new()
+        .style(Style::new().text_color(blue))
+        .text_color(red);
+    assert_eq!(after_style.style.text_color, Some(red));
 }
 
 #[test]
@@ -1001,7 +1025,7 @@ fn view_text_blur_shadow_sets_blurred_shadow() {
     let shadow = tc.shadow.unwrap();
     assert_eq!(shadow.offset, [3.0, 3.0]);
     assert!((shadow.blur - 4.0).abs() < 0.001);
-    assert!((shadow.color.a - 0.5).abs() < 0.001);
+    assert!((shadow.color.alpha() - 0.5).abs() < 0.001);
 }
 
 #[test]
@@ -1035,7 +1059,7 @@ fn view_text_styling_full_chain() {
     let tc = view.text_content().expect("should have text content");
     assert_eq!(tc.text, "Styled Button");
     assert!((tc.font_size - 22.0).abs() < 0.001);
-    assert_eq!(tc.color, Some(Color::WHITE));
+    assert_eq!(view.style.text_color, Some(Color::WHITE));
     assert_eq!(tc.align, Some(TextAlign::Center));
     assert!(tc.shadow.is_some());
     assert!(tc.outline.is_some());

@@ -172,7 +172,7 @@ fn assert_follows_distance_field(frame: &Frame, cards: &[Bordered], background: 
     );
     for (index, drawn) in cards.iter().enumerate() {
         let fill = linear_rgb(drawn.fill);
-        let border = over(fill, linear_rgb(drawn.border), drawn.border.a);
+        let border = over(fill, linear_rgb(drawn.border), drawn.border.alpha());
         let (mut fill_bytes, mut border_pixels, mut wrong) = (None, 0usize, Vec::new());
         for (x, y) in frame.coordinates() {
             let d = drawn.card.distance(x, y);
@@ -397,7 +397,7 @@ fn check_specular_and_bevel(scene: &mut Scene) {
     frame.capture("optical/specular_and_inset");
     assert_nothing_outside(&frame, &[card], clear, "specular and bevel");
 
-    let base = over(clear, linear_rgb(fill), fill.a);
+    let base = over(clear, linear_rgb(fill), fill.alpha());
     let interior = frame.at(300, 200);
     assert!(
         stores(interior, base),
@@ -475,7 +475,7 @@ fn check_bevel_color(scene: &mut Scene) {
         .min_by(|&a, &b| frame.linear(200, a)[1].total_cmp(&frame.linear(200, b)[1]))
         .expect("a band");
     let alphas = alpha_over(frame.linear(200, darkest), base, linear_rgb(shade));
-    let expected = intensity * shade.a;
+    let expected = intensity * shade.alpha();
     assert!(
         alphas.iter().all(|a| (a - expected).abs() < 0.03),
         "the band's darkest pixel, row {darkest}, sits {alphas:?} of the way from the fill to \
@@ -731,6 +731,50 @@ fn cursor_lighting_tracks_pointer_across_paths() {
     assert!(
         (n1[0] - 0.2).abs() < 0.03 && (n2[0] - 0.8).abs() < 0.03,
         "scroll RTT cursor lighting did not track: frame1={n1:?}, frame2={n2:?}"
+    );
+
+    // 5. No active cursor (`None` or untouched `CursorPosition::new()`) keeps
+    //    the material's resting base light position instead of pulling
+    //    highlights toward (0, 0), matching `LightingMode::Static` exactly.
+    let static_mat = Material::new()
+        .specular(0.8, 32.0)
+        .light_position(0.5, 0.0)
+        .bevel(0.2, 12.0)
+        .dynamic_lighting(LightingMode::Static, 1.0);
+    let static_quad = Quad::new()
+        .at(card.x, card.y)
+        .size(card.width, card.height)
+        .with_style(
+            Style::new()
+                .background(fill)
+                .corner_radius(lumina::Radius::Px(card.radii[0]))
+                .with_material(static_mat),
+        );
+    let static_pixels = flat_ctx
+        .frame(wgpu::Color::WHITE)
+        .quads(std::slice::from_ref(&static_quad))
+        .render()
+        .expect("static light render");
+    let no_cursor_quad = make_quad(1.0);
+    let no_cursor_pixels = flat_ctx
+        .frame(wgpu::Color::WHITE)
+        .quads(std::slice::from_ref(&no_cursor_quad))
+        .render()
+        .expect("no cursor render");
+    let untouched = CursorPosition::new();
+    let untouched_pixels = flat_ctx
+        .frame(wgpu::Color::WHITE)
+        .quads(std::slice::from_ref(&no_cursor_quad))
+        .cursor(&untouched)
+        .render()
+        .expect("untouched cursor render");
+    assert_eq!(
+        no_cursor_pixels, static_pixels,
+        "LightingMode::Cursor with no cursor must match LightingMode::Static"
+    );
+    assert_eq!(
+        untouched_pixels, static_pixels,
+        "LightingMode::Cursor with untouched CursorPosition::new() must match LightingMode::Static"
     );
 }
 

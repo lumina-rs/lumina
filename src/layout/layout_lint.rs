@@ -177,7 +177,7 @@ fn is_statically_definite(node: &Style, parent: Option<&Style>, axis: Axis) -> b
 fn is_empty_leaf(view: &View) -> bool {
     view.children.is_empty()
         && view.text_content.is_none()
-        && view.style.background.a <= 0.0
+        && view.style.background.alpha() <= 0.0
         && !view.style.has_visible_border()
 }
 

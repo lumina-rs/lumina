@@ -340,9 +340,15 @@ impl View {
         self
     }
 
-    /// Sets the text color.
+    /// Sets the inherited text color on this view's [`Style`].
     ///
-    /// If no text content exists, creates one with an empty string.
+    /// Follows CSS `color` inheritance: colors this view's own text (if any)
+    /// and is inherited by descendant views that do not set their own
+    /// `text_color`, without allocating a [`TextContent`] on container views.
+    ///
+    /// Calling `.style(...)` afterwards with a `Style` whose `text_color` is
+    /// `None` preserves this color; setting an explicit `Style::text_color`
+    /// overrides it.
     ///
     /// # Example
     ///
@@ -353,8 +359,7 @@ impl View {
     /// ```
     #[inline]
     pub fn text_color(mut self, color: Color) -> Self {
-        let tc = self.text_content_mut();
-        tc.color = Some(color);
+        self.style.text_color = Some(color);
         self
     }
 

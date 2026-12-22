@@ -511,7 +511,7 @@ fn one_colour_invariance_and_gamma_drop_shadow_mixing() {
     let inside = |x: u32, y: u32| (24..64).contains(&x) && (24..64).contains(&y);
     let card_alpha: Vec<f32> = frame
         .coordinates()
-        .map(|(x, y)| if inside(x, y) { CARD.a } else { 0.0 })
+        .map(|(x, y)| if inside(x, y) { CARD.alpha() } else { 0.0 })
         .collect();
     let shadow = gaussian_blur(&card_alpha, SIZE, SIZE, 4.0);
     let (card, tint, background) = (

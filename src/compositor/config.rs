@@ -1138,8 +1138,8 @@ impl BackdropConfig {
             || self.brightness.abs() > 0.001
             || self.noise_intensity > 0.001
             || self.displacement_shape > 0
-            || self.glass_fill_color.a > 0.001
-            || self.tint.a > 0.001
+            || self.glass_fill_color.alpha() > 0.001
+            || self.tint.alpha() > 0.001
             || self.rim_width > 0.001
             || self.is_magnifier()
     }
@@ -1276,7 +1276,7 @@ impl BackdropConfig {
             material.backdrop_tint[2],
             material.backdrop_tint[3],
         );
-        if tint.a > 0.001 {
+        if tint.alpha() > 0.001 {
             self.tint = tint;
         }
 

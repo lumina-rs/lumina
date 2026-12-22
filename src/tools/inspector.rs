@@ -266,7 +266,7 @@ fn shape_display_name(shape: &Shape) -> &'static str {
 
 /// Extracts style-derived inspector data from a [`Style`].
 fn extract_style_data(style: &Style) -> InspectorDataStyle {
-    let background = if style.background.a > 0.0 {
+    let background = if style.background.alpha() > 0.0 {
         Some(style.background)
     } else {
         None
@@ -301,7 +301,9 @@ fn extract_style_data(style: &Style) -> InspectorDataStyle {
     // The inspector surfaces the first box-shadow's blur/colour/offset.
     let first_shadow = style.box_shadows().first();
     let shadow_softness = first_shadow.map(|s| s.blur);
-    let shadow_color = first_shadow.filter(|s| s.color.a > 0.0).map(|s| s.color);
+    let shadow_color = first_shadow
+        .filter(|s| s.color.alpha() > 0.0)
+        .map(|s| s.color);
     let shadow_offset = first_shadow
         .filter(|s| s.offset != [0.0, 0.0])
         .map(|s| s.offset);
@@ -452,7 +454,7 @@ fn extract_text_data(view: &View) -> Option<TextInspectorData> {
     Some(TextInspectorData {
         content: text_preview(&tc.text),
         font_size: tc.font_size,
-        color: tc.color.unwrap_or(Color::WHITE),
+        color: view.style.text_color.unwrap_or(Color::WHITE),
         font_family: tc.font_family.clone(),
         font_weight: tc.weight.map(|w| format!("{}", w.to_value())),
         line_height: Some(tc.line_height),
@@ -1578,7 +1580,7 @@ fn positioned_text(
         height: font_size,
         font_size,
         line_height: font_size * 1.25,
-        color: [color.r, color.g, color.b, color.a],
+        color: color.to_linear_rgba(),
         paper: None,
         overflow: TextOverflow::Clip,
         clip_bounds: None,
@@ -1610,15 +1612,16 @@ fn positioned_text(
 fn format_color(c: Color) -> String {
     // Convert from linear to approximate sRGB 0-255 for readability
     let to_u8 = |v: f32| (v.powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0) as u8;
-    if c.a >= 0.999 {
-        format!("#{:02X}{:02X}{:02X}", to_u8(c.r), to_u8(c.g), to_u8(c.b))
+    let [r, g, b, a] = c.to_linear_rgba();
+    if a >= 0.999 {
+        format!("#{:02X}{:02X}{:02X}", to_u8(r), to_u8(g), to_u8(b))
     } else {
         format!(
             "#{:02X}{:02X}{:02X}{:02X}",
-            to_u8(c.r),
-            to_u8(c.g),
-            to_u8(c.b),
-            (c.a.clamp(0.0, 1.0) * 255.0) as u8,
+            to_u8(r),
+            to_u8(g),
+            to_u8(b),
+            (a.clamp(0.0, 1.0) * 255.0) as u8,
         )
     }
 }
@@ -2545,7 +2548,7 @@ mod tests {
         // Root has red background
         assert!(data.background.is_some(), "Should extract background color");
         let bg = data.background.unwrap();
-        assert!(bg.r > 0.5, "Background red channel should be high");
+        assert!(bg.linear_r() > 0.5, "Background red channel should be high");
     }
 
     #[test]

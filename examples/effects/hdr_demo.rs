@@ -134,9 +134,9 @@ fn operator_name(op: ToneMapOperator) -> &'static str {
 
 fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
     let hdr_color = Color::srgba(
-        swatch.color.r * swatch.brightness,
-        swatch.color.g * swatch.brightness,
-        swatch.color.b * swatch.brightness,
+        swatch.color.linear_r() * swatch.brightness,
+        swatch.color.linear_g() * swatch.brightness,
+        swatch.color.linear_b() * swatch.brightness,
         1.0,
     );
 
@@ -585,9 +585,9 @@ impl App for HdrApp {
             .queue_positioned_text(positioned_text.to_vec());
 
         let clear_color = wgpu::Color {
-            r: theme.bg.r as f64,
-            g: theme.bg.g as f64,
-            b: theme.bg.b as f64,
+            r: theme.bg.linear_r() as f64,
+            g: theme.bg.linear_g() as f64,
+            b: theme.bg.linear_b() as f64,
             a: 1.0,
         };
 

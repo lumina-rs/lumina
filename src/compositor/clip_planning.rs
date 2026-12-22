@@ -982,11 +982,11 @@ pub(super) fn hash_filtered_text(
     t.position[1].to_bits().hash(hasher);
     t.font_size.to_bits().hash(hasher);
     t.line_height.to_bits().hash(hasher);
-    for c in [t.color.r, t.color.g, t.color.b, t.color.a] {
+    for c in t.color.to_linear_rgba() {
         c.to_bits().hash(hasher);
     }
     t.paper
-        .map(|paper| [paper.r, paper.g, paper.b].map(f32::to_bits))
+        .map(|paper| [paper.linear_r(), paper.linear_g(), paper.linear_b()].map(f32::to_bits))
         .hash(hasher);
     t.font_family.hash(hasher);
     t.font_weight.hash(hasher);

@@ -858,7 +858,7 @@ mod tests {
     fn backdrop_dim() {
         let b = Backdrop::dim(0.5);
         assert!(b.color.is_some());
-        assert_eq!(b.color.unwrap().a, 0.5);
+        assert_eq!(b.color.unwrap().alpha(), 0.5);
         assert_eq!(b.blur_radius, 0.0);
     }
 
@@ -873,7 +873,7 @@ mod tests {
     fn backdrop_dim_blur() {
         let b = Backdrop::dim_blur(0.3, 16.0);
         assert!(b.color.is_some());
-        assert_eq!(b.color.unwrap().a, 0.3);
+        assert_eq!(b.color.unwrap().alpha(), 0.3);
         assert_eq!(b.blur_radius, 16.0);
     }
 
@@ -889,7 +889,7 @@ mod tests {
         let b = Backdrop::color(Color::linear(1.0, 0.0, 0.0, 0.5));
         assert!(b.color.is_some());
         let c = b.color.unwrap();
-        assert_eq!(c.r, 1.0);
-        assert_eq!(c.a, 0.5);
+        assert_eq!(c.linear_r(), 1.0);
+        assert_eq!(c.alpha(), 0.5);
     }
 }

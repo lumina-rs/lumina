@@ -604,9 +604,9 @@ impl App for RippleApp {
         // Render.
         let theme = Theme::dark();
         let clear_color = wgpu::Color {
-            r: theme.bg.r as f64,
-            g: theme.bg.g as f64,
-            b: theme.bg.b as f64,
+            r: theme.bg.linear_r() as f64,
+            g: theme.bg.linear_g() as f64,
+            b: theme.bg.linear_b() as f64,
             a: 1.0,
         };
 

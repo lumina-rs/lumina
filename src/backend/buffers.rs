@@ -1269,7 +1269,7 @@ impl QuadInstance {
     #[inline]
     pub fn is_opaque_for_occlusion(&self) -> bool {
         self.shape_type() == 0
-            && self.color.a >= 1.0
+            && self.color.alpha() >= 1.0
             && self.opacity >= 1.0
             && self.material_id == 0
             && !self.has_backdrop()
@@ -1994,24 +1994,14 @@ mod tests {
     fn is_opaque_for_occlusion_default_opaque() {
         // Default quad with opaque color is an occluder
         let mut q = QuadInstance::new();
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
+        q.color = Color::RED;
         assert!(q.is_opaque_for_occlusion());
     }
 
     #[test]
     fn is_opaque_for_occlusion_transparent_color() {
         let mut q = QuadInstance::new();
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.5,
-        };
+        q.color = Color::linear(1.0, 0.0, 0.0, 0.5);
         assert!(!q.is_opaque_for_occlusion());
     }
 
@@ -2025,12 +2015,7 @@ mod tests {
     #[test]
     fn is_opaque_for_occlusion_with_material() {
         let mut q = QuadInstance::new();
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
+        q.color = Color::RED;
         q.material_id = 1;
         assert!(!q.is_opaque_for_occlusion());
     }
@@ -2038,12 +2023,7 @@ mod tests {
     #[test]
     fn is_opaque_for_occlusion_ellipse_shape() {
         let mut q = QuadInstance::new();
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
+        q.color = Color::RED;
         q = q.with_shape_type(1); // Ellipse
         assert!(!q.is_opaque_for_occlusion());
     }
@@ -2051,12 +2031,7 @@ mod tests {
     #[test]
     fn is_opaque_for_occlusion_backdrop_quad() {
         let mut q = QuadInstance::new();
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
+        q.color = Color::RED;
         q = q.needs_backdrop();
         assert!(!q.is_opaque_for_occlusion());
     }
@@ -2067,12 +2042,7 @@ mod tests {
         // so it must not register as occluding it. Also covers packed 2D
         // rotation, which lands in the quaternion's z/w components.
         let mut q = QuadInstance::new().rotation_3d(crate::api::Rotation3D::rotate_x(45.0));
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
+        q.color = Color::RED;
         assert!(!q.is_opaque_for_occlusion());
     }
 
@@ -2080,12 +2050,7 @@ mod tests {
     fn is_opaque_for_occlusion_perspective_quad() {
         // A perspective camera changes where the quad lands on screen.
         let mut q = QuadInstance::new().perspective(800.0, [100.0, 100.0]);
-        q.color = Color {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
+        q.color = Color::RED;
         assert!(!q.is_opaque_for_occlusion());
     }
 

@@ -577,7 +577,7 @@ fn processed(blur: [f32; 3], config: &BackdropConfig) -> [f32; 3] {
     let gain = (1.0 + config.brightness).max(0.0);
     let stage = blur.map(|c| (luma + (c - luma) * boost) * gain);
     let mixed = over(blur, stage, config.effect_strength);
-    over(mixed, linear_rgb(config.tint), config.tint.a)
+    over(mixed, linear_rgb(config.tint), config.tint.alpha())
 }
 
 /// The colour-stage prediction for every pixel of `blur`, a pure blur of the
@@ -681,7 +681,7 @@ fn check_frosted_glass_colours_and_dithers_its_blur(
 
     let laid_over: Vec<[f32; 3]> = frame
         .coordinates()
-        .map(|(x, y)| over(frame.linear(x, y), linear_rgb(overlay), overlay.a))
+        .map(|(x, y)| over(frame.linear(x, y), linear_rgb(overlay), overlay.alpha()))
         .collect();
     assert_matches_inside(&with_overlay, &laid_over, PANEL, 1, "overlay on the frost");
 }
@@ -722,7 +722,7 @@ fn check_vibrant_dark_darkens_its_blur_through_its_tint(harness: &mut Compositor
     );
     // What the tint leaves of the noise is a fraction of a level on these
     // dark colours, so only its bound is checked.
-    let scale = dark.effect_strength * (1.0 - dark.tint.a);
+    let scale = dark.effect_strength * (1.0 - dark.tint.alpha());
     let peak = noise(&frame, &quiet_frame, PANEL, scale)
         .iter()
         .fold(0.0_f32, |m, s| m.max(s.abs()));
@@ -780,11 +780,11 @@ fn check_foreground_draws_sharp_over_the_frost(
     let expected: Vec<[f32; 3]> = frame
         .coordinates()
         .map(|(x, y)| {
-            let under = over(frost.linear(x, y), linear_rgb(sheet), sheet.a);
+            let under = over(frost.linear(x, y), linear_rgb(sheet), sheet.alpha());
             if button.inside(x, y) {
-                over(under, linear_rgb(button_color), button_color.a)
+                over(under, linear_rgb(button_color), button_color.alpha())
             } else if bar_body.inside(x, y) {
-                over(under, linear_rgb(bar_color), bar_color.a)
+                over(under, linear_rgb(bar_color), bar_color.alpha())
             } else {
                 under
             }

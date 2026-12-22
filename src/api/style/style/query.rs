@@ -206,9 +206,11 @@ impl Style {
             // For simple 2-color gradients, both ends must be opaque
             // Advanced gradients (gradient_id != 0) are conservatively treated as non-opaque
             // since we can't easily check all stops
-            fx.advanced_gradient_id == 0 && fx.gradient_start.a >= 1.0 && fx.gradient_end.a >= 1.0
+            fx.advanced_gradient_id == 0
+                && fx.gradient_start.alpha() >= 1.0
+                && fx.gradient_end.alpha() >= 1.0
         } else {
-            self.background.a >= 1.0
+            self.background.alpha() >= 1.0
         }
     }
 
@@ -572,10 +574,9 @@ fn hash_grid_tracks(tracks: &[GridTrack], hasher: &mut impl std::hash::Hasher) {
 
 fn hash_color(c: &Color, hasher: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
-    c.r.to_bits().hash(hasher);
-    c.g.to_bits().hash(hasher);
-    c.b.to_bits().hash(hasher);
-    c.a.to_bits().hash(hasher);
+    for ch in c.to_linear_rgba() {
+        ch.to_bits().hash(hasher);
+    }
 }
 
 /// The adjustments an override makes relative to the style it lands on:
@@ -651,14 +652,16 @@ impl Adjustments {
         }
         if self.saturation != 1.0 {
             let sat = self.saturation;
-            let gray = style.background.r * 0.299
-                + style.background.g * 0.587
-                + style.background.b * 0.114;
-            style.background.r = lerp_f32(gray, style.background.r, sat);
-            style.background.g = lerp_f32(gray, style.background.g, sat);
-            style.background.b = lerp_f32(gray, style.background.b, sat);
+            let [r, g, b, a] = style.background.to_linear_rgba();
+            let gray = r * 0.299 + g * 0.587 + b * 0.114;
+            style.background = Color::linear(
+                lerp_f32(gray, r, sat),
+                lerp_f32(gray, g, sat),
+                lerp_f32(gray, b, sat),
+                a,
+            );
         }
-        if self.background_overlay.a > 1e-6 {
+        if self.background_overlay.alpha() > 1e-6 {
             let overlay = self.background_overlay;
             style.background = composite_over_srgb(overlay, style.background);
             if let Some(fx) = style.effects.as_deref_mut() {
@@ -680,13 +683,13 @@ impl Adjustments {
 /// Porter-Duff source-over of `fg` over `bg` in gamma-encoded sRGB space so
 /// overlay ramps stay monotonic under `BlendSpace::Srgb` compositing.
 fn composite_over_srgb(fg: Color, bg: Color) -> Color {
-    let a_f = fg.a.clamp(0.0, 1.0);
+    let a_f = fg.alpha().clamp(0.0, 1.0);
     if a_f <= 1e-6 {
         return bg;
     }
-    let a_b = bg.a.clamp(0.0, 1.0);
+    let a_b = bg.alpha().clamp(0.0, 1.0);
     if a_b <= 1e-6 {
-        return Color { a: a_f, ..fg };
+        return fg.with_alpha(a_f);
     }
     let out_a = a_f + a_b * (1.0 - a_f);
     let [fr, fg_c, fb, _] = fg.to_srgba();
@@ -705,9 +708,13 @@ fn composite_over_srgb(fg: Color, bg: Color) -> Color {
 fn adjust_brightness(color: &mut Color, adj: f32) {
     let target = if adj > 0.0 { 1.0 } else { 0.0 };
     let amount = adj.abs();
-    color.r = lerp_f32(color.r, target, amount);
-    color.g = lerp_f32(color.g, target, amount);
-    color.b = lerp_f32(color.b, target, amount);
+    let [r, g, b, a] = color.to_linear_rgba();
+    *color = Color::linear(
+        lerp_f32(r, target, amount),
+        lerp_f32(g, target, amount),
+        lerp_f32(b, target, amount),
+        a,
+    );
 }
 
 /// Brightness-adjusts a gradient's stops toward white (`adj > 0`) or black
@@ -995,13 +1002,8 @@ pub(crate) struct VisualStyleSnapshot {
 }
 
 impl VisualStyleSnapshot {
-    /// Captures the base visual style from `style` and an optional direct
-    /// text-content color, resolved for `dir`.
-    pub(crate) fn from_style_for(
-        style: &Style,
-        content_text_color: Option<Color>,
-        dir: ResolvedDirection,
-    ) -> Self {
+    /// Captures the base visual style from `style`, resolved for `dir`.
+    pub(crate) fn from_style_for(style: &Style, dir: ResolvedDirection) -> Self {
         let [border_top, border_right, border_bottom, border_left] = style.border_edges_for(dir);
         Self {
             background: style.background,
@@ -1020,7 +1022,7 @@ impl VisualStyleSnapshot {
             translation: style.translation,
             subtree_scale: style.subtree_scale,
             subtree_opacity: style.subtree_opacity,
-            text_color: style.text_color.or(content_text_color),
+            text_color: style.text_color,
             opacity: style.opacity,
             backdrop_blur: if style.backdrop {
                 style.backdrop_blur
@@ -1121,15 +1123,9 @@ impl VisualStyleSnapshot {
     /// Applies `self` (the outgoing `from` visual snapshot) onto `target` at
     /// progress `t` (`1.0` = `from`, `0.0` = `target`), resolving logical
     /// visual edges on `target` against `dir`.
-    pub(crate) fn blend_into_for(
-        &self,
-        target: &Style,
-        target_text_color: Option<Color>,
-        t: f32,
-        dir: ResolvedDirection,
-    ) -> Style {
+    pub(crate) fn blend_into_for(&self, target: &Style, t: f32, dir: ResolvedDirection) -> Style {
         let mut result = target.clone();
-        Self::from_style_for(target, target_text_color, dir)
+        Self::from_style_for(target, dir)
             .lerp_toward(self, t)
             .apply_to(&mut result);
         result
@@ -1144,12 +1140,14 @@ fn lerp_border_edge(
     match (to, from) {
         (None, None) => None,
         (Some((tw, tc)), Some((fw, fc))) => Some((lerp_f32(tw, fw, t), tc.lerp(fc, t))),
-        (Some((tw, tc)), None) => {
-            Some((lerp_f32(tw, 0.0, t), tc.with_alpha(lerp_f32(tc.a, 0.0, t))))
-        }
-        (None, Some((fw, fc))) => {
-            Some((lerp_f32(0.0, fw, t), fc.with_alpha(lerp_f32(0.0, fc.a, t))))
-        }
+        (Some((tw, tc)), None) => Some((
+            lerp_f32(tw, 0.0, t),
+            tc.with_alpha(lerp_f32(tc.alpha(), 0.0, t)),
+        )),
+        (None, Some((fw, fc))) => Some((
+            lerp_f32(0.0, fw, t),
+            fc.with_alpha(lerp_f32(0.0, fc.alpha(), t)),
+        )),
     }
 }
 
@@ -1180,9 +1178,9 @@ fn lerp_text_color(to: Option<Color>, from: Option<Color>, t: f32) -> Option<Col
 fn lerp_outline(to: (f32, Color), from: (f32, Color), t: f32) -> (f32, Color) {
     let width = lerp_f32(to.0, from.0, t);
     let color = if from.0 <= 0.0 && to.0 > 0.0 {
-        to.1.with_alpha(lerp_f32(to.1.a, 0.0, t))
+        to.1.with_alpha(lerp_f32(to.1.alpha(), 0.0, t))
     } else if to.0 <= 0.0 && from.0 > 0.0 {
-        from.1.with_alpha(lerp_f32(0.0, from.1.a, t))
+        from.1.with_alpha(lerp_f32(0.0, from.1.alpha(), t))
     } else {
         to.1.lerp(from.1, t)
     };

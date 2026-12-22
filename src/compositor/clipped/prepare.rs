@@ -264,10 +264,10 @@ impl Compositor {
         // clears need encoding here).
         let wgpu_clear_color = clear_color.map(|color| {
             self.resolved_clear_color(wgpu::Color {
-                r: color.r as f64,
-                g: color.g as f64,
-                b: color.b as f64,
-                a: color.a as f64,
+                r: color.linear_r() as f64,
+                g: color.linear_g() as f64,
+                b: color.linear_b() as f64,
+                a: color.alpha() as f64,
             })
         });
 

@@ -84,7 +84,7 @@ impl MaterialGradient {
 
     /// Returns `true` when both endpoints are fully transparent.
     pub fn is_empty(&self) -> bool {
-        self.start.a <= 0.0 && self.end.a <= 0.0
+        self.start.alpha() <= 0.0 && self.end.alpha() <= 0.0
     }
 }
 

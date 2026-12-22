@@ -181,9 +181,9 @@ impl App for GridDemo {
         }
 
         let clear_color = wgpu::Color {
-            r: BG.r as f64,
-            g: BG.g as f64,
-            b: BG.b as f64,
+            r: BG.linear_r() as f64,
+            g: BG.linear_g() as f64,
+            b: BG.linear_b() as f64,
             a: 1.0,
         };
         frame

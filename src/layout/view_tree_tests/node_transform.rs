@@ -81,7 +81,10 @@ fn node_transform_opacity_renders_subtree_in_a_fade_region() {
     let mut tree = ViewTree::new(root).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    let base_a = nt_quad(&gen_scene(&mut tree), is_red).style.background.a;
+    let base_a = nt_quad(&gen_scene(&mut tree), is_red)
+        .style
+        .background
+        .alpha();
     assert!(base_a > 0.0);
 
     assert!(tree.set_node_transform_by_key(
@@ -96,7 +99,8 @@ fn node_transform_opacity_renders_subtree_in_a_fade_region() {
     let (region, quad) = faded_quad(&scene, is_red).expect("the box renders in a fade region");
     assert!((region.opacity - 0.5).abs() < 1e-6);
     assert_eq!(
-        quad.style.background.a, base_a,
+        quad.style.background.alpha(),
+        base_a,
         "the layer's content keeps full alpha"
     );
 }
@@ -228,7 +232,10 @@ fn node_transform_opacity_multiplies_through_nesting() {
     let mut tree = ViewTree::new(root).unwrap();
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    let label_a0 = nt_quad(&gen_scene(&mut tree), is_blue).style.background.a;
+    let label_a0 = nt_quad(&gen_scene(&mut tree), is_blue)
+        .style
+        .background
+        .alpha();
 
     assert!(tree.set_node_transform_by_key(
         "card",

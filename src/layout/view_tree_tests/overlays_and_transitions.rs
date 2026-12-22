@@ -239,10 +239,10 @@ fn backdrop_dim_creates_correct_config() {
 
     assert!(backdrop.color.is_some());
     let color = backdrop.color.unwrap();
-    assert_eq!(color.r, 0.0);
-    assert_eq!(color.g, 0.0);
-    assert_eq!(color.b, 0.0);
-    assert_eq!(color.a, 0.5);
+    assert_eq!(color.linear_r(), 0.0);
+    assert_eq!(color.linear_g(), 0.0);
+    assert_eq!(color.linear_b(), 0.0);
+    assert_eq!(color.alpha(), 0.5);
     assert_eq!(backdrop.blur_radius, 0.0);
 }
 
@@ -263,7 +263,7 @@ fn backdrop_dim_blur_creates_combined_config() {
     let backdrop = Backdrop::dim_blur(0.3, 16.0);
 
     assert!(backdrop.color.is_some());
-    assert_eq!(backdrop.color.unwrap().a, 0.3);
+    assert_eq!(backdrop.color.unwrap().alpha(), 0.3);
     assert_eq!(backdrop.blur_radius, 16.0);
 }
 
@@ -303,7 +303,7 @@ fn overlay_layer_as_modal_convenience() {
     let layer = OverlayLayer::new("modal", overlay_tree).as_modal(0.5);
 
     assert!(layer.backdrop.is_some());
-    assert_eq!(layer.backdrop.as_ref().unwrap().color.unwrap().a, 0.5);
+    assert_eq!(layer.backdrop.as_ref().unwrap().color.unwrap().alpha(), 0.5);
     assert!(layer.blocks_pointer);
     assert_eq!(layer.focus, OverlayFocus::Trapped);
 }

@@ -185,7 +185,7 @@ fn quad_fingerprint(
     hash_f32_slice(&mut h, &q.rotation);
     hash_f32_slice(&mut h, &q.scale);
     hash_f32_slice(&mut h, &q.transform_origin);
-    hash_f32_slice(&mut h, &[q.color.r, q.color.g, q.color.b, q.color.a]);
+    hash_f32_slice(&mut h, &q.color.to_linear_rgba());
     hash_f32_slice(&mut h, &q.radii);
     q.flags.hash(&mut h);
     q.texture_layer.hash(&mut h);
@@ -196,17 +196,8 @@ fn quad_fingerprint(
     hash_f32_slice(&mut h, &q.rounded_clip_radii);
     q.perspective_distance.to_bits().hash(&mut h);
     hash_f32_slice(&mut h, &q.vanishing_point);
-    hash_f32_slice(
-        &mut h,
-        &[
-            q.outline_color.r,
-            q.outline_color.g,
-            q.outline_color.b,
-            q.outline_color.a,
-            q.outline_width,
-            q.outline_offset,
-        ],
-    );
+    let [or, og, ob, oa] = q.outline_color.to_linear_rgba();
+    hash_f32_slice(&mut h, &[or, og, ob, oa, q.outline_width, q.outline_offset]);
     extra_scissor.hash(&mut h);
 
     if q.polygon_id != 0 {
@@ -675,19 +666,19 @@ pub(crate) fn backdrop_composite_hash(
             config.displacement_edge_width,
             config.displacement_edge_pull,
             config.corner_smoothing,
-            config.glass_fill_color.r,
-            config.glass_fill_color.g,
-            config.glass_fill_color.b,
-            config.glass_fill_color.a,
-            config.tint.r,
-            config.tint.g,
-            config.tint.b,
-            config.tint.a,
+            config.glass_fill_color.linear_r(),
+            config.glass_fill_color.linear_g(),
+            config.glass_fill_color.linear_b(),
+            config.glass_fill_color.alpha(),
+            config.tint.linear_r(),
+            config.tint.linear_g(),
+            config.tint.linear_b(),
+            config.tint.alpha(),
             config.rim_width,
-            config.rim_fill_color.r,
-            config.rim_fill_color.g,
-            config.rim_fill_color.b,
-            config.rim_fill_color.a,
+            config.rim_fill_color.linear_r(),
+            config.rim_fill_color.linear_g(),
+            config.rim_fill_color.linear_b(),
+            config.rim_fill_color.alpha(),
             config.rim_brightness,
             config.sample_offset[0],
             config.sample_offset[1],
@@ -717,14 +708,7 @@ pub(crate) fn backdrop_composite_hash(
         }
     }
     if let Some(fb) = config.solid_fallback_color {
-        (
-            1_u8,
-            fb.r.to_bits(),
-            fb.g.to_bits(),
-            fb.b.to_bits(),
-            fb.a.to_bits(),
-        )
-            .hash(&mut h);
+        (1_u8, fb.to_linear_rgba().map(f32::to_bits)).hash(&mut h);
     } else {
         0_u8.hash(&mut h);
     }

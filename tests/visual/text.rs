@@ -85,9 +85,9 @@ fn draw(ctx: &mut HeadlessContext, background: Color, labels: &[(Label, &Style<'
         style(text).queue();
     }
     let clear = wgpu::Color {
-        r: f64::from(background.r),
-        g: f64::from(background.g),
-        b: f64::from(background.b),
+        r: f64::from(background.linear_r()),
+        g: f64::from(background.linear_g()),
+        b: f64::from(background.linear_b()),
         a: 1.0,
     };
     ctx.render(&[], clear).expect("frame renders");
@@ -305,8 +305,10 @@ fn styled_text_effects() {
             &mut ctx,
             background,
             &[(label, &|text| {
-                text.color(Color::linear(0.0, 0.0, 0.0, 0.0))
-                    .outline([stroke.r, stroke.g, stroke.b, 1.0], 2.0)
+                text.color(Color::linear(0.0, 0.0, 0.0, 0.0)).outline(
+                    [stroke.linear_r(), stroke.linear_g(), stroke.linear_b(), 1.0],
+                    2.0,
+                )
             })],
         );
         frame.capture("styled_text/outline_only");

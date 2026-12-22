@@ -931,7 +931,7 @@ impl Quad {
     /// irrelevant, an outline on an invisible element is legal.
     pub fn outline_clone(&self) -> Option<Self> {
         let fx = self.style.effects()?;
-        if fx.outline_width <= 0.0 || fx.outline_color.a <= 0.0 {
+        if fx.outline_width <= 0.0 || fx.outline_color.alpha() <= 0.0 {
             return None;
         }
         let mut clone = self.clone();

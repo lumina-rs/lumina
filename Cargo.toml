@@ -384,11 +384,6 @@ profiler = ["gpu-profiler"]
 # Enables runtime style editing and debugging tools
 devtools = ["serde", "dep:serde_json", "dep:toml", "dep:notify"]
 
-# DevTools support — enables devtools + debug-overlay for downstream crates
-# (e.g. lumina-ui) that embed DevToolsServer. lumina itself does NOT depend on
-# lumina-devtools (that would be circular); downstream crates add it directly.
-devtools-server = ["devtools", "debug-overlay", "png"]
-
 # === Graphics Backends ===
 
 # Enable Vulkan backend (default on Linux/SteamOS)

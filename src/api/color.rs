@@ -331,13 +331,13 @@ pub(crate) fn linear_to_srgb_f32(c: f32) -> f32 {
 #[repr(C)]
 pub struct Color {
     /// Red component in linear space (0.0 - 1.0+)
-    pub r: f32,
+    r: f32,
     /// Green component in linear space (0.0 - 1.0+)
-    pub g: f32,
+    g: f32,
     /// Blue component in linear space (0.0 - 1.0+)
-    pub b: f32,
+    b: f32,
     /// Alpha component (0.0 - 1.0)
-    pub a: f32,
+    a: f32,
 }
 
 impl Color {
@@ -423,11 +423,13 @@ impl Color {
     /// Not `const` — requires the sRGB transfer function (`powf`).
     /// For `const` contexts, use [`rgb`](Self::rgb) with u8 values or [`hex`](Self::hex).
     ///
-    /// **Do not pass another [`Color`]'s `.r`/`.g`/`.b` fields here** — those are
-    /// already linear, so passing them to `srgb` double-gamma-decodes them
-    /// (crushing dark colors to black). Use [`linear_rgb`](Self::linear_rgb),
-    /// [`darken`](Self::darken), [`lighten`](Self::lighten), or [`lerp`](Self::lerp)
-    /// when deriving from an existing `Color`.
+    /// **Do not pass another [`Color`]'s linear channels**
+    /// ([`linear_r`](Self::linear_r), [`to_linear_rgba`](Self::to_linear_rgba))
+    /// here — those are already linear, so passing them to `srgb`
+    /// double-gamma-decodes them (crushing dark colors to black). Use
+    /// [`linear_rgb`](Self::linear_rgb), [`darken`](Self::darken),
+    /// [`lighten`](Self::lighten), or [`lerp`](Self::lerp) when deriving from
+    /// an existing `Color`.
     ///
     /// ```
     /// use lumina::Color;
@@ -449,10 +451,11 @@ impl Color {
     /// Alpha is linear (not gamma-encoded), consistent with CSS and design tools.
     /// Not `const` — requires the sRGB transfer function (`powf`).
     ///
-    /// **Do not pass another [`Color`]'s `.r`/`.g`/`.b` fields here** — those are
-    /// already linear. Use [`linear`](Self::linear), [`darken`](Self::darken),
-    /// [`lighten`](Self::lighten), or [`lerp`](Self::lerp) when deriving from an
-    /// existing `Color`.
+    /// **Do not pass another [`Color`]'s linear channels**
+    /// ([`linear_r`](Self::linear_r), [`to_linear_rgba`](Self::to_linear_rgba))
+    /// here — those are already linear. Use [`linear`](Self::linear),
+    /// [`darken`](Self::darken), [`lighten`](Self::lighten), or
+    /// [`lerp`](Self::lerp) when deriving from an existing `Color`.
     ///
     /// ```
     /// use lumina::Color;
@@ -491,7 +494,7 @@ impl Color {
 
     /// Creates a color from a linear sRGB array `[r, g, b, a]`.
     #[inline]
-    pub fn from_linear_array(rgba: [f32; 4]) -> Self {
+    pub const fn from_linear_array(rgba: [f32; 4]) -> Self {
         Self {
             r: rgba[0],
             g: rgba[1],
@@ -541,6 +544,51 @@ impl Color {
     }
 
     // ── Queries ──────────────────────────────────────────────────────────
+
+    /// Alpha component (`0.0` = fully transparent, `1.0` = opaque).
+    ///
+    /// Alpha is always linear (identical in sRGB and linear color spaces).
+    #[inline]
+    pub const fn alpha(self) -> f32 {
+        self.a
+    }
+
+    /// Linear red component (`0.0`–`1.0`, or `> 1.0` for HDR).
+    ///
+    /// For human-facing sRGB values, use [`to_srgba`](Self::to_srgba) or
+    /// [`to_rgba8`](Self::to_rgba8).
+    #[inline]
+    pub const fn linear_r(self) -> f32 {
+        self.r
+    }
+
+    /// Linear green component (`0.0`–`1.0`, or `> 1.0` for HDR).
+    ///
+    /// For human-facing sRGB values, use [`to_srgba`](Self::to_srgba) or
+    /// [`to_rgba8`](Self::to_rgba8).
+    #[inline]
+    pub const fn linear_g(self) -> f32 {
+        self.g
+    }
+
+    /// Linear blue component (`0.0`–`1.0`, or `> 1.0` for HDR).
+    ///
+    /// For human-facing sRGB values, use [`to_srgba`](Self::to_srgba) or
+    /// [`to_rgba8`](Self::to_rgba8).
+    #[inline]
+    pub const fn linear_b(self) -> f32 {
+        self.b
+    }
+
+    /// Linear sRGB components and alpha `[r, g, b, a]`, suitable for GPU
+    /// buffers, physical light math, and linear compositing.
+    ///
+    /// For human-facing sRGB values, use [`to_srgba`](Self::to_srgba) or
+    /// [`to_rgba8`](Self::to_rgba8).
+    #[inline]
+    pub const fn to_linear_rgba(self) -> [f32; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
 
     /// WCAG 2.1 relative luminance.
     ///
@@ -622,8 +670,8 @@ impl Color {
     ///
     /// // Halfway between red and blue
     /// let purple = red.lerp(blue, 0.5);
-    /// assert!((purple.r - 0.5).abs() < 0.001);
-    /// assert!((purple.b - 0.5).abs() < 0.001);
+    /// assert!((purple.linear_r() - 0.5).abs() < 0.001);
+    /// assert!((purple.linear_b() - 0.5).abs() < 0.001);
     /// ```
     #[inline]
     pub fn lerp(self, other: Color, t: f32) -> Color {

@@ -57,10 +57,7 @@ pub(crate) fn flatten_quads_for_js(quads: &[Quad]) -> Vec<f32> {
         result.push(quad.position[1]);
         result.push(quad.size[0]);
         result.push(quad.size[1]);
-        result.push(quad.style.background.r);
-        result.push(quad.style.background.g);
-        result.push(quad.style.background.b);
-        result.push(quad.style.background.a);
+        result.extend_from_slice(&quad.style.background.to_linear_rgba());
         result.push(quad.style.corner_radii_px()[0]);
     }
 

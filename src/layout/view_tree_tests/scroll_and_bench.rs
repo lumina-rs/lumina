@@ -226,7 +226,9 @@ fn instant_hover_flip_inside_cached_container_bypasses_cache() {
     assert!(
         container_groups.iter().flat_map(|g| &g.quads).any(|q| {
             let bg = q.style.background;
-            close(bg.r, hover_bg.r) && close(bg.g, hover_bg.g) && close(bg.b, hover_bg.b)
+            close(bg.linear_r(), hover_bg.linear_r())
+                && close(bg.linear_g(), hover_bg.linear_g())
+                && close(bg.linear_b(), hover_bg.linear_b())
         }),
         "fresh groups must carry the snapped hover style"
     );

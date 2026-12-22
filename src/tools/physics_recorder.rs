@@ -178,9 +178,9 @@ pub struct PhysicsFrame {
     /// Interpolation alpha at this frame.
     pub alpha: f32,
     /// Spring states (only first `spring_count` are valid).
-    pub springs: [SpringSnapshot; MAX_SPRINGS],
+    springs: [SpringSnapshot; MAX_SPRINGS],
     /// Number of valid springs in this frame.
-    pub spring_count: u8,
+    spring_count: u8,
 }
 
 impl PhysicsFrame {

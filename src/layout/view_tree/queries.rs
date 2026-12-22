@@ -898,11 +898,12 @@ impl ViewTree {
             parts.push(format!("{}×{}", bounds.width as i32, bounds.height as i32));
         }
 
-        if style.background.a > 0.01 {
-            let r = (style.background.r * 255.0) as u8;
-            let g = (style.background.g * 255.0) as u8;
-            let b = (style.background.b * 255.0) as u8;
-            let a = (style.background.a * 255.0) as u8;
+        if style.background.alpha() > 0.01 {
+            let [r, g, b, a] = style.background.to_linear_rgba();
+            let r = (r * 255.0) as u8;
+            let g = (g * 255.0) as u8;
+            let b = (b * 255.0) as u8;
+            let a = (a * 255.0) as u8;
             if a == 255 {
                 parts.push(format!("#{:02x}{:02x}{:02x}", r, g, b));
             } else {

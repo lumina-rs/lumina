@@ -215,9 +215,9 @@ impl Scene {
                     label: Some("vibrant text test"),
                 });
         let clear = wgpu::Color {
-            r: f64::from(clear.r),
-            g: f64::from(clear.g),
-            b: f64::from(clear.b),
+            r: f64::from(clear.linear_r()),
+            g: f64::from(clear.linear_g()),
+            b: f64::from(clear.linear_b()),
             a: 1.0,
         };
         self.compositor
@@ -270,7 +270,12 @@ impl Scene {
                 let full = frame.coordinates().any(|(px, py)| {
                     owner(lines, py) == index
                         && c.at(i64::from(px), i64::from(py)) > 0.99
-                        && behind.linear(px, py) == [backdrop.r, backdrop.g, backdrop.b]
+                        && behind.linear(px, py)
+                            == [
+                                backdrop.linear_r(),
+                                backdrop.linear_g(),
+                                backdrop.linear_b(),
+                            ]
                 });
                 assert!(
                     full,
@@ -360,9 +365,9 @@ fn vibrant_text_adapts_to_its_backdrop() {
             .vibrant(VibrantTextConfig::default())
             .queue();
         let clear = wgpu::Color {
-            r: f64::from(LIGHT.r),
-            g: f64::from(LIGHT.g),
-            b: f64::from(LIGHT.b),
+            r: f64::from(LIGHT.linear_r()),
+            g: f64::from(LIGHT.linear_g()),
+            b: f64::from(LIGHT.linear_b()),
             a: 1.0,
         };
         scene.ctx.render(&[], clear).expect("frame renders");
@@ -376,7 +381,7 @@ fn vibrant_text_adapts_to_its_backdrop() {
             scene.render(&[], Color::BLACK, &lines, 20.0, Some(Color::WHITE)),
             scene.render(&[], Color::WHITE, &lines, 20.0, Some(Color::BLACK)),
         );
-        let ground = [LIGHT.r, LIGHT.g, LIGHT.b];
+        let ground = [LIGHT.linear_r(), LIGHT.linear_g(), LIGHT.linear_b()];
         for (path, frame) in [
             ("Compositor::render", &rendered),
             ("render_to_view", &to_view),
@@ -461,9 +466,9 @@ fn a_view_s_vibrant_text_adapts_on_the_clipped_path() {
             .compositor_mut()
             .queue_positioned_text(text.collect());
         let clear = wgpu::Color {
-            r: f64::from(clear.r),
-            g: f64::from(clear.g),
-            b: f64::from(clear.b),
+            r: f64::from(clear.linear_r()),
+            g: f64::from(clear.linear_g()),
+            b: f64::from(clear.linear_b()),
             a: 1.0,
         };
         Frame::new(

@@ -149,8 +149,8 @@ impl BorderSnapshot {
             let (aw, ac, bw, bc) = match (a, b) {
                 (None, None) => return None,
                 (Some((aw, ac)), Some((bw, bc))) => (aw, ac, bw, bc),
-                (Some((aw, ac)), None) => (aw, ac, 0.0, Color { a: 0.0, ..ac }),
-                (None, Some((bw, bc))) => (0.0, Color { a: 0.0, ..bc }, bw, bc),
+                (Some((aw, ac)), None) => (aw, ac, 0.0, ac.with_alpha(0.0)),
+                (None, Some((bw, bc))) => (0.0, bc.with_alpha(0.0), bw, bc),
             };
             Some((aw + (bw - aw) * t, ac.lerp(bc, t)))
         }
@@ -1802,18 +1802,8 @@ mod tests {
     use crate::layout::InteractionContext;
     use std::collections::HashSet;
 
-    const RED: Color = Color {
-        r: 1.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
-    const BLUE: Color = Color {
-        r: 0.0,
-        g: 0.0,
-        b: 1.0,
-        a: 1.0,
-    };
+    const RED: Color = Color::RED;
+    const BLUE: Color = Color::BLUE;
 
     fn snapshot(
         bounds: Rect,
@@ -1853,12 +1843,7 @@ mod tests {
             offset: [0.0, blur / 2.0],
             blur,
             spread: 0.0,
-            color: Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: alpha,
-            },
+            color: Color::linear(0.0, 0.0, 0.0, alpha),
             inset,
         }
     }
@@ -1962,7 +1947,7 @@ mod tests {
         let mid = from.lerp(&to, 0.5);
         let (w, c) = mid.top.expect("edge present mid-flight");
         assert!((w - 2.0).abs() < 1e-6, "width grows from zero");
-        assert!((c.a - 0.5).abs() < 1e-6, "alpha grows from zero");
+        assert!((c.alpha() - 0.5).abs() < 1e-6, "alpha grows from zero");
         assert_eq!(from.lerp(&BorderSnapshot::default(), 0.5).top, None);
     }
 
@@ -1994,7 +1979,7 @@ mod tests {
         assert!((mid[0].blur - 22.0).abs() < 1e-6);
         assert!((mid[0].offset[0] - 2.0).abs() < 1e-6);
         assert!((mid[0].spread - 1.0).abs() < 1e-6);
-        assert!((mid[0].color.a - 0.4).abs() < 1e-6);
+        assert!((mid[0].color.alpha() - 0.4).abs() < 1e-6);
     }
 
     #[test]
@@ -2007,9 +1992,12 @@ mod tests {
         assert_eq!(start, m.from.box_shadows);
         let mid = m.sample(0.5).box_shadows[0];
         assert!((mid.blur - 20.0).abs() < 1e-6, "geometry held");
-        assert!((mid.color.a - 0.4).abs() < 1e-6, "alpha halves");
+        assert!((mid.color.alpha() - 0.4).abs() < 1e-6, "alpha halves");
         let end = m.sample(1.0).box_shadows[0];
-        assert!((end.color.a).abs() < 1e-6, "fully faded at the endpoint");
+        assert!(
+            (end.color.alpha()).abs() < 1e-6,
+            "fully faded at the endpoint"
+        );
         assert!((end.blur - 20.0).abs() < 1e-6);
     }
 
@@ -2024,13 +2012,13 @@ mod tests {
         assert_eq!(mid.len(), 2);
         assert!(!mid[0].inset, "outers regroup first");
         assert!((mid[0].blur - 20.0).abs() < 1e-6, "outer lerps with outer");
-        assert!((mid[0].color.a - 0.4).abs() < 1e-6);
+        assert!((mid[0].color.alpha() - 0.4).abs() < 1e-6);
         assert!(mid[1].inset);
         assert!(
             (mid[1].blur - 6.0).abs() < 1e-6,
             "unpaired inset holds shape"
         );
-        assert!((mid[1].color.a - 0.5).abs() < 1e-6, "and fades");
+        assert!((mid[1].color.alpha() - 0.5).abs() < 1e-6, "and fades");
     }
 
     #[test]
@@ -2092,7 +2080,7 @@ mod tests {
         let quad = container_quad(&frame, 0.0);
         assert!((quad.style.opacity - 0.5).abs() < 1e-6);
         assert_eq!(quad.style.box_shadows().len(), 1);
-        assert!((quad.style.box_shadows()[0].color.a - 0.8).abs() < 1e-6);
+        assert!((quad.style.box_shadows()[0].color.alpha() - 0.8).abs() < 1e-6);
     }
 
     // ---- matching -----------------------------------------------------------
@@ -2779,8 +2767,8 @@ mod tests {
         assert_eq!(container.size, [560.0, 208.0]);
         assert_eq!(container.style.corner_radii_px(), [6.0; 4]);
         // Background halfway between red and blue.
-        assert!((container.style.background.r - 0.5).abs() < 1e-6);
-        assert!((container.style.background.b - 0.5).abs() < 1e-6);
+        assert!((container.style.background.linear_r() - 0.5).abs() < 1e-6);
+        assert!((container.style.background.linear_b() - 0.5).abs() < 1e-6);
     }
 
     /// A morph whose endpoints carry one content quad each, so both isolated
@@ -2866,9 +2854,9 @@ mod tests {
         for group in &groups[1..] {
             for quad in &group.quads {
                 assert!(
-                    (quad.style.background.a - 1.0).abs() < 1e-6,
+                    (quad.style.background.alpha() - 1.0).abs() < 1e-6,
                     "fragment primitives carry no weight, got {}",
-                    quad.style.background.a
+                    quad.style.background.alpha()
                 );
             }
         }
@@ -3048,7 +3036,8 @@ mod tests {
             "the suppressed hero's fragment must track its animation"
         );
         assert_eq!(
-            after.style.background.a, 1.0,
+            after.style.background.alpha(),
+            1.0,
             "fragments beneath a fading key store full-alpha content"
         );
 
@@ -3119,7 +3108,7 @@ mod tests {
             refreshed.style.rotation, frozen.style.rotation,
             "an explicit cached generation advances the suppressed hero"
         );
-        assert_eq!(refreshed.style.background.a, 1.0);
+        assert_eq!(refreshed.style.background.alpha(), 1.0);
     }
 
     /// A rebuild whose destination hero animates: armed from a warm rotating
@@ -3398,7 +3387,8 @@ mod tests {
         assert!(m.from_bound_generation.expect("rebound") > from_gen);
         assert!(m.to_bound_generation.expect("rebound") > to_gen);
         assert_eq!(
-            m.to.fragment.quads[0].style.background.a, 1.0,
+            m.to.fragment.quads[0].style.background.alpha(),
+            1.0,
             "refreshed content stays full-alpha under suppression"
         );
 

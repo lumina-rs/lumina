@@ -129,7 +129,12 @@ pub fn mix(space: ColorSpace, from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] 
 }
 
 fn rgba(color: lumina::api::Color) -> [f32; 4] {
-    [color.r, color.g, color.b, color.a]
+    [
+        color.linear_r(),
+        color.linear_g(),
+        color.linear_b(),
+        color.alpha(),
+    ]
 }
 
 fn rgb(color: [f32; 4]) -> [f32; 3] {

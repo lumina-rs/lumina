@@ -2073,19 +2073,14 @@ fn emit_node_text(
     );
 
     let resolved_color = effective_text_color
-        .or(tc.color)
         .or(inherited_text_color)
         .unwrap_or_else(|| {
             #[cfg(debug_assertions)]
             tree.warn_black_text_fallback(view);
             Color::BLACK
         });
-    let color = [
-        resolved_color.r,
-        resolved_color.g,
-        resolved_color.b,
-        resolved_color.a * geom.opacity_mult,
-    ];
+    let [r, g, b, a] = resolved_color.to_linear_rgba();
+    let color = [r, g, b, a * geom.opacity_mult];
 
     let spans = if tc.spans.is_empty() {
         Vec::new()

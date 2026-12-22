@@ -191,9 +191,9 @@ fn push_page(progress: f32) -> impl Fn(u32) -> Option<Color> {
     let (page, ground) = (card_page(), push_ground());
     let mix = |a: f32, b: f32| a * alpha + b * (1.0 - alpha);
     let outgoing = Color::linear(
-        mix(page.r, ground.r),
-        mix(page.g, ground.g),
-        mix(page.b, ground.b),
+        mix(page.linear_r(), ground.linear_r()),
+        mix(page.linear_g(), ground.linear_g()),
+        mix(page.linear_b(), ground.linear_b()),
         1.0,
     );
     move |x: u32| {
@@ -336,9 +336,9 @@ fn hero_interior(hero: &HeroFrame) -> Color {
     );
     let mix = |f: f32, t: f32, c: f32| from * f + to * t + (1.0 - from - to) * c;
     Color::linear(
-        mix(f.r, t.r, c.r),
-        mix(f.g, t.g, c.g),
-        mix(f.b, t.b, c.b),
+        mix(f.linear_r(), t.linear_r(), c.linear_r()),
+        mix(f.linear_g(), t.linear_g(), c.linear_g()),
+        mix(f.linear_b(), t.linear_b(), c.linear_b()),
         1.0,
     )
 }

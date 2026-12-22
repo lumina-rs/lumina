@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(q.position[1], 20.0);
         assert_eq!(q.size, [30.0, 40.0]);
         assert_eq!(q.position[2], 505.0);
-        assert_eq!(q.style.background.a, 1.0);
+        assert_eq!(q.style.background.alpha(), 1.0);
     }
 
     #[test]
@@ -402,7 +402,7 @@ mod tests {
         assert_eq!(s.offset, [8.0, 3.0], "offset scales per axis");
         assert!((s.blur - 12.5).abs() < 1e-6, "blur scales by the mean");
         assert!(
-            (s.color.a - 0.8).abs() < 1e-6,
+            (s.color.alpha() - 0.8).abs() < 1e-6,
             "the fade is the quad's opacity"
         );
         assert!((q.style.opacity - 0.5).abs() < 1e-6);
@@ -411,7 +411,7 @@ mod tests {
         let ms = &m.shadows()[0];
         assert_eq!(ms.offset, [8.0, 3.0], "inline material copy stays in step");
         assert!((ms.spread - 2.5).abs() < 1e-6, "spread scales by the mean");
-        assert!((ms.color.a - 0.8).abs() < 1e-6);
+        assert!((ms.color.alpha() - 0.8).abs() < 1e-6);
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tests {
         t.apply_quad(&mut q);
         assert_eq!(q.style.box_shadows(), before.as_slice());
         let m = q.style.inline_material.as_ref().expect("material kept");
-        assert_eq!(m.shadows()[0].color.a, 0.8);
+        assert_eq!(m.shadows()[0].color.alpha(), 0.8);
     }
 
     #[test]
@@ -474,8 +474,8 @@ mod tests {
         );
         t.apply_quad(&mut q);
         assert!((q.style.opacity - 0.4).abs() < 1e-6);
-        assert!((q.style.background.a - 0.8).abs() < 1e-6);
-        assert_eq!(q.style.border_edges()[0].unwrap().1.a, 1.0);
+        assert!((q.style.background.alpha() - 0.8).abs() < 1e-6);
+        assert_eq!(q.style.border_edges()[0].unwrap().1.alpha(), 1.0);
     }
 
     /// "hi" at (4, 6), 50×20, opaque white, clipped to its own box.
@@ -563,7 +563,7 @@ mod tests {
         assert!((text.text_scale - 1.5 * 0.97).abs() < 1e-6);
         assert_eq!(text.font_size, 16.0);
         assert_eq!(text.spans[0].style.font_size, Some(20.0));
-        assert!((text.spans[0].style.color.unwrap().a - 0.5).abs() < 1e-6);
+        assert!((text.spans[0].style.color.unwrap().alpha() - 0.5).abs() < 1e-6);
     }
 
     #[test]

@@ -861,7 +861,11 @@ pub(crate) fn intern_span_glyph_styles(
         if let Some(color) = span.color {
             row.fill = color.into();
             if text.paper.is_none() && !text_blend.is_linear() {
-                let assumed = crate::math::text_blend::assumed_paper([color.r, color.g, color.b]);
+                let assumed = crate::math::text_blend::assumed_paper([
+                    color.linear_r(),
+                    color.linear_g(),
+                    color.linear_b(),
+                ]);
                 row.paper = [
                     assumed.paper[0],
                     assumed.paper[1],
@@ -1065,7 +1069,7 @@ pub(crate) fn sdf_text_instances(
             text.position,
             font_size,
             text.letter_spacing,
-            text.color.a,
+            text.color.alpha(),
         ),
     };
 
@@ -1541,7 +1545,7 @@ pub(crate) fn collect_item_text_decorations(
 
         // Caret quad (in front of text)
         if let Some((caret, (cx, cy, ch))) = cursor
-            && caret.color.a > 0.0
+            && caret.color.alpha() > 0.0
         {
             out.over_text.push(
                 place_quad(

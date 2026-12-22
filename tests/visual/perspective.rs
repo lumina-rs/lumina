@@ -19,12 +19,7 @@ use lumina::math::sdf::sd_rounded_box;
 use lumina::testing::{CompositorTestHarness, Fuzz, compare_renders};
 use lumina::{Radius, Space};
 
-const RED: Color = Color {
-    r: 1.0,
-    g: 0.0,
-    b: 0.0,
-    a: 1.0,
-};
+const RED: Color = Color::RED;
 
 /// Mirror of the shader's quaternion → mat3 conversion (sdf.wgsl,
 /// `quat_to_mat3`), kept here to pin the rotation convention CPU-side.

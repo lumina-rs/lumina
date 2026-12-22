@@ -999,13 +999,6 @@ fn hash_view_visual(
         std::mem::discriminant(&tc.overflow).hash(hasher);
         tc.align.hash(hasher);
         tc.valign.hash(hasher);
-        tc.color.is_some().hash(hasher);
-        if let Some(ref c) = tc.color {
-            c.r.to_bits().hash(hasher);
-            c.g.to_bits().hash(hasher);
-            c.b.to_bits().hash(hasher);
-            c.a.to_bits().hash(hasher);
-        }
         tc.font_family.hash(hasher);
         tc.letter_spacing.to_bits().hash(hasher);
         tc.weight.map(|w| w.to_value()).hash(hasher);
@@ -1015,7 +1008,7 @@ fn hash_view_visual(
         if let Some(ref ei) = tc.edit_info {
             if let Some(ref caret) = ei.caret {
                 caret.byte_offset.hash(hasher);
-                caret.color.a.to_bits().hash(hasher);
+                caret.color.alpha().to_bits().hash(hasher);
                 caret.width.to_bits().hash(hasher);
             }
             if let Some(ref sel) = ei.selection {

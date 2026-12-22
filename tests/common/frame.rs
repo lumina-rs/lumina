@@ -176,7 +176,7 @@ pub fn stores(pixel: [u8; 4], expected: [f32; 3]) -> bool {
 }
 
 pub fn linear_rgb(color: Color) -> [f32; 3] {
-    [color.r, color.g, color.b]
+    [color.linear_r(), color.linear_g(), color.linear_b()]
 }
 
 /// Has `compositor` blend glyph coverage as it is, in linear light. A scene

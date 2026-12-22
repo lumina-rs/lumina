@@ -737,12 +737,7 @@ mod tests {
         QuadInstance {
             position: [x, y, z],
             size: [w, h],
-            color: crate::api::Color {
-                r: 1.0,
-                g: 0.0,
-                b: 0.0,
-                a: 1.0,
-            },
+            color: crate::api::Color::RED,
             material_id: 0,
             flags: 0, // shape_type 0 = RoundedRect
             ..QuadInstance::new()
@@ -753,12 +748,7 @@ mod tests {
         QuadInstance {
             position: [x, y, z],
             size: [w, h],
-            color: crate::api::Color {
-                r: 1.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.5,
-            },
+            color: crate::api::Color::linear(1.0, 0.0, 0.0, 0.5),
             material_id: 0,
             flags: 0,
             ..QuadInstance::new()

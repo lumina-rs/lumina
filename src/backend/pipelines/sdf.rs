@@ -56,8 +56,12 @@ pub struct SdfFrameUniforms {
     /// logical-px lengths like a gradient's pattern period. Defaults to 1.0;
     /// set from the compositor's scale factor via [`Self::with_scale`].
     pub scale: f32,
-    /// Padding to maintain 48-byte size (multiple of 16 for WebGPU alignment).
-    pub _pad_debug: u32,
+    /// Bitfield of per-frame flags (see [`Self::FLAG_CURSOR_ACTIVE`]).
+    ///
+    /// Keeps the struct at 48 bytes (multiple of 16 for WebGPU uniform
+    /// alignment) while reserving the remaining 31 bits for future additive
+    /// flags.
+    pub flags: u32,
 }
 
 impl Default for SdfFrameUniforms {
@@ -72,7 +76,7 @@ impl Default for SdfFrameUniforms {
             debug_mode: 0,
             blend_space: 0,
             scale: 1.0,
-            _pad_debug: 0,
+            flags: 0,
         }
     }
 }
@@ -81,12 +85,26 @@ impl SdfFrameUniforms {
     /// Size in bytes (48 bytes).
     pub const SIZE: u32 = 48;
 
+    /// Flag bit set when `cursor_x` / `cursor_y` hold a real cursor position.
+    ///
+    /// When cleared, [`LightingMode::Cursor`](crate::LightingMode::Cursor)
+    /// keeps each material's base light position instead of pulling highlights
+    /// toward `(0, 0)`.
+    pub const FLAG_CURSOR_ACTIVE: u32 = 1 << 0;
+
     /// Creates frame uniforms with the given parameters. `time` is the
     /// frame's time in seconds.
+    ///
+    /// Sets [`Self::FLAG_CURSOR_ACTIVE`] only when `cursor` is `Some` and
+    /// [`CursorPosition::is_active`] is `true`.
     pub fn new(viewport_size: [f32; 2], time: f64, cursor: Option<&CursorPosition>) -> Self {
-        let (cursor_x, cursor_y, cursor_pressure) = cursor
-            .map(|c| c.read_with_pressure())
-            .unwrap_or((0.0, 0.0, 1.0));
+        let (cursor_x, cursor_y, cursor_pressure, flags) = match cursor.filter(|c| c.is_active()) {
+            Some(c) => {
+                let (x, y, pressure) = c.read_with_pressure();
+                (x, y, pressure, Self::FLAG_CURSOR_ACTIVE)
+            }
+            None => (0.0, 0.0, 1.0, 0),
+        };
         Self {
             viewport_size,
             time: super::shader_time(time),
@@ -97,8 +115,14 @@ impl SdfFrameUniforms {
             debug_mode: 0,
             blend_space: 0,
             scale: 1.0,
-            _pad_debug: 0,
+            flags,
         }
+    }
+
+    /// Returns `true` when [`Self::FLAG_CURSOR_ACTIVE`] is set in [`Self::flags`].
+    #[inline]
+    pub const fn has_cursor(&self) -> bool {
+        self.flags & Self::FLAG_CURSOR_ACTIVE != 0
     }
 
     /// Tags the frame with the blend space the render format implies, so
@@ -118,7 +142,7 @@ impl SdfFrameUniforms {
         self
     }
 
-    /// Creates frame uniforms without cursor (cursor at origin, pressure 1.0).
+    /// Creates frame uniforms without an active cursor (`flags` bit 0 clear).
     pub fn without_cursor(viewport_size: [f32; 2], time: f64) -> Self {
         Self {
             viewport_size,
@@ -130,7 +154,7 @@ impl SdfFrameUniforms {
             debug_mode: 0,
             blend_space: 0,
             scale: 1.0,
-            _pad_debug: 0,
+            flags: 0,
         }
     }
 
@@ -1601,12 +1625,28 @@ mod tests {
     #[test]
     fn frame_uniforms_new_with_cursor() {
         let cursor = CursorPosition::new();
+        assert!(!cursor.is_active());
+        let untouched = SdfFrameUniforms::new([800.0, 600.0], 1.0, Some(&cursor));
+        assert!(!untouched.has_cursor());
+
         cursor.update(100.0, 200.0);
+        assert!(cursor.is_active());
         let u = SdfFrameUniforms::new([800.0, 600.0], 2.0, Some(&cursor));
         assert_eq!(u.viewport_size, [800.0, 600.0]);
         assert_eq!(u.time, 2.0);
         assert_eq!(u.cursor_x, 100.0);
         assert_eq!(u.cursor_y, 200.0);
+        assert!(u.has_cursor());
+
+        cursor.clear();
+        assert!(!cursor.is_active());
+        let cleared = SdfFrameUniforms::new([800.0, 600.0], 3.0, Some(&cursor));
+        assert!(!cleared.has_cursor());
+
+        let at = CursorPosition::at(12.0, 34.0);
+        assert!(at.is_active());
+        let u_at = SdfFrameUniforms::new([800.0, 600.0], 4.0, Some(&at));
+        assert!(u_at.has_cursor());
     }
 
     #[test]
@@ -1692,5 +1732,7 @@ mod tests {
         assert_eq!(rtt.scale, 2.0);
         assert_eq!(rtt.debug_mode, 2);
         assert_eq!(rtt.blend_space, base.blend_space);
+        assert!(rtt.has_cursor());
+        assert_eq!(rtt.flags, base.flags);
     }
 }

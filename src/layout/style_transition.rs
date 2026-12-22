@@ -43,8 +43,7 @@ impl BaseStyleTransition {
         view: &View,
         dir: crate::api::ResolvedDirection,
     ) -> VisualStyleSnapshot {
-        let content_text_color = view.text_content.as_ref().and_then(|tc| tc.color);
-        VisualStyleSnapshot::from_style_for(&view.style, content_text_color, dir)
+        VisualStyleSnapshot::from_style_for(&view.style, dir)
     }
 
     /// Reconciles a rebuilt view's visual snapshot against the last observed
@@ -197,7 +196,7 @@ mod tests {
 
         assert!(!ctx.is_animating(), "first frame must start at rest");
         let eff0 = tree.compute_effective_style(tree.root(), &ctx);
-        assert_near(eff0.background.r, 1.0, 1e-4, "initial bg r");
+        assert_near(eff0.background.linear_r(), 1.0, 1e-4, "initial bg r");
         assert!(
             eff0.border_widths()[0] == 0.0,
             "untouched border_top stays 0"
@@ -216,14 +215,14 @@ mod tests {
         }
         let eff_mid = tree.compute_effective_style(tree.root(), &ctx);
         assert!(
-            eff_mid.background.r > 0.05 && eff_mid.background.r < 0.95,
+            eff_mid.background.linear_r() > 0.05 && eff_mid.background.linear_r() < 0.95,
             "bg red channel should be mid-flight, got {}",
-            eff_mid.background.r
+            eff_mid.background.linear_r()
         );
         assert!(
-            eff_mid.background.b > 0.05 && eff_mid.background.b < 0.95,
+            eff_mid.background.linear_b() > 0.05 && eff_mid.background.linear_b() < 0.95,
             "bg blue channel should be mid-flight, got {}",
-            eff_mid.background.b
+            eff_mid.background.linear_b()
         );
         assert!(
             eff_mid.border_widths()[0] == 0.0,
@@ -246,9 +245,9 @@ mod tests {
         assert_near(emitted_deg, mid_rot, 1e-3, "emitted GPU quad rotation");
         let mid_tc = eff_mid.text_color.expect("blended text_color");
         assert!(
-            mid_tc.r > 0.05 && mid_tc.r < 0.95,
+            mid_tc.linear_r() > 0.05 && mid_tc.linear_r() < 0.95,
             "View::text_color should animate smoothly, got {}",
-            mid_tc.r
+            mid_tc.linear_r()
         );
 
         // Settle and verify exact target.
@@ -257,8 +256,8 @@ mod tests {
         }
         assert!(!ctx.is_animating(), "spring must settle");
         let eff_end = tree.compute_effective_style(tree.root(), &ctx);
-        assert_near(eff_end.background.b, 1.0, 1e-4, "settled bg b");
-        assert_near(eff_end.background.r, 0.0, 1e-4, "settled bg r");
+        assert_near(eff_end.background.linear_b(), 1.0, 1e-4, "settled bg b");
+        assert_near(eff_end.background.linear_r(), 0.0, 1e-4, "settled bg r");
         assert_near(eff_end.rotation.to_degrees(), 90.0, 1e-3, "settled rot");
     }
 
@@ -323,7 +322,7 @@ mod tests {
         ctx.update_animations(DT);
 
         let eff = tree.compute_effective_style(tree.root(), &ctx);
-        assert!(eff.background.r > 0.0 && eff.background.b > 0.0);
+        assert!(eff.background.linear_r() > 0.0 && eff.background.linear_b() > 0.0);
         assert_near(
             eff.scale_3d_val()[0],
             1.1,

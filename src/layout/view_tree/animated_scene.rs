@@ -836,8 +836,7 @@ impl ViewTree {
         if let Some(key) = view.get_key()
             && let Some((from, t)) = state.active_style_transition(key)
         {
-            let target_text_color = view.text_content.as_ref().and_then(|tc| tc.color);
-            style = Some(from.blend_into_for(&view.style, target_text_color, t, dir));
+            style = Some(from.blend_into_for(&view.style, t, dir));
         }
 
         // Scroll keyframes sit at the lowest precedence: a hover highlight
