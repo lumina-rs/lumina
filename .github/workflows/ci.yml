@@ -15,33 +15,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  lint:
+    name: Format, Clippy & Docs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
       # Formatting first: it builds nothing and needs no system packages, so
       # a misformatted push fails in seconds.
       - run: cargo fmt --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+          cache-on-failure: true
       # --all-features enables `desktop` (tray-icon links gtk3 on Linux) and
       # `platform-gbm` (gbm-sys links libgbm).
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
-      - run: cargo check --all-features --all-targets
-      # Clippy before the test build: a lint failure then aborts after the
-      # cheap metadata pass instead of after the ~19-minute cold test build.
       - run: cargo lint
       # `--all-targets` leaves out `test = false` targets: the glass fit,
       # text calibration, and windowed surface lifecycle targets.
       - run: cargo clippy --all-features --test glass_fit --test text_calibration --test surface_lifecycle_windowed -- -D warnings
       - run: cargo doc --no-deps --lib
         env: { RUSTDOCFLAGS: "-D warnings" }
-      # --all-features reuses the build from check/clippy above and runs the
-      # feature-gated unit suites (devtools, hdr, text-sdf, color-fonts,
+
+  test:
+    name: Unit & Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+          cache-on-failure: true
+      # --all-features enables `desktop` (tray-icon links gtk3 on Linux) and
+      # `platform-gbm` (gbm-sys links libgbm).
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
+      # Runs the feature-gated unit suites (devtools, hdr, text-sdf, color-fonts,
       # gpu-profiler, platform-drm/logind, ...) as well as the pure-CPU
       # integration tests (limits_register, design_lint, platform, game_of_life,
       # and the non-GPU tests in features/visual/headless). GPU and hardware
@@ -57,7 +69,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      # Prebuilt binaries, for the reason given on cargo-hack above.
+      # Prebuilt binaries, for the reason given on cargo-hack in extended.yml.
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-audit

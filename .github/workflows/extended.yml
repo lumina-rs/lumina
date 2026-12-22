@@ -32,10 +32,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: cargo check --all-features --all-targets
       - run: cargo clippy --all-features --all-targets -- -D warnings
 
   # Compile configurations the default build never sees. `text` is a default
@@ -44,13 +45,22 @@ jobs:
   # parsed but never type-/borrow-checked. That blind spot let the no-text build
   # silently drift into compile errors. `--all-features` is the *worst* probe
   # for a negative cfg; only `--no-default-features` reaches it.
+  #
+  # Sharded across 2 runners via `--partition` so the single-feature sweep runs
+  # concurrently with the warning-gated canary job below.
   feature-matrix:
+    name: Feature Matrix (${{ matrix.partition }}/2)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          key: feature-matrix-${{ matrix.partition }}
           cache-on-failure: true
       # --all-features enables `desktop`: tray-icon links gtk3 on Linux.
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
@@ -61,7 +71,22 @@ jobs:
         with:
           tool: cargo-hack
       # Each feature on its own, plus --no-default-features and --all-features.
-      - run: cargo hack check --each-feature --no-dev-deps
+      - run: cargo hack check --each-feature --no-dev-deps --partition ${{ matrix.partition }}/2
+
+  # Explicit warning-gated canaries, examples, default-feature tests, and
+  # no-text unit tests. Kept in a dedicated job so `RUSTFLAGS="-D warnings"`
+  # does not bust the `cargo hack` dependency cache.
+  canaries:
+    name: Feature Canaries & No-Text Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: canaries
+          cache-on-failure: true
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libgbm-dev
       # Explicit canaries for the advertised "minimal/embedded" (no-text)
       # profiles, including the headless-testing one developers actually run.
       # Warnings are errors here: no-text dead-code warnings are the early
@@ -132,12 +157,22 @@ jobs:
       # The web accessibility bridge's tests run against a real DOM. The
       # runner is wasm-bindgen's own, at the version Cargo.lock pins for
       # wasm-bindgen so the generated glue matches; chromedriver ships with
-      # the runner image's Chrome.
+      # the runner image's Chrome. Download the prebuilt release tarball to
+      # avoid compiling wasm-bindgen-cli from source on cache misses.
       - name: Install wasm-bindgen-test-runner
         run: |
           version=$(cargo metadata --format-version 1 --locked \
             | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "wasm-bindgen"))')
-          cargo install wasm-bindgen-cli --version "$version" --locked
+          if command -v wasm-bindgen-test-runner >/dev/null && [ "$(wasm-bindgen-test-runner --version)" = "wasm-bindgen-test-runner ${version}" ]; then
+            echo "wasm-bindgen-test-runner ${version} already cached"
+          else
+            url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/wasm-bindgen-${version}-x86_64-unknown-linux-gnu.tar.gz"
+            if curl -fsSL "$url" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" "wasm-bindgen-${version}-x86_64-unknown-linux-gnu/wasm-bindgen" "wasm-bindgen-${version}-x86_64-unknown-linux-gnu/wasm-bindgen-test-runner"; then
+              echo "Installed prebuilt wasm-bindgen-cli ${version}"
+            else
+              cargo install wasm-bindgen-cli --version "$version" --locked
+            fi
+          fi
       - name: Run the browser tests
         run: ./scripts/test_web.sh
       - name: Install trunk
@@ -174,7 +209,16 @@ jobs:
   # - `--skip proptests`: proptest probes `getcwd` for regression files under isolation.
   # - `--skip computed_cycle_hits_guard`: deliberately constructs an `Rc` cycle to test the cycle panic guard.
   miri:
+    name: Miri (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: state-continuity
+            filters: "api::state:: continuity::"
+          - shard: math
+            filters: "math::spring:: math::keyframe:: math::quaternion:: math::corner_radius:: math::pixel_snap:: math::projection:: math::animation_events::"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -182,6 +226,8 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: miri
+          save-if: ${{ matrix.shard == 'state-continuity' }}
           cache-on-failure: true
       - env:
           MIRIFLAGS: "-Zmiri-deterministic-floats"
@@ -189,12 +235,4 @@ jobs:
           cargo miri test --no-default-features --lib --
           --skip proptests
           --skip computed_cycle_hits_guard
-          api::state::
-          continuity::
-          math::spring::
-          math::keyframe::
-          math::quaternion::
-          math::corner_radius::
-          math::pixel_snap::
-          math::projection::
-          math::animation_events::
+          ${{ matrix.filters }}

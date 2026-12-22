@@ -24,13 +24,18 @@ concurrency:
 
 jobs:
   lavapipe:
+    name: lavapipe (${{ matrix.part }}/3)
     # Pinned, not ubuntu-latest: lavapipe's output moves with Mesa, and the
     # image decides which Mesa apt installs, so it changes only on purpose.
     runs-on: ubuntu-24.04
-    # A run with no dependency cache takes 42 minutes (2026-11-16). This
-    # leaves room for a runner three quarters slower, and a hung run stops
-    # here.
-    timeout-minutes: 75
+    # A run with no dependency cache takes ~42 minutes unsharded (2026-11-16).
+    # Sharded 3 ways, this leaves room for a cold build or slow runner while
+    # still catching a hung run.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       # Build dependencies of the default features, and lavapipe itself
@@ -44,6 +49,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: lavapipe
+          save-if: ${{ matrix.part == 1 }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
@@ -58,6 +65,7 @@ jobs:
       - run: >-
           cargo nextest run --features testing,hdr,text-sdf,svg,color-fonts
           --run-ignored only --no-fail-fast
+          --partition count:${{ matrix.part }}/3
           -E 'not binary(wgsl_web_validation) and not (binary(testing_suite) and test(/^performance::/)) and not test(/^platform::desktop::clipboard::/)'
         env:
           LUMINA_ADAPTER: llvmpipe
@@ -67,7 +75,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: render-mismatch
+          name: render-mismatch-${{ matrix.part }}
           path: target/render-mismatch/
           retention-days: 7
           if-no-files-found: ignore
