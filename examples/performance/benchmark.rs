@@ -149,6 +149,7 @@ impl GpuState {
                     max_immediate_size: 128,
                     ..wgpu::Limits::default()
                 },
+                default_queue: wgpu::QueueDescriptor::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -159,7 +160,7 @@ impl GpuState {
         let format = caps
             .formats
             .iter()
-            .find(|f| f.is_srgb())
+            .find(|f| f.has_srgb_suffix())
             .copied()
             .unwrap_or(caps.formats[0]);
 

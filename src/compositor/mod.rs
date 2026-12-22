@@ -95,7 +95,7 @@ pub use fidelity::{Degraded, Dropped, FidelityReport};
 pub(crate) use fidelity::{DropPolicy, warn_on_start};
 pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
 #[cfg(feature = "gpu-profiler")]
-pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
+pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps, GpuTimestampsError};
 pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
 pub use overlay::OverlayCompositor;
 pub use profiler::{

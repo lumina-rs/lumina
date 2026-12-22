@@ -46,6 +46,7 @@ fn make_tex(
         format: FORMAT,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)

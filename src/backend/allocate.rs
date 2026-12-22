@@ -282,7 +282,7 @@ pub(crate) fn non_srgb_view_format(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
 ) -> Option<wgpu::TextureFormat> {
-    (format.is_srgb() && device.adapter_info().backend != wgpu::Backend::Gl)
+    (format.has_srgb_suffix() && device.adapter_info().backend != wgpu::Backend::Gl)
         .then(|| format.remove_srgb_suffix())
 }
 
@@ -384,6 +384,7 @@ pub(crate) fn atlas_texture(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     };
     let tex = device.create_texture(&desc);
     record_texture(&desc);
@@ -421,6 +422,7 @@ pub(crate) fn fixed_texture<const W: u32, const H: u32>(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     };
     let tex = device.create_texture(&desc);
     record_texture(&desc);
@@ -564,6 +566,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         }
     }
 

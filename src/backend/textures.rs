@@ -782,6 +782,7 @@ impl TextureManager {
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         )?;
 
@@ -1087,6 +1088,7 @@ impl TextureManager {
                             usage: wgpu::TextureUsages::TEXTURE_BINDING
                                 | wgpu::TextureUsages::COPY_DST,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         },
                     )?;
                     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1983,6 +1985,7 @@ impl TextureManager {
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         )?;
 

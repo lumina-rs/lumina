@@ -387,7 +387,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 | **Portable blur & glass pipeline** | Multi-pass Gaussian/Kawase backdrop blur, vibrancy, and refractive displacement across Vulkan, Metal, DX12, and WebGPU |
 | **HDR textures & swapchains (`hdr` feature)** | 16-bit float textures and configurable tone mapping for wide-gamut/HDR displays |
 | **SDF shapes + textures** | Analytical rounded rects, squircles, stars, and polygons with texture blending in one draw call |
-| **GPU pass profiling (`profiler` feature)** | App-facing per-pass GPU timestamps (`wgpu-profiler`) plus CPU phase, damage, and cache telemetry |
+| **GPU pass profiling (`profiler` feature)** | App-facing per-pass GPU timestamps (`wgpu::QuerySet`) plus CPU phase, damage, and cache telemetry |
 | **Agent-drivable devtools (`lumina-devtools`)** | WebSocket + MCP server for launching, inspecting, driving, profiling, and screenshotting apps |
 
 ### Future Exploration
@@ -432,7 +432,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 - **DRM/KMS** direct rendering for embedded and kiosk (Linux)
 - **Desktop integration** — file dialogs, system tray, menus, clipboard, keyboard shortcuts
 - **IME support** — ImeEvent, winit/web bridges, preedit styling for CJK and international input
-- **GPU profiling** — per-pass GPU timestamps (wgpu-profiler), frame profiler with rolling p95 stats and in-engine overlay
+- **GPU profiling** — per-pass GPU timestamps (`wgpu::QuerySet`), frame profiler with rolling p95 stats and in-engine overlay
 - **Visual debugging** — F12 element inspector, z-index/layer/material/wireframe debug overlays, theme hot reload, animation timeline scrubber
 - **Devtools protocol** — WebSocket server streaming widget trees, frame captures, and tracing spans; MCP server (`lumina-devtools`) lets AI agents launch, inspect, drive, and screenshot apps
 
@@ -545,7 +545,6 @@ Found a security issue? Please report it privately via GitHub Security Advisorie
 | `resvg` | Pure-Rust SVG rasterization (optional, `svg` feature) |
 | `fontdf` | Pure-Rust SDF font atlas generation (optional, `text-sdf` feature) |
 | `skrifa` + `tiny-skia` | COLRv1 color emoji & color-font rendering (optional, `color-fonts` feature) |
-| `wgpu-profiler` | Per-pass GPU timestamp queries (optional, `profiler` feature) |
 | `arboard` | Clipboard (optional, `clipboard` / `desktop` feature) |
 | `rfd` | Native file dialogs (optional, `file-dialogs` / `desktop` feature) |
 | `tray-icon` | System tray (optional, `desktop` feature; links GTK3 on Linux) |

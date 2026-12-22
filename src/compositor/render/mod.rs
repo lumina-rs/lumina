@@ -126,7 +126,7 @@ impl Compositor {
         )>,
         cursor: Option<&crate::backend::cursors::CursorPosition>,
     ) -> Result<(), CompositorError> {
-        let clear_color = self.blend_space().clear_color(clear_color);
+        let clear_color = self.resolved_clear_color(clear_color);
         let (width, height) = self.state.physical_size;
         self.frame_number += 1;
 
@@ -135,6 +135,7 @@ impl Compositor {
         // render straight into the caller's target and mark the offscreen scene
         // stale for any later small partial-damage frame.
         let direct_to_output = self.active_output_filter_matrix().is_none()
+            && self.state.surface_alpha_mode != wgpu::CompositeAlphaMode::PostMultiplied
             && backdrop.is_none()
             && self.state.feedback_config.is_none()
             && damage.is_none()

@@ -82,6 +82,8 @@ use super::frame_scene::FrameScene;
 mod config;
 mod frame;
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use config::select_alpha_mode;
 pub use config::{PresentationMode, RenderError, RendererConfig, SurfaceFailure};
 pub use frame::Frame;
 
@@ -162,6 +164,8 @@ pub struct Renderer<'window> {
 
     // Renderer-specific state
     presentation_mode: PresentationMode,
+    /// Whether the caller requested a transparent surface (`RendererConfig::transparent`).
+    transparent: bool,
     // The window's: physical window pixels per logical pixel.
     scale_factor: f32,
     // Rendered pixels per window pixel: 1 unless the window is longer than
@@ -405,7 +409,7 @@ fn select_compatible_surface_format(
     if formats.contains(&expected) {
         return Ok((expected, Vec::new()));
     }
-    let counterpart = if expected.is_srgb() {
+    let counterpart = if expected.has_srgb_suffix() {
         expected.remove_srgb_suffix()
     } else {
         expected.add_srgb_suffix()
@@ -596,7 +600,7 @@ impl<'window> Renderer<'window> {
         let surface_format = surface_caps
             .formats
             .iter()
-            .find(|f| f.is_srgb())
+            .find(|f| f.has_srgb_suffix())
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
@@ -631,7 +635,7 @@ impl<'window> Renderer<'window> {
             width: fit.width,
             height: fit.height,
             present_mode: actual_present_mode,
-            alpha_mode: surface_caps.alpha_modes[0],
+            alpha_mode: config::select_alpha_mode(&surface_caps.alpha_modes, config.transparent),
             view_formats: if render_format != surface_format {
                 vec![render_format]
             } else {
@@ -708,10 +712,9 @@ impl<'window> Renderer<'window> {
         let mut required_features = wgpu::Features::empty();
         #[cfg(feature = "gpu-profiler")]
         {
-            let needed =
-                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-            let available = adapter.features() & needed;
-            required_features |= available;
+            if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+                required_features |= wgpu::Features::TIMESTAMP_QUERY;
+            }
         }
 
         let (device, queue) = adapter
@@ -719,6 +722,7 @@ impl<'window> Renderer<'window> {
                 label: Some("Lumina Device"),
                 required_features,
                 required_limits: super::device_limits(adapter),
+                default_queue: wgpu::QueueDescriptor::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -748,6 +752,7 @@ impl<'window> Renderer<'window> {
         #[cfg(feature = "text")] prebuilt_text_renderer: Option<crate::text::TextRenderer>,
     ) -> Result<Self, RenderError> {
         let presentation_mode = config.presentation_mode;
+        let transparent = config.transparent;
         let enable_feedback = config.enable_feedback;
 
         // Prewarm only the core pipelines (SDF + Text; Blit and StyledText
@@ -818,6 +823,7 @@ impl<'window> Renderer<'window> {
             .unwrap_or_default();
         let preferences = crate::platform::preferences::PreferenceState::new(initial_preferences);
         compositor.set_preferences(preferences.effective());
+        compositor.set_surface_alpha_mode(surface_config.alpha_mode);
 
         // Enable automatic occlusion culling by default
         // This automatically skips rendering quads that are fully hidden behind opaque quads
@@ -847,8 +853,10 @@ impl<'window> Renderer<'window> {
             crate::api::HdrConfig::default()
         };
         #[cfg(feature = "hdr")]
-        let hdr_resolve =
+        let mut hdr_resolve =
             crate::backend::HdrResolve::new(&device, render_format, display, hdr_config);
+        #[cfg(feature = "hdr")]
+        hdr_resolve.set_alpha_mode(surface_config.alpha_mode);
 
         Ok(Self {
             instance,
@@ -863,6 +871,7 @@ impl<'window> Renderer<'window> {
             compositor,
             textures,
             presentation_mode,
+            transparent,
             scale_factor: 1.0,
             render_fit: fit.factor,
             window_size,
@@ -1241,13 +1250,14 @@ impl<'window> Renderer<'window> {
     #[cfg(not(target_arch = "wasm32"))]
     fn finish_screenshot(&self, readback: TextureReadback) -> Result<Screenshot, ScreenshotError> {
         let encoding = self.surface_encoding()?;
-        let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        let alpha_mode = self.surface_config.alpha_mode;
+        let blend_space = crate::backend::BlendSpace::of_format(self.render_format);
         let pixels = readback.read_pixels_blocking(&self.device)?;
         let (width, height) = readback.dimensions();
         Ok(Screenshot {
             width,
             height,
-            rgba: crate::backend::screenshot::to_rgba8(&pixels, encoding, opaque),
+            rgba: crate::backend::screenshot::to_rgba8(&pixels, encoding, alpha_mode, blend_space),
         })
     }
 
@@ -1263,7 +1273,8 @@ impl<'window> Renderer<'window> {
                 return;
             }
         };
-        let opaque = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        let alpha_mode = self.surface_config.alpha_mode;
+        let blend_space = crate::backend::BlendSpace::of_format(self.render_format);
         let (width, height) = readback.dimensions();
         let slot = std::rc::Rc::clone(&self.screenshot_async_result);
         let window = self.window.clone();
@@ -1275,7 +1286,12 @@ impl<'window> Renderer<'window> {
                 .map(|pixels| Screenshot {
                     width,
                     height,
-                    rgba: crate::backend::screenshot::to_rgba8(&pixels, encoding, opaque),
+                    rgba: crate::backend::screenshot::to_rgba8(
+                        &pixels,
+                        encoding,
+                        alpha_mode,
+                        blend_space,
+                    ),
                 });
             *slot.borrow_mut() = Some(result);
             if let Some(w) = window {
@@ -1728,6 +1744,12 @@ impl<'window> Renderer<'window> {
         &self.surface_config
     }
 
+    /// Returns the active swapchain [`wgpu::CompositeAlphaMode`].
+    #[inline]
+    pub fn surface_alpha_mode(&self) -> wgpu::CompositeAlphaMode {
+        self.surface_config.alpha_mode
+    }
+
     /// Returns the current presentation mode.
     #[inline]
     pub fn presentation_mode(&self) -> PresentationMode {
@@ -1901,18 +1923,22 @@ impl<'window> Renderer<'window> {
         let surface_usage =
             super::select_surface_usage(self.adapter.get_info().backend, surface_caps.usages);
 
+        let alpha_mode = config::select_alpha_mode(&surface_caps.alpha_modes, self.transparent);
         let surface_config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
             format: surface_format,
             width: fit.width,
             height: fit.height,
             present_mode: actual_present_mode,
-            alpha_mode: surface_caps.alpha_modes[0],
+            alpha_mode,
             view_formats,
             desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
             color_space,
         };
         surface.configure(&self.device, &surface_config);
+        self.compositor.set_surface_alpha_mode(alpha_mode);
+        #[cfg(feature = "hdr")]
+        self.hdr_resolve.set_alpha_mode(alpha_mode);
 
         let targets_changed = fit.width != self.surface_config.width
             || fit.height != self.surface_config.height
@@ -3493,7 +3519,11 @@ impl Renderer<'static> {
             width: fit.width,
             height: fit.height,
             present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            alpha_mode: if config.transparent {
+                wgpu::CompositeAlphaMode::PreMultiplied
+            } else {
+                wgpu::CompositeAlphaMode::Opaque
+            },
             view_formats: vec![],
             desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
             #[cfg(feature = "hdr")]

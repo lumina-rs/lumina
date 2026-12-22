@@ -134,3 +134,6 @@ mod pipelines_on_first_use;
 
 #[path = "features/gpu_memory.rs"]
 mod gpu_memory;
+
+#[path = "features/transparent_window.rs"]
+mod transparent_window;

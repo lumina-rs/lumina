@@ -147,6 +147,12 @@ pub struct HeadlessConfig {
     /// The user's display preferences the context renders under: no
     /// preference anywhere unless set. See [`preferences`](Self::preferences).
     pub preferences: crate::SystemPreferences,
+    /// Enable GPU pass timestamp queries on the headless device when the
+    /// adapter supports [`wgpu::Features::TIMESTAMP_QUERY`]. Defaults to
+    /// `false` so parallel headless test contexts do not exhaust
+    /// system-wide Metal `MTLCounterSampleBuffer` quotas.
+    #[cfg(feature = "gpu-profiler")]
+    pub gpu_timestamps: bool,
 }
 
 impl Default for HeadlessConfig {
@@ -175,6 +181,8 @@ impl Default for HeadlessConfig {
             max_texture_side: None,
             max_buffer_size: None,
             preferences: crate::SystemPreferences::default(),
+            #[cfg(feature = "gpu-profiler")]
+            gpu_timestamps: false,
         }
     }
 }
@@ -408,6 +416,14 @@ impl HeadlessConfig {
     /// frame renders the same on every machine.
     pub fn preferences(mut self, preferences: crate::SystemPreferences) -> Self {
         self.preferences = preferences;
+        self
+    }
+
+    /// Enables or disables GPU pass timestamp queries on the headless device
+    /// when the adapter supports [`wgpu::Features::TIMESTAMP_QUERY`].
+    #[cfg(feature = "gpu-profiler")]
+    pub fn with_gpu_timestamps(mut self, enabled: bool) -> Self {
+        self.gpu_timestamps = enabled;
         self
     }
 }
@@ -647,11 +663,21 @@ impl HeadlessContext {
             limits.max_uniform_buffer_binding_size =
                 limits.max_uniform_buffer_binding_size.min(bytes);
         }
+        #[allow(unused_mut)]
+        let mut required_features = wgpu::Features::empty();
+        #[cfg(feature = "gpu-profiler")]
+        {
+            if config.gpu_timestamps && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+            {
+                required_features |= wgpu::Features::TIMESTAMP_QUERY;
+            }
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Headless Device"),
-                required_features: wgpu::Features::empty(),
+                required_features,
                 required_limits,
+                default_queue: wgpu::QueueDescriptor::default(),
                 memory_hints: wgpu::MemoryHints::default(),
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -1764,6 +1790,9 @@ impl<'c> HeadlessFrame<'c> {
             time,
             cursor,
         } = self;
+        if let Some(ref mut timestamps) = ctx.compositor.gpu_timestamps {
+            timestamps.begin_frame(&ctx.device, &ctx.queue);
+        }
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1784,6 +1813,9 @@ impl<'c> HeadlessFrame<'c> {
         });
         if drawn.is_ok() {
             ctx.queue.submit(std::iter::once(encoder.finish()));
+            if let Some(ref mut timestamps) = ctx.compositor.gpu_timestamps {
+                timestamps.after_submit();
+            }
         }
         release_frame_targets(&mut ctx.compositor, &mut ctx.textures);
         let settled = ctx.settle_fidelity();

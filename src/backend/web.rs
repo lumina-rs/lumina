@@ -65,7 +65,8 @@ impl WebContext {
         Self::from_canvas(canvas).await
     }
 
-    /// Create a new WebContext from an existing canvas element.
+    /// Create a new WebContext from an existing canvas element with an opaque
+    /// surface.
     ///
     /// # Arguments
     ///
@@ -75,6 +76,20 @@ impl WebContext {
     ///
     /// Returns [`WebError`] if GPU initialization fails.
     pub async fn from_canvas(canvas: HtmlCanvasElement) -> Result<Self, WebError> {
+        Self::from_canvas_with_transparent(canvas, false).await
+    }
+
+    /// Create a new WebContext from an existing canvas element, optionally
+    /// negotiating a transparent (`PreMultiplied`) surface so HTML/CSS content
+    /// behind the canvas shows through.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebError`] if GPU initialization fails.
+    pub async fn from_canvas_with_transparent(
+        canvas: HtmlCanvasElement,
+        transparent: bool,
+    ) -> Result<Self, WebError> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::BROWSER_WEBGPU;
         let instance = wgpu::Instance::new(desc);
@@ -99,6 +114,7 @@ impl WebContext {
                 label: Some("Lumina Web Device"),
                 required_features: wgpu::Features::empty(),
                 required_limits: super::device_limits(&adapter),
+                default_queue: wgpu::QueueDescriptor::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
                 trace: wgpu::Trace::Off,
@@ -112,7 +128,7 @@ impl WebContext {
         let surface_format = surface_caps
             .formats
             .iter()
-            .find(|f| f.is_srgb())
+            .find(|f| f.has_srgb_suffix())
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
@@ -127,7 +143,7 @@ impl WebContext {
             width: fit.width,
             height: fit.height,
             present_mode: wgpu::PresentMode::AutoVsync,
-            alpha_mode: surface_caps.alpha_modes[0],
+            alpha_mode: super::renderer::select_alpha_mode(&surface_caps.alpha_modes, transparent),
             view_formats: if render_format != surface_format {
                 vec![render_format]
             } else {

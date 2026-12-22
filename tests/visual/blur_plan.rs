@@ -51,6 +51,7 @@ fn texture(device: &wgpu::Device, label: &str) -> (wgpu::Texture, wgpu::TextureV
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)

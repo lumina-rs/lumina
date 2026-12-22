@@ -26,8 +26,9 @@ struct TonemapUniforms {
     bloom_intensity: f32,
     // Luminance a value of 1.0 shows at, in nits.
     sdr_white_nits: f32,
-    _pad0: f32,
-    _pad1: f32,
+    // Surface alpha mode: 0 = opaque (direct), 1 = premultiplied, 2 = postmultiplied (straight).
+    alpha_mode: u32,
+    _pad1: u32,
 }
 
 @group(0) @binding(0)
@@ -111,9 +112,19 @@ fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
     let hdr_color = textureSample(source, source_sampler, in.uv);
     let glow = textureSample(bloom, source_sampler, in.uv).rgb;
 
+    // On transparent surfaces, the Rgba16Float scene holds premultiplied linear
+    // light. Un-premultiply before non-linear tone mapping / PQ encoding so
+    // translucent pixels keep true chromaticity, then re-premultiply if the
+    // swapchain uses PreMultiplied compositing.
+    let a = clamp(hdr_color.a, 0.0, 1.0);
+    var base_rgb = hdr_color.rgb;
+    if uniforms.alpha_mode != 0u {
+        base_rgb = select(vec3<f32>(0.0), hdr_color.rgb / max(a, 1e-4), a > 1e-4);
+    }
+
     // Apply exposure: multiply by 2^exposure_ev
     let exposure_scale = pow(2.0, uniforms.exposure);
-    let exposed = (hdr_color.rgb + glow * uniforms.bloom_intensity) * exposure_scale;
+    let exposed = (base_rgb + glow * uniforms.bloom_intensity) * exposure_scale;
 
     // Apply tone mapping tone_op
     var mapped: vec3<f32>;
@@ -135,6 +146,11 @@ fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
         encoded = encode_hdr10(mapped, uniforms.sdr_white_nits);
     }
 
-    // Preserve original alpha
-    return vec4<f32>(encoded, hdr_color.a);
+    if uniforms.alpha_mode == 1u {
+        encoded = encoded * a;
+    }
+
+    // Preserve original alpha (clamped on transparent targets)
+    let out_alpha = select(hdr_color.a, a, uniforms.alpha_mode != 0u);
+    return vec4<f32>(encoded, out_alpha);
 }

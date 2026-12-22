@@ -239,6 +239,19 @@ pub struct RendererConfig {
     /// font smoothing.
     #[cfg(feature = "text")]
     pub glyph_dilation: Option<crate::text::GlyphDilation>,
+    /// Request a transparent window surface so alpha values below `1.0` let
+    /// the desktop or HTML page show through. Default: `false`.
+    ///
+    /// Selects `CompositeAlphaMode::PreMultiplied` when advertised by the
+    /// surface (native on macOS Metal, Wayland, X11, and WebGPU), falling back
+    /// to `PostMultiplied` (un-premultiplied in the final pass) or `Inherit`,
+    /// and logging a warning if the surface only supports `Opaque`.
+    ///
+    /// On desktop, the OS window must also be created with transparency enabled
+    /// (for example via `AppLoop::transparent` or `winit`'s
+    /// `WindowAttributes::with_transparent(true)`). Behind-window OS blur
+    /// effects (vibrancy) are not enabled automatically.
+    pub transparent: bool,
     /// Platform contrast curve applied to monochrome glyph coverage; `None` is
     /// [`GlyphContrast::platform`](crate::text::GlyphContrast::platform), what
     /// the platform's own text does: on Windows, DirectWrite's grayscale
@@ -304,6 +317,14 @@ impl RendererConfig {
         self
     }
 
+    /// Enables or disables transparent window compositing (see
+    /// [`RendererConfig::transparent`]).
+    #[must_use]
+    pub fn with_transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+
     /// Sets the platform contrast curve applied to monochrome glyph coverage
     /// (see [`RendererConfig::glyph_contrast`]).
     #[cfg(feature = "text")]
@@ -345,6 +366,46 @@ impl RendererConfig {
     pub fn css_compat_colors(self) -> Self {
         self.with_blend_space(crate::backend::BlendSpace::Srgb)
     }
+}
+
+/// Selects the swapchain [`wgpu::CompositeAlphaMode`] for an opaque or
+/// transparent surface from `supported` (as returned by
+/// `Surface::get_capabilities`).
+///
+/// - When `transparent` is `false`, prefers `Opaque`, then `Auto`, then the
+///   first supported mode.
+/// - When `transparent` is `true`, prefers `PreMultiplied` (native on macOS
+///   Metal via `wgpu 31`, Wayland, X11, and WebGPU), then `PostMultiplied`
+///   (un-premultiplied in the final blit/tonemap pass), then `Inherit`, falling
+///   back to `supported[0]` with a warning if the surface only advertises
+///   `Opaque`.
+pub(crate) fn select_alpha_mode(
+    supported: &[wgpu::CompositeAlphaMode],
+    transparent: bool,
+) -> wgpu::CompositeAlphaMode {
+    use wgpu::CompositeAlphaMode as M;
+    if supported.is_empty() {
+        return M::Opaque;
+    }
+    let preference: &[M] = if transparent {
+        &[M::PreMultiplied, M::PostMultiplied, M::Inherit]
+    } else {
+        &[M::Opaque, M::Auto]
+    };
+    for &wanted in preference {
+        if supported.contains(&wanted) {
+            return wanted;
+        }
+    }
+    let fallback = supported[0];
+    if transparent {
+        tracing::warn!(
+            ?supported,
+            chosen = ?fallback,
+            "transparent surface requested, but surface advertised no transparent CompositeAlphaMode"
+        );
+    }
+    fallback
 }
 
 #[cfg(test)]
@@ -584,5 +645,43 @@ mod tests {
         let compositor_err = CompositorError::NotInitialized;
         let render_err: RenderError = compositor_err.into();
         assert!(matches!(render_err, RenderError::Compositor(_)));
+    }
+
+    #[test]
+    fn select_alpha_mode_opaque_and_transparent_preferences() {
+        use wgpu::CompositeAlphaMode as M;
+
+        // Metal on wgpu 31 / Wayland / WebGPU: [Opaque, PreMultiplied]
+        let metal_caps = [M::Opaque, M::PreMultiplied];
+        assert_eq!(select_alpha_mode(&metal_caps, false), M::Opaque);
+        assert_eq!(select_alpha_mode(&metal_caps, true), M::PreMultiplied);
+
+        // Backend advertising both PreMultiplied and PostMultiplied prefers PreMultiplied
+        let both_caps = [M::Opaque, M::PostMultiplied, M::PreMultiplied];
+        assert_eq!(select_alpha_mode(&both_caps, true), M::PreMultiplied);
+
+        // Backend advertising only PostMultiplied falls back cleanly to PostMultiplied
+        let post_only = [M::Opaque, M::PostMultiplied];
+        assert_eq!(select_alpha_mode(&post_only, true), M::PostMultiplied);
+
+        // Inherit fallback when neither Pre nor Post is advertised
+        let inherit_only = [M::Opaque, M::Inherit];
+        assert_eq!(select_alpha_mode(&inherit_only, true), M::Inherit);
+
+        // Opaque-only surface degrades cleanly to Opaque
+        let opaque_only = [M::Opaque];
+        assert_eq!(select_alpha_mode(&opaque_only, true), M::Opaque);
+
+        // Empty list stays safe
+        assert_eq!(select_alpha_mode(&[], false), M::Opaque);
+        assert_eq!(select_alpha_mode(&[], true), M::Opaque);
+    }
+
+    #[test]
+    fn renderer_config_with_transparent_sets_flag() {
+        let cfg = RendererConfig::default();
+        assert!(!cfg.transparent);
+        let cfg = cfg.with_transparent(true);
+        assert!(cfg.transparent);
     }
 }

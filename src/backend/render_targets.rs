@@ -139,6 +139,7 @@ impl DepthStencilBuffer {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         )?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -249,6 +250,7 @@ impl DepthStencilBuffer {
                 format: self.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         )?;
         self.view = self
@@ -366,7 +368,7 @@ pub fn negotiate_hdr_surface(caps: &wgpu::SurfaceCapabilities) -> SurfaceNegotia
     let surface_format = caps
         .formats
         .iter()
-        .find(|f| f.is_srgb())
+        .find(|f| f.has_srgb_suffix())
         .copied()
         .unwrap_or(caps.formats[0]);
     SurfaceNegotiation {
@@ -424,6 +426,7 @@ impl RenderTarget {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats,
+                texture_binding_view_dimension: None,
             },
         )?;
 
@@ -438,7 +441,7 @@ impl RenderTarget {
         })
     }
 
-    /// Creates a non-sRGB alias view over `self.texture` when `self.format.is_srgb()`.
+    /// Creates a non-sRGB alias view over `self.texture` when `self.format.has_srgb_suffix()`.
     pub(crate) fn create_raw_view(&self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
         allocate::non_srgb_view_format(device, self.format).map(|fmt| {
             self.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -487,7 +490,7 @@ impl RenderTarget {
 pub struct RenderTargetManager {
     /// Full-resolution scene target (for capturing the scene before blur)
     pub scene: RenderTarget,
-    /// Non-sRGB alias view over `scene.texture` when `format.is_srgb()`, letting
+    /// Non-sRGB alias view over `scene.texture` when `format.has_srgb_suffix()`, letting
     /// gamma-space backdrop captures average encoded bytes in hardware.
     pub(crate) scene_raw_view: Option<wgpu::TextureView>,
     /// Current width

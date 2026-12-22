@@ -263,7 +263,7 @@ impl Compositor {
         // what the pass must write (a gamma target stores raw bytes, so dark
         // clears need encoding here).
         let wgpu_clear_color = clear_color.map(|color| {
-            self.blend_space().clear_color(wgpu::Color {
+            self.resolved_clear_color(wgpu::Color {
                 r: color.r as f64,
                 g: color.g as f64,
                 b: color.b as f64,

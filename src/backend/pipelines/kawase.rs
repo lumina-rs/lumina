@@ -81,7 +81,7 @@ pub struct KawaseBlurParams<'a> {
 pub struct KawasePipeline {
     pipeline: wgpu::RenderPipeline,
     pipeline_gamma: wgpu::RenderPipeline,
-    /// Non-sRGB variant of `pipeline` (`fs_main`) when `target_format.is_srgb()`,
+    /// Non-sRGB variant of `pipeline` (`fs_main`) when `target_format.has_srgb_suffix()`,
     /// letting gamma-space Kawase passes average encoded bytes directly in
     /// hardware without per-tap transfer functions.
     pipeline_raw: Option<wgpu::RenderPipeline>,
@@ -147,7 +147,7 @@ impl KawasePipeline {
             None,
             None,
         );
-        let pipeline_raw = target_format.is_srgb().then(|| {
+        let pipeline_raw = target_format.has_srgb_suffix().then(|| {
             super::fullscreen_pipeline(
                 device,
                 "Kawase Pipeline (Raw sRGB)",

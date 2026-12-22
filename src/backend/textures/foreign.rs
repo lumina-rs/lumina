@@ -175,6 +175,7 @@ mod tests {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Arc::new(texture.create_view(&wgpu::TextureViewDescriptor::default()))
     }

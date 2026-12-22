@@ -217,7 +217,7 @@ impl DualFilterPipeline {
             None,
             None,
         );
-        let (downsample_pipeline_raw, upsample_pipeline_raw) = if target_format.is_srgb() {
+        let (downsample_pipeline_raw, upsample_pipeline_raw) = if target_format.has_srgb_suffix() {
             let raw_format = target_format.remove_srgb_suffix();
             (
                 Some(super::fullscreen_pipeline(
@@ -328,6 +328,7 @@ impl DualFilterPipeline {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats,
+                    texture_binding_view_dimension: None,
                 },
             )?;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

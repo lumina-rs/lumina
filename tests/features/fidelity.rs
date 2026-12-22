@@ -527,6 +527,7 @@ fn text_past_a_callers_buffer_is_reported_dropped() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let atlas_view = compositor

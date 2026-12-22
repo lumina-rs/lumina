@@ -70,6 +70,7 @@ impl Pyramid {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let level_views = (0..levels)
@@ -114,6 +115,7 @@ fn output_texture(device: &wgpu::Device) -> (wgpu::Texture, wgpu::TextureView) {
             | wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)

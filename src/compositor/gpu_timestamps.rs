@@ -1,29 +1,35 @@
-//! GPU timestamp profiling (backed by `wgpu-profiler` when the `gpu-profiler`
-//! feature is enabled, and a zero-sized no-op stub otherwise).
+//! GPU timestamp profiling backed directly by [`wgpu::QuerySet`] when the
+//! `gpu-profiler` feature is enabled, and a zero-sized no-op stub otherwise.
 //!
 //! # Lifecycle
 //!
 //! ```text
-//! begin_frame(device, encoder) — poll, process readback, resolve previous frame
-//! with_timestamped_pass        — bracket each render pass
-//! queue.submit(encoder)        — render commands (+ previous frame's resolve)
-//! after_submit()               — mark current frame as needing deferred resolve
+//! begin_frame(device, queue)   — resolve prior frame, poll, read back completed slots
+//! with_timestamped_pass        — attach RenderPassTimestampWrites to each pass
+//! queue.submit(encoder)        — render commands
+//! after_submit()               — mark active slot as needing deferred resolve
 //! ```
 //!
-//! Resolve is deferred to the next frame's encoder. By then, the GPU has
-//! finished the previous frame's render work (wgpu guarantees sequential
-//! command buffer execution across submits), so all end-of-pass timestamps
-//! are written before `resolve_query_set` reads the query set. This avoids
-//! the stale timestamps that Metal's tiled deferred renderer produces when
-//! resolve runs in the same or immediately-following command buffer
-//! (see gpuweb#2046, MoltenVK#1585, MoltenVK#2378).
+//! Resolve is deferred to the next frame's `begin_frame` on a separate command
+//! encoder. By then, the GPU has finished the previous frame's render work
+//! (`wgpu` guarantees sequential command buffer execution across submits), so
+//! all end-of-pass timestamps are written before `resolve_query_set` reads the
+//! query set. This avoids the stale timestamps that Metal's tiled deferred
+//! renderer produces when resolve runs in the same or immediately-following
+//! command buffer (see gpuweb#2046, MoltenVK#1585, MoltenVK#2378).
 //!
 //! # Graceful Degradation
 //!
-//! When `TIMESTAMP_QUERY` is unavailable (some mobile GPUs, older WebGPU) or
-//! the `gpu-profiler` feature is disabled, the compositor keeps
-//! `gpu_timestamps` as `None` and [`with_timestamped_pass`] runs the pass
+//! When [`wgpu::Features::TIMESTAMP_QUERY`] is unavailable (some mobile GPUs,
+//! older WebGPU) or the `gpu-profiler` feature is disabled, the compositor
+//! keeps `gpu_timestamps` as `None` and [`with_timestamped_pass`] runs passes
 //! directly with `timestamp_writes: None`.
+
+#[cfg(feature = "gpu-profiler")]
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU8, Ordering},
+};
 
 /// Timing result for a single render pass.
 #[cfg(feature = "gpu-profiler")]
@@ -48,31 +54,122 @@ pub struct GpuFrameTiming {
     pub gpu_total_us: f64,
 }
 
-/// GPU timestamp profiler backed by [`wgpu_profiler::GpuProfiler`].
+/// Errors returned when constructing [`GpuTimestamps`].
+#[cfg(feature = "gpu-profiler")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum GpuTimestampsError {
+    /// The device was not created with [`wgpu::Features::TIMESTAMP_QUERY`].
+    #[error("device does not enable wgpu::Features::TIMESTAMP_QUERY")]
+    UnsupportedFeature,
+    /// The timestamp period reported by the queue was non-finite or non-positive.
+    #[error("invalid GPU timestamp period (must be finite and > 0)")]
+    InvalidTimestampPeriod,
+    /// Allocating the timestamp resolve/readback buffers exceeded device limits.
+    #[error("GPU timestamp buffer allocation failed: {0}")]
+    BufferAllocation(String),
+}
+
+/// Maximum profiler frames whose timer queries may wait unresolved or mapping
+/// at once.
 ///
-/// Owns the wgpu-profiler instance and converts its tree-structured
-/// [`GpuTimerQueryResult`](wgpu_profiler::GpuTimerQueryResult) output
-/// into the flat [`GpuPassTiming`] list that Lumina's profiler expects.
+/// Past this count the newest frame skips GPU timing without affecting
+/// rendering; 4 covers double/triple-buffered presentation plus one in-flight
+/// readback frame.
+#[cfg(feature = "gpu-profiler")]
+const MAX_PENDING_FRAMES: usize = 4;
+
+/// Maximum timestamp query slots per pending frame (2 per render pass = 128
+/// timed passes per frame). All [`MAX_PENDING_FRAMES`] slots share one
+/// `wgpu::QuerySet` of `4 * 256 = 1024` queries (`<= QUERY_SET_MAX_QUERIES =
+/// 4096`), keeping Apple Metal `MTLCounterSampleBuffer` usage to a single
+/// hardware buffer per device.
+#[cfg(feature = "gpu-profiler")]
+const MAX_QUERIES_PER_FRAME: u32 = 256;
+
+/// Atomic map-completion states for a slot's readback buffer.
+#[cfg(feature = "gpu-profiler")]
+const MAP_PENDING: u8 = 0;
+#[cfg(feature = "gpu-profiler")]
+const MAP_READY: u8 = 1;
+#[cfg(feature = "gpu-profiler")]
+const MAP_FAILED: u8 = 2;
+
+/// Immutable per-slot readback buffer owned by one ring-buffer slot.
+///
+/// All slots share a single `QuerySet` and `resolve_buffer` on
+/// [`GpuTimestamps`] (partitioned into disjoint `MAX_QUERIES_PER_FRAME`
+/// ranges) so each device allocates only one Metal `MTLCounterSampleBuffer`.
+#[cfg(feature = "gpu-profiler")]
+struct FrameSlotResources {
+    base_query: u32,
+    readback_buffer: wgpu::Buffer,
+}
+
+#[cfg(feature = "gpu-profiler")]
+enum SlotState {
+    Idle,
+    Recording,
+    NeedsResolve,
+    Mapping(Arc<AtomicU8>),
+}
+
+#[cfg(feature = "gpu-profiler")]
+struct RecordedPass {
+    label: String,
+    begin_index: u32,
+    end_index: u32,
+}
+
+#[cfg(feature = "gpu-profiler")]
+struct SlotMeta {
+    state: SlotState,
+    next_query: u32,
+    passes: Vec<RecordedPass>,
+}
+
+#[cfg(feature = "gpu-profiler")]
+impl SlotMeta {
+    fn new() -> Self {
+        Self {
+            state: SlotState::Idle,
+            next_query: 0,
+            passes: Vec::new(),
+        }
+    }
+
+    fn reset_idle(&mut self) {
+        self.state = SlotState::Idle;
+        self.next_query = 0;
+        self.passes.clear();
+    }
+}
+
+#[cfg(feature = "gpu-profiler")]
+struct RecordingState {
+    active_slot: Option<usize>,
+    /// Round-robin cursor so slots cycle evenly rather than always picking 0.
+    next_slot_cursor: usize,
+    slots: Vec<SlotMeta>,
+}
+
+/// GPU timestamp profiler backed directly by a single shared [`wgpu::QuerySet`]
+/// partitioned into a ring of per-frame slots.
+///
+/// Records per-render-pass begin/end timestamps via
+/// [`wgpu::RenderPassTimestampWrites`], resolves on the subsequent frame's
+/// encoder, and reads back asynchronously into [`GpuFrameTiming`].
 #[cfg(feature = "gpu-profiler")]
 pub struct GpuTimestamps {
-    profiler: wgpu_profiler::GpuProfiler,
+    query_set: wgpu::QuerySet,
+    resolve_buffer: wgpu::Buffer,
+    slots: Box<[FrameSlotResources]>,
+    state: Mutex<RecordingState>,
     timestamp_period_ns: f32,
     /// Results from the most recently completed frame.
     /// `None` until the first readback finishes.
     previous_frame_timing: Option<GpuFrameTiming>,
-    /// The previous frame recorded queries that need resolving.
-    /// Set by [`after_submit`](Self::after_submit), cleared by
-    /// [`begin_frame`](Self::begin_frame).
-    needs_resolve: bool,
 }
-
-/// Maximum profiler frames whose timer queries may wait unresolved at once.
-///
-/// Past this count `wgpu-profiler` drops the newest pending frame's timings
-/// without affecting rendering; 4 covers double/triple-buffered presentation
-/// plus one readback frame (`wgpu-profiler` 0.28 suggests 2–4).
-#[cfg(feature = "gpu-profiler")]
-const MAX_PENDING_FRAMES: usize = 4;
 
 #[cfg(feature = "gpu-profiler")]
 impl GpuTimestamps {
@@ -102,157 +199,272 @@ impl GpuTimestamps {
 
     /// Creates a new GPU timestamp profiler.
     ///
-    /// The `timestamp_period` should come from `Queue::get_timestamp_period()`.
-    /// Returns an error if the device lacks the required features.
-    pub fn new(
-        device: &wgpu::Device,
-        timestamp_period: f32,
-    ) -> Result<Self, wgpu_profiler::CreationError> {
-        let profiler = wgpu_profiler::GpuProfiler::new(
+    /// `timestamp_period` should come from [`wgpu::Queue::get_timestamp_period`].
+    /// Returns [`GpuTimestampsError::UnsupportedFeature`] if the device does
+    /// not enable [`wgpu::Features::TIMESTAMP_QUERY`].
+    pub fn new(device: &wgpu::Device, timestamp_period: f32) -> Result<Self, GpuTimestampsError> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return Err(GpuTimestampsError::UnsupportedFeature);
+        }
+        if !timestamp_period.is_finite() || timestamp_period <= 0.0 {
+            return Err(GpuTimestampsError::InvalidTimestampPeriod);
+        }
+
+        let total_queries = MAX_QUERIES_PER_FRAME * (MAX_PENDING_FRAMES as u32);
+        let slot_buffer_size = u64::from(MAX_QUERIES_PER_FRAME) * u64::from(wgpu::QUERY_SIZE);
+        let total_resolve_bytes = u64::from(total_queries) * u64::from(wgpu::QUERY_SIZE);
+
+        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("Lumina Timestamp QuerySet"),
+            ty: wgpu::QueryType::Timestamp,
+            count: total_queries,
+        });
+        let resolve_buffer = crate::backend::allocate::buffer(
             device,
-            wgpu_profiler::GpuProfilerSettings {
-                enable_timer_queries: true,
-                // Lumina's executor already pushes its own debug groups —
-                // disable wgpu-profiler's to avoid double-nesting.
-                enable_debug_groups: false,
-                max_num_pending_frames: MAX_PENDING_FRAMES,
+            &wgpu::BufferDescriptor {
+                label: Some("Lumina Timestamp Resolve"),
+                size: total_resolve_bytes,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
             },
-        )?;
+        )
+        .map_err(|e| GpuTimestampsError::BufferAllocation(e.to_string()))?;
+
+        let mut slots = Vec::with_capacity(MAX_PENDING_FRAMES);
+        let mut metas = Vec::with_capacity(MAX_PENDING_FRAMES);
+
+        for slot_idx in 0..MAX_PENDING_FRAMES {
+            let readback_buffer = crate::backend::allocate::buffer(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some(&format!("Lumina Timestamp Readback {slot_idx}")),
+                    size: slot_buffer_size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                },
+            )
+            .map_err(|e| GpuTimestampsError::BufferAllocation(e.to_string()))?;
+            slots.push(FrameSlotResources {
+                base_query: (slot_idx as u32) * MAX_QUERIES_PER_FRAME,
+                readback_buffer,
+            });
+            metas.push(SlotMeta::new());
+        }
 
         Ok(Self {
-            profiler,
+            query_set,
+            resolve_buffer,
+            slots: slots.into_boxed_slice(),
+            state: Mutex::new(RecordingState {
+                active_slot: None,
+                next_slot_cursor: 0,
+                slots: metas,
+            }),
             timestamp_period_ns: timestamp_period,
             previous_frame_timing: None,
-            needs_resolve: false,
         })
     }
 
     /// Begins a new profiling frame.
     ///
-    /// Call at the start of each frame, **before** recording any render
-    /// passes. If the previous frame recorded queries, this method
-    /// resolves them on a separate encoder, submits it, and calls
-    /// `end_frame` — all before the caller records new queries.
-    ///
-    /// The resolve runs in a command buffer submitted ~1 frame after the
-    /// render passes. wgpu guarantees that earlier submissions complete
-    /// before later ones start, so the GPU has finished writing all
-    /// end-of-pass timestamps by the time the resolve reads the query
-    /// set. This avoids the stale timestamps that Metal's tiled deferred
-    /// renderer produces when resolve runs in the same submission
-    /// (gpuweb#2046, MoltenVK#1585).
+    /// Call at the start of each frame, **before** recording any render passes.
+    /// Any previously submitted frame waiting for resolve is resolved on a
+    /// separate command encoder and mapped for async readback; completed
+    /// readbacks update [`previous_frame_timing`](Self::previous_frame_timing);
+    /// and a free slot is claimed for the upcoming frame.
     pub fn begin_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        // Resolve the previous frame's queries on a separate encoder.
-        // The render commands were submitted last frame — the GPU has
-        // completed them by now (sequential submission guarantee).
-        if self.needs_resolve {
+        let mut state = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        // If a previous Recording slot was abandoned without `after_submit`,
+        // recycle it so it never leaks.
+        if let Some(abandoned) = state.active_slot.take()
+            && let Some(meta) = state.slots.get_mut(abandoned)
+            && matches!(meta.state, SlotState::Recording)
+        {
+            meta.reset_idle();
+        }
+
+        // 1. Resolve any NeedsResolve slots on a separate command encoder so
+        //    previous frame's render passes have completed on tiled GPUs.
+        let mut resolve_indices: Vec<(usize, u32)> = Vec::new();
+        for (idx, meta) in state.slots.iter().enumerate() {
+            if matches!(meta.state, SlotState::NeedsResolve) && meta.next_query > 0 {
+                resolve_indices.push((idx, meta.next_query));
+            }
+        }
+        if !resolve_indices.is_empty() {
             let mut resolve_encoder =
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("GPU Timestamp Resolve"),
                 });
-            self.profiler.resolve_queries(&mut resolve_encoder);
-            queue.submit(std::iter::once(resolve_encoder.finish()));
-
-            // end_frame maps the read buffers for async readback.
-            // Safe: the resolve was just submitted; the map_async will
-            // complete after the GPU finishes the copy.
-            if let Err(e) = self.profiler.end_frame() {
-                tracing::warn!("GPU profiler end_frame failed: {e}");
-            }
-            self.needs_resolve = false;
-        }
-
-        // Poll for readback completions and process results.
-        let _ = device.poll(wgpu::PollType::Poll);
-        if let Some(results) = self
-            .profiler
-            .process_finished_frame(self.timestamp_period_ns)
-        {
-            let mut passes = Vec::new();
-            let mut intervals = Vec::new();
-            Self::flatten_results(&results, &mut passes, &mut intervals);
-            if passes.is_empty() {
-                self.previous_frame_timing = None;
-            } else {
-                let gpu_total_us = merged_interval_duration_us(&intervals);
-                let origin_s = intervals
-                    .iter()
-                    .map(|&(s, _)| s)
-                    .fold(f64::INFINITY, f64::min);
-                tracing::trace!(
-                    period_ns = self.timestamp_period_ns,
-                    pass_count = passes.len(),
-                    total_us = gpu_total_us,
-                    sum_us = passes.iter().map(|p| p.gpu_us).sum::<f64>(),
-                    "GPU timestamp readback"
-                );
-                for (pass, &(start, end)) in passes.iter().zip(&intervals) {
-                    tracing::trace!(
-                        label = pass.label.as_str(),
-                        start_ms = (start - origin_s) * 1_000.0,
-                        end_ms = (end - origin_s) * 1_000.0,
-                        dur_ms = pass.gpu_us / 1_000.0,
-                        "  gpu pass"
+            for &(idx, query_count) in &resolve_indices {
+                if let Some(res) = self.slots.get(idx) {
+                    let start = res.base_query;
+                    let end = start + query_count;
+                    let resolve_offset = u64::from(start) * u64::from(wgpu::QUERY_SIZE);
+                    let copy_bytes = u64::from(query_count) * u64::from(wgpu::QUERY_SIZE);
+                    resolve_encoder.resolve_query_set(
+                        &self.query_set,
+                        start..end,
+                        &self.resolve_buffer,
+                        resolve_offset,
+                    );
+                    resolve_encoder.copy_buffer_to_buffer(
+                        &self.resolve_buffer,
+                        resolve_offset,
+                        &res.readback_buffer,
+                        0,
+                        copy_bytes,
                     );
                 }
-                self.previous_frame_timing = Some(GpuFrameTiming {
-                    passes,
-                    gpu_total_us,
-                });
+            }
+            queue.submit(std::iter::once(resolve_encoder.finish()));
+
+            for &(idx, query_count) in &resolve_indices {
+                if let (Some(res), Some(meta)) = (self.slots.get(idx), state.slots.get_mut(idx)) {
+                    let copy_bytes = u64::from(query_count) * u64::from(wgpu::QUERY_SIZE);
+                    let flag = Arc::new(AtomicU8::new(MAP_PENDING));
+                    let flag_cb = Arc::clone(&flag);
+                    res.readback_buffer.slice(0..copy_bytes).map_async(
+                        wgpu::MapMode::Read,
+                        move |result| {
+                            let status = if result.is_ok() {
+                                MAP_READY
+                            } else {
+                                MAP_FAILED
+                            };
+                            flag_cb.store(status, Ordering::Release);
+                        },
+                    );
+                    meta.state = SlotState::Mapping(flag);
+                }
+            }
+        }
+
+        // 2. Non-blocking poll and harvest any completed readbacks.
+        let _ = device.poll(wgpu::PollType::Poll);
+        for idx in 0..state.slots.len() {
+            let status = match state.slots.get(idx).map(|m| &m.state) {
+                Some(SlotState::Mapping(flag)) => flag.load(Ordering::Acquire),
+                _ => continue,
+            };
+            match status {
+                MAP_READY => {
+                    if let (Some(res), Some(meta)) = (self.slots.get(idx), state.slots.get_mut(idx))
+                    {
+                        let copy_bytes = u64::from(meta.next_query) * u64::from(wgpu::QUERY_SIZE);
+                        let timing = match res
+                            .readback_buffer
+                            .slice(0..copy_bytes)
+                            .get_mapped_range()
+                        {
+                            Ok(view) => {
+                                let ticks = decode_ticks_le(&view);
+                                build_frame_timing(&meta.passes, &ticks, self.timestamp_period_ns)
+                            }
+                            Err(err) => {
+                                tracing::warn!(slot = idx, %err, "GPU timestamp range map failed");
+                                None
+                            }
+                        };
+                        res.readback_buffer.unmap();
+                        if let Some(timing) = timing {
+                            self.previous_frame_timing = Some(timing);
+                        }
+                        meta.reset_idle();
+                    }
+                }
+                MAP_FAILED => {
+                    tracing::warn!(slot = idx, "GPU timestamp readback map failed");
+                    if let Some(meta) = state.slots.get_mut(idx) {
+                        meta.reset_idle();
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Claim an Idle slot for the upcoming frame (round-robin).
+        let slot_count = state.slots.len();
+        let start = state.next_slot_cursor;
+        for offset in 0..slot_count {
+            let idx = (start + offset) % slot_count;
+            if let Some(meta) = state.slots.get_mut(idx)
+                && matches!(meta.state, SlotState::Idle)
+            {
+                meta.reset_idle();
+                meta.state = SlotState::Recording;
+                state.active_slot = Some(idx);
+                state.next_slot_cursor = (idx + 1) % slot_count;
+                break;
             }
         }
     }
 
-    /// Starts a GPU timing query designed for render/compute pass timestamps.
-    ///
-    /// Unlike [`begin_query`](Self::begin_query), the returned query provides
-    /// [`render_pass_timestamp_writes`](wgpu_profiler::GpuProfilerQuery::render_pass_timestamp_writes)
-    /// which attaches directly to the `RenderPassDescriptor`. This avoids the
-    /// blit command encoder insertions that `write_timestamp()` causes on Metal.
-    ///
-    /// # Usage
-    ///
-    /// ```text
-    /// let query = timestamps.begin_pass_query("sdf_render", &mut encoder);
-    /// let tw = query.render_pass_timestamp_writes();
-    /// let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
-    ///     timestamp_writes: tw,
-    ///     ..
-    /// });
-    /// // render...
-    /// drop(rpass);
-    /// timestamps.end_query(&mut encoder, query);
-    /// ```
-    pub(crate) fn begin_pass_query(
+    /// Allocates a begin/end timestamp pair for one render pass in the active
+    /// frame slot. Returns `None` when no slot is active or the frame reached
+    /// [`MAX_QUERIES_PER_FRAME`].
+    pub(crate) fn allocate_pass_writes(
         &self,
         label: &str,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> wgpu_profiler::GpuProfilerQuery {
-        self.profiler.begin_pass_query(label, encoder)
-    }
+    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let mut state = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let slot_idx = state.active_slot?;
+        let meta = state.slots.get_mut(slot_idx)?;
+        if !matches!(meta.state, SlotState::Recording) {
+            return None;
+        }
+        let begin_index = meta.next_query;
+        let end_index = begin_index.checked_add(1)?;
+        if end_index >= MAX_QUERIES_PER_FRAME {
+            return None;
+        }
+        meta.next_query = end_index + 1;
+        meta.passes.push(RecordedPass {
+            label: label.to_owned(),
+            begin_index,
+            end_index,
+        });
+        drop(state);
 
-    /// Ends a GPU timing query started by [`begin_query`](Self::begin_query).
-    pub(crate) fn end_query(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        query: wgpu_profiler::GpuProfilerQuery,
-    ) {
-        self.profiler.end_query(encoder, query);
+        let base = self.slots.get(slot_idx)?.base_query;
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(base + begin_index),
+            end_of_pass_write_index: Some(base + end_index),
+        })
     }
 
     /// Marks the current frame as submitted.
     ///
-    /// Call **after** `queue.submit()`. The resolve will be encoded on
-    /// the next frame's encoder, and `end_frame` will be called the
-    /// frame after that.
+    /// Call **after** `queue.submit()`. The resolve will run on the next
+    /// frame's [`begin_frame`](Self::begin_frame).
     pub fn after_submit(&mut self) {
-        self.needs_resolve = true;
+        let mut state = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(slot_idx) = state.active_slot.take()
+            && let Some(meta) = state.slots.get_mut(slot_idx)
+        {
+            if meta.next_query > 0 {
+                meta.state = SlotState::NeedsResolve;
+            } else {
+                meta.reset_idle();
+            }
+        }
     }
 
     /// Returns the previous frame's GPU timing results.
     ///
     /// Returns `None` if no readback has completed yet (first few frames)
-    /// or if the profiler recorded no queries.
+    /// or if the profiler recorded no valid passes.
     pub fn previous_frame_timing(&self) -> Option<GpuFrameTiming> {
         let timing = self.previous_frame_timing.as_ref()?;
         if timing.passes.is_empty() {
@@ -260,35 +472,85 @@ impl GpuTimestamps {
         }
         Some(timing.clone())
     }
+}
 
-    /// Flattens the tree of [`GpuTimerQueryResult`](wgpu_profiler::GpuTimerQueryResult)
-    /// into a flat list of [`GpuPassTiming`] and matching `(start_s, end_s)`
-    /// intervals.
-    ///
-    /// wgpu-profiler returns a tree (scopes can nest). Lumina currently uses
-    /// flat per-step timing, so we flatten by visiting depth-first.
-    fn flatten_results(
-        results: &[wgpu_profiler::GpuTimerQueryResult],
-        timings: &mut Vec<GpuPassTiming>,
-        intervals: &mut Vec<(f64, f64)>,
-    ) {
-        for result in results {
-            if let Some(ref time) = result.time {
-                let duration_s = time.end - time.start;
-                // Defensive: discard passes with stale or missing end timestamps
-                // (duration <= 0). The separate resolve encoder fix prevents
-                // this in practice, but the guard remains as a safety net.
-                if duration_s > 0.0 {
-                    timings.push(GpuPassTiming {
-                        label: result.label.clone(),
-                        gpu_us: duration_s * 1_000_000.0,
-                    });
-                    intervals.push((time.start, time.end));
-                }
-            }
-            Self::flatten_results(&result.nested_queries, timings, intervals);
+/// Decodes raw little-endian `u64` GPU timestamp ticks from a mapped readback
+/// slice.
+#[cfg(feature = "gpu-profiler")]
+fn decode_ticks_le(bytes: &[u8]) -> Vec<u64> {
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&arr| u64::from_le_bytes(arr))
+        .collect()
+}
+
+/// Converts resolved pass timestamp ticks into a [`GpuFrameTiming`],
+/// discarding passes with stale or inverted timestamps (`end <= start`).
+#[cfg(feature = "gpu-profiler")]
+fn build_frame_timing(
+    recorded: &[RecordedPass],
+    ticks: &[u64],
+    timestamp_period_ns: f32,
+) -> Option<GpuFrameTiming> {
+    let period_s = f64::from(timestamp_period_ns) * 1e-9;
+    let mut passes = Vec::with_capacity(recorded.len());
+    let mut intervals = Vec::with_capacity(recorded.len());
+
+    for pass in recorded {
+        let Some(&start_tick) = ticks.get(pass.begin_index as usize) else {
+            continue;
+        };
+        let Some(&end_tick) = ticks.get(pass.end_index as usize) else {
+            continue;
+        };
+        // Defensive: discard passes with stale, zero, or inverted end
+        // timestamps. The deferred resolve encoder prevents this in practice,
+        // but the guard remains as a safety net.
+        if end_tick <= start_tick {
+            continue;
         }
+        let start_s = (start_tick as f64) * period_s;
+        let end_s = (end_tick as f64) * period_s;
+        let duration_us = ((end_tick - start_tick) as f64) * f64::from(timestamp_period_ns) * 1e-3;
+        passes.push(GpuPassTiming {
+            label: pass.label.clone(),
+            gpu_us: duration_us,
+        });
+        intervals.push((start_s, end_s));
     }
+
+    if passes.is_empty() {
+        return None;
+    }
+
+    let gpu_total_us = merged_interval_duration_us(&intervals);
+    let origin_s = intervals
+        .iter()
+        .map(|&(s, _)| s)
+        .fold(f64::INFINITY, f64::min);
+    tracing::trace!(
+        period_ns = timestamp_period_ns,
+        pass_count = passes.len(),
+        total_us = gpu_total_us,
+        sum_us = passes.iter().map(|p| p.gpu_us).sum::<f64>(),
+        "GPU timestamp readback"
+    );
+    for (pass, &(start, end)) in passes.iter().zip(&intervals) {
+        tracing::trace!(
+            label = pass.label.as_str(),
+            start_ms = (start - origin_s) * 1_000.0,
+            end_ms = (end - origin_s) * 1_000.0,
+            dur_ms = pass.gpu_us / 1_000.0,
+            "  gpu pass"
+        );
+    }
+
+    Some(GpuFrameTiming {
+        passes,
+        gpu_total_us,
+    })
 }
 
 /// Computes the total busy GPU duration in microseconds as the union of
@@ -327,10 +589,12 @@ fn merged_interval_duration_us(intervals: &[(f64, f64)]) -> f64 {
 #[cfg(feature = "gpu-profiler")]
 impl std::fmt::Debug for GpuTimestamps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let active_slot = self.state.lock().ok().and_then(|s| s.active_slot);
         f.debug_struct("GpuTimestamps")
             .field("timestamp_period_ns", &self.timestamp_period_ns)
+            .field("slot_count", &self.slots.len())
+            .field("active_slot", &active_slot)
             .field("has_results", &self.previous_frame_timing.is_some())
-            .field("needs_resolve", &self.needs_resolve)
             .finish()
     }
 }
@@ -343,17 +607,8 @@ pub(crate) fn with_timestamped_pass<R>(
     encoder: &mut wgpu::CommandEncoder,
     f: impl FnOnce(&mut wgpu::CommandEncoder, Option<wgpu::RenderPassTimestampWrites<'_>>) -> R,
 ) -> R {
-    let query = ts.map(|ts| ts.begin_pass_query(label, encoder));
-    let result = f(
-        encoder,
-        query
-            .as_ref()
-            .and_then(|q| q.render_pass_timestamp_writes()),
-    );
-    if let (Some(ts), Some(query)) = (ts, query) {
-        ts.end_query(encoder, query);
-    }
-    result
+    let timestamp_writes = ts.and_then(|ts| ts.allocate_pass_writes(label));
+    f(encoder, timestamp_writes)
 }
 
 /// Zero-sized stub when the `gpu-profiler` feature is disabled, so compositor
@@ -484,144 +739,99 @@ mod tests {
     }
 
     #[test]
-    fn previous_frame_timing_none_initially() {
-        // Can't construct GpuTimestamps without a device, but we can test
-        // the logic directly via GpuFrameTiming construction.
-        let results: Option<Vec<GpuPassTiming>> = None;
-        assert!(results.is_none());
+    fn decode_ticks_le_reads_u64_pairs() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&1000_u64.to_le_bytes());
+        bytes.extend_from_slice(&2500_u64.to_le_bytes());
+        assert_eq!(decode_ticks_le(&bytes), vec![1000, 2500]);
     }
 
     #[test]
-    fn previous_frame_timing_empty_results() {
-        // Empty results should return None from previous_frame_timing
-        let results = Some(vec![]);
-        let timing = results.as_ref().and_then(|r| {
-            if r.is_empty() {
-                return None;
-            }
-            let total: f64 = r.iter().map(|p: &GpuPassTiming| p.gpu_us).sum();
-            Some(GpuFrameTiming {
-                passes: r.clone(),
-                gpu_total_us: total,
-            })
-        });
-        assert!(timing.is_none());
-    }
-
-    #[test]
-    fn flatten_results_flat_input() {
-        let results = vec![
-            wgpu_profiler::GpuTimerQueryResult {
+    fn build_frame_timing_flat_and_disjoint() {
+        // 1 tick = 100 ns -> 10_000 ticks = 1 ms = 1000 us.
+        let recorded = vec![
+            RecordedPass {
                 label: "sdf".into(),
-                time: Some(0.001..0.002), // 1ms
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
+                begin_index: 0,
+                end_index: 1,
             },
-            wgpu_profiler::GpuTimerQueryResult {
+            RecordedPass {
                 label: "text".into(),
-                time: Some(0.002..0.0025), // 0.5ms
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
+                begin_index: 2,
+                end_index: 3,
             },
         ];
-
-        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
-        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
-        assert_eq!(flat.len(), 2);
-        assert_eq!(intervals.len(), 2);
-        assert_eq!(flat[0].label, "sdf");
-        assert!((flat[0].gpu_us - 1000.0).abs() < 0.01);
-        assert_eq!(flat[1].label, "text");
-        assert!((flat[1].gpu_us - 500.0).abs() < 0.01);
-        assert!((merged_interval_duration_us(&intervals) - 1500.0).abs() < 0.01);
+        let ticks = [10_000, 20_000, 20_000, 25_000];
+        let timing = build_frame_timing(&recorded, &ticks, 100.0).expect("valid timing");
+        assert_eq!(timing.passes.len(), 2);
+        assert_eq!(timing.passes[0].label, "sdf");
+        assert!((timing.passes[0].gpu_us - 1000.0).abs() < 0.01);
+        assert_eq!(timing.passes[1].label, "text");
+        assert!((timing.passes[1].gpu_us - 500.0).abs() < 0.01);
+        assert!((timing.gpu_total_us - 1500.0).abs() < 0.01);
     }
 
     #[test]
-    fn flatten_results_nested() {
-        let results = vec![wgpu_profiler::GpuTimerQueryResult {
-            label: "frame".into(),
-            time: Some(0.0..0.005), // 5ms
-            pid: 0,
-            tid: std::thread::current().id(),
-            nested_queries: vec![wgpu_profiler::GpuTimerQueryResult {
-                label: "sdf".into(),
-                time: Some(0.001..0.003), // 2ms
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
-            }],
-        }];
-
-        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
-        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
-        assert_eq!(flat.len(), 2);
-        assert_eq!(flat[0].label, "frame");
-        assert!((flat[0].gpu_us - 5000.0).abs() < 0.01);
-        assert_eq!(flat[1].label, "sdf");
-        assert!((flat[1].gpu_us - 2000.0).abs() < 0.01);
-        // Nested pass is contained inside outer pass: union is 5ms, not 7ms.
-        assert!((merged_interval_duration_us(&intervals) - 5000.0).abs() < 0.01);
+    fn build_frame_timing_merges_overlapping_intervals() {
+        // 1 tick = 1000 ns (1 us). Overlapping passes: [0..5000] and [1000..3000] -> union 5000 us.
+        let recorded = vec![
+            RecordedPass {
+                label: "outer".into(),
+                begin_index: 0,
+                end_index: 1,
+            },
+            RecordedPass {
+                label: "inner".into(),
+                begin_index: 2,
+                end_index: 3,
+            },
+        ];
+        let ticks = [100, 5_100, 1_100, 3_100];
+        let timing = build_frame_timing(&recorded, &ticks, 1_000.0).expect("valid timing");
+        assert_eq!(timing.passes.len(), 2);
+        assert!((timing.gpu_total_us - 5000.0).abs() < 0.01);
     }
 
     #[test]
-    fn flatten_results_skips_none_time() {
-        let results = vec![wgpu_profiler::GpuTimerQueryResult {
-            label: "disabled".into(),
-            time: None,
-            pid: 0,
-            tid: std::thread::current().id(),
-            nested_queries: vec![],
-        }];
-
-        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
-        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
-        assert!(flat.is_empty());
-        assert!(intervals.is_empty());
-    }
-
-    #[test]
-    fn flatten_results_empty() {
-        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
-        GpuTimestamps::flatten_results(&[], &mut flat, &mut intervals);
-        assert!(flat.is_empty());
-        assert!(intervals.is_empty());
-    }
-
-    #[test]
-    fn flatten_results_skips_stale_timestamps() {
-        // Simulates the Metal tiled GPU issue: end timestamp is 0 or less
-        // than start, producing a zero or negative duration.
-        let results = vec![
-            wgpu_profiler::GpuTimerQueryResult {
+    fn build_frame_timing_skips_stale_and_out_of_bounds_timestamps() {
+        let recorded = vec![
+            RecordedPass {
                 label: "valid".into(),
-                time: Some(0.001..0.002), // 1ms
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
+                begin_index: 0,
+                end_index: 1,
             },
-            wgpu_profiler::GpuTimerQueryResult {
+            RecordedPass {
                 label: "stale_zero_end".into(),
-                time: Some(0.003..0.0), // end=0 (uninitialized)
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
+                begin_index: 2,
+                end_index: 3,
             },
-            wgpu_profiler::GpuTimerQueryResult {
+            RecordedPass {
                 label: "stale_earlier_end".into(),
-                time: Some(0.005..0.001), // end < start (stale from prior frame)
-                pid: 0,
-                tid: std::thread::current().id(),
-                nested_queries: vec![],
+                begin_index: 4,
+                end_index: 5,
+            },
+            RecordedPass {
+                label: "out_of_bounds".into(),
+                begin_index: 10,
+                end_index: 11,
             },
         ];
+        let ticks = [1_000, 2_000, 3_000, 0, 5_000, 1_000];
+        let timing = build_frame_timing(&recorded, &ticks, 1_000.0).expect("valid timing");
+        assert_eq!(timing.passes.len(), 1);
+        assert_eq!(timing.passes[0].label, "valid");
+        assert!((timing.passes[0].gpu_us - 1_000.0).abs() < 0.01);
+    }
 
-        let (mut flat, mut intervals) = (Vec::new(), Vec::new());
-        GpuTimestamps::flatten_results(&results, &mut flat, &mut intervals);
-        assert_eq!(flat.len(), 1);
-        assert_eq!(flat[0].label, "valid");
-        assert_eq!(intervals.len(), 1);
+    #[test]
+    fn build_frame_timing_returns_none_when_no_valid_passes() {
+        assert!(build_frame_timing(&[], &[], 1.0).is_none());
+        let stale = vec![RecordedPass {
+            label: "stale".into(),
+            begin_index: 0,
+            end_index: 1,
+        }];
+        assert!(build_frame_timing(&stale, &[500, 500], 1.0).is_none());
     }
 
     #[test]
@@ -639,9 +849,16 @@ mod tests {
     }
 
     #[test]
-    fn max_pending_frames_stays_within_wgpu_profiler_window() {
-        // Covers double/triple-buffered presentation plus one readback frame
-        // within wgpu-profiler's recommended 2..=4 pending-frame window.
-        assert!((2..=4).contains(&MAX_PENDING_FRAMES));
+    fn max_pending_frames_and_queries_per_frame_stay_within_wgpu_limits() {
+        // Covers double/triple-buffered presentation plus one readback frame.
+        const {
+            assert!(MAX_PENDING_FRAMES >= 2 && MAX_PENDING_FRAMES <= 4);
+            // Even query count (2 per pass) and total ring fits in one shared QuerySet.
+            assert!(MAX_QUERIES_PER_FRAME.is_multiple_of(2));
+            assert!(MAX_QUERIES_PER_FRAME >= 64);
+            assert!(
+                MAX_QUERIES_PER_FRAME * (MAX_PENDING_FRAMES as u32) <= wgpu::QUERY_SET_MAX_QUERIES
+            );
+        }
     }
 }

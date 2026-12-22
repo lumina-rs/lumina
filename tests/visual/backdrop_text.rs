@@ -69,6 +69,7 @@ impl Scene {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let readback = TextureReadback::new(ctx.device(), W, H).expect("readback");
         Self {

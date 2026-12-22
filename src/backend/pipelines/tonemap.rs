@@ -31,8 +31,12 @@ pub struct TonemapUniforms {
     /// Luminance the display shows a value of 1.0 at, in nits. Anchors the
     /// PQ encode and turns `max_nits` into a white point in scene units.
     pub sdr_white_nits: f32,
+    /// Surface alpha compositing mode: `0` = opaque (passthrough),
+    /// `1` = premultiplied (un-premultiply → tonemap → re-premultiply),
+    /// `2` = postmultiplied / straight (un-premultiply → tonemap).
+    pub alpha_mode: u32,
     /// Pads the struct to the 16-byte multiple uniform buffers require.
-    pub _padding: [f32; 2],
+    pub _pad1: u32,
 }
 
 impl Default for TonemapUniforms {
@@ -44,7 +48,8 @@ impl Default for TonemapUniforms {
             display_encoding: 0,
             bloom_intensity: 0.0,
             sdr_white_nits: 80.0,
-            _padding: [0.0; 2],
+            alpha_mode: 0,
+            _pad1: 0,
         }
     }
 }
@@ -358,7 +363,8 @@ mod tests {
             display_encoding: 1,
             bloom_intensity: 0.2,
             sdr_white_nits: 203.0,
-            _padding: [0.0; 2],
+            alpha_mode: 0,
+            _pad1: 0,
         };
         assert!((uniforms.exposure - 1.5).abs() < f32::EPSILON);
         assert_eq!(uniforms.tone_op, 1);

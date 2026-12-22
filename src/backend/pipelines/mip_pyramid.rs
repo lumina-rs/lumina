@@ -231,7 +231,7 @@ impl MipPyramidPipeline {
             target_format,
             "Mip Pyramid Resolve Pipeline",
         );
-        let (downsample_raw, resolve_raw) = if target_format.is_srgb() {
+        let (downsample_raw, resolve_raw) = if target_format.has_srgb_suffix() {
             let raw_format = target_format.remove_srgb_suffix();
             (
                 Some(make_pipeline(

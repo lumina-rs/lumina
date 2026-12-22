@@ -80,7 +80,7 @@ struct ArrayTextures {
     level_views: Vec<Vec<wgpu::TextureView>>,
     /// Per-layer views over every level, for a pyramid resolve to sample.
     full_views: Vec<wgpu::TextureView>,
-    /// Non-sRGB alias views over the same storage when `format.is_srgb()`,
+    /// Non-sRGB alias views over the same storage when `format.has_srgb_suffix()`,
     /// letting gamma-space blurs average encoded bytes directly in hardware.
     raw_base_views: Vec<wgpu::TextureView>,
     raw_level_views: Vec<Vec<wgpu::TextureView>>,
@@ -121,6 +121,7 @@ fn create_texture_array(
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats,
+            texture_binding_view_dimension: None,
         },
     )?;
 
@@ -140,6 +141,7 @@ fn create_texture_array(
             mip_level_count,
             base_array_layer: layer as u32,
             array_layer_count: Some(1),
+            swizzle: wgpu::TextureComponentSwizzle::default(),
         })
     };
     let level_views: Vec<Vec<wgpu::TextureView>> = (0..layers)
@@ -531,6 +533,7 @@ impl RegionBlurPool {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         )?;
 

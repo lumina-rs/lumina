@@ -28,6 +28,8 @@ pub struct HdrResolve {
     bloom_pipeline: Option<BloomPipeline>,
     /// Sized to the last scene encoded; dropped when bloom is cleared.
     bloom_chain: Option<BloomChain>,
+    /// Target swapchain alpha compositing mode (default `Opaque`).
+    alpha_mode: wgpu::CompositeAlphaMode,
 }
 
 impl HdrResolve {
@@ -46,7 +48,21 @@ impl HdrResolve {
             bloom_config: None,
             bloom_pipeline: None,
             bloom_chain: None,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
         }
+    }
+
+    /// Sets the target swapchain alpha compositing mode so transparent windows
+    /// un-premultiply before non-linear tone mapping and re-premultiply when
+    /// presenting to a `PreMultiplied` surface.
+    pub fn set_alpha_mode(&mut self, alpha_mode: wgpu::CompositeAlphaMode) {
+        self.alpha_mode = alpha_mode;
+    }
+
+    /// Returns the target swapchain alpha compositing mode.
+    #[inline]
+    pub fn alpha_mode(&self) -> wgpu::CompositeAlphaMode {
+        self.alpha_mode
     }
 
     /// The display the tonemap pass encodes for.
@@ -167,7 +183,8 @@ impl HdrResolve {
                 display_encoding: self.display.encoding.to_u32(),
                 bloom_intensity,
                 sdr_white_nits: self.display.sdr_white_nits,
-                _padding: [0.0; 2],
+                alpha_mode: tonemap_alpha_mode_u32(self.alpha_mode),
+                _pad1: 0,
             },
         };
         match queue {
@@ -221,5 +238,15 @@ impl HdrResolve {
             None => pipeline.encode(encoder, device, chain, &params),
         }
         Ok(Some(config.intensity))
+    }
+}
+
+fn tonemap_alpha_mode_u32(mode: wgpu::CompositeAlphaMode) -> u32 {
+    match mode {
+        wgpu::CompositeAlphaMode::PreMultiplied => 1,
+        wgpu::CompositeAlphaMode::PostMultiplied => 2,
+        wgpu::CompositeAlphaMode::Opaque
+        | wgpu::CompositeAlphaMode::Auto
+        | wgpu::CompositeAlphaMode::Inherit => 0,
     }
 }

@@ -285,9 +285,12 @@ impl Compositor {
                 );
             }
             None => {
+                let needs_unpremultiply =
+                    self.state.surface_alpha_mode == wgpu::CompositeAlphaMode::PostMultiplied;
                 let src_tex = source_view.texture();
                 let dst_tex = target.texture();
-                let can_dma_copy = src_tex != dst_tex
+                let can_dma_copy = !needs_unpremultiply
+                    && src_tex != dst_tex
                     && src_tex.usage().contains(wgpu::TextureUsages::COPY_SRC)
                     && dst_tex.usage().contains(wgpu::TextureUsages::COPY_DST)
                     && src_tex.format() == format
@@ -314,28 +317,73 @@ impl Compositor {
                         },
                     );
                 } else {
-                    resources.blit_pipeline.encode_copy_opaque_isolated(
-                        encoder,
-                        queue,
-                        device,
-                        &crate::backend::pipelines::BlitCopyParams {
-                            source: source_view,
-                            target,
-                            source_rect: None,
-                            tint: [1.0, 1.0, 1.0, 1.0],
-                            scissor_rect: None,
-                            corner_radii: [0.0; 4],
-                            sdf_clip_rect: None,
-                            dest_rect: None,
-                            clear: false,
-                            viewport_width: width,
-                            viewport_height: height,
-                        },
-                    );
+                    let copy_params = crate::backend::pipelines::BlitCopyParams {
+                        source: source_view,
+                        target,
+                        source_rect: None,
+                        tint: [1.0, 1.0, 1.0, 1.0],
+                        scissor_rect: None,
+                        corner_radii: [0.0; 4],
+                        sdf_clip_rect: None,
+                        dest_rect: None,
+                        clear: false,
+                        viewport_width: width,
+                        viewport_height: height,
+                    };
+                    if needs_unpremultiply {
+                        resources
+                            .blit_pipeline
+                            .encode_copy_opaque_unpremultiplied_isolated(
+                                encoder,
+                                queue,
+                                device,
+                                &copy_params,
+                            );
+                    } else {
+                        resources.blit_pipeline.encode_copy_opaque_isolated(
+                            encoder,
+                            queue,
+                            device,
+                            &copy_params,
+                        );
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Sets the target surface's [`wgpu::CompositeAlphaMode`].
+    ///
+    /// Transparent surfaces (`PreMultiplied`, `PostMultiplied`, `Inherit`)
+    /// premultiply translucent clear colors so all `ALPHA_BLENDING` passes
+    /// preserve premultiplied output, and `PostMultiplied` surfaces
+    /// un-premultiply in the final blit to the swapchain.
+    pub fn set_surface_alpha_mode(&mut self, mode: wgpu::CompositeAlphaMode) {
+        if self.state.surface_alpha_mode != mode {
+            self.state.surface_alpha_mode = mode;
+            self.state.scene_damage.request_full_redraw();
+        }
+    }
+
+    /// Returns the configured target surface [`wgpu::CompositeAlphaMode`].
+    #[inline]
+    pub fn surface_alpha_mode(&self) -> wgpu::CompositeAlphaMode {
+        self.state.surface_alpha_mode
+    }
+
+    /// Encodes a linear clear color for the active blend space and surface
+    /// alpha mode (premultiplying translucent clears on transparent surfaces).
+    #[inline]
+    pub(crate) fn resolved_clear_color(&self, linear: wgpu::Color) -> wgpu::Color {
+        if matches!(
+            self.state.surface_alpha_mode,
+            wgpu::CompositeAlphaMode::Opaque | wgpu::CompositeAlphaMode::Auto
+        ) {
+            self.blend_space().clear_color(linear)
+        } else {
+            self.blend_space().clear_color_premultiplied(linear)
+        }
     }
 
     /// Sets the backdrop blur effect configuration.

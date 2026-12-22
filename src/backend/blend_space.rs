@@ -82,7 +82,7 @@ impl BlendSpace {
     /// - Raw 8-bit UNORM formats blend the stored (encoded) bytes → `Srgb`.
     pub fn of_format(format: wgpu::TextureFormat) -> Self {
         use wgpu::TextureFormat as F;
-        if format.is_srgb() {
+        if format.has_srgb_suffix() {
             return Self::Linear;
         }
         match format {
@@ -118,6 +118,26 @@ impl BlendSpace {
                     a: linear.a,
                 }
             }
+        }
+    }
+
+    /// Like [`clear_color`](Self::clear_color), premultiplying RGB by alpha in
+    /// the target's blend space for transparent surfaces.
+    ///
+    /// Every compositor pass uses straight-alpha fragment outputs with
+    /// `BlendState::ALPHA_BLENDING` (which produces exact premultiplied results
+    /// when the destination already holds premultiplied color). Premultiplying
+    /// the clear maintains that invariant for translucent clears (`0 < a < 1`)
+    /// while remaining identical to [`clear_color`](Self::clear_color) for
+    /// opaque (`a = 1`) and fully transparent (`a = 0`) clears.
+    pub fn clear_color_premultiplied(&self, linear: wgpu::Color) -> wgpu::Color {
+        let a = linear.a.clamp(0.0, 1.0);
+        let encoded = self.clear_color(wgpu::Color { a, ..linear });
+        wgpu::Color {
+            r: encoded.r * a,
+            g: encoded.g * a,
+            b: encoded.b * a,
+            a,
         }
     }
 }
@@ -169,6 +189,43 @@ mod tests {
         let white = BlendSpace::Srgb.clear_color(wgpu::Color::WHITE).r;
         assert!((white - 1.0).abs() < 1e-9, "got {white}");
         assert_eq!(BlendSpace::Srgb.clear_color(wgpu::Color::BLACK).r, 0.0);
+    }
+
+    #[test]
+    fn clear_color_premultiplied_scales_rgb_in_target_blend_space() {
+        let half_white = wgpu::Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.5,
+        };
+        let lin = BlendSpace::Linear.clear_color_premultiplied(half_white);
+        assert!((lin.r - 0.5).abs() < 1e-6);
+        assert!((lin.a - 0.5).abs() < 1e-6);
+
+        // Linear 0.214 encodes to sRGB ~0.500; premultiplied by 0.5 -> ~0.250.
+        let mid_grey = wgpu::Color {
+            r: 0.21404114,
+            g: 0.21404114,
+            b: 0.21404114,
+            a: 0.5,
+        };
+        let srgb = BlendSpace::Srgb.clear_color_premultiplied(mid_grey);
+        assert!((srgb.r - 0.25).abs() < 0.002, "got {}", srgb.r);
+        assert!((srgb.a - 0.5).abs() < 1e-6);
+
+        // Alpha 0.0 zeros RGB; alpha 1.0 matches clear_color verbatim.
+        let zero = BlendSpace::Linear.clear_color_premultiplied(wgpu::Color {
+            r: 0.8,
+            g: 0.4,
+            b: 0.2,
+            a: 0.0,
+        });
+        assert_eq!((zero.r, zero.g, zero.b, zero.a), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(
+            BlendSpace::Srgb.clear_color_premultiplied(wgpu::Color::WHITE),
+            BlendSpace::Srgb.clear_color(wgpu::Color::WHITE)
+        );
     }
 
     #[test]

@@ -415,13 +415,26 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `4`
 - **Unit:** frames (profiler frames awaiting readback)
-- **Bounds:** GPU timer-query frames wgpu-profiler queues unresolved (`max_num_pending_frames`)
-- **Derived from:** only timings depend on it; wgpu-profiler 0.28 suggests "2-4" (covering
-  double/triple-buffered presentation plus one readback frame) and drops frames past it without
-  touching rendering (audit: harmless)
-- **Past it:** a frame ending with four pending drops the most recent pending frame's queries, so
-  that frame reports no GPU timing; the oldest still completes
-- **Tested by:** `max_pending_frames_stays_within_wgpu_profiler_window`
+- **Bounds:** ring-buffer slots of `wgpu::QuerySet` + resolve/readback buffers awaiting readback
+- **Derived from:** only timings depend on it; 4 covers double/triple-buffered presentation plus one
+  in-flight async readback frame without stalling or affecting rendering (audit: harmless)
+- **Past it:** if all 4 slots are busy when `begin_frame` runs, that frame skips GPU timing while
+  already-pending slots finish readback
+- **Tested by:** `max_pending_frames_and_queries_per_frame_stay_within_wgpu_limits`
+
+### `MAX_QUERIES_PER_FRAME`
+
+`src/compositor/gpu_timestamps.rs`
+
+- **Value:** `256`
+- **Unit:** timestamp query slots (2 per timed render pass = 128 passes/frame)
+- **Bounds:** per-slot slice of the shared `wgpu::QuerySet` (`4 * 256 = 1024` total queries, 8 KiB
+  resolve buffer, 2 KiB per readback buffer)
+- **Derived from:** `wgpu::QUERY_SET_MAX_QUERIES` (`4096`) and Apple Metal's hardware limit on
+  simultaneous `MTLCounterSampleBuffer` allocations (sharing 1 `QuerySet` across all 4 ring slots
+  uses 1 hardware buffer per device while covering 128 render passes/frame) (audit: harmless)
+- **Past it:** passes beyond the 128th in a single frame run normally with `timestamp_writes: None`
+- **Tested by:** `max_pending_frames_and_queries_per_frame_stay_within_wgpu_limits`
 
 ### `MAX_SPANS`
 

@@ -28,7 +28,7 @@ pub struct ViewTreeTarget {
     /// through one of [`level_views`](Self::level_views), because a colour
     /// attachment covers exactly one level.
     pub view: wgpu::TextureView,
-    /// Non-sRGB alias view of the base level when `format.is_srgb()`.
+    /// Non-sRGB alias view of the base level when `format.has_srgb_suffix()`.
     pub(crate) raw_view: Option<wgpu::TextureView>,
     /// Width in physical pixels.
     pub width: u32,
@@ -107,6 +107,7 @@ impl ViewTreeTarget {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats,
+                texture_binding_view_dimension: None,
             },
         )?;
 
@@ -2455,6 +2456,7 @@ pub(crate) fn feedback_textures(
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats,
+                texture_binding_view_dimension: None,
             },
         )?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

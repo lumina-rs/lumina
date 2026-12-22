@@ -143,10 +143,19 @@ impl SurfaceEncoding {
 /// Converts raw surface bytes to straight RGBA8 as an SDR display would
 /// present them.
 ///
-/// An opaque swapchain's alpha channel is never shown — the display
-/// compositor ignores it and drivers leave whatever the clear wrote — so for
-/// `opaque` surfaces alpha is forced to 255 rather than trusting it.
-pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -> Vec<u8> {
+/// - `Opaque` surfaces ignore stored alpha, so alpha is forced to 255.
+/// - `PreMultiplied` surfaces hold premultiplied RGB, so RGB is un-premultiplied
+///   back to straight RGBA8 (in linear light when `blend_space` is `Linear` or
+///   the format is float/PQ, and in encoded space when `blend_space` is `Srgb`).
+/// - `PostMultiplied` / `Inherit` / `Auto` surfaces already hold straight RGB.
+pub(crate) fn to_rgba8(
+    pixels: &[u8],
+    encoding: SurfaceEncoding,
+    alpha_mode: wgpu::CompositeAlphaMode,
+    blend_space: crate::backend::BlendSpace,
+) -> Vec<u8> {
+    let opaque = alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+    let premultiplied = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
     let mut rgba: Vec<u8> = match encoding {
         SurfaceEncoding::Rgba8 => pixels.to_vec(),
         SurfaceEncoding::Bgra8 => pixels
@@ -161,13 +170,25 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
             .iter()
             .flat_map(|&[r0, r1, g0, g1, b0, b1, a0, a1]| {
                 let channel = |lo, hi| half::f16::from_le_bytes([lo, hi]).to_f32();
-                Color::linear(
+                let (mut r, mut g, mut b, a) = (
                     channel(r0, r1),
                     channel(g0, g1),
                     channel(b0, b1),
                     channel(a0, a1),
-                )
-                .to_rgba8()
+                );
+                if premultiplied {
+                    let ac = a.clamp(0.0, 1.0);
+                    if ac > 1e-4 {
+                        r /= ac;
+                        g /= ac;
+                        b /= ac;
+                    } else {
+                        r = 0.0;
+                        g = 0.0;
+                        b = 0.0;
+                    }
+                }
+                Color::linear(r, g, b, a).to_rgba8()
             })
             .collect(),
         SurfaceEncoding::Rgb10a2Unorm => pixels
@@ -175,7 +196,18 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
             .0
             .iter()
             .flat_map(|&bytes| {
-                let [r, g, b, a] = unpack_10_10_10_2(bytes);
+                let [mut r, mut g, mut b, a] = unpack_10_10_10_2(bytes);
+                if premultiplied {
+                    if a > 1e-4 {
+                        r /= a;
+                        g /= a;
+                        b /= a;
+                    } else {
+                        r = 0.0;
+                        g = 0.0;
+                        b = 0.0;
+                    }
+                }
                 [to_byte(r), to_byte(g), to_byte(b), to_byte(a)]
             })
             .collect(),
@@ -185,7 +217,19 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
             .iter()
             .flat_map(|&bytes| {
                 let [r, g, b, a] = unpack_10_10_10_2(bytes);
-                let [r, g, b] = crate::math::hdr_transfer::decode_hdr10([r, g, b], sdr_white_nits);
+                let [mut r, mut g, mut b] =
+                    crate::math::hdr_transfer::decode_hdr10([r, g, b], sdr_white_nits);
+                if premultiplied {
+                    if a > 1e-4 {
+                        r /= a;
+                        g /= a;
+                        b /= a;
+                    } else {
+                        r = 0.0;
+                        g = 0.0;
+                        b = 0.0;
+                    }
+                }
                 Color::linear(r, g, b, a).to_rgba8()
             })
             .collect(),
@@ -193,6 +237,36 @@ pub(crate) fn to_rgba8(pixels: &[u8], encoding: SurfaceEncoding, opaque: bool) -
     if opaque {
         for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
+        }
+    } else if premultiplied && matches!(encoding, SurfaceEncoding::Rgba8 | SurfaceEncoding::Bgra8) {
+        for px in rgba.as_chunks_mut::<4>().0 {
+            let a = px[3];
+            if a == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+            } else if a < 255 {
+                let af = f32::from(a) / 255.0;
+                match blend_space {
+                    crate::backend::BlendSpace::Linear => {
+                        let [r, g, b, _] = Color::linear(
+                            crate::api::srgb_u8_to_linear(px[0]) / af,
+                            crate::api::srgb_u8_to_linear(px[1]) / af,
+                            crate::api::srgb_u8_to_linear(px[2]) / af,
+                            af,
+                        )
+                        .to_rgba8();
+                        px[0] = r;
+                        px[1] = g;
+                        px[2] = b;
+                    }
+                    crate::backend::BlendSpace::Srgb => {
+                        for c in &mut px[..3] {
+                            *c = to_byte((f32::from(*c) / 255.0) / af);
+                        }
+                    }
+                }
+            }
         }
     }
     rgba
@@ -264,15 +338,54 @@ mod tests {
     fn bgra_is_swizzled_and_opaque_alpha_forced() {
         let bgra = [1, 2, 3, 0, 10, 20, 30, 7];
         assert_eq!(
-            to_rgba8(&bgra, SurfaceEncoding::Bgra8, true),
+            to_rgba8(
+                &bgra,
+                SurfaceEncoding::Bgra8,
+                wgpu::CompositeAlphaMode::Opaque,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![3, 2, 1, 255, 30, 20, 10, 255]
         );
     }
 
     #[test]
-    fn rgba_and_alpha_are_kept_for_transparent_surfaces() {
+    fn rgba_and_alpha_are_kept_for_postmultiplied_surfaces() {
         let rgba = [1, 2, 3, 0, 10, 20, 30, 7];
-        assert_eq!(to_rgba8(&rgba, SurfaceEncoding::Rgba8, false), rgba);
+        assert_eq!(
+            to_rgba8(
+                &rgba,
+                SurfaceEncoding::Rgba8,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
+            rgba
+        );
+    }
+
+    #[test]
+    fn premultiplied_surfaces_unpremultiply_to_straight_rgba8() {
+        // Srgb blend space: straight (200, 100, 0) at alpha ~0.5 (128) stored as ~(100, 50, 0, 128).
+        let premult_srgb = [100, 50, 0, 128, 10, 20, 30, 0];
+        let out_srgb = to_rgba8(
+            &premult_srgb,
+            SurfaceEncoding::Rgba8,
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            crate::backend::BlendSpace::Srgb,
+        );
+        assert_eq!(out_srgb[..4], [199, 100, 0, 128]);
+        assert_eq!(out_srgb[4..], [0, 0, 0, 0]);
+
+        // Linear Rgba16Float: straight linear (0.5, 1.0, 0.0) at a=0.5 stored premultiplied as (0.25, 0.5, 0.0, 0.5).
+        let px = half_pixel([0.25, 0.5, 0.0, 0.5]);
+        assert_eq!(
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgba16Float,
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
+            vec![188, 255, 0, 128]
+        );
     }
 
     fn half_pixel(rgba: [f32; 4]) -> Vec<u8> {
@@ -286,13 +399,23 @@ mod tests {
         // Linear 0.5 encodes to sRGB 188; 1.0 to 255; 0.0 to 0.
         let px = half_pixel([0.5, 1.0, 0.0, 1.0]);
         assert_eq!(
-            to_rgba8(&px, SurfaceEncoding::Rgba16Float, false),
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgba16Float,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![188, 255, 0, 255]
         );
         // The linear segment: 0.002 * 12.92 = 0.0258 → 7.
         let px = half_pixel([0.002, 0.002, 0.002, 0.5]);
         assert_eq!(
-            to_rgba8(&px, SurfaceEncoding::Rgba16Float, false),
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgba16Float,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![7, 7, 7, 128]
         );
     }
@@ -301,11 +424,21 @@ mod tests {
     fn hdr_values_clamp_to_sdr_white_and_negatives_to_black() {
         let px = half_pixel([4.0, -0.25, 65504.0, 3.0]);
         assert_eq!(
-            to_rgba8(&px, SurfaceEncoding::Rgba16Float, false),
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgba16Float,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![255, 0, 255, 255]
         );
         let px = half_pixel([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN]);
-        let out = to_rgba8(&px, SurfaceEncoding::Rgba16Float, false);
+        let out = to_rgba8(
+            &px,
+            SurfaceEncoding::Rgba16Float,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+            crate::backend::BlendSpace::Linear,
+        );
         assert_eq!(out, vec![0, 255, 0, 0]);
     }
 
@@ -313,7 +446,12 @@ mod tests {
     fn half_float_opaque_surfaces_ignore_stored_alpha() {
         let px = half_pixel([1.0, 1.0, 1.0, 0.0]);
         assert_eq!(
-            to_rgba8(&px, SurfaceEncoding::Rgba16Float, true),
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgba16Float,
+                wgpu::CompositeAlphaMode::Opaque,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![255, 255, 255, 255]
         );
     }
@@ -327,12 +465,22 @@ mod tests {
         let px = packed_10_10_10_2(1023, 0, 512, 3);
         // An sRGB 10-bit surface rescales: 512/1023 → 128.
         assert_eq!(
-            to_rgba8(&px, SurfaceEncoding::Rgb10a2Unorm, false),
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgb10a2Unorm,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![255, 0, 128, 255]
         );
         let px = packed_10_10_10_2(0, 1023, 0, 1);
         assert_eq!(
-            to_rgba8(&px, SurfaceEncoding::Rgb10a2Unorm, false),
+            to_rgba8(
+                &px,
+                SurfaceEncoding::Rgb10a2Unorm,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
             vec![0, 255, 0, 85]
         );
     }
@@ -348,15 +496,36 @@ mod tests {
         // Reference white: PQ(203 nits) in every channel decodes to white.
         let white = code(pq_encode(203.0));
         let px = packed_10_10_10_2(white, white, white, 3);
-        assert_eq!(to_rgba8(&px, pq, false), vec![255, 255, 255, 255]);
+        assert_eq!(
+            to_rgba8(
+                &px,
+                pq,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
+            vec![255, 255, 255, 255]
+        );
 
         // Black stays black.
         let px = packed_10_10_10_2(0, 0, 0, 3);
-        assert_eq!(to_rgba8(&px, pq, false), vec![0, 0, 0, 255]);
+        assert_eq!(
+            to_rgba8(
+                &px,
+                pq,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
+            vec![0, 0, 0, 255]
+        );
 
         // A quarter of SDR white: linear 0.25 → sRGB 137, within a level.
         let [r, g, b] = encode_hdr10([0.25, 0.25, 0.25], 203.0).map(code);
-        let out = to_rgba8(&packed_10_10_10_2(r, g, b, 3), pq, false);
+        let out = to_rgba8(
+            &packed_10_10_10_2(r, g, b, 3),
+            pq,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+            crate::backend::BlendSpace::Linear,
+        );
         for c in &out[..3] {
             assert!((*c as i32 - 137).abs() <= 1, "got {out:?}");
         }
@@ -364,11 +533,24 @@ mod tests {
         // Brighter than SDR white clips to white on the SDR screenshot.
         let bright = code(pq_encode(1000.0));
         let px = packed_10_10_10_2(bright, bright, bright, 3);
-        assert_eq!(to_rgba8(&px, pq, false), vec![255, 255, 255, 255]);
+        assert_eq!(
+            to_rgba8(
+                &px,
+                pq,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+                crate::backend::BlendSpace::Linear,
+            ),
+            vec![255, 255, 255, 255]
+        );
 
         // Pure BT.709 red survives the BT.2020 round trip.
         let [r, g, b] = encode_hdr10([1.0, 0.0, 0.0], 203.0).map(code);
-        let out = to_rgba8(&packed_10_10_10_2(r, g, b, 3), pq, false);
+        let out = to_rgba8(
+            &packed_10_10_10_2(r, g, b, 3),
+            pq,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+            crate::backend::BlendSpace::Linear,
+        );
         assert_eq!(out[0], 255);
         assert!(out[1] <= 2 && out[2] <= 2, "got {out:?}");
     }

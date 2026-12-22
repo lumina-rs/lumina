@@ -74,6 +74,7 @@ fn render(compositor: &mut Compositor, ctx: &HeadlessContext) -> Frame {
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mut encoder = ctx

@@ -315,6 +315,7 @@ fn create_target(
         format: FOREIGN_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = Arc::new(texture.create_view(&wgpu::TextureViewDescriptor::default()));
     (texture, view)

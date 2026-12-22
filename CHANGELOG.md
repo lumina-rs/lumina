@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- **Upgraded `wgpu` from `30.0.1` to `31.0.1`:** `wgpu` types are part of the public API (`DeviceDescriptor::default_queue`, `TextureDescriptor::texture_binding_view_dimension`, `TextureViewDescriptor::swizzle`, `TextureFormat::has_srgb_suffix()` replacing `is_srgb()`, and `BufferSlice::get_mapped_range()` returning `Result`).
+- **Replaced `wgpu-profiler` with direct `wgpu::QuerySet` GPU timestamps (`GpuTimestamps`, `GpuTimestampsError`):** dropped the `wgpu-profiler` crate dependency completely (removing crates.io lag on future `wgpu` upgrades); `GpuTimestamps::new` now returns `Result<Self, GpuTimestampsError>` instead of `wgpu_profiler::CreationError`, and devices only need `wgpu::Features::TIMESTAMP_QUERY` (no `TIMESTAMP_QUERY_INSIDE_ENCODERS`).
+
+### Added
+- **Transparent window compositing (`RendererConfig::transparent`, `RendererConfig::with_transparent`, `AppLoop::transparent`, `WebContext::from_canvas_with_transparent`, `Renderer::surface_alpha_mode`, `Compositor::set_surface_alpha_mode`, `BlendSpace::clear_color_premultiplied`, `HdrResolve::set_alpha_mode`):** negotiates `CompositeAlphaMode::PreMultiplied` on macOS Metal (`wgpu 31`), Wayland, X11, and WebGPU (falling back cleanly to `PostMultiplied` with un-premultiplied final blit/tonemap or `Inherit`), premultiplies translucent clears in the target blend space, un-premultiplies before non-linear HDR tone mapping/PQ encoding, and un-premultiplies `PreMultiplied` swapchain screenshots back to straight RGBA8.
+
 ## [0.2.2] - 2026-12-21
 
 ### Added

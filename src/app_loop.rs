@@ -371,19 +371,33 @@ impl AppLoop {
         self
     }
 
+    /// Requests a transparent OS window and transparent swapchain surface so
+    /// frames cleared with alpha below `1.0` let the desktop show through.
+    ///
+    /// Configures both the `winit` window (`WindowAttributes::with_transparent`)
+    /// and [`RendererConfig::transparent`]. Behind-window OS blur (vibrancy) is
+    /// not enabled automatically.
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.window = self.window.with_transparent(transparent);
+        self.renderer_config.transparent = transparent;
+        self
+    }
+
     /// Shapes the window before it is created: decorations, level, resize
     /// limits, position, and the per-platform extensions such as
     /// `WindowAttributesExtMacOS`.
     ///
     /// `configure` receives the attributes as the builder has them so far —
-    /// the title and size — and returns the ones the window is created
-    /// with, so it and [`size`](Self::size) apply in the order they are
-    /// called. On X11 and Wayland the runner then sets the application id
-    /// and startup activation token over them; name the id with
-    /// [`app_id`](Self::app_id).
+    /// the title, size, and transparency — and returns the ones the window is
+    /// created with, so it, [`size`](Self::size), and
+    /// [`transparent`](Self::transparent) apply in the order they are called.
+    /// On X11 and Wayland the runner then sets the application id and startup
+    /// activation token over them; name the id with [`app_id`](Self::app_id).
     ///
-    /// The renderer presents an opaque surface, so `with_transparent` has no
-    /// visible effect.
+    /// To make the window transparent, prefer [`transparent`](Self::transparent)
+    /// (which configures both the OS window and the renderer's swapchain alpha
+    /// mode) or also set [`RendererConfig::transparent`] when calling
+    /// `WindowAttributes::with_transparent(true)`.
     pub fn window_attributes(
         mut self,
         configure: impl FnOnce(WindowAttributes) -> WindowAttributes,

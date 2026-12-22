@@ -1736,6 +1736,7 @@ mod tests {
             format: ctx.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
 

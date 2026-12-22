@@ -1955,6 +1955,12 @@ pub struct CompositorState {
     /// Cached surface format
     pub surface_format: Option<wgpu::TextureFormat>,
 
+    /// Surface alpha compositing mode negotiated with the swapchain.
+    /// Defaults to `Opaque`; transparent windows set `PreMultiplied` or
+    /// `PostMultiplied` so clears premultiply and `PostMultiplied` swapchains
+    /// un-premultiply in the final pass.
+    pub surface_alpha_mode: wgpu::CompositeAlphaMode,
+
     /// Backdrop blur effect configuration
     pub backdrop_config: BackdropConfig,
 
@@ -2118,6 +2124,7 @@ impl CompositorState {
             physical_size: (width, height),
             scale_factor: scale.max(MIN_SCALE_FACTOR),
             surface_format: None,
+            surface_alpha_mode: wgpu::CompositeAlphaMode::Opaque,
             backdrop_config: BackdropConfig::default(),
             preferences: crate::api::SystemPreferences::default(),
             backdrop_enabled: true,

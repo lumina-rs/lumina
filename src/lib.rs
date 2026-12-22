@@ -337,7 +337,7 @@ pub use compositor::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
 };
 #[cfg(feature = "gpu-profiler")]
-pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps};
+pub use compositor::{GpuFrameTiming, GpuPassTiming, GpuTimestamps, GpuTimestampsError};
 #[cfg(feature = "text")]
 pub use compositor::{TextBuilder, TextHitCache};
 

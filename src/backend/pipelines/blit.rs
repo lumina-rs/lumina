@@ -216,7 +216,7 @@ pub struct BlitPipeline {
     /// would corrupt the alpha channel.
     opaque_copy_pipeline: wgpu::RenderPipeline,
     /// Non-sRGB counterparts of `copy_pipeline` and `opaque_copy_pipeline` when
-    /// `target_format.is_srgb()`, for gamma-space backdrop capture downsampling.
+    /// `target_format.has_srgb_suffix()`, for gamma-space backdrop capture downsampling.
     copy_pipeline_raw: Option<wgpu::RenderPipeline>,
     opaque_copy_pipeline_raw: Option<wgpu::RenderPipeline>,
     /// Solid-color replace pipeline for clearing scissored partial-damage rects
@@ -233,6 +233,13 @@ pub struct BlitPipeline {
     /// Cached bind groups keyed by `TextureView` identity (holds multiple
     /// concurrent scroll/layer targets without thrashing on every blit).
     cached_bind_groups: ViewBindGroupPool,
+}
+
+#[derive(Clone, Copy)]
+struct IsolatedCopyMode {
+    opaque: bool,
+    raw: bool,
+    source_premultiplied: bool,
 }
 
 impl BlitPipeline {
@@ -286,7 +293,7 @@ impl BlitPipeline {
             Some(wgpu::BlendState::REPLACE),
             None,
         );
-        let (copy_pipeline_raw, opaque_copy_pipeline_raw) = if target_format.is_srgb() {
+        let (copy_pipeline_raw, opaque_copy_pipeline_raw) = if target_format.has_srgb_suffix() {
             let raw_format = target_format.remove_srgb_suffix();
             (
                 Some(super::fullscreen_pipeline(
@@ -559,11 +566,13 @@ impl BlitPipeline {
         queue: &wgpu::Queue,
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
-        opaque: bool,
-        raw: bool,
+        mode: IsolatedCopyMode,
     ) {
-        let uniforms = Self::copy_uniforms(params, true);
-        let (pipeline, uniform_label, pass_label) = match (opaque, raw) {
+        let mut uniforms = Self::copy_uniforms(params, true);
+        if mode.source_premultiplied {
+            uniforms.source_premultiplied = 1.0;
+        }
+        let (pipeline, uniform_label, pass_label) = match (mode.opaque, mode.raw) {
             (true, true) => (
                 self.opaque_copy_pipeline_raw
                     .as_ref()
@@ -630,7 +639,17 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, queue, device, params, false, false);
+        self.encode_copy_isolated_inner(
+            encoder,
+            queue,
+            device,
+            params,
+            IsolatedCopyMode {
+                opaque: false,
+                raw: false,
+                source_premultiplied: false,
+            },
+        );
     }
 
     /// Like [`encode_copy_isolated`](Self::encode_copy_isolated), targeting the
@@ -643,7 +662,17 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, queue, device, params, false, true);
+        self.encode_copy_isolated_inner(
+            encoder,
+            queue,
+            device,
+            params,
+            IsolatedCopyMode {
+                opaque: false,
+                raw: true,
+                source_premultiplied: false,
+            },
+        );
     }
 
     /// Encodes a fullscreen blit using the opaque (non-blending) pipeline.
@@ -667,7 +696,43 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, queue, device, params, true, false);
+        self.encode_copy_isolated_inner(
+            encoder,
+            queue,
+            device,
+            params,
+            IsolatedCopyMode {
+                opaque: true,
+                raw: false,
+                source_premultiplied: false,
+            },
+        );
+    }
+
+    /// Like [`encode_copy_opaque_isolated`](Self::encode_copy_opaque_isolated),
+    /// un-premultiplying the source RGB before overwriting the destination.
+    ///
+    /// Used when presenting a premultiplied offscreen scene onto a
+    /// `CompositeAlphaMode::PostMultiplied` swapchain so the OS compositor does
+    /// not double-multiply translucent edges.
+    pub(crate) fn encode_copy_opaque_unpremultiplied_isolated(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        params: &BlitCopyParams<'_>,
+    ) {
+        self.encode_copy_isolated_inner(
+            encoder,
+            queue,
+            device,
+            params,
+            IsolatedCopyMode {
+                opaque: true,
+                raw: false,
+                source_premultiplied: true,
+            },
+        );
     }
 
     /// Like [`encode_copy_opaque_isolated`](Self::encode_copy_opaque_isolated),
@@ -679,7 +744,17 @@ impl BlitPipeline {
         device: &wgpu::Device,
         params: &BlitCopyParams<'_>,
     ) {
-        self.encode_copy_isolated_inner(encoder, queue, device, params, true, true);
+        self.encode_copy_isolated_inner(
+            encoder,
+            queue,
+            device,
+            params,
+            IsolatedCopyMode {
+                opaque: true,
+                raw: true,
+                source_premultiplied: false,
+            },
+        );
     }
 
     /// Clears only `scissor_rect` (`[x, y, width, height]` in physical pixels) on

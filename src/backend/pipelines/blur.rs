@@ -65,7 +65,7 @@ pub struct BlurPassParams<'a> {
 /// same way and for the same reason.
 pub struct BlurPipeline {
     pipeline: wgpu::RenderPipeline,
-    /// Non-sRGB variant of `pipeline` when `target_format.is_srgb()`, averaging
+    /// Non-sRGB variant of `pipeline` when `target_format.has_srgb_suffix()`, averaging
     /// encoded bytes directly in hardware without per-tap transfer functions.
     pipeline_raw: Option<wgpu::RenderPipeline>,
     /// Layout for the per-pass uniform bind group (group 0), built fresh each encode.
@@ -118,7 +118,7 @@ impl BlurPipeline {
             None,
             None,
         );
-        let pipeline_raw = target_format.is_srgb().then(|| {
+        let pipeline_raw = target_format.has_srgb_suffix().then(|| {
             super::fullscreen_pipeline(
                 device,
                 "Blur Pipeline (Raw sRGB)",
