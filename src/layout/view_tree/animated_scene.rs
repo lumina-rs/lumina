@@ -12,6 +12,11 @@ pub(crate) enum ContentCacheQuiescence {
     DirtyKeys {
         interaction_keys: std::collections::HashSet<String>,
         content_keys: std::collections::HashSet<String>,
+        /// Snapshot of `ViewTree::offset_only_transform_keys` taken before
+        /// `generate_clipped_scene_with_cache` consumes and clears the tree's
+        /// per-frame dirty sets, so pre-walk cache selection and post-walk
+        /// non-quiescent container classification always agree.
+        offset_only_transform_keys: std::collections::HashSet<String>,
         /// Scroll containers that directly contain (or sit inside) a view with
         /// a continuous animation or foreign texture. Checked by exact key
         /// match so a spinner inside an outer scroller does not poison a
@@ -571,6 +576,7 @@ impl ViewTree {
         ContentCacheQuiescence::DirtyKeys {
             interaction_keys,
             content_keys,
+            offset_only_transform_keys: self.offset_only_transform_keys.clone(),
             live_scroll_keys,
         }
     }
@@ -640,6 +646,7 @@ impl ViewTree {
             ContentCacheQuiescence::DirtyKeys {
                 interaction_keys,
                 content_keys,
+                offset_only_transform_keys,
                 live_scroll_keys,
             } => {
                 if live_scroll_keys.contains(container_key) {
@@ -651,7 +658,7 @@ impl ViewTree {
                     }
                     if (key == container_key
                         || self.key_is_strict_descendant_of(container_key, key))
-                        && !self.offset_only_transform_keys.contains(key)
+                        && !offset_only_transform_keys.contains(key)
                     {
                         return false;
                     }

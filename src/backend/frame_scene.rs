@@ -1491,6 +1491,91 @@ mod tests {
     }
 
     #[test]
+    fn offset_only_ancestor_transform_keeps_scroll_container_quiescent_after_walk() {
+        use crate::api::{Color, Overflow, Style, View};
+        use crate::layout::{InteractionContext, NodeTransform, ViewTree};
+
+        let mut comp = Compositor::create_empty(400, 300, 1.0);
+        let root = View::new()
+            .key("desktop")
+            .style(Style::new().width(400.0).height(300.0))
+            .child(
+                View::new()
+                    .key("window")
+                    .style(Style::new().width(200.0).height(180.0).column())
+                    .child(
+                        View::new()
+                            .key("window-scroll")
+                            .style(
+                                Style::new()
+                                    .width(200.0)
+                                    .height(140.0)
+                                    .column()
+                                    .overflow(Overflow::Scroll)
+                                    .cache_scroll_content(true),
+                            )
+                            .child(
+                                View::new().key("row-0").style(
+                                    Style::new()
+                                        .width(200.0)
+                                        .height(300.0)
+                                        .background(Color::BLUE),
+                                ),
+                            ),
+                    ),
+            );
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 300.0).expect("layout");
+        let mut interaction = InteractionContext::new();
+
+        // Warm scene cache on frame 1.
+        let mut warm = FrameScene::default();
+        warm.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        assert!(warm.clipped.as_ref().unwrap().content_quiescent);
+
+        // Apply a pure offset-only NodeTransform (titlebar drag) on the scroll
+        // container's ancestor. Pre-walk quiescence treats `window-scroll` as
+        // quiescent (eligible for cached RTT blit), so post-walk classification
+        // must also keep `window-scroll` out of `non_quiescent_scroll_containers`
+        // even after `generate_clipped_scene_with_cache` clears per-frame keys.
+        assert!(tree.set_node_transform_by_key(
+            "window",
+            NodeTransform {
+                offset: (24.0, 12.0),
+                ..NodeTransform::default()
+            },
+        ));
+        let mut dragged = FrameScene::default();
+        dragged.clipped_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Cached {
+                tree: &mut tree,
+                alpha: 1.0,
+            },
+        );
+        let dirty = dragged
+            .clipped
+            .as_ref()
+            .unwrap()
+            .non_quiescent_scroll_containers
+            .as_ref()
+            .expect("per-container quiescence active");
+        assert!(
+            !dirty.contains("window-scroll"),
+            "offset-only ancestor drag must not flip window-scroll non-quiescent after scene walk"
+        );
+    }
+
+    #[test]
     fn continuous_animation_isolates_sibling_and_nested_scroll_containers() {
         use crate::api::{Color, ContinuousAnimation, Overflow, Style, View};
         use crate::layout::{InteractionContext, ViewTree};
