@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-21
+
 ### Added
 - **iOS target support (`platform::ios`, `crates/lumina-ios-insets`, `ios-text-input`):** wired `IosIme` + host-tested `IosImeTranslator` into `Renderer` for native UIKit `UITextInput` soft keyboards and live keyboard occlusion insets, added `lumina-ios-insets` (`UIView.safeAreaInsets` reader + `LuminaIosSceneDelegate` `UIScene` lifecycle bridge for iOS 27+ compatibility with `winit 0.30`), added iOS system font discovery (including `$SIMULATOR_ROOT` / `IPHONE_SIMULATOR_ROOT` prefixing and `FontServices.framework/CorePrivate/PingFangUI.ttc`) plus an Apple-native `IosFallback` script/Han-unification table (`cosmic_text::Fallback`, forbidding `.LastResort`), and gated desktop-only crates (`rfd`, `tray-icon`, `arboard`) off `target_os = "ios"`.
 - **`platform::host_is_apple()`:** detects macOS, iOS, and iPadOS (compile-time natively; via `navigator.platform` / `userAgent` on wasm32, including iPadOS desktop-mode `MacIntel`).
