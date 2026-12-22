@@ -67,11 +67,15 @@ fn round_capacity_to_bucket(capacity: usize) -> usize {
     }
 }
 
-/// One blur texture array and the views the passes need of it.
+/// One blur texture array (or per-layer 2D texture set on `Backend::Gl`) and
+/// the views the passes need of it.
 struct ArrayTextures {
     /// Kept alive alongside its views, which reference it.
+    /// Contains a single `layers`-deep 2D array texture on backends with
+    /// `DownlevelFlags::ARBITRARY_BINDING_VIEW_DIMENSIONS`, or `layers`
+    /// single-layer 2D textures on OpenGL/GLES (`wgpu::Backend::Gl`).
     #[allow(dead_code)]
-    texture: wgpu::Texture,
+    textures: Vec<wgpu::Texture>,
     /// Per-layer base-level views — the attachments and sources of every
     /// single-level pass, and the only views a one-level array has.
     base_views: Vec<wgpu::TextureView>,
@@ -87,7 +91,8 @@ struct ArrayTextures {
     raw_full_views: Vec<wgpu::TextureView>,
 }
 
-/// Creates a texture array with per-layer views, `mip_levels` deep.
+/// Creates a texture array (or per-layer 2D textures on `Backend::Gl`) with
+/// per-layer `D2` views, `mip_levels` deep.
 fn create_texture_array(
     device: &wgpu::Device,
     width: u32,
@@ -97,33 +102,88 @@ fn create_texture_array(
     format: wgpu::TextureFormat,
     label: &str,
 ) -> Result<ArrayTextures, OverDeviceLimit> {
+    let use_array_texture = allocate::supports_arbitrary_binding_view_dimensions(device);
+    create_texture_array_with_mode(
+        device,
+        width,
+        height,
+        layers,
+        mip_levels,
+        format,
+        label,
+        use_array_texture,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_texture_array_with_mode(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    layers: usize,
+    mip_levels: u32,
+    format: wgpu::TextureFormat,
+    label: &str,
+    use_array_texture: bool,
+) -> Result<ArrayTextures, OverDeviceLimit> {
     let raw_format = allocate::non_srgb_view_format(device, format);
     let view_formats_storage = raw_format.map(|f| [f]);
     let view_formats: &[wgpu::TextureFormat] = view_formats_storage
         .as_ref()
         .map_or(&[], |formats| formats.as_slice());
 
-    let texture = allocate::texture(
-        device,
-        &wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: layers as u32,
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST;
+
+    let textures: Vec<wgpu::Texture> = if use_array_texture {
+        vec![allocate::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: width.max(1),
+                    height: height.max(1),
+                    depth_or_array_layers: layers as u32,
+                },
+                mip_level_count: mip_levels.max(1),
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats,
+                texture_binding_view_dimension: None,
             },
-            mip_level_count: mip_levels.max(1),
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats,
-            texture_binding_view_dimension: None,
-        },
-    )?;
+        )?]
+    } else {
+        // OpenGL/GLES lacks `ARBITRARY_BINDING_VIEW_DIMENSIONS`: a texture with
+        // `depth_or_array_layers > 1` resolves to `D2Array` and cannot be bound
+        // via a `D2` view. Allocate one 1-layer 2D texture per slot instead.
+        (0..layers)
+            .map(|layer| {
+                let layer_label = format!("{label} Layer {layer}");
+                allocate::texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some(&layer_label),
+                        size: wgpu::Extent3d {
+                            width: width.max(1),
+                            height: height.max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: mip_levels.max(1),
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats,
+                        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
 
     // Every view is a plain 2D view of one layer, so the existing single-texture
     // pipelines bind them unchanged.
@@ -131,7 +191,12 @@ fn create_texture_array(
                       layer: usize,
                       base_mip_level: u32,
                       mip_level_count: Option<u32>| {
-        texture.create_view(&wgpu::TextureViewDescriptor {
+        let (tex, base_array_layer) = if use_array_texture {
+            (&textures[0], layer as u32)
+        } else {
+            (&textures[layer], 0)
+        };
+        tex.create_view(&wgpu::TextureViewDescriptor {
             label: Some(&format!("{label} Layer {layer} Mip {base_mip_level}")),
             format: Some(fmt),
             dimension: Some(wgpu::TextureViewDimension::D2),
@@ -139,7 +204,7 @@ fn create_texture_array(
             aspect: wgpu::TextureAspect::All,
             base_mip_level,
             mip_level_count,
-            base_array_layer: layer as u32,
+            base_array_layer,
             array_layer_count: Some(1),
             swizzle: wgpu::TextureComponentSwizzle::default(),
         })
@@ -175,7 +240,7 @@ fn create_texture_array(
     };
 
     Ok(ArrayTextures {
-        texture,
+        textures,
         base_views,
         level_views,
         full_views,
@@ -1256,10 +1321,10 @@ mod tests {
     fn a_resize_within_a_bucket_keeps_the_arrays() {
         let ctx = gpu();
         let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT).expect("pool");
-        let arrays = (pool.blur_a.texture.clone(), pool.blur_b.texture.clone());
+        let arrays = (pool.blur_a.textures.clone(), pool.blur_b.textures.clone());
 
         assert!(!pool.resize(ctx.device(), 120, 90).expect("resize"));
-        assert!((pool.blur_a.texture.clone(), pool.blur_b.texture.clone()) == arrays);
+        assert!((pool.blur_a.textures.clone(), pool.blur_b.textures.clone()) == arrays);
         assert_eq!(pool.size(), (128, 128));
     }
 
@@ -1267,13 +1332,60 @@ mod tests {
     fn a_resize_across_a_bucket_replaces_the_arrays_at_the_new_bucket() {
         let ctx = gpu();
         let mut pool = RegionBlurPool::new(ctx.device(), 8, 100, 75, FORMAT).expect("pool");
-        let old_a = pool.blur_a.texture.clone();
+        let old_a = pool.blur_a.textures.clone();
 
         assert!(pool.resize(ctx.device(), 130, 75).expect("resize"));
-        assert!(pool.blur_a.texture != old_a);
+        assert!(pool.blur_a.textures != old_a);
         assert_eq!(pool.size(), (192, 128));
         assert_eq!(pool.capacity(), 8);
-        assert_eq!(pool.blur_a.texture.size().depth_or_array_layers, 8);
+        let total_layers: u32 = pool
+            .blur_a
+            .textures
+            .iter()
+            .map(|t| t.size().depth_or_array_layers)
+            .sum();
+        assert_eq!(total_layers, 8);
+    }
+
+    #[test]
+    fn per_layer_2d_fallback_allocates_single_layer_textures_bindable_as_d2() {
+        let ctx = gpu();
+        let device = ctx.device();
+        let arr = create_texture_array_with_mode(device, 64, 64, 4, 2, FORMAT, "Fallback", false)
+            .expect("per-layer fallback");
+        assert_eq!(arr.textures.len(), 4);
+        for tex in &arr.textures {
+            assert_eq!(tex.size().depth_or_array_layers, 1);
+            assert_eq!(tex.mip_level_count(), 2);
+        }
+        assert_eq!(arr.base_views.len(), 4);
+        assert_eq!(arr.full_views.len(), 4);
+        assert_eq!(arr.level_views.len(), 4);
+        assert_eq!(arr.level_views[0].len(), 2);
+
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("D2 Sample Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        for view in arr.base_views.iter().chain(arr.full_views.iter()) {
+            let _bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Fallback D2 Bind Group"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }],
+            });
+        }
     }
 
     /// A chain longer than the arrays allow is cut to what they allow, once:
@@ -1310,9 +1422,9 @@ mod tests {
         assert_eq!(pool.size(), (100, 64));
         assert!(pool.ensure_history_texture(device, 0).expect("history"));
 
-        let arrays = pool.blur_a.texture.clone();
+        let arrays = pool.blur_a.textures.clone();
         assert!(pool.resize(device, 101, 40).is_err());
-        assert!(pool.blur_a.texture == arrays);
+        assert!(pool.blur_a.textures == arrays);
         assert_eq!(pool.size(), (100, 64));
         assert!(!pool.resize(device, 90, 40).expect("the size it has"));
         assert!(RegionBlurPool::new(device, 8, 40, 101, FORMAT).is_err());

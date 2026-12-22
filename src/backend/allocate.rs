@@ -286,6 +286,19 @@ pub(crate) fn non_srgb_view_format(
         .then(|| format.remove_srgb_suffix())
 }
 
+/// Returns whether `device` supports binding a single layer of a multi-layer
+/// 2D texture array through a [`wgpu::TextureViewDimension::D2`] view
+/// (`DownlevelFlags::ARBITRARY_BINDING_VIEW_DIMENSIONS`).
+///
+/// Vulkan, Metal, DX12, and core WebGPU support arbitrary binding view
+/// dimensions; OpenGL/GLES (`wgpu::Backend::Gl`) does not, so `wgpu 31`
+/// rejects binding a `D2` view of a texture created with
+/// `depth_or_array_layers > 1`. Callers fall back to separate 1-layer 2D
+/// textures on `Backend::Gl`.
+pub(crate) fn supports_arbitrary_binding_view_dimensions(device: &wgpu::Device) -> bool {
+    device.adapter_info().backend != wgpu::Backend::Gl
+}
+
 /// Creates a texture, or refuses one `device` cannot hold.
 pub(crate) fn texture(
     device: &wgpu::Device,

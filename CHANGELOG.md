@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+### Fixed
+- **OpenGL/GLES (`Backend::Gl`) backdrop blur bind-group validation error under `wgpu 31` (`RegionBlurPool`):** OpenGL/GLES lacks `DownlevelFlags::ARBITRARY_BINDING_VIEW_DIMENSIONS`, causing `wgpu 31` to reject binding a `TextureViewDimension::D2` slice view of a multi-layer `D2` array texture in Kawase/Gaussian blur passes. `RegionBlurPool` now allocates separate 1-layer `D2` textures per slot on `Backend::Gl` while keeping the single multi-layer 2D texture array on Vulkan, Metal, DX12, and WebGPU.
+
 ## [0.3.0] - 2026-12-22
 
 ### Breaking
