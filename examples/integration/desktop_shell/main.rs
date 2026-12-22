@@ -866,6 +866,19 @@ mod tests {
             scroll_bounds.height,
         );
 
+        // Inspector scroll container must also clamp inside Inspector when resized short.
+        let insp_win = state.window(WindowId::Inspector).restored_rect;
+        let insp_scroll_id = tree
+            .find_view_by_key("inspector-scroll")
+            .expect("inspector-scroll key");
+        let insp_scroll_bounds = tree.get_bounds(insp_scroll_id).expect("insp scroll bounds");
+        assert!(
+            insp_scroll_bounds.height < insp_win.height,
+            "inspector-scroll ({:.1}px) must clamp inside Inspector ({:.1}px)",
+            insp_scroll_bounds.height,
+            insp_win.height,
+        );
+
         // Dock hover springs must only set DOCK_TRANSFORMS (zero tree patch).
         let _ = state.dirty.take();
         state.set_dock_hover(Some(0));

@@ -651,6 +651,7 @@ fn build_titlebar(
                 .height(TITLEBAR_HEIGHT)
                 .z_index(1.0)
                 .flex_shrink(0.0)
+                .overflow(Overflow::Hidden)
                 .row()
                 .align(AlignItems::Center)
                 .gap(Space::Md)
@@ -777,6 +778,7 @@ fn build_live_gpu_body(
                 .width_percent(100.0)
                 .flex_grow(1.0)
                 .min_height(0.0)
+                .overflow(Overflow::Hidden)
                 .z_index(1.0)
                 .column()
                 .padding(Space::Md)
@@ -986,7 +988,13 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
 
     let group = |label: &'static str, control: View| {
         View::new()
-            .style(Style::new().width_percent(100.0).column().gap(Space::Xs))
+            .style(
+                Style::new()
+                    .width_percent(100.0)
+                    .flex_shrink(0.0)
+                    .column()
+                    .gap(Space::Xs),
+            )
             .child(section_label(label))
             .child(control)
     };
@@ -1066,18 +1074,20 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         ));
 
     let hint = View::new()
+        .style(Style::new().flex_shrink(0.0))
         .text("Drag titlebars (NodeTransform) · Tab switcher · O telemetry HUD")
         .text_tier(TextTier::Caption)
         .text_color(theme.text_muted);
 
-    View::new()
+    let scroll = View::new()
+        .key("inspector-scroll")
         .style(
             Style::new()
                 .width_percent(100.0)
                 .flex_grow(1.0)
                 .min_height(0.0)
-                .z_index(1.0)
                 .column()
+                .overflow(Overflow::Scroll)
                 .padding(Space::Md)
                 .gap(Space::Sm),
         )
@@ -1087,7 +1097,19 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         .child(group("SPRING PHYSICS", spring_row))
         .child(group("MOTION & IDLE POWER", toggle_row))
         .child(View::new().style(Style::new().flex_grow(1.0)))
-        .child(hint)
+        .child(hint);
+
+    View::new()
+        .style(
+            Style::new()
+                .width_percent(100.0)
+                .flex_grow(1.0)
+                .min_height(0.0)
+                .z_index(1.0)
+                .column()
+                .padding_bottom(Space::Sm),
+        )
+        .child(scroll)
 }
 
 fn attach_resize_handles(mut view: View, id: WindowId, actions: &ActionQueue) -> View {
