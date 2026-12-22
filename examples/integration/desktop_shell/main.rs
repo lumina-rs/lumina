@@ -239,7 +239,7 @@ impl DesktopShellApp {
 
         renderer
             .frame(clear, time)?
-            .animated_clipped_view_tree(tree, 0.0)
+            .animated_clipped_view_tree(tree, 1.0)
             .present()?;
 
         if self.state.hud_open {
@@ -386,6 +386,7 @@ impl DesktopShellApp {
                 {
                     eprintln!("desktop_shell: layout error: {err}");
                 }
+                self.clamp_scroll_offsets();
                 self.frame_did_rebuild = true;
                 self.frame_rebuild_ms += t0.elapsed().as_secs_f64() * 1000.0;
             } else if patched_any {
@@ -525,8 +526,30 @@ impl DesktopShellApp {
         {
             eprintln!("desktop_shell: layout error: {err}");
         }
+        self.clamp_scroll_offsets();
         self.frame_did_rebuild = true;
         self.frame_rebuild_ms += t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    fn clamp_scroll_offsets(&mut self) {
+        let Some(tree) = &mut self.tree else {
+            return;
+        };
+        for key in ["activity-scroll", "inspector-scroll"] {
+            let Some(id) = tree.find_view_by_key(key) else {
+                continue;
+            };
+            let Some((_, cur_y)) = tree.scroll_offset(id) else {
+                continue;
+            };
+            let viewport_h = tree.get_bounds(id).map(|b| b.height).unwrap_or(0.0);
+            let content_h = tree.content_size(id).map(|(_, h)| h).unwrap_or(viewport_h);
+            let max_scroll = (content_h - viewport_h).max(0.0);
+            let clamped = cur_y.clamp(-max_scroll, 0.0);
+            if (clamped - cur_y).abs() > 1e-3 {
+                tree.set_scroll_offset_by_key(key, 0.0, clamped);
+            }
+        }
     }
 
     fn drain_actions(&mut self, _renderer: &mut lumina::Renderer) {
@@ -571,6 +594,18 @@ impl DesktopShellApp {
                 ShellAction::SetSpringFeel(f) => self.state.set_spring_feel(f),
                 ShellAction::ToggleLiveCanvas => self.state.toggle_live_canvas(),
                 ShellAction::ToggleHud => self.state.toggle_hud(),
+                ShellAction::Scroll { key, delta_y } => {
+                    if let Some(tree) = &mut self.tree
+                        && let Some(id) = tree.find_view_by_key(key)
+                    {
+                        let cur_y = tree.scroll_offset(id).map(|(_, y)| y).unwrap_or(0.0);
+                        let viewport_h = tree.get_bounds(id).map(|b| b.height).unwrap_or(0.0);
+                        let content_h = tree.content_size(id).map(|(_, h)| h).unwrap_or(viewport_h);
+                        let max_scroll = (content_h - viewport_h).max(0.0);
+                        let next_y = (cur_y + delta_y).clamp(-max_scroll, 0.0);
+                        tree.set_scroll_offset_by_key(key, 0.0, next_y);
+                    }
+                }
                 #[cfg(feature = "debug-overlay")]
                 ShellAction::CycleDebugOverlay => self.cycle_debug_overlay(_renderer),
             }
@@ -877,6 +912,37 @@ mod tests {
             "inspector-scroll ({:.1}px) must clamp inside Inspector ({:.1}px)",
             insp_scroll_bounds.height,
             insp_win.height,
+        );
+
+        // Scrolling over both Activity and a shrunk Inspector must emit Scroll actions.
+        let mut interaction = InteractionContext::new();
+        let act_ev = lumina::api::ScrollEvent::new(act_win.x + 80.0, act_win.y + 120.0, 0.0, -48.0);
+        assert!(tree.handle_scroll_event(&mut interaction, act_ev));
+        let drained: Vec<ShellAction> = actions.borrow_mut().drain(..).collect();
+        assert!(
+            drained.iter().any(|a| matches!(
+                a,
+                ShellAction::Scroll {
+                    key: "activity-scroll",
+                    delta_y,
+                } if (*delta_y + 48.0).abs() < 1e-3
+            )),
+            "expected activity-scroll Scroll action, got {drained:?}"
+        );
+
+        let insp_ev =
+            lumina::api::ScrollEvent::new(insp_win.x + 80.0, insp_win.y + 120.0, 0.0, -36.0);
+        assert!(tree.handle_scroll_event(&mut interaction, insp_ev));
+        let drained: Vec<ShellAction> = actions.borrow_mut().drain(..).collect();
+        assert!(
+            drained.iter().any(|a| matches!(
+                a,
+                ShellAction::Scroll {
+                    key: "inspector-scroll",
+                    delta_y,
+                } if (*delta_y + 36.0).abs() < 1e-3
+            )),
+            "expected inspector-scroll Scroll action, got {drained:?}"
         );
 
         // Dock hover springs must only set DOCK_TRANSFORMS (zero tree patch).

@@ -84,6 +84,14 @@ pub enum ShellAction {
     ToggleLiveCanvas,
     /// Toggle the Under-the-Hood Compositor HUD.
     ToggleHud,
+    /// Scroll a keyed `Overflow::Scroll` container vertically by `delta_y`
+    /// (`ScrollEvent::scroll_up_amount()`).
+    Scroll {
+        /// Key of the scroll container (`"activity-scroll"` or `"inspector-scroll"`).
+        key: &'static str,
+        /// Vertical scroll delta (positive = toward top, negative = toward bottom).
+        delta_y: f32,
+    },
     /// Cycle `DebugOverlayMode` (active under `--features debug-overlay`).
     #[cfg(feature = "debug-overlay")]
     CycleDebugOverlay,
@@ -522,7 +530,7 @@ pub fn build_window(
         WindowId::LiveGpu => {
             build_live_gpu_body(state, rect, foreign.texture, foreign.size, theme, actions)
         }
-        WindowId::Activity => build_activity_body(state, rect, theme, activity_scroll_y),
+        WindowId::Activity => build_activity_body(state, rect, theme, activity_scroll_y, actions),
         WindowId::Inspector => build_inspector_body(state, theme, actions),
     };
     window_view = window_view.child(body);
@@ -793,6 +801,7 @@ fn build_activity_body(
     rect: WindowRect,
     theme: &DesktopTheme,
     scroll_y: f32,
+    actions: &ActionQueue,
 ) -> View {
     const ROW_H: f32 = 30.0;
     let sizing = state.is_window_sizing(WindowId::Activity);
@@ -824,10 +833,21 @@ fn build_activity_body(
                 .text_color(theme.text_muted),
         );
 
+    let q_scroll = Rc::clone(actions);
     let mut scroll_list = View::new()
         .key("activity-scroll")
         .role(Role::List)
         .label("Compositor Activity Stream")
+        .on_scroll(move |ev| {
+            emit(
+                &q_scroll,
+                ShellAction::Scroll {
+                    key: "activity-scroll",
+                    delta_y: ev.scroll_up_amount(),
+                },
+            );
+            EventResult::Consume
+        })
         .style(
             Style::new()
                 .width_percent(100.0)
@@ -1079,8 +1099,19 @@ fn build_inspector_body(state: &DesktopState, theme: &DesktopTheme, actions: &Ac
         .text_tier(TextTier::Caption)
         .text_color(theme.text_muted);
 
+    let q_scroll = Rc::clone(actions);
     let scroll = View::new()
         .key("inspector-scroll")
+        .on_scroll(move |ev| {
+            emit(
+                &q_scroll,
+                ShellAction::Scroll {
+                    key: "inspector-scroll",
+                    delta_y: ev.scroll_up_amount(),
+                },
+            );
+            EventResult::Consume
+        })
         .style(
             Style::new()
                 .width_percent(100.0)
