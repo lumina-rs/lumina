@@ -407,8 +407,13 @@ fn displacement_convex_lens_sdf(
     clip_size: vec2<f32>,
     radii: vec4<f32>,
     smoothing: f32,
-    shape_type: u32
+    shape_type: u32,
+    sdf_dist: f32,
 ) -> vec2<f32> {
+    if sdf_dist >= 0.0 {
+        return uv;
+    }
+
     // Position relative to element center (in pixels)
     let center = clip_pos + clip_size * 0.5;
     var p = frag_pos - center;
@@ -427,12 +432,6 @@ fn displacement_convex_lens_sdf(
         );
     }
 
-    // Use SDF for shape masking (dispatches based on shape type)
-    let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
-    if sdf_dist >= 0.0 {
-        return uv;
-    }
-
     // Normalized position within the shape (-1 to 1)
     let normalized_pos = p / half_size;
     let dist_from_center = length(normalized_pos);
@@ -449,7 +448,7 @@ fn displacement_convex_lens_sdf(
 
     // === EFFECT 2: EDGE REFRACTION (Snell's law) ===
     // Compute SDF gradient in local space (where the shape is axis-aligned)
-    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type, sdf_dist);
 
     // Rotate gradient back to screen space so the refraction offset
     // displaces UVs in the correct direction.
@@ -495,8 +494,12 @@ fn displacement_edge_band_sdf(
     clip_size: vec2<f32>,
     radii: vec4<f32>,
     smoothing: f32,
-    shape_type: u32
+    shape_type: u32,
+    sdf_dist: f32,
 ) -> vec2<f32> {
+    if sdf_dist >= 0.0 || width <= 0.0 || pull <= 0.0 {
+        return uv;
+    }
     let center = clip_pos + clip_size * 0.5;
     var p = frag_pos - center;
     let half_size = clip_size * 0.5;
@@ -507,11 +510,7 @@ fn displacement_edge_band_sdf(
         let sin_r = sin(rot);
         p = vec2<f32>(p.x * cos_r + p.y * sin_r, -p.x * sin_r + p.y * cos_r);
     }
-    let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
-    if sdf_dist >= 0.0 || width <= 0.0 || pull <= 0.0 {
-        return uv;
-    }
-    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type, sdf_dist);
     if has_rotation {
         let cos_r = cos(rot);
         let sin_r = sin(rot);
@@ -553,8 +552,13 @@ fn displacement_concave_lens_sdf(
     clip_size: vec2<f32>,
     radii: vec4<f32>,
     smoothing: f32,
-    shape_type: u32
+    shape_type: u32,
+    sdf_dist: f32,
 ) -> vec2<f32> {
+    if sdf_dist >= 0.0 {
+        return uv;
+    }
+
     // Position relative to element center (in pixels)
     let center = clip_pos + clip_size * 0.5;
     var p = frag_pos - center;
@@ -570,12 +574,6 @@ fn displacement_concave_lens_sdf(
             p.x * cos_r + p.y * sin_r,
            -p.x * sin_r + p.y * cos_r,
         );
-    }
-
-    // Use SDF for shape masking (dispatches based on shape type)
-    let sdf_dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
-    if sdf_dist >= 0.0 {
-        return uv;
     }
 
     // Normalized position within the shape (-1 to 1)
@@ -594,7 +592,7 @@ fn displacement_concave_lens_sdf(
 
     // === EFFECT 2: EDGE REFRACTION (inverted Snell's law) ===
     // Compute SDF gradient in local space
-    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type);
+    var gradient = sdf_gradient_for_shape(p, half_size, radii, smoothing, shape_type, sdf_dist);
 
     // Rotate gradient back to screen space
     if has_rotation {
@@ -823,7 +821,8 @@ fn apply_displacement_sdf(
     clip_size: vec2<f32>,
     radii: vec4<f32>,
     smoothing: f32,
-    geom_shape_type: u32
+    geom_shape_type: u32,
+    sdf_dist: f32,
 ) -> vec2<f32> {
     // Shape 0 = None (no displacement)
     if shape == 0u {
@@ -834,7 +833,7 @@ fn apply_displacement_sdf(
 
     // Shape 6 = EdgeBand: parameters come from their own uniform, not strength.
     if shape == 6u {
-        return displacement_edge_band_sdf(uv, uniforms.edge_band.x, uniforms.edge_band.y, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type);
+        return displacement_edge_band_sdf(uv, uniforms.edge_band.x, uniforms.edge_band.y, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type, sdf_dist);
     }
 
     if strength < 0.001 {
@@ -843,12 +842,12 @@ fn apply_displacement_sdf(
 
     // Shape 1 = Convex Lens (SDF-based)
     if shape == 1u {
-        return displacement_convex_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type);
+        return displacement_convex_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type, sdf_dist);
     }
 
     // Shape 2 = Concave Lens (SDF-based, inverted)
     if shape == 2u {
-        return displacement_concave_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type);
+        return displacement_concave_lens_sdf(uv, strength, edge_strength, ior, frag_pos, clip_pos, clip_size, radii, smoothing, geom_shape_type, sdf_dist);
     }
 
     // Shape 3 = Ripple (animated) - edge_strength not applicable
@@ -1051,13 +1050,19 @@ fn sdf_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing
 // Uses adaptive sample distance: large in the interior to smooth out the
 // max(q.x, q.y) gradient kink along the diagonal, small near the edge
 // where precision matters for refraction.
-fn sdf_gradient_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, smoothing: f32, shape_type: u32) -> vec2<f32> {
+fn sdf_gradient_for_shape(
+    p: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32,
+    shape_type: u32,
+    center_dist: f32,
+) -> vec2<f32> {
     var eps = 1.0;
     if smoothing > 0.0 {
         // Adaptive eps: at the edge (SDF≈0) use 1px for precision.
         // Deep in the interior, use up to 16px to smooth the diagonal kink.
-        let d = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
-        eps = clamp(-d * 0.5, 1.0, 16.0);
+        eps = clamp(-center_dist * 0.5, 1.0, 16.0);
     }
     let h = vec2<f32>(eps, 0.0);
     let gx = sdf_for_shape(p + h.xy, half_size, radii, smoothing, shape_type)
@@ -1067,30 +1072,26 @@ fn sdf_gradient_for_shape(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>, 
     return vec2<f32>(gx, gy);
 }
 
-// Coverage of the clip shape at this fragment, filtered over `width` pixels.
-//
-// `p` is in device pixels (already counter-rotated into the shape's local
-// space), so one pixel is one unit of distance: the prelude's cell offsets apply
-// directly and no derivatives are involved, unlike the shape-space path in
-// sdf.wgsl. Same estimator either way, so a rounded clip lands on the same edge
-// as a border drawn around it.
-//
-// `width` is the footprint the coverage is measured over. At one pixel that is
-// the true area the shape covers — the crispest correct edge. Wider is a
-// deliberate feather: the same measurement over a bigger box, so a softened
-// edge still follows the shape's curvature instead of ramping on the raw
-// distance.
-fn clip_coverage(
+struct ClipMask {
+    alpha: f32,
+    dist: f32,
+}
+
+// Coverage and signed centre distance of the clip shape at this fragment,
+// filtered over `width` pixels. Returning `dist` alongside `alpha` lets
+// displacement and rim stages reuse the centre SDF without re-walking high-
+// vertex polygon/polyline buffers.
+fn clip_coverage_with_dist(
     p: vec2<f32>,
     half_size: vec2<f32>,
     radii: vec4<f32>,
     smoothing: f32,
     shape_type: u32,
     width: f32,
-) -> f32 {
+) -> ClipMask {
     let dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
     if !coverage_needs_grid(dist, width) {
-        return coverage_single(dist, width);
+        return ClipMask(coverage_single(dist, width), dist);
     }
 
     var covered = 0.0;
@@ -1100,38 +1101,22 @@ fn clip_coverage(
         );
         covered = covered + coverage_cell_area(d, width);
     }
-    return covered / f32(COVERAGE_CELL_COUNT);
+    return ClipMask(covered / f32(COVERAGE_CELL_COUNT), dist);
 }
 
-// Alpha of the clip mask at this fragment, over a `width`-pixel footprint.
-//
-// Every masked path in this shader comes through here. It used to exist twice —
-// `sdf_mask_alpha` and a copy inside `apply_border_blend` that differed only in
-// its final edge expression — and the copies had drifted: the feathered one
-// tested `shape_type != 1u` where the other tests `!= 1u && != 2u`, so a polygon
-// clip fell through to the corner-radius check and returned 1.0. Polygons keep
-// their vertices in the polygon buffer and leave `corner_radii` zero, so the
-// adaptive-vibrancy path masked nothing at all and the material filled its whole
-// AABB.
-fn clip_mask_alpha(frag_pos: vec2<f32>, width: f32) -> f32 {
+fn clip_mask(frag_pos: vec2<f32>, width: f32) -> ClipMask {
     // Check if masking is enabled (clip_rect has non-zero size)
     let clip_size = uniforms.clip_rect.zw;
     if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
-        return 1.0; // No masking
+        return ClipMask(1.0, -1e6); // No masking
     }
 
     let shape_type = u32(uniforms.shape_type);
     let has_rotation = abs(uniforms.rotation) > 0.001;
 
-    // Evaluate SDF coverage for every shape, including unrotated sharp-cornered
-    // rects: callers must not rely on the hardware scissor matching `clip_rect`
-    // (e.g. feathered borders or wider scissors). Away from edges `clip_coverage`
-    // takes its single-sample fast path, and integer-aligned edges saturate.
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
     var p = frag_pos - clip_center;
 
-    // Counter-rotate into the quad's local space so the SDF mask
-    // aligns with the rotated quad geometry.
     if has_rotation {
         let cos_r = cos(uniforms.rotation);
         let sin_r = sin(uniforms.rotation);
@@ -1141,8 +1126,7 @@ fn clip_mask_alpha(frag_pos: vec2<f32>, width: f32) -> f32 {
         );
     }
 
-    // Coverage of the clip shape (in un-rotated local space)
-    return clip_coverage(
+    return clip_coverage_with_dist(
         p,
         clip_size * 0.5,
         uniforms.corner_radii,
@@ -1152,36 +1136,17 @@ fn clip_mask_alpha(frag_pos: vec2<f32>, width: f32) -> f32 {
     );
 }
 
+fn clip_mask_alpha(frag_pos: vec2<f32>, width: f32) -> f32 {
+    return clip_mask(frag_pos, width).alpha;
+}
+
 // The crisp clip mask: coverage over exactly one pixel.
 fn sdf_mask_alpha(frag_pos: vec2<f32>) -> f32 {
-    return clip_mask_alpha(frag_pos, 1.0);
+    return clip_mask(frag_pos, 1.0).alpha;
 }
 
-// Signed distance from this fragment's centre to the clip shape's edge in
-// device pixels, negative inside. Without a clip rect there is no edge, so
-// every fragment is deep inside.
-fn clip_sdf_distance(frag_pos: vec2<f32>) -> f32 {
-    let clip_size = uniforms.clip_rect.zw;
-    if clip_size.x <= 0.0 || clip_size.y <= 0.0 {
-        return -1e6;
-    }
-    let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
-    var p = frag_pos - clip_center;
-    if abs(uniforms.rotation) > 0.001 {
-        let cos_r = cos(uniforms.rotation);
-        let sin_r = sin(uniforms.rotation);
-        p = vec2<f32>(p.x * cos_r + p.y * sin_r, -p.x * sin_r + p.y * cos_r);
-    }
-    return sdf_for_shape(p, clip_size * 0.5, uniforms.corner_radii, uniforms.corner_smoothing.x, u32(uniforms.shape_type));
-}
-
-// Fraction of this pixel that lies within `width` device pixels of the
-// edge, inside the shape: the pixel box [d - 0.5, d + 0.5] on the inward
-// axis against the band [0, width]. A band of 1.6 px therefore covers the
-// outermost pixel fully and the next one at 0.6, which is how a measured
-// rim two device pixels deep reads.
-fn rim_coverage(frag_pos: vec2<f32>, width: f32) -> f32 {
-    let inward = -clip_sdf_distance(frag_pos);
+fn rim_coverage_from_dist(dist: f32, width: f32) -> f32 {
+    let inward = -dist;
     let covered = min(width, inward + 0.5) - max(0.0, inward - 0.5);
     return clamp(covered, 0.0, 1.0) * step(0.001, width);
 }
@@ -1411,8 +1376,10 @@ fn glass_colour_stage(
 // Main material composite fragment shader
 @fragment
 fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Apply SDF mask for rounded corners
-    let mask_alpha = sdf_mask_alpha(in.position.xy);
+    // Apply SDF mask for rounded corners and keep the centre signed distance
+    // so displacement and rim stages don't re-evaluate the shape SDF.
+    let mask = clip_mask(in.position.xy, 1.0);
+    let mask_alpha = mask.alpha;
     if mask_alpha <= 0.0 {
         discard;
     }
@@ -1462,7 +1429,8 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         clip_size,
         uniforms.corner_radii,
         uniforms.corner_smoothing.x,
-        geom_shape_type
+        geom_shape_type,
+        mask.dist
     );
 
     // Convert from un-rotated rect space to AABB space for composite_uv_rect.
@@ -1507,7 +1475,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     let interior = glass_colour_stage(color.rgb, uniforms.glass_fill_color, vibrancy, brightness, mix_encoded, use_linear);
     var raw_blur_linear = interior.raw_blur;
     if uniforms.rim.x > 0.0 {
-        let rim_t = rim_coverage(in.position.xy, uniforms.rim.x);
+        let rim_t = rim_coverage_from_dist(mask.dist, uniforms.rim.x);
         if rim_t > 0.0 {
             let rim = glass_colour_stage(color.rgb, uniforms.rim_fill_color, vibrancy, uniforms.rim.y, mix_encoded, use_linear);
             color = vec4(mix(interior.processed, rim.processed, rim_t), color.a);

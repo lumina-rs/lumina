@@ -25,7 +25,7 @@
 //!   Left/Right - Cycle color palette (Nebula / Aurora / Solar / Abyss / Obsidian)
 //!   Up/Down    - Adjust complexity (particle & ribbon count, 1–5)
 //!   F          - Cycle feedback mode (Off / Tunnel / Trails / Psychedelic / Ripple)
-//!   B          - Toggle optical glass lens (active when feedback is Off)
+//!   B          - Toggle optical glass lens (refracts live scene & feedback trails)
 //!   G          - Toggle harmonic core & radial spectrum geometry
 //!   W          - Toggle harmonic waveform ring & spectral corona
 //!   T          - Toggle flow ribbons
@@ -898,16 +898,20 @@ impl VisualizerApp {
         let min_dim = width.min(height).max(320.0);
         let t = self.anim_time;
         let energy = self.audio.energy;
-        let glass_active = self.enable_glass_lens && self.feedback_mode == FeedbackMode::Off;
+        let glass_active = self.enable_glass_lens;
 
         let mut quads = Vec::with_capacity(2048);
 
         // ====================================================================
-        // Layer 0 (Background): Volumetric radial-gradient nebula clouds & flow ribbons
+        // Layer 0 (Background): Scene geometry behind the optical glass lens
         // ====================================================================
-        // Radial gradients give smooth volumetric falloff with a single distance
-        // evaluation per pixel — avoiding the heavy multi-tap analytic box-shadow
-        // quadrature loop across overlapping full-screen clouds.
+        // Everything on `RenderLayer::Background` both feeds into temporal
+        // feedback trails (when Feedback is active) AND is captured, blurred,
+        // and optically refracted through the 36-vertex liquid-glass lens.
+        let bg_layer = RenderLayer::Background;
+        let fg_layer = RenderLayer::Foreground;
+
+        // Volumetric radial-gradient nebula clouds
         for c in &self.clouds {
             let x = cx + c.angle.cos() * c.orbit_radius;
             let y = cy + c.angle.sin() * c.orbit_radius * 0.68;
@@ -929,71 +933,13 @@ impl VisualizerApp {
                     .at(x - r, y - r)
                     .size(r * 2.0, r * 2.0)
                     .z(0.0)
+                    .layer(bg_layer)
                     .with_style(Style::new().shape(Shape::Ellipse).inline_gradient(grad)),
             );
         }
 
-        // Background flow particles + tapered ribbons (refracted when glass lens is active)
+        // Background flow particles + seamless polyline ribbons (refracted through glass)
         self.push_flow_particles(&mut quads, false, 1.0);
-
-        // ====================================================================
-        // Layer 1 (Optical Glass Aperture, only when Feedback is Off)
-        // ====================================================================
-        if glass_active {
-            // 36-vertex audio-reactive organic liquid-glass aperture framing the
-            // harmonic core, refracting the ribbons and nebula clouds behind it.
-            let lens_r = min_dim * (0.205 + self.audio.bass * 0.018);
-            let base_norm = 0.405_f32;
-            let quad_side = lens_r / base_norm;
-            let t_f32 = t as f32;
-            let mut lens_verts = Vec::with_capacity(GLASS_LENS_VERTICES);
-            for i in 0..GLASS_LENS_VERTICES {
-                let angle = (i as f32 / GLASS_LENS_VERTICES as f32) * TAU;
-                let wave = (0.016 + 0.028 * self.audio.bass) * (angle * 3.0 + t_f32 * 1.1).cos()
-                    + (0.010 + 0.020 * self.audio.mids) * (angle * 5.0 - t_f32 * 1.7).sin()
-                    + 0.012 * self.audio.highs * (angle * 7.0 + t_f32 * 2.6).cos()
-                    + 0.016 * self.audio.beat_pulse * (angle * 2.0 - t_f32 * 0.8).cos();
-                let r = (base_norm + wave).clamp(0.32, 0.485);
-                lens_verts.push((0.5 + angle.cos() * r, 0.5 + angle.sin() * r));
-            }
-            let lens_shape = Shape::polygon(&lens_verts).unwrap_or(Shape::Ellipse);
-            let lens_cfg = BackdropConfig::default()
-                .blur_radius(14.0)
-                .vibrancy(1.45)
-                .brightness(0.02)
-                .noise_intensity(0.012)
-                .tint(self.palette.glass_tint());
-            let rim_col = self.palette.sample(0.75, 0.75 + energy * 0.25, t);
-            quads.push(
-                Quad::new()
-                    .at(cx - quad_side * 0.5, cy - quad_side * 0.5)
-                    .size(quad_side, quad_side)
-                    .z(10.0)
-                    .layer(RenderLayer::Foreground)
-                    .with_style(
-                        Style::new()
-                            .shape(lens_shape)
-                            .background(Color::TRANSPARENT)
-                            .with_material(
-                                Material::new()
-                                    .backdrop_blur(lens_cfg)
-                                    .corner_smoothing(0.6)
-                                    .displacement(
-                                        DisplacementShape::ConvexLens,
-                                        0.22 + self.audio.bass * 0.14,
-                                        0.10,
-                                        1.45,
-                                    )
-                                    .border(1.4, rim_col.with_alpha(0.38 + energy * 0.24)),
-                            ),
-                    ),
-            );
-        }
-
-        // ====================================================================
-        // Layer 2 (Foreground): Shockwaves, Radial Spectrum, Harmonic Core, Sparks
-        // ====================================================================
-        let fg_layer = RenderLayer::Foreground;
 
         // Expanding harmonic shockwave rings
         for sw in &self.shockwaves {
@@ -1004,8 +950,8 @@ impl VisualizerApp {
                 Quad::new()
                     .at(cx - sw.radius, cy - sw.radius)
                     .size(sw.radius * 2.0, sw.radius * 2.0)
-                    .z(12.0)
-                    .layer(fg_layer)
+                    .z(2.0)
+                    .layer(bg_layer)
                     .with_style(
                         Style::new()
                             .shape(Shape::Ellipse)
@@ -1056,8 +1002,8 @@ impl VisualizerApp {
                 Quad::new()
                     .at(cx - halo_r, cy - halo_r)
                     .size(halo_r * 2.0, halo_r * 2.0)
-                    .z(14.0)
-                    .layer(fg_layer)
+                    .z(3.0)
+                    .layer(bg_layer)
                     .with_style(
                         Style::new()
                             .shape(Shape::Ellipse)
@@ -1065,7 +1011,7 @@ impl VisualizerApp {
                     ),
             );
 
-            // Counter-rotating Shape::Arc orbital filigree rings (pure SDF, no heavy shadows)
+            // Counter-rotating Shape::Arc orbital filigree rings (refracted behind lens)
             let arc_specs: [(f32, f32, f32, f32, f32, f32); 4] = [
                 // (radius_mult, speed, sweep_frac, thickness_ratio, palette_t, band_val)
                 (1.16, 0.35, 0.32, 0.024, 0.15, self.audio.bass),
@@ -1086,8 +1032,8 @@ impl VisualizerApp {
                     Quad::new()
                         .at(cx - r, cy - r)
                         .size(r * 2.0, r * 2.0)
-                        .z(16.0)
-                        .layer(fg_layer)
+                        .z(4.0)
+                        .layer(bg_layer)
                         .with_style(
                             Style::new()
                                 .shape(Shape::arc(start, sweep, inner, 1.0))
@@ -1141,8 +1087,8 @@ impl VisualizerApp {
                         Quad::new()
                             .at(cx - corona_side * 0.5, cy - corona_side * 0.5)
                             .size(corona_side, corona_side)
-                            .z(16.5)
-                            .layer(fg_layer)
+                            .z(4.5)
+                            .layer(bg_layer)
                             .with_style(
                                 Style::new()
                                     .shape(corona_shape)
@@ -1155,7 +1101,7 @@ impl VisualizerApp {
                     );
                 }
 
-                // 96-point closed GPU-evaluated radial harmonic oscilloscope waveform
+                // 64-point closed GPU-evaluated radial harmonic oscilloscope waveform
                 let wave_base_r = core_r * 0.94;
                 let wave_max_amp = core_r * 0.22;
                 let wave_side = (wave_base_r + wave_max_amp + 10.0) / 0.46;
@@ -1193,8 +1139,8 @@ impl VisualizerApp {
                         Quad::new()
                             .at(cx - wave_side * 0.5, cy - wave_side * 0.5)
                             .size(wave_side, wave_side)
-                            .z(17.2)
-                            .layer(fg_layer)
+                            .z(5.0)
+                            .layer(bg_layer)
                             .with_style(Style::new().shape(wave_shape).inline_gradient(wave_grad)),
                     );
                 }
@@ -1224,8 +1170,8 @@ impl VisualizerApp {
                     Quad::new()
                         .at(bx, by)
                         .size(bar_len, bar_thickness)
-                        .z(18.0)
-                        .layer(fg_layer)
+                        .z(6.0)
+                        .layer(bg_layer)
                         .with_style(
                             Style::new()
                                 .gradient(
@@ -1239,7 +1185,7 @@ impl VisualizerApp {
                         ),
                 );
 
-                // Floating incandescent peak-hold cap
+                // Floating incandescent peak-hold cap stays crisp on Foreground above the lens
                 if peak > 0.14 {
                     let cap_r = ring_base_r + 6.0 + peak.powf(1.25) * max_bar_len + 5.0;
                     let cap_size = bar_thickness * 1.15;
@@ -1262,7 +1208,7 @@ impl VisualizerApp {
                 }
             }
 
-            // Crisp thin harmonic inner ring framing the volumetric core
+            // Crisp thin harmonic inner reticle ring floating above the optical glass lens
             let orb_r = core_r * (0.62 + self.audio.bass * 0.16 + self.audio.beat_pulse * 0.08);
             let ring_col = self.palette.sample(0.84, 0.65 + energy * 0.30, t);
             quads.push(
@@ -1283,7 +1229,7 @@ impl VisualizerApp {
             );
         }
 
-        // Velocity-aligned radial light sparks
+        // Velocity-aligned radial light sparks (behind the glass lens, magnified as they exit)
         for sp in &self.sparks {
             let speed = sp.vx.hypot(sp.vy);
             let angle_deg = sp.vy.atan2(sp.vx).to_degrees();
@@ -1297,14 +1243,68 @@ impl VisualizerApp {
                 Quad::new()
                     .at(sp.x - length * 0.5, sp.y - thickness * 0.5)
                     .size(length, thickness)
-                    .z(22.0)
-                    .layer(fg_layer)
+                    .z(7.0)
+                    .layer(bg_layer)
                     .with_style(
                         Style::new()
                             .background(col.with_alpha(life_curve.powf(1.2) * 0.95))
                             .corner_radius(Radius::Px(thickness * 0.5))
                             .rotate_degrees(angle_deg)
                             .transform_origin(0.5, 0.5),
+                    ),
+            );
+        }
+
+        // ====================================================================
+        // Layer 1 (Optical Glass Lens): Refracts & frosts Background + Feedback
+        // ====================================================================
+        if glass_active {
+            // 36-vertex audio-reactive organic liquid-glass lens straddling the
+            // core, orbital arcs, waveform, inner spectrum bars, and feedback trails.
+            let lens_r = min_dim * (0.240 + self.audio.bass * 0.020);
+            let base_norm = 0.405_f32;
+            let quad_side = lens_r / base_norm;
+            let t_f32 = t as f32;
+            let mut lens_verts = Vec::with_capacity(GLASS_LENS_VERTICES);
+            for i in 0..GLASS_LENS_VERTICES {
+                let angle = (i as f32 / GLASS_LENS_VERTICES as f32) * TAU;
+                let wave = (0.016 + 0.028 * self.audio.bass) * (angle * 3.0 + t_f32 * 1.1).cos()
+                    + (0.010 + 0.020 * self.audio.mids) * (angle * 5.0 - t_f32 * 1.7).sin()
+                    + 0.012 * self.audio.highs * (angle * 7.0 + t_f32 * 2.6).cos()
+                    + 0.016 * self.audio.beat_pulse * (angle * 2.0 - t_f32 * 0.8).cos();
+                let r = (base_norm + wave).clamp(0.32, 0.485);
+                lens_verts.push((0.5 + angle.cos() * r, 0.5 + angle.sin() * r));
+            }
+            let lens_shape = Shape::polygon(&lens_verts).unwrap_or(Shape::Ellipse);
+            let lens_cfg = BackdropConfig::default()
+                .blur_radius(2.2)
+                .vibrancy(1.30)
+                .brightness(0.03)
+                .noise_intensity(0.008)
+                .tint(self.palette.glass_tint().with_alpha(0.07));
+            let rim_col = self.palette.sample(0.75, 0.80 + energy * 0.20, t);
+            quads.push(
+                Quad::new()
+                    .at(cx - quad_side * 0.5, cy - quad_side * 0.5)
+                    .size(quad_side, quad_side)
+                    .z(10.0)
+                    .layer(fg_layer)
+                    .with_style(
+                        Style::new()
+                            .shape(lens_shape)
+                            .background(Color::TRANSPARENT)
+                            .with_material(
+                                Material::new()
+                                    .backdrop_blur(lens_cfg)
+                                    .corner_smoothing(0.6)
+                                    .displacement(
+                                        DisplacementShape::ConvexLens,
+                                        0.48 + self.audio.bass * 0.22,
+                                        0.22,
+                                        1.55,
+                                    )
+                                    .border(1.8, rim_col.with_alpha(0.54 + energy * 0.28)),
+                            ),
                     ),
             );
         }
@@ -1538,13 +1538,7 @@ impl VisualizerApp {
     }
 
     fn glass_status_label(&self) -> &'static str {
-        if !self.enable_glass_lens {
-            "OFF"
-        } else if self.feedback_mode != FeedbackMode::Off {
-            "Paused (Feedback)"
-        } else {
-            "ON"
-        }
+        if self.enable_glass_lens { "ON" } else { "OFF" }
     }
 
     fn apply_feedback(&self, renderer: &mut lumina::Renderer, dt: f32) {
@@ -1587,7 +1581,7 @@ impl App for VisualizerApp {
         println!("  Left/Right Color palette");
         println!("  Up/Down    Complexity (1–5)");
         println!("  F          Feedback: Off / Tunnel / Trails / Psychedelic / Ripple");
-        println!("  B          Optical glass lens (when Feedback is Off)");
+        println!("  B          Toggle optical glass lens");
         println!("  G          Toggle core & radial spectrum");
         println!("  W          Toggle harmonic waveform & spectral corona");
         println!("  T          Toggle flow ribbons");
