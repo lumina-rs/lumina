@@ -105,7 +105,7 @@ fn tree(holder: Holder, panel: Color, lines: Vec<View>) -> ViewTree {
 fn draw(ctx: &mut HeadlessContext, tree: &ViewTree) -> Frame {
     let pixels = ctx
         .frame(wgpu::Color::BLACK)
-        .animated_clipped_view_tree(tree, 1.0)
+        .animated_view_tree(tree)
         .render()
         .expect("frame renders");
     Frame::new(pixels, W, H)

@@ -141,9 +141,7 @@ fn assert_fades_as_one_layer_at(
         let without_tree = laid_out(&mut ctx, scale, scene(false));
         let mut tree = laid_out(&mut ctx, scale, scene(true));
 
-        let without = ctx
-            .render_clipped_view_tree(&without_tree, BG)
-            .expect("render");
+        let without = ctx.render_view_tree(&without_tree, BG).expect("render");
         let mut frame = |opacity: f32| {
             assert!(tree.set_node_transform_by_key(
                 KEY,
@@ -153,7 +151,7 @@ fn assert_fades_as_one_layer_at(
                     ..Default::default()
                 },
             ));
-            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+            ctx.render_view_tree(&tree, BG).expect("render")
         };
         let with = frame(1.0);
         let faded = frame(FADE);
@@ -587,7 +585,7 @@ fn a_fade_layer_in_a_sliding_fading_overlay() {
                     },
                 ));
             }
-            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+            ctx.render_view_tree(&tree, BG).expect("render")
         };
 
         let with = frame(1.0, Some(1.0));
@@ -641,9 +639,7 @@ fn thirteen_simultaneous_fades_each_fade_as_one_layer() {
     for scale in SCALES {
         let mut ctx = context_at(scale, false);
         let without_tree = laid_out(&mut ctx, scale, clipping_root());
-        let without = ctx
-            .render_clipped_view_tree(&without_tree, BG)
-            .expect("render");
+        let without = ctx.render_view_tree(&without_tree, BG).expect("render");
         let mut tree = laid_out(
             &mut ctx,
             scale,
@@ -659,7 +655,7 @@ fn thirteen_simultaneous_fades_each_fade_as_one_layer() {
                     },
                 ));
             }
-            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+            ctx.render_view_tree(&tree, BG).expect("render")
         };
         let with = frame(1.0);
         let faded = frame(FADE);
@@ -805,14 +801,14 @@ fn fading_glass_on_premultiply_fallback_fades_its_frost() {
             let (pw, ph) = ctx.dimensions();
             let without_tree = laid_out(&mut ctx, scale, build(false, 1.0));
             let without = ctx
-                .render_clipped_view_tree(&without_tree, BG)
+                .render_view_tree(&without_tree, BG)
                 .expect("render without");
 
             // At Style::opacity(0.0), both fill/border and frost must vanish
             // completely (byte-exact match with scene without the glass view).
             let zero_tree = laid_out(&mut ctx, scale, build(true, 0.0));
             let zero = ctx
-                .render_clipped_view_tree(&zero_tree, BG)
+                .render_view_tree(&zero_tree, BG)
                 .expect("render opacity 0");
             assert_eq!(
                 zero, without,
@@ -829,7 +825,7 @@ fn fading_glass_on_premultiply_fallback_fades_its_frost() {
                         ..Default::default()
                     },
                 ));
-                ctx.render_clipped_view_tree(&tree, BG).expect("render")
+                ctx.render_view_tree(&tree, BG).expect("render")
             };
             let full = render_at(1.0);
             let near_zero = render_at(0.002);

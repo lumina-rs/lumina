@@ -2,7 +2,7 @@
 //!
 //! Verifies that children of a container with `overflow: Hidden` and non-zero
 //! `corner_radii` are clipped to the parent's rounded rectangle boundary,
-//! through both the headless path (`render_clipped_view_tree`) and the live
+//! through both the headless path (`render_view_tree`) and the live
 //! path (`generate_clipped_scene_with_cache` → `render_clipped_quads`),
 //! including at scale 2.0 (the Retina renderer conditions where the live
 //! path once rejected every stencil-clipped pixel).
@@ -621,7 +621,7 @@ fn negative_origin_rounded_clips_keep_their_own_corners() {
             .child(card);
         let mut tree = ViewTree::new(root).expect("tree");
         tree.compute_layout(W as f32, H as f32).expect("layout");
-        let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+        let pixels = ctx.render_view_tree(&tree, BG).expect("render");
         lumina::testing::capture(
             "overflow_clip_corner_radius/past_the_windows_edge",
             &pixels,
@@ -672,7 +672,7 @@ fn negative_origin_rounded_clips_keep_their_own_corners() {
         let mut tree = ViewTree::new(scroller).expect("tree");
         tree.compute_layout(W as f32, H as f32).expect("layout");
         tree.set_scroll_offset_by_key("list", 0.0, -40.0);
-        let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+        let pixels = ctx.render_view_tree(&tree, BG).expect("render");
         lumina::testing::capture(
             "overflow_clip_corner_radius/scrolled_past_a_cached_scrollers_top",
             &pixels,

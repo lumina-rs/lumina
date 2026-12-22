@@ -527,13 +527,13 @@ mod gpu_parity {
                 .expect("layout1");
 
             let px1 = inc
-                .render_clipped_view_tree(&tree1, CLEAR)
+                .render_view_tree(&tree1, CLEAR)
                 .expect("clipped frame 1");
             assert!(inc.compositor().damage_stats().full_redraw);
 
             // Frame 2: clean repeat.
             let px2 = inc
-                .render_clipped_view_tree(&tree1, CLEAR)
+                .render_view_tree(&tree1, CLEAR)
                 .expect("clipped frame 2");
             let s2 = inc.compositor().damage_stats();
             assert_eq!(s2.region_count, 0);
@@ -547,7 +547,7 @@ mod gpu_parity {
             inc.layout_view_tree(&mut tree3, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
                 .expect("layout3");
             let px3_inc = inc
-                .render_clipped_view_tree(&tree3, CLEAR)
+                .render_view_tree(&tree3, CLEAR)
                 .expect("clipped frame 3 inc");
             let s3 = inc.compositor().damage_stats();
             assert!(
@@ -568,7 +568,7 @@ mod gpu_parity {
                 .layout_view_tree(&mut tree3_ref, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
                 .expect("layout3_ref");
             let px3_fresh = fresh
-                .render_clipped_view_tree(&tree3_ref, CLEAR)
+                .render_view_tree(&tree3_ref, CLEAR)
                 .expect("clipped frame 3 fresh");
 
             assert_eq!(
@@ -793,13 +793,13 @@ mod gpu_parity {
             .expect("t1");
             inc.layout_view_tree(&mut t1, GLASS_W as f32, GLASS_H as f32, 0.0)
                 .expect("l1");
-            let px1 = inc.render_clipped_view_tree(&t1, CLEAR).expect("f1");
+            let px1 = inc.render_view_tree(&t1, CLEAR).expect("f1");
             let s1 = inc.compositor().damage_stats();
             assert_eq!(s1.blur_cache_hits, 0);
             assert_eq!(s1.blur_cache_misses, 2);
 
             // Frame 2: static — both glass panels hit cache, 0 damage.
-            let px2 = inc.render_clipped_view_tree(&t1, CLEAR).expect("f2");
+            let px2 = inc.render_view_tree(&t1, CLEAR).expect("f2");
             let s2 = inc.compositor().damage_stats();
             assert_eq!(s2.blur_cache_hits, 2);
             assert_eq!(s2.blur_cache_misses, 0);
@@ -814,7 +814,7 @@ mod gpu_parity {
             .expect("t3");
             inc.layout_view_tree(&mut t3, GLASS_W as f32, GLASS_H as f32, 0.0)
                 .expect("l3");
-            let px3_inc = inc.render_clipped_view_tree(&t3, CLEAR).expect("f3 inc");
+            let px3_inc = inc.render_view_tree(&t3, CLEAR).expect("f3 inc");
             let s3 = inc.compositor().damage_stats();
             assert_eq!(
                 s3.blur_cache_hits, 1,
@@ -835,9 +835,7 @@ mod gpu_parity {
             fresh3
                 .layout_view_tree(&mut t3_ref, GLASS_W as f32, GLASS_H as f32, 0.0)
                 .expect("l3_ref");
-            let px3_fresh = fresh3
-                .render_clipped_view_tree(&t3_ref, CLEAR)
-                .expect("f3 fresh");
+            let px3_fresh = fresh3.render_view_tree(&t3_ref, CLEAR).expect("f3 fresh");
             assert_eq!(
                 px3_inc, px3_fresh,
                 "scale {scale}: clipped backdrop halo miss must match fresh full redraw byte-for-byte"
@@ -851,7 +849,7 @@ mod gpu_parity {
             .expect("t4");
             inc.layout_view_tree(&mut t4, GLASS_W as f32, GLASS_H as f32, 0.0)
                 .expect("l4");
-            let px4_inc = inc.render_clipped_view_tree(&t4, CLEAR).expect("f4 inc");
+            let px4_inc = inc.render_view_tree(&t4, CLEAR).expect("f4 inc");
             let s4 = inc.compositor().damage_stats();
             assert_eq!(
                 s4.blur_cache_hits, 2,
@@ -869,9 +867,7 @@ mod gpu_parity {
             fresh4
                 .layout_view_tree(&mut t4_ref, GLASS_W as f32, GLASS_H as f32, 0.0)
                 .expect("l4_ref");
-            let px4_fresh = fresh4
-                .render_clipped_view_tree(&t4_ref, CLEAR)
-                .expect("f4 fresh");
+            let px4_fresh = fresh4.render_view_tree(&t4_ref, CLEAR).expect("f4 fresh");
             assert_eq!(
                 px4_inc, px4_fresh,
                 "scale {scale}: foreground update over cached glass on clipped path must match fresh full redraw byte-for-byte"
@@ -961,10 +957,10 @@ mod gpu_parity {
             let mut t1 = ViewTree::new(special_arms_view(Color::rgb(220, 65, 95))).expect("t1");
             inc.layout_view_tree(&mut t1, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
                 .expect("l1");
-            let px1 = inc.render_clipped_view_tree(&t1, CLEAR).expect("f1");
+            let px1 = inc.render_view_tree(&t1, CLEAR).expect("f1");
 
             // Repeat frame: 0 damage across all three arms.
-            let px2 = inc.render_clipped_view_tree(&t1, CLEAR).expect("f2");
+            let px2 = inc.render_view_tree(&t1, CLEAR).expect("f2");
             assert_eq!(inc.compositor().damage_stats().region_count, 0);
             assert_eq!(px2, px1);
 
@@ -972,7 +968,7 @@ mod gpu_parity {
             let mut t3 = ViewTree::new(special_arms_view(Color::rgb(65, 200, 220))).expect("t3");
             inc.layout_view_tree(&mut t3, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
                 .expect("l3");
-            let px3_inc = inc.render_clipped_view_tree(&t3, CLEAR).expect("f3 inc");
+            let px3_inc = inc.render_view_tree(&t3, CLEAR).expect("f3 inc");
             let s3 = inc.compositor().damage_stats();
             assert!(!s3.full_redraw);
             assert!(s3.area_fraction > 0.0 && s3.area_fraction < 0.15);
@@ -983,9 +979,7 @@ mod gpu_parity {
             fresh
                 .layout_view_tree(&mut t3_ref, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
                 .expect("l3_ref");
-            let px3_fresh = fresh
-                .render_clipped_view_tree(&t3_ref, CLEAR)
-                .expect("f3 fresh");
+            let px3_fresh = fresh.render_view_tree(&t3_ref, CLEAR).expect("f3 fresh");
             assert_eq!(
                 px3_inc, px3_fresh,
                 "scale {scale}: alpha-mask + stencil + filter partial redraw must match fresh full redraw byte-for-byte"
@@ -1241,12 +1235,12 @@ mod gpu_parity {
         let mut t1 = ViewTree::new(build_scene(170.0, Color::rgb(60, 140, 220))).expect("t1");
         ctx.layout_view_tree(&mut t1, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
             .expect("l1");
-        ctx.render_clipped_view_tree(&t1, CLEAR).expect("f1");
+        ctx.render_view_tree(&t1, CLEAR).expect("f1");
         assert_eq!(ctx.compositor_mut().take_layer_filter_cache_stats(), (0, 1));
 
         // 6 clean frames (past LayerFilterCache's max_age = 4).
         for _ in 0..6 {
-            ctx.render_clipped_view_tree(&t1, CLEAR).expect("clean");
+            ctx.render_view_tree(&t1, CLEAR).expect("clean");
             assert_eq!(ctx.compositor_mut().take_layer_filter_cache_stats(), (1, 0));
         }
 
@@ -1260,7 +1254,7 @@ mod gpu_parity {
             let mut tp = ViewTree::new(build_scene(170.0, badge)).expect("tp");
             ctx.layout_view_tree(&mut tp, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
                 .expect("lp");
-            ctx.render_clipped_view_tree(&tp, CLEAR).expect("partial");
+            ctx.render_view_tree(&tp, CLEAR).expect("partial");
             assert_eq!(ctx.compositor_mut().take_layer_filter_cache_stats(), (1, 0));
         }
 
@@ -1269,9 +1263,7 @@ mod gpu_parity {
             ViewTree::new(build_scene(182.0, Color::rgb(60, 140, 220))).expect("t_moved");
         ctx.layout_view_tree(&mut t_moved, LOGICAL_W as f32, LOGICAL_H as f32, 0.0)
             .expect("l_moved");
-        let px_inc = ctx
-            .render_clipped_view_tree(&t_moved, CLEAR)
-            .expect("moved");
+        let px_inc = ctx.render_view_tree(&t_moved, CLEAR).expect("moved");
         assert_eq!(
             ctx.compositor_mut().take_layer_filter_cache_stats(),
             (1, 0),
@@ -1279,9 +1271,7 @@ mod gpu_parity {
         );
 
         let mut fresh = make_ctx(1.0);
-        let px_fresh = fresh
-            .render_clipped_view_tree(&t_moved, CLEAR)
-            .expect("fresh");
+        let px_fresh = fresh.render_view_tree(&t_moved, CLEAR).expect("fresh");
         assert_eq!(px_inc, px_fresh);
     }
 
@@ -1476,7 +1466,7 @@ mod gpu_parity {
         let mut t1 = ViewTree::new(build_scene(3, tile_a, fg_a)).expect("t1");
         inc.layout_view_tree(&mut t1, GLASS_W as f32, GLASS_H as f32, 0.0)
             .expect("l1");
-        inc.render_clipped_view_tree(&t1, CLEAR).expect("f1");
+        inc.render_view_tree(&t1, CLEAR).expect("f1");
         let s1 = inc.compositor().damage_stats();
         assert_eq!(s1.blur_cache_hits, 0);
         assert_eq!(s1.blur_cache_misses, 1);
@@ -1486,7 +1476,7 @@ mod gpu_parity {
         let mut t2 = ViewTree::new(build_scene(1, tile_a, fg_a)).expect("t2");
         inc.layout_view_tree(&mut t2, GLASS_W as f32, GLASS_H as f32, 0.0)
             .expect("l2");
-        let px2_inc = inc.render_clipped_view_tree(&t2, CLEAR).expect("f2 inc");
+        let px2_inc = inc.render_view_tree(&t2, CLEAR).expect("f2 inc");
         let s2 = inc.compositor().damage_stats();
         assert!(!s2.full_redraw, "expected partial redraw on f2, got {s2:?}");
         assert_eq!(s2.blur_cache_hits, 1, "expected blur hit on f2, got {s2:?}");
@@ -1496,9 +1486,7 @@ mod gpu_parity {
         );
 
         let mut fresh2 = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
-        let px2_fresh = fresh2
-            .render_clipped_view_tree(&t2, CLEAR)
-            .expect("f2 fresh");
+        let px2_fresh = fresh2.render_view_tree(&t2, CLEAR).expect("f2 fresh");
         assert_eq!(px2_inc, px2_fresh);
 
         // Frame 3: mutate ONLY the foreground badge ON TOP of the glass card.
@@ -1507,7 +1495,7 @@ mod gpu_parity {
         let mut t3 = ViewTree::new(build_scene(1, tile_a, fg_b)).expect("t3");
         inc.layout_view_tree(&mut t3, GLASS_W as f32, GLASS_H as f32, 0.0)
             .expect("l3");
-        let px3_inc = inc.render_clipped_view_tree(&t3, CLEAR).expect("f3 inc");
+        let px3_inc = inc.render_view_tree(&t3, CLEAR).expect("f3 inc");
         let s3 = inc.compositor().damage_stats();
         assert!(!s3.full_redraw);
         assert_eq!(
@@ -1517,24 +1505,20 @@ mod gpu_parity {
         assert_eq!(s3.blur_cache_misses, 0);
 
         let mut fresh3 = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
-        let px3_fresh = fresh3
-            .render_clipped_view_tree(&t3, CLEAR)
-            .expect("f3 fresh");
+        let px3_fresh = fresh3.render_view_tree(&t3, CLEAR).expect("f3 fresh");
         assert_eq!(px3_inc, px3_fresh);
 
         // Frame 4: mutate the background tile behind the alpha-masked glass -> must miss and match fresh.
         let mut t4 = ViewTree::new(build_scene(1, tile_b, fg_b)).expect("t4");
         inc.layout_view_tree(&mut t4, GLASS_W as f32, GLASS_H as f32, 0.0)
             .expect("l4");
-        let px4_inc = inc.render_clipped_view_tree(&t4, CLEAR).expect("f4 inc");
+        let px4_inc = inc.render_view_tree(&t4, CLEAR).expect("f4 inc");
         let s4 = inc.compositor().damage_stats();
         assert_eq!(s4.blur_cache_hits, 0);
         assert_eq!(s4.blur_cache_misses, 1);
 
         let mut fresh4 = make_sized_ctx(GLASS_W, GLASS_H, 1.0);
-        let px4_fresh = fresh4
-            .render_clipped_view_tree(&t4, CLEAR)
-            .expect("f4 fresh");
+        let px4_fresh = fresh4.render_view_tree(&t4, CLEAR).expect("f4 fresh");
         assert_eq!(px4_inc, px4_fresh);
     }
 }

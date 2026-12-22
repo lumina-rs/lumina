@@ -205,8 +205,7 @@ fn a_transition_screen_past_the_device_side_draws_what_shows() {
         );
         transition.progress = progress;
         main.begin_screen_transition(transition);
-        ctx.render_clipped_view_tree(&main, CLEAR)
-            .expect("the frame draws")
+        ctx.render_view_tree(&main, CLEAR).expect("the frame draws")
     };
     for progress in [0.0, 0.37, 0.5] {
         assert_eq!(
@@ -268,7 +267,7 @@ fn a_rounded_clip_longer_than_the_device_side_draws_what_shows() {
         tree.set_scroll_offset_by_key("list", 0.0, -850.0);
         let draw = |side| {
             context(side)
-                .render_clipped_view_tree(&tree, CLEAR)
+                .render_view_tree(&tree, CLEAR)
                 .expect("the frame draws")
         };
         assert_eq!(
@@ -343,7 +342,7 @@ fn a_morph_taller_than_the_device_draws_what_shows() {
     }
     let draw = |side| {
         context(side)
-            .render_clipped_view_tree(&tree, CLEAR)
+            .render_view_tree(&tree, CLEAR)
             .expect("the frame draws")
     };
     assert_eq!(differing(&draw(Some(SIDE)), &draw(None)), 0);

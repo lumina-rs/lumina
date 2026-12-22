@@ -308,7 +308,7 @@ fn settled_overlay_fractional_offset_border_saturates() {
     tree.set_overlay(OverlayLayer::new("modal", overlay_tree).initial_progress(1.0));
 
     let px = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .render_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
 
     // Offset 20.5 snaps to 21 at scale 1.0: box border rows/cols land exactly at

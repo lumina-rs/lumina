@@ -83,16 +83,6 @@ impl ViewTree {
         (scene.quads, scene.text)
     }
 
-    /// The flat scene [`generate_render_data`](Self::generate_render_data)
-    /// and [`generate_animated_render_data`](Self::generate_animated_render_data)
-    /// draw from, with the filters the walk could not apply.
-    pub(crate) fn flat_scene(
-        &self,
-        state: Option<&crate::layout::InteractionContext>,
-    ) -> crate::layout::view_tree_scene::FlatScene {
-        crate::layout::view_tree_scene::generate_flat_scene(self, state, true)
-    }
-
     /// Merges render data from multiple trees into a single batch.
     ///
     /// Quads and text are combined and sorted by z-index. Later trees in the slice

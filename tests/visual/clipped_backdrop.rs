@@ -746,7 +746,7 @@ fn check_viewtree_glass_window_over_scroll_text() {
 
     let full_tree = build_tree(&mut ctx, true);
     let full = Frame::new(
-        ctx.render_clipped_view_tree(&full_tree, wgpu::Color::BLACK)
+        ctx.render_view_tree(&full_tree, wgpu::Color::BLACK)
             .expect("render full ViewTree"),
         W,
         H,
@@ -755,7 +755,7 @@ fn check_viewtree_glass_window_over_scroll_text() {
 
     let no_bg_tree = build_tree(&mut ctx, false);
     let no_bg = Frame::new(
-        ctx.render_clipped_view_tree(&no_bg_tree, wgpu::Color::BLACK)
+        ctx.render_view_tree(&no_bg_tree, wgpu::Color::BLACK)
             .expect("render no-bg ViewTree"),
         W,
         H,

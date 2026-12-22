@@ -1149,8 +1149,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `a_frame_keeps_every_run_it_draws_however_many`,
   `runs_a_frame_did_not_draw_are_held_to_the_budget_oldest_first`,
   `a_run_within_the_budget_is_kept_however_long_it_goes_undrawn`,
-  `a_table_of_600_cells_is_shaped_and_prepared_once_on_the_flat_path`,
-  `a_table_of_600_cells_is_shaped_and_prepared_once_on_the_clipped_path`
+  `a_table_of_600_cells_is_shaped_and_prepared_once_on_view_tree`,
+  `a_table_of_600_cells_is_shaped_and_prepared_once_on_animated_view_tree`
 
 ### `UNUSED_BUFFER_BUDGET`
 
@@ -1168,7 +1168,7 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `a_frame_keeps_every_run_it_shapes_however_many`,
   `runs_no_frame_uses_are_held_to_the_budget_oldest_first`, `a_relayout_recounts_the_bytes_of_a_run`,
   `a_run_the_last_frame_did_not_use_is_held_to_the_budget`,
-  `a_table_of_600_cells_is_shaped_and_prepared_once_on_the_flat_path`
+  `a_table_of_600_cells_is_shaped_and_prepared_once_on_view_tree`
 
 ### `MEASURE_MEMO_SLOTS`
 

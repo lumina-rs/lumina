@@ -54,7 +54,7 @@ fn render_with(child: View, clipped: bool, prepare: impl FnOnce(&mut ViewTree)) 
     }
     .expect("layout");
     prepare(&mut tree);
-    ctx.render_clipped_view_tree(&tree, CLEAR).expect("render")
+    ctx.render_view_tree(&tree, CLEAR).expect("render")
 }
 
 /// Renders `child` under a clipping root the size of the window.

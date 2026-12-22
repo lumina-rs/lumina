@@ -113,7 +113,7 @@ fn a_gpu_canvas_allocates_reuses_resizes_and_cleans_up() {
 
     let mut tree = build(100.0, 80.0);
     ctx.resolve_images(&mut tree, 1.0);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("frame 1");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("frame 1");
     Frame::new(pixels.clone(), W, H).capture("gpu_canvas/basic_green");
 
     let [r, g, b, _] = pixel_at(&pixels, 70, 60, W).expect("inside canvas");
@@ -140,7 +140,7 @@ fn a_gpu_canvas_allocates_reuses_resizes_and_cleans_up() {
         a: 1.0,
     };
     ctx.resolve_images(&mut tree, 1.0);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("frame 2");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("frame 2");
     assert_eq!(log.borrow().len(), 2);
     assert!(!log.borrow()[1].resized, "unchanged size must not resize");
     let [r, g, b, _] = pixel_at(&pixels, 70, 60, W).expect("retained green");
@@ -152,7 +152,7 @@ fn a_gpu_canvas_allocates_reuses_resizes_and_cleans_up() {
     // Frame 3: rebuild at 150x110 — triggers resize and repaints red across the grown region.
     let mut grown = build(150.0, 110.0);
     ctx.resolve_images(&mut grown, 1.0);
-    let pixels = ctx.render_clipped_view_tree(&grown, BG).expect("frame 3");
+    let pixels = ctx.render_view_tree(&grown, BG).expect("frame 3");
     assert_eq!(log.borrow().len(), 3);
     assert!(log.borrow()[2].resized);
     assert_eq!((log.borrow()[2].width, log.borrow()[2].height), (150, 110));
@@ -169,15 +169,13 @@ fn a_gpu_canvas_allocates_reuses_resizes_and_cleans_up() {
         H as f32,
     );
     ctx.resolve_images(&mut empty, 1.0);
-    let _ = ctx.render_clipped_view_tree(&empty, BG).expect("frame 4");
+    let _ = ctx.render_view_tree(&empty, BG).expect("frame 4");
     assert_eq!(log.borrow().len(), 3, "unmounted canvas must not paint");
 
     // Re-mounting the same handle afterwards allocates fresh (`resized == true`).
     let mut remounted = build(80.0, 60.0);
     ctx.resolve_images(&mut remounted, 1.0);
-    let _ = ctx
-        .render_clipped_view_tree(&remounted, BG)
-        .expect("frame 5");
+    let _ = ctx.render_view_tree(&remounted, BG).expect("frame 5");
     assert_eq!(log.borrow().len(), 4);
     assert!(
         log.borrow()[3].resized,
@@ -237,7 +235,7 @@ fn a_gpu_canvas_scales_with_hidpi_passes_time_and_deduplicates_resolves() {
     let pixels = ctx
         .frame(BG)
         .time(1.75)
-        .animated_clipped_view_tree(&tree, 0.0)
+        .animated_view_tree(&tree)
         .render()
         .expect("render");
 
@@ -298,7 +296,7 @@ fn a_gpu_canvas_takes_rounded_corners_and_sits_under_siblings() {
     );
 
     ctx.resolve_images(&mut tree, 1.0);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
     Frame::new(pixels.clone(), W, H).capture("gpu_canvas/rounded_with_overlay");
 
     // Top-left corner of the rounded canvas box stays background.
@@ -359,9 +357,7 @@ fn a_gpu_canvas_past_the_device_texture_limit_clamps_and_reports_degraded() {
     );
 
     ctx.resolve_images(&mut tree, 1.0);
-    let _ = ctx
-        .render_clipped_view_tree(&tree, BG)
-        .expect("clamped render");
+    let _ = ctx.render_view_tree(&tree, BG).expect("clamped render");
     assert_eq!(*recorded_size.borrow(), (64, 32));
     assert!(
         ctx.last_fidelity_report().degraded(Degraded::Image) >= 1,

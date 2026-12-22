@@ -127,7 +127,7 @@ fn eight_filter_layers_all_draw_on_the_first_frame() {
     let (boxes, samples) = row_of_eight(2.0);
     let tree = laid_out(&mut ctx, size, boxes);
 
-    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
     let missing = undrawn(&pixels, size.0, samples.into_iter());
     assert!(missing.is_empty(), "layers {missing:?} did not draw");
 }
@@ -152,7 +152,7 @@ fn copies_of_one_layer_share_its_render() {
         .unzip();
     let tree = laid_out(&mut ctx, size, boxes);
 
-    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
     assert_eq!(
         ctx.compositor_mut().take_layer_filter_cache_stats(),
         (7, 1),
@@ -173,7 +173,7 @@ fn layers_whose_chain_changes_every_frame_all_draw_every_frame() {
     for frame in 0..3 {
         let (boxes, samples) = row_of_eight(1.0 + frame as f32 * 0.5);
         let tree = laid_out(&mut ctx, size, boxes);
-        let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+        let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
         let (_, misses) = ctx.compositor_mut().take_layer_filter_cache_stats();
         assert_eq!(misses, 8, "frame {frame} must render every layer afresh");
         let missing = undrawn(&pixels, size.0, samples.into_iter());
@@ -211,7 +211,7 @@ fn eighty_labelled_layers_all_draw() {
         .unzip();
     let tree = laid_out(&mut ctx, size, boxes);
 
-    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
     let missing = undrawn(&pixels, size.0, samples.into_iter());
     assert!(missing.is_empty(), "layers {missing:?} did not draw");
 }
@@ -237,7 +237,7 @@ fn a_blurred_view_taller_than_any_texture_draws_blurred() {
     );
     let tree = laid_out(&mut ctx, size, vec![page]);
 
-    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
     assert!(
         undrawn(&pixels, size.0, [((170, 150), RED)].into_iter()).is_empty(),
         "the page's middle is its colour"
@@ -264,7 +264,7 @@ fn render_frames(
 ) -> Vec<(u32, u32)> {
     (0..frames)
         .map(|frame| {
-            let pixels = ctx.render_clipped_view_tree(tree, CLEAR).expect("render");
+            let pixels = ctx.render_view_tree(tree, CLEAR).expect("render");
             let missing = undrawn(&pixels, width, samples.iter().copied());
             assert!(
                 missing.is_empty(),
@@ -340,7 +340,7 @@ fn layers_past_the_budget_keep_what_fits_cached() {
             if frame > 0 {
                 ctx.compositor_mut().request_full_redraw();
             }
-            let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+            let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
             let missing = undrawn(&pixels, size.0, samples.iter().copied());
             assert!(
                 missing.is_empty(),
@@ -363,9 +363,7 @@ fn layers_past_the_budget_keep_what_fits_cached() {
 
     // Without a forced redraw, an unchanged frame retains the cached subset
     // without re-rendering the over-budget layers either.
-    let pixels = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
-        .expect("clean render");
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("clean render");
     assert!(undrawn(&pixels, size.0, samples.iter().copied()).is_empty());
     assert_eq!(
         ctx.compositor_mut().take_layer_filter_cache_stats(),
@@ -395,7 +393,7 @@ fn a_layer_past_the_budget_is_cut_to_what_shows_and_cached() {
         324 * 324,
         "the layer is cut to the window and the blur's reach"
     );
-    let pixels = ctx.render_clipped_view_tree(&tree, CLEAR).expect("render");
+    let pixels = ctx.render_view_tree(&tree, CLEAR).expect("render");
     let edge = pixels[((150 * size.0 + 20) * 4) as usize];
     assert!(
         (60..200).contains(&edge),

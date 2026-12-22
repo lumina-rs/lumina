@@ -189,10 +189,8 @@ fn a_transformed_trees_overlays_and_transitions_draw() {
         .view_tree(&tree)
         .render()
         .expect("transformed tree with overlay must draw without dropping");
-    assert_eq!(
-        ctx.last_fidelity_report()
-            .dropped(Dropped::TransformedTreeOverlays),
-        0,
+    assert!(
+        ctx.last_fidelity_report().is_complete(),
         "{}",
         ctx.last_fidelity_report()
     );
@@ -251,10 +249,8 @@ fn a_transformed_trees_overlays_and_transitions_draw() {
         .view_tree(&trans_tree)
         .render()
         .expect("transformed tree with screen transition must draw without dropping");
-    assert_eq!(
-        ctx.last_fidelity_report()
-            .dropped(Dropped::TransformedTreeOverlays),
-        0,
+    assert!(
+        ctx.last_fidelity_report().is_complete(),
         "{}",
         ctx.last_fidelity_report()
     );
@@ -342,7 +338,7 @@ fn every_morph_fragment_draws_however_many_morphs() {
     // A sum's targets are the next sum's once its composite is recorded, so
     // sixteen sums need no more targets than one.
     let pixels = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("every fragment draws");
     // Each hero's white corner is fragment content; the interpolated
     // container beneath it is blue.
@@ -420,7 +416,7 @@ fn every_rounded_clip_draws_however_many_a_frame_holds() {
     // masks need no more targets than one; the next frame draws them again.
     for frame in 0..2 {
         let pixels = ctx
-            .render_clipped_view_tree(&tree, CLEAR)
+            .render_view_tree(&tree, CLEAR)
             .expect("every mask draws");
         assert_eq!(
             unmasked_cells(&pixels),
@@ -483,10 +479,10 @@ fn text_past_the_starting_buffer_all_draws_on_the_first_frame() {
     // The buffers grow within the frame that outgrows them, so the first
     // frame draws what every later one does.
     let first = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("the first frame draws every glyph");
     let second = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("the second frame draws every glyph");
     assert!(first == second, "the first frame differs from the second");
 }
@@ -564,31 +560,28 @@ fn a_filtered_element_in_a_filtered_ancestor_is_reported_dropped() {
     let outer = boxed(100.0, 80.0, Color::RED, Some(6.0)).child(inner);
     let tree = laid_out(&mut ctx, window(vec![outer]));
 
-    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    let report = refused(ctx.render_view_tree(&tree, CLEAR));
     assert_eq!(report.dropped(Dropped::NestedFilter), 1, "{report}");
 
     ctx.allow_dropped(
         Dropped::NestedFilter,
         "layer-in-layer filters are not composed",
     );
-    ctx.render_clipped_view_tree(&tree, CLEAR)
+    ctx.render_view_tree(&tree, CLEAR)
         .expect("an allowed drop returns the frame");
 }
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_filter_on_the_flat_path_is_reported_dropped() {
+fn a_filter_on_view_tree_renders_without_dropping() {
     let mut ctx = text_context();
     let tree = laid_out(
         &mut ctx,
         window(vec![boxed(100.0, 80.0, Color::RED, Some(6.0))]),
     );
 
-    let report = refused(ctx.render_view_tree(&tree, CLEAR));
-    assert_eq!(report.dropped(Dropped::FlatPathFilter), 1, "{report}");
-
-    ctx.render_clipped_view_tree(&tree, CLEAR)
-        .expect("the clipped verb draws the filter");
+    ctx.render_view_tree(&tree, CLEAR)
+        .expect("view_tree renders filters directly without dropping");
     assert!(ctx.last_fidelity_report().is_complete());
 }
 
@@ -612,7 +605,7 @@ fn a_filter_in_a_transition_screen_renders_without_dropping() {
     transition.progress = 0.5;
     main.begin_screen_transition(transition);
 
-    ctx.render_clipped_view_tree(&main, CLEAR)
+    ctx.render_view_tree(&main, CLEAR)
         .expect("a filtered element in a transition screen renders without dropping");
     assert!(ctx.last_fidelity_report().is_complete());
 }
@@ -649,14 +642,14 @@ fn a_screen_showing_more_than_the_device_holds_is_reported_dropped() {
     transition.progress = 0.0;
     main.begin_screen_transition(transition);
 
-    let report = refused(ctx.render_clipped_view_tree(&main, CLEAR));
+    let report = refused(ctx.render_view_tree(&main, CLEAR));
     assert!(report.dropped(Dropped::OverDeviceLimit) > 0, "{report}");
 
     ctx.allow_dropped(
         Dropped::OverDeviceLimit,
         "a screen shrunk to a tenth shows ten times what fits a texture",
     );
-    ctx.render_clipped_view_tree(&main, CLEAR)
+    ctx.render_view_tree(&main, CLEAR)
         .expect("an allowed drop returns the frame");
 }
 
@@ -673,14 +666,14 @@ fn vibrant_text_in_a_filter_is_reported_dropped() {
         window(vec![boxed(100.0, 80.0, Color::RED, Some(4.0)).child(label)]),
     );
 
-    let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+    let report = refused(ctx.render_view_tree(&tree, CLEAR));
     assert_eq!(report.dropped(Dropped::VibrantTextFilter), 1, "{report}");
 
     ctx.allow_dropped(
         Dropped::VibrantTextFilter,
         "vibrant text samples the live backdrop and is not filtered",
     );
-    ctx.render_clipped_view_tree(&tree, CLEAR)
+    ctx.render_view_tree(&tree, CLEAR)
         .expect("an allowed drop returns the frame");
 }
 
@@ -708,7 +701,7 @@ fn text_only_overlay_and_high_z_main_text_both_draw() {
     lay_out(&mut ctx, &mut tree);
 
     let pixels = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("text-only overlay must draw without dropping");
     assert_eq!(
         ctx.last_fidelity_report().dropped(Dropped::OverlayText),
@@ -747,7 +740,7 @@ fn text_only_overlay_and_high_z_main_text_both_draw() {
     tree.set_overlay(cover_layer);
     lay_out(&mut ctx, &mut tree);
     let covered = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("stacked overlays must draw without dropping");
     let leaked_white = (15..60)
         .flat_map(|y| (15..200).map(move |x| (x, y)))
@@ -772,7 +765,7 @@ fn text_only_overlay_and_high_z_main_text_both_draw() {
     lay_out(&mut ctx, &mut high_tree);
 
     let high_pixels = ctx
-        .render_clipped_view_tree(&high_tree, CLEAR)
+        .render_view_tree(&high_tree, CLEAR)
         .expect("high-z main-tree text must draw in the main phase");
     assert_eq!(
         ctx.last_fidelity_report().dropped(Dropped::OverlayText),
@@ -815,7 +808,7 @@ fn glyphs_past_the_atlas_are_reported_dropped() {
     // that are missing.
     let mut frames = Vec::new();
     for _ in 0..5 {
-        let report = refused(ctx.render_clipped_view_tree(&tree, CLEAR));
+        let report = refused(ctx.render_view_tree(&tree, CLEAR));
         let text = ctx.compositor_mut().text_renderer_mut().expect("text");
         frames.push((report.dropped(Dropped::Glyph), text.glyphs_rasterized()));
     }
@@ -828,7 +821,7 @@ fn glyphs_past_the_atlas_are_reported_dropped() {
     );
 
     ctx.allow_dropped(Dropped::Glyph, "more glyph area than the atlas's maximum");
-    ctx.render_clipped_view_tree(&tree, CLEAR)
+    ctx.render_view_tree(&tree, CLEAR)
         .expect("an allowed drop returns the frame");
 }
 
@@ -887,7 +880,7 @@ fn text_past_the_largest_raster_keeps_every_glyph_and_is_reported_approximated()
         let mut rasterized = Vec::new();
         for frame in 0..3 {
             let pixels = ctx
-                .render_clipped_view_tree(&tree, CLEAR)
+                .render_view_tree(&tree, CLEAR)
                 .expect("no glyph is dropped");
             assert_pangram_drew_stretched(&ctx, &pixels, &format!("{size} px, frame {frame}"));
             let text = ctx.compositor_mut().text_renderer_mut().expect("text");
@@ -970,7 +963,7 @@ fn text_past_the_largest_raster_draws_on_every_raster_path() {
     let outlined = pangram(SIZE).text_outline(Color::WHITE, 2.0);
     let tree = laid_out(&mut ctx, window(vec![outlined]));
     let pixels = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("the outlined frame");
     assert_pangram_drew_stretched(&ctx, &pixels, "outlined text");
 
@@ -979,7 +972,7 @@ fn text_past_the_largest_raster_draws_on_every_raster_path() {
     config.primary_color = [1.0; 4];
     let tree = laid_out(&mut ctx, window(vec![pangram(SIZE).text_vibrant(config)]));
     let pixels = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("the vibrant frame");
     assert_pangram_drew_stretched(&ctx, &pixels, "vibrant text");
 }

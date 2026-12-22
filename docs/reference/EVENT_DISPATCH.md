@@ -216,8 +216,8 @@ never reaches a pane's shortcuts.
 ## Assistive technology actions
 
 On desktop, AccessKit delivers a screen reader's requests on its own thread. `AccessibilityBridge`
-queues each one and asks the window for a redraw. The next animated frame, on either render path
-(`animated_view_tree`, `animated_clipped_view_tree`), drains the queue after layout, performs each
+queues each one and asks the window for a redraw. The next animated frame
+(`animated_view_tree`) drains the queue after layout, performs each
 action, and then publishes the tree (`Frame::sync_accessibility`).
 
 - **Node ids come from view keys** (`node_id_for`), scoped by the layer the view belongs to, so they

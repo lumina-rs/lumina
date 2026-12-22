@@ -124,7 +124,7 @@ fn svg_image_view_resolves_and_renders_tinted() {
     ctx.resolve_images(&mut tree, 1.0);
 
     let pixels = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .render_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
 
     // Icon occupies (0,0)-(48,48); its center must be the tint color.
@@ -743,7 +743,7 @@ fn raster_image_decode_failure_renders_background_only() {
 
     ctx.allow_dropped(Dropped::Image, "the source bytes are not an image");
     let pixels = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .render_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
     assert_eq!(
         ctx.last_fidelity_report().dropped(Dropped::Image),

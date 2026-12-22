@@ -1,18 +1,14 @@
-//! A tree with nothing to clip draws the same picture on the flat path and
-//! the clipped path.
+//! Invariants for the unified view-tree render path.
 //!
-//! Two routes, one picture: [`HeadlessFrame::animated_view_tree`] sorts the
-//! frame into one list and composites it with automatic backdrop extraction;
-//! [`HeadlessFrame::animated_clipped_view_tree`] draws clip groups in phases.
-//! Where nothing is clipped, the phases have nothing to separate, so every
-//! pixel must agree — on any GPU, which is what makes this an invariant
-//! rather than a golden.
-//!
-//! [`HeadlessFrame::animated_view_tree`]: lumina::HeadlessFrame::animated_view_tree
-//! [`HeadlessFrame::animated_clipped_view_tree`]: lumina::HeadlessFrame::animated_clipped_view_tree
+//! [`HeadlessFrame::view_tree`] and [`HeadlessFrame::animated_view_tree`] both
+//! route through the clipped compositor pipeline:
+//! - With idle interaction state, both verbs draw identical pixels at every
+//!   display scale (including backdrops, transforms, filters, and clips).
+//! - Multiple `.view_tree(...)` calls on one frame compose in `(z, call_order)`
+//!   order so a later tree at equal z occludes an earlier tree's text.
 
 use lumina::api::design::{Radius, Space};
-use lumina::api::{Color, ContinuousAnimation, Style, StyleOverride, View};
+use lumina::api::{Color, Filter, Overflow, Style, View};
 use lumina::layout::{NodeTransform, ViewTree};
 use lumina::{HeadlessConfig, HeadlessContext};
 
@@ -41,7 +37,8 @@ fn row(children: Vec<View>) -> View {
         .children(children)
 }
 
-/// Every kind of thing a view paints, none of it clipped.
+/// A rich tree exercising shapes, gradients, borders, transforms, clips, and
+/// filters through the unified view-tree path.
 fn painted() -> View {
     let red = Color::srgb(0.9, 0.2, 0.2);
     let blue = Color::srgb(0.2, 0.3, 0.9);
@@ -89,28 +86,17 @@ fn painted() -> View {
                 .child(View::new().style(boxed(30.0, 20.0).background(blue)))
                 .child(label("Faded")),
             View::new().style(boxed(30.0, 20.0).background(red).opacity(0.5)),
-            View::new().style(boxed(33.3, 20.4).background(blue)),
+            View::new()
+                .style(
+                    boxed(60.0, 30.0)
+                        .background(blue)
+                        .corner_radius(Radius::Px(10.0))
+                        .overflow(Overflow::Hidden),
+                )
+                .child(View::new().style(boxed(100.0, 40.0).background(red))),
+            View::new().style(boxed(40.0, 30.0).background(red).filter(Filter::Blur(3.0))),
         ]))
         .child(row(vec![
-            View::new()
-                .key("spinner")
-                .style(boxed(20.0, 20.0).background(blue))
-                .animate(ContinuousAnimation::Rotate(0.5)),
-            View::new()
-                .key("shaker")
-                .style(boxed(70.0, 24.0).background(red))
-                .animate(ContinuousAnimation::Shake {
-                    frequency: 3.0,
-                    amplitude: 6.0,
-                    angle: 0.0,
-                    phase: 0.1,
-                })
-                .child(label("Shake")),
-            View::new()
-                .key("hover")
-                .style(boxed(70.0, 24.0).background(blue))
-                .hover_style(StyleOverride::new().background(red))
-                .child(label("Hover")),
             View::new()
                 .key("moved")
                 .style(boxed(50.0, 24.0).background(red))
@@ -118,7 +104,7 @@ fn painted() -> View {
         ]))
 }
 
-/// Frosted glass over stripes: the backdrop both routes must blur alike.
+/// Frosted glass over stripes.
 fn glass() -> View {
     let stripes = (0..8).map(|i| {
         let shade = if i % 2 == 0 { 0.85 } else { 0.25 };
@@ -143,8 +129,7 @@ fn glass() -> View {
         )
 }
 
-/// A context at `scale` with `root` laid out in it, mid-hover and a fraction
-/// of a second into its animations.
+/// A context at `scale` with `root` laid out in it and idle interaction state.
 fn laid_out(scale: f32, root: View) -> (HeadlessContext, ViewTree) {
     let physical = |logical: f32| (logical * scale).ceil() as u32;
     let config = HeadlessConfig::new(physical(WIDTH), physical(HEIGHT)).with_text();
@@ -162,29 +147,36 @@ fn laid_out(scale: f32, root: View) -> (HeadlessContext, ViewTree) {
             opacity: 1.0,
         },
     );
-    let state = ctx.interaction_state_mut();
-    state.set_hovered(Some("hover"));
-    state.update_animations(0.05);
-    state.set_time(0.25);
     (ctx, tree)
 }
 
-/// Renders `tree` on both paths and asserts every pixel agrees.
-fn assert_paths_agree(name: &str, ctx: &mut HeadlessContext, tree: &ViewTree) {
-    let flat = ctx
+/// Renders `tree` through both `view_tree` and `animated_view_tree` (with idle
+/// interaction state) and asserts pixel equality and zero drops.
+fn assert_verbs_agree(name: &str, ctx: &mut HeadlessContext, tree: &ViewTree) {
+    let static_px = ctx
+        .frame(CLEAR)
+        .view_tree(tree)
+        .render()
+        .expect("view_tree render");
+    assert!(
+        ctx.last_fidelity_report().is_complete(),
+        "{name} view_tree drops: {}",
+        ctx.last_fidelity_report()
+    );
+    let animated_px = ctx
         .frame(CLEAR)
         .animated_view_tree(tree)
         .render()
-        .expect("flat render");
-    let clipped = ctx
-        .frame(CLEAR)
-        .animated_clipped_view_tree(tree, 1.0)
-        .render()
-        .expect("clipped render");
+        .expect("animated_view_tree render");
+    assert!(
+        ctx.last_fidelity_report().is_complete(),
+        "{name} animated_view_tree drops: {}",
+        ctx.last_fidelity_report()
+    );
     crate::common::assert_renders_agree(
         name,
-        ("flat", &flat),
-        ("clipped", &clipped),
+        ("view_tree", &static_px),
+        ("animated_view_tree", &animated_px),
         ctx.dimensions(),
         0,
         DEBUG_DIR,
@@ -193,18 +185,76 @@ fn assert_paths_agree(name: &str, ctx: &mut HeadlessContext, tree: &ViewTree) {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn an_unclipped_tree_draws_alike_on_both_paths() {
+fn view_tree_and_animated_view_tree_agree_when_idle() {
     for scale in [1.0, 2.0] {
         let (mut ctx, tree) = laid_out(scale, painted());
-        assert_paths_agree(&format!("painted_{scale}x"), &mut ctx, &tree);
+        assert_verbs_agree(&format!("painted_{scale}x"), &mut ctx, &tree);
     }
 }
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn an_unclipped_backdrop_draws_alike_on_both_paths() {
+fn backdrop_renders_identically_across_view_tree_verbs() {
     for scale in [1.0, 2.0] {
         let (mut ctx, tree) = laid_out(scale, glass());
-        assert_paths_agree(&format!("glass_{scale}x"), &mut ctx, &tree);
+        assert_verbs_agree(&format!("glass_{scale}x"), &mut ctx, &tree);
     }
+}
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn later_view_tree_at_equal_z_occludes_earlier_trees_text() {
+    let config = HeadlessConfig::new(200, 100).with_text();
+    let mut ctx = pollster::block_on(HeadlessContext::new(config)).expect("headless context");
+
+    let mut base = ViewTree::new(
+        View::new()
+            .style(boxed(200.0, 100.0).background(Color::BLACK))
+            .child(
+                View::new()
+                    .style(Style::new().absolute().left(20.0).top(20.0))
+                    .text("HIDDEN")
+                    .font_size(32.0)
+                    .text_color(Color::WHITE),
+            ),
+    )
+    .expect("base tree");
+    ctx.layout_view_tree(&mut base, 200.0, 100.0, 0.0)
+        .expect("base layout");
+
+    let cover_color = Color::srgb(0.1, 0.7, 0.2);
+    let mut cover = ViewTree::new(
+        View::new()
+            .style(boxed(200.0, 100.0))
+            .child(View::new().style(boxed(200.0, 100.0).background(cover_color))),
+    )
+    .expect("cover tree");
+    ctx.layout_view_tree(&mut cover, 200.0, 100.0, 0.0)
+        .expect("cover layout");
+
+    let pixels = ctx
+        .frame(CLEAR)
+        .view_tree(&base)
+        .view_tree(&cover)
+        .render()
+        .expect("multi-tree render");
+    assert!(
+        ctx.last_fidelity_report().is_complete(),
+        "{}",
+        ctx.last_fidelity_report()
+    );
+
+    // Every pixel over the text region (20..180, 20..60) must be the green
+    // cover — no white glyph pixel from `base` may bleed through.
+    let leaked_white = (20u32..60)
+        .flat_map(|y| (20u32..180).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = ((y * 200 + x) * 4) as usize;
+            pixels[at] > 180 && pixels[at + 1] > 180 && pixels[at + 2] > 180
+        })
+        .count();
+    assert_eq!(
+        leaked_white, 0,
+        "later view_tree at equal z must occlude earlier tree's text"
+    );
 }

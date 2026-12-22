@@ -1084,6 +1084,7 @@ pub(crate) fn add_quad_to_group_with_scroll_key(
         shared_element: false,
         isolated_layer: None,
         scroll_container_key,
+        call_order: 0,
         prelowered,
     });
 }

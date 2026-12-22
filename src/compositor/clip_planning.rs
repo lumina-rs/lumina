@@ -643,16 +643,16 @@ pub(super) fn is_main_phase_text(
 /// case every list is empty and each phase renders as one quads-then-text
 /// pair, exactly the unbanded structure.
 pub(super) struct PhaseCuts {
-    pub(super) main: Vec<f32>,
+    pub(super) main: Vec<super::z_band::ZOrder>,
     /// Indexed by screen-transition layer.
-    pub(super) screen: Vec<Vec<f32>>,
+    pub(super) screen: Vec<Vec<super::z_band::ZOrder>>,
     /// The shared-element phase (all morphs render in one phase).
-    pub(super) shared: Vec<f32>,
+    pub(super) shared: Vec<super::z_band::ZOrder>,
     /// Indexed by overlay; the layer-overlay phase, when the frame has one,
     /// is the last.
-    pub(super) overlay: Vec<Vec<f32>>,
+    pub(super) overlay: Vec<Vec<super::z_band::ZOrder>>,
     /// Keyed by scroll container.
-    pub(super) scroll: std::collections::HashMap<String, Vec<f32>>,
+    pub(super) scroll: std::collections::HashMap<String, Vec<super::z_band::ZOrder>>,
 }
 
 impl PhaseCuts {
@@ -665,7 +665,7 @@ impl PhaseCuts {
         screen_layer: Option<u8>,
         shared_element: bool,
         scroll_key: Option<&str>,
-    ) -> &[f32] {
+    ) -> &[super::z_band::ZOrder] {
         if let Some(key) = scroll_key {
             self.scroll.get(key).map(Vec::as_slice).unwrap_or(&[])
         } else if let Some(layer) = screen_layer {
@@ -851,43 +851,36 @@ pub(super) fn is_main_phase_group(g: &crate::layout::ClippedQuadGroup) -> bool {
 pub(super) fn compute_phase_cuts(
     queued_text: &[crate::compositor::state::QueuedText],
     groups: &[crate::layout::ClippedQuadGroup],
-    container_z: &[f32],
+    container_orders: &[super::z_band::ZOrder],
     num_screen_layers: usize,
     has_shared_phase: bool,
     overlays: OverlayPhases,
 ) -> PhaseCuts {
-    // Lazy z-value streams: `compute_cuts` consumes each exactly once (a fold
-    // over quads, a filter+collect over text), so feeding it the iterator
-    // directly avoids materializing — and immediately re-iterating — a throwaway
-    // `Vec<f32>` per phase. Nested `fn`s (not closures) so they can name an
-    // `impl Iterator` return type. These still re-walk the full quad/text slices
-    // once per phase — O(phases × items). Reducing that to a single bucketing
-    // pass is a larger restructure not done here; it only bites at high
-    // scroll-container counts, where `phases` grows with the scroll loop below.
+    use super::z_band::ZOrder;
     fn quad_z_where<'a>(
         groups: &'a [crate::layout::ClippedQuadGroup],
         pred: impl Fn(&crate::layout::ClippedQuadGroup) -> bool + 'a,
-    ) -> impl Iterator<Item = f32> + 'a {
+    ) -> impl Iterator<Item = ZOrder> + 'a {
         groups
             .iter()
             .filter(move |g| pred(g))
-            .flat_map(|g| kept_quads(g).map(|q| q.position[2]))
+            .flat_map(|g| kept_quads(g).map(move |q| ZOrder::new(q.position[2], g.call_order)))
     }
     fn text_z_where<'a>(
         queued_text: &'a [crate::compositor::state::QueuedText],
         pred: impl Fn(&crate::compositor::state::QueuedText) -> bool + 'a,
-    ) -> impl Iterator<Item = f32> + 'a {
+    ) -> impl Iterator<Item = ZOrder> + 'a {
         queued_text
             .iter()
             .filter(move |t| !is_filter_carved_text(t) && !is_isolation_carved_text(t) && pred(t))
-            .map(|t| t.z_index)
+            .map(|t| ZOrder::new(t.z_index, t.call_order))
     }
 
     // A cached scroll container's blit is banded like text: main content
-    // lifted above the container's z must paint after it.
+    // lifted above the container's `(z, call_order)` must paint after it.
     let main = super::z_band::compute_cuts(
         text_z_where(queued_text, |t| is_main_phase_text(t, has_shared_phase))
-            .chain(container_z.iter().copied()),
+            .chain(container_orders.iter().copied()),
         quad_z_where(groups, is_main_phase_group),
     );
 
@@ -916,7 +909,9 @@ pub(super) fn compute_phase_cuts(
             if overlays.layer_index() == Some(idx) {
                 return super::z_band::compute_cuts(
                     text_z_where(queued_text, is_layer_overlay_text),
-                    groups.iter().flat_map(lifted_quads).map(|q| q.position[2]),
+                    groups.iter().flat_map(|g| {
+                        lifted_quads(g).map(move |q| ZOrder::new(q.position[2], g.call_order))
+                    }),
                 );
             }
             super::z_band::compute_cuts(
@@ -1120,17 +1115,17 @@ mod tests {
 
         #[test]
         fn a_container_below_a_lifted_quad_cuts_the_main_phase() {
+            let z0 = crate::compositor::z_band::ZOrder::new(0.0, 0);
             let groups = [main_group(0.0), main_group(1.0)];
-            let cuts =
-                super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, NO_OVERLAYS);
-            assert_eq!(cuts.main, vec![0.0]);
+            let cuts = super::super::compute_phase_cuts(&[], &groups, &[z0], 0, false, NO_OVERLAYS);
+            assert_eq!(cuts.main, vec![z0]);
         }
 
         #[test]
         fn a_container_with_nothing_above_it_adds_no_cut() {
+            let z0 = crate::compositor::z_band::ZOrder::new(0.0, 0);
             let groups = [main_group(0.0)];
-            let cuts =
-                super::super::compute_phase_cuts(&[], &groups, &[0.0], 0, false, NO_OVERLAYS);
+            let cuts = super::super::compute_phase_cuts(&[], &groups, &[z0], 0, false, NO_OVERLAYS);
             assert!(cuts.main.is_empty());
         }
 
@@ -1138,6 +1133,7 @@ mod tests {
         /// so it no longer cuts it; the layer-overlay phase bands it instead.
         #[test]
         fn a_lifted_quad_leaves_the_main_phase_cuts() {
+            let z0 = crate::compositor::z_band::ZOrder::new(0.0, 0);
             let mut group = main_group(0.0);
             group.quads.push(
                 Quad::new()
@@ -1150,9 +1146,12 @@ mod tests {
                 tree: 0,
                 layer: true,
             };
-            let cuts = super::super::compute_phase_cuts(&[], &[group], &[0.0], 0, false, overlays);
+            let cuts = super::super::compute_phase_cuts(&[], &[group], &[z0], 0, false, overlays);
             assert!(cuts.main.is_empty());
-            assert_eq!(cuts.overlay, vec![Vec::<f32>::new()]);
+            assert_eq!(
+                cuts.overlay,
+                vec![Vec::<crate::compositor::z_band::ZOrder>::new()]
+            );
         }
 
         /// Main-tree text at z >= 1000 stays in the main phase when untagged,
@@ -1184,8 +1183,14 @@ mod tests {
             );
             // Main-phase quad at z 2000 sits above main-phase text at z 1500,
             // so the main phase cuts at 1500 while overlay 0 has no cuts.
-            assert_eq!(cuts.main, vec![1500.0]);
-            assert_eq!(cuts.overlay, vec![Vec::<f32>::new()]);
+            assert_eq!(
+                cuts.main,
+                vec![crate::compositor::z_band::ZOrder::new(1500.0, 0)]
+            );
+            assert_eq!(
+                cuts.overlay,
+                vec![Vec::<crate::compositor::z_band::ZOrder>::new()]
+            );
         }
     }
 

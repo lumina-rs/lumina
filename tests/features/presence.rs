@@ -96,11 +96,8 @@ fn exit_ghost_fades_with_exact_linear_blend(clips: bool) {
     let state = InteractionContext::new();
     // Warm the scene-fragment cache — exit capture freezes from it.
     let _ = tree.generate_clipped_scene(&state, 0.0);
-    let content_px = sample_center(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
-    let bg_px = sample_center(
-        &ctx.render_clipped_view_tree(&scene(false, clips), bg)
-            .unwrap(),
-    );
+    let content_px = sample_center(&ctx.render_view_tree(&tree, bg).unwrap());
+    let bg_px = sample_center(&ctx.render_view_tree(&scene(false, clips), bg).unwrap());
     assert_ne!(content_px, bg_px, "sample point must land inside the box");
 
     // Remove the box: the freshly captured ghost (progress 1.0) must replay
@@ -109,7 +106,7 @@ fn exit_ghost_fades_with_exact_linear_blend(clips: bool) {
         .expect("set_root failed");
     tree.compute_layout(TEST_WIDTH as f32, TEST_HEIGHT as f32)
         .expect("Layout failed");
-    let captured_px = sample_center(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let captured_px = sample_center(&ctx.render_view_tree(&tree, bg).unwrap());
     assert_eq!(
         captured_px, content_px,
         "at capture the ghost is the last live frame"
@@ -120,7 +117,7 @@ fn exit_ghost_fades_with_exact_linear_blend(clips: bool) {
     for _ in 0..6 {
         tree.update_presence_ghosts(1.0 / 60.0);
     }
-    let faded_px = sample_center(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let faded_px = sample_center(&ctx.render_view_tree(&tree, bg).unwrap());
     assert_ne!(
         faded_px, content_px,
         "mid-exit ghost must have started fading"
@@ -152,7 +149,7 @@ fn exit_ghost_fades_with_exact_linear_blend(clips: bool) {
 
     // Expired: the ghost leaves no residue.
     while tree.update_presence_ghosts(1.0 / 60.0) {}
-    let after_px = sample_center(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let after_px = sample_center(&ctx.render_view_tree(&tree, bg).unwrap());
     assert_eq!(
         after_px, bg_px,
         "expired ghost must leave only the background"
@@ -267,12 +264,9 @@ fn presence_fade_flattens_overlapping_translucency() {
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
-    let bg_px = sample_overlap(
-        &ctx.render_clipped_view_tree(&overlap_scene(false), bg)
-            .unwrap(),
-    );
+    let bg_px = sample_overlap(&ctx.render_view_tree(&overlap_scene(false), bg).unwrap());
     let mut tree = overlap_scene(true);
-    let content_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let content_px = sample_overlap(&ctx.render_view_tree(&tree, bg).unwrap());
     assert_ne!(content_px, bg_px, "sample point must land in the overlap");
 
     tree.set_node_transform_by_key(
@@ -282,7 +276,7 @@ fn presence_fade_flattens_overlapping_translucency() {
             ..Default::default()
         },
     );
-    let faded_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let faded_px = sample_overlap(&ctx.render_view_tree(&tree, bg).unwrap());
 
     let lin = |px: [u8; 3], ch: usize| srgb_to_linear(px[ch]);
     for ch in 0..3 {
@@ -322,12 +316,9 @@ fn presence_fade_flattens_behind_a_crowd_of_fades() {
     let mut ctx =
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
 
-    let bg_px = sample_overlap(
-        &ctx.render_clipped_view_tree(&overlap_scene(false), bg)
-            .unwrap(),
-    );
+    let bg_px = sample_overlap(&ctx.render_view_tree(&overlap_scene(false), bg).unwrap());
     let mut tree = overlap_tree(overlap_root(true, true));
-    let content_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let content_px = sample_overlap(&ctx.render_view_tree(&tree, bg).unwrap());
 
     fade_others(&mut tree);
     tree.set_node_transform_by_key(
@@ -337,7 +328,7 @@ fn presence_fade_flattens_behind_a_crowd_of_fades() {
             ..Default::default()
         },
     );
-    let faded_px = sample_overlap(&ctx.render_clipped_view_tree(&tree, bg).unwrap());
+    let faded_px = sample_overlap(&ctx.render_view_tree(&tree, bg).unwrap());
 
     let lin = |px: [u8; 3], ch: usize| srgb_to_linear(px[ch]);
     for ch in 0..3 {
@@ -423,7 +414,7 @@ fn presence_fade_dims_a_per_edge_border_on_both_routes() {
             .expect("Failed to create HeadlessContext");
 
         let mut tree = edge_border_scene(clips_inside);
-        let opaque = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let opaque = ctx.render_view_tree(&tree, bg).unwrap();
         let border_px = sample(&opaque, BORDER_X);
         let fill_px = sample(&opaque, FILL_X);
         assert_ne!(
@@ -438,7 +429,7 @@ fn presence_fade_dims_a_per_edge_border_on_both_routes() {
                 ..Default::default()
             },
         );
-        let faded = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let faded = ctx.render_view_tree(&tree, bg).unwrap();
         let faded_px = sample(&faded, BORDER_X);
 
         let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
@@ -532,7 +523,7 @@ fn presence_two_simultaneous_text_fades_keep_their_own_content() {
         }
     ));
 
-    let pixels = ctx.render_clipped_view_tree(&tree, bg).expect("render");
+    let pixels = ctx.render_view_tree(&tree, bg).expect("render");
 
     // Count red-ish / blue-ish pixels per toast's row band. Text at 60%
     // opacity over a near-black background keeps its channel dominance.
@@ -732,7 +723,7 @@ fn a_fade_layer_at_a_fractional_position_matches_its_inline_render() {
                 ..Default::default()
             },
         );
-        let opaque = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let opaque = ctx.render_view_tree(&tree, bg).unwrap();
         tree.set_node_transform_by_key(
             "card",
             NodeTransform {
@@ -741,7 +732,7 @@ fn a_fade_layer_at_a_fractional_position_matches_its_inline_render() {
                 ..Default::default()
             },
         );
-        let faded = ctx.render_clipped_view_tree(&tree, bg).unwrap();
+        let faded = ctx.render_view_tree(&tree, bg).unwrap();
         let bg_lin = [bg.r as f32, bg.g as f32, bg.b as f32];
         // One row through the straight sides, one through the corners.
         for y in [70, 42] {

@@ -169,6 +169,7 @@ fn group_raw_quads(raw_quads: Vec<RawQuad>) -> Vec<ClippedQuadGroup> {
             shared_element: false,
             isolated_layer: None,
             scroll_container_key: scroll_key,
+            call_order: 0,
             prelowered,
         });
     }
@@ -200,16 +201,13 @@ pub(crate) fn generate_flat_scene(
     FlatScene {
         quads: walked.quads.into_iter().map(|raw| raw.5).collect(),
         text: walked.text,
-        drops: walked.drops,
     }
 }
 
-/// What a flat walk emits: every quad in z order, the text, and the filters
-/// it could not apply.
+/// What a flat walk emits: every quad in z order and the text.
 pub(crate) struct FlatScene {
     pub(crate) quads: Vec<Quad>,
     pub(crate) text: Vec<PositionedText>,
-    pub(crate) drops: SceneDrops,
 }
 
 /// What one walk of a tree emits, quads sorted by z (stable, so equal z
@@ -1383,9 +1381,6 @@ fn enter_scene_node<'a>(
     // carry the same `FilterRegion` — this element's if it sets one, otherwise the
     // inherited one — which is what groups them into a single isolation layer.
     // Read here, before `effective_style` is moved into the main quad below.
-    if ctx.flat && !effective_style.filter_chain().is_empty() {
-        drops.flat_filters += 1;
-    }
     let effective_filter_owned: Option<Box<FilterRegion>> =
         (!ctx.flat && !effective_style.filter_chain().is_empty()).then(|| {
             Box::new(
@@ -2252,6 +2247,7 @@ fn enter_cached_scroll_container(
         z: effective_z,
         clip_rounded_rect,
         nested_filters: 0,
+        call_order: 0,
     });
 
     if cached_scroll_keys.contains(&key_str) {
@@ -2727,6 +2723,7 @@ fn walk_skipped_cached_scroll_subtree(
             z: effective_z,
             clip_rounded_rect,
             nested_filters: 0,
+            call_order: 0,
         });
     }
 

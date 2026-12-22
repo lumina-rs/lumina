@@ -324,7 +324,7 @@ fn pop_midpoint_outgoing_on_top() {
 }
 
 // =============================================================================
-// Clipped render path: the same scenarios through render_clipped_view_tree,
+// Clipped render path: the same scenarios through render_view_tree,
 // which routes screen-transition groups into the compositor's dedicated
 // screen-transition phases (between the main phase and overlays). These prove
 // the phasing occludes correctly with no depth buffer.
@@ -349,7 +349,7 @@ fn clipped_push_midpoint_composites_both_screens() {
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
-    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+    let pixels = ctx.render_view_tree(&main, BG).expect("render");
 
     let (r, g, b) = px(&pixels, 40, 150);
     assert!(
@@ -387,7 +387,7 @@ fn clipped_push_incoming_occludes_outgoing_text() {
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
-    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+    let pixels = ctx.render_view_tree(&main, BG).expect("render");
 
     // The dedicated screen phases must make the incoming screen's background
     // occlude the outgoing screen's white text where they overlap.
@@ -425,7 +425,7 @@ fn clipped_pop_midpoint_outgoing_on_top() {
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
-    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+    let pixels = ctx.render_view_tree(&main, BG).expect("render");
 
     let (r, g, b) = px(&pixels, 40, 150);
     assert!(
@@ -485,7 +485,7 @@ fn high_z_back_text_stays_in_layer_both_paths() {
         main.begin_screen_transition(st);
 
         let pixels = if clipped {
-            ctx.render_clipped_view_tree(&main, BG).expect("render")
+            ctx.render_view_tree(&main, BG).expect("render")
         } else {
             ctx.frame(BG)
                 .animated_view_tree(&main)
@@ -562,7 +562,7 @@ fn clipped_text_only_screens_both_draw_their_text() {
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
-    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+    let pixels = ctx.render_view_tree(&main, BG).expect("render");
 
     let (r, g, b) = brightest_in_band(&pixels, 30, 90);
     assert!(
@@ -641,8 +641,7 @@ fn settled_screen_transition_equals_destination_tree_at_1x_and_2x() {
             let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
             dest.compute_layout_with_text(W as f32, H as f32, measurer)
                 .expect("dest layout");
-            ctx.render_clipped_view_tree(&dest, BG)
-                .expect("direct render")
+            ctx.render_view_tree(&dest, BG).expect("direct render")
         };
 
         // Route B: settled screen transition (progress = 1.0) through offscreen
@@ -665,8 +664,7 @@ fn settled_screen_transition_equals_destination_tree_at_1x_and_2x() {
             );
             st.progress = 1.0;
             main.begin_screen_transition(st);
-            ctx.render_clipped_view_tree(&main, BG)
-                .expect("transition render")
+            ctx.render_view_tree(&main, BG).expect("transition render")
         };
 
         crate::common::assert_renders_agree(
@@ -753,8 +751,7 @@ fn filtered_screen_transition_matches_direct_at_1x_and_2x() {
             let measurer = ctx.compositor_mut().text_renderer_mut().unwrap();
             dest.compute_layout_with_text(W as f32, H as f32, measurer)
                 .expect("dest layout");
-            ctx.render_clipped_view_tree(&dest, BG)
-                .expect("direct render")
+            ctx.render_view_tree(&dest, BG).expect("direct render")
         };
 
         let transitioned = {
@@ -776,9 +773,7 @@ fn filtered_screen_transition_matches_direct_at_1x_and_2x() {
             );
             st.progress = 1.0;
             main.begin_screen_transition(st);
-            let pixels = ctx
-                .render_clipped_view_tree(&main, BG)
-                .expect("transition render");
+            let pixels = ctx.render_view_tree(&main, BG).expect("transition render");
             assert!(
                 ctx.last_fidelity_report().is_complete(),
                 "filtered transition dropped content: {}",
@@ -838,7 +833,7 @@ fn pane_scoped_transition_with_rounded_ancestor_clips_outer_corners() {
     st.progress = 0.5;
     main.begin_screen_transition(st);
 
-    let pixels = ctx.render_clipped_view_tree(&main, BG).expect("render");
+    let pixels = ctx.render_view_tree(&main, BG).expect("render");
 
     // Top-right and bottom-right corner pixels outside the 24px arc must stay
     // at the dark clear background (not sharp white screen pixels).

@@ -43,9 +43,9 @@ pub(crate) struct FrameScene<'r> {
     /// Monotone counter assigning a call order to each flat-path frame verb.
     next_call_order: u32,
     /// Trees whose transform draws them as one image, rendered when the frame
-    /// draws — each with how many flat quads came before it and its call order,
-    /// so its image keeps its call order among equal-z content.
-    transformed_trees: Vec<(usize, u32, TransformedTree)>,
+    /// draws — each with its call order, so its image keeps its `(z, call_order)`
+    /// among equal-z content.
+    transformed_trees: Vec<(u32, TransformedTree)>,
     /// Texels those trees' images take, against
     /// [`Compositor::transformed_tree_budget`].
     image_texels: u64,
@@ -91,6 +91,13 @@ struct ClippedScene {
     /// Cached scroll containers that have an uncached scrolled descendant this
     /// frame and therefore cannot reuse prior RTT pixels via strip copy.
     strip_reuse_blocked: std::collections::HashSet<String>,
+    /// Number of trees accumulated into this clipped scene so far.
+    tree_count: usize,
+    /// Next overlay phase index to assign (ensures overlays from separate trees
+    /// on one frame never collide on the same overlay index).
+    next_overlay_index: usize,
+    /// Next screen-transition layer index to assign across trees.
+    next_screen_layer: u8,
 }
 
 /// How a clipped frame's tree is walked.
@@ -137,13 +144,11 @@ pub(crate) struct SceneTarget<'a> {
 impl<'r> FrameScene<'r> {
     /// Adds quads. A quads-only frame draws them from the borrowed slice,
     /// replacing any set before; once a tree has joined, they join the
-    /// accumulated scene.
+    /// accumulated scene with their monotone call order.
     pub(crate) fn quads(&mut self, quads: &'r [Quad]) {
-        if self.accumulated.is_some() {
+        if self.accumulated.is_some() || self.clipped.is_some() {
             let order = self.take_call_order();
-            if let Some(accumulated) = &mut self.accumulated {
-                accumulated.extend(quads.iter().cloned().map(|q| (q, order)));
-            }
+            self.extend_with_order(quads.iter().cloned(), order);
         } else {
             self.quads = Some(quads);
         }
@@ -199,125 +204,62 @@ impl<'r> FrameScene<'r> {
         });
     }
 
-    /// Adds a laid-out tree to the flat scene: its content, then its screen
-    /// transition, shared-element morphs and overlays above it — or, when its
-    /// transform draws it as one image and the image fits the frame's budget,
-    /// that image. With `animated`, content carries the hover, press and focus
+    /// Adds a laid-out tree to the frame's unified clipped scene: its clipped
+    /// groups (or, when its transform draws it as one image and the image fits
+    /// the frame's budget, that image), then its screen transition's screens,
+    /// shared-element morphs, and overlays drawn in phases above it.
+    ///
+    /// Accumulates across repeated calls so multiple trees (and mixed `quads` /
+    /// `add_render_data` / `positioned_text`) composite in `(z, call_order)`
+    /// order. With `animated`, content carries the hover, press, and focus
     /// styles of `interaction`.
     pub(crate) fn add_tree(
         &mut self,
         compositor: &mut Compositor,
-        interaction: &InteractionContext,
-        tree: &ViewTree,
+        interaction: &mut InteractionContext,
+        source: ClippedTree<'_>,
         animated: bool,
     ) {
-        self.note_platform_state(tree, interaction);
-
+        let viewport = compositor.logical_size();
         let main_order = self.take_call_order();
+
+        let idle_interaction = (!animated).then(InteractionContext::new);
+        let walk_interaction: &InteractionContext =
+            idle_interaction.as_ref().unwrap_or(interaction);
+
+        let needs_rtt = match &source {
+            ClippedTree::Cached { tree, .. } => tree.needs_rtt(),
+            ClippedTree::Uncached { tree, .. } => tree.needs_rtt(),
+        };
         let mut rendered_as_image = false;
-        if tree.needs_rtt() {
-            let (width, height) = physical_extent(
-                tree.cached_bounds().unwrap_or_default(),
-                compositor.scale_factor(),
-            );
+        if needs_rtt {
+            let bounds = match &source {
+                ClippedTree::Cached { tree, .. } => tree.cached_bounds().unwrap_or_default(),
+                ClippedTree::Uncached { tree, .. } => tree.cached_bounds().unwrap_or_default(),
+            };
+            let (width, height) = physical_extent(bounds, compositor.scale_factor());
             let texels = u64::from(width) * u64::from(height);
             let fits_device = width.max(height) <= compositor.max_texture_side();
             if !fits_device || self.image_texels + texels > compositor.transformed_tree_budget() {
                 compositor.note_degraded(Degraded::TransformedTree, 1);
             } else {
-                self.add_tree_image(interaction, tree, animated, texels, main_order);
+                let tree_ref: &ViewTree = match &source {
+                    ClippedTree::Cached { tree, .. } => tree,
+                    ClippedTree::Uncached { tree, .. } => tree,
+                };
+                self.image_texels += texels;
+                let transformed =
+                    TransformedTree::capture(tree_ref, animated.then_some(walk_interaction));
+                self.transformed_trees.push((main_order, transformed));
                 rendered_as_image = true;
             }
         }
-
-        if !rendered_as_image {
-            let scene = tree.flat_scene(animated.then_some(interaction));
-            note_scene_drops(compositor, scene.drops);
-            queue_text(compositor, scene.text, None, main_order);
-            self.extend_with_order(scene.quads, main_order);
-        }
-
-        let viewport = compositor.logical_size();
-
-        // The non-clipped path orders everything by z, so the per-screen and
-        // per-overlay z bands are all it takes to stack these correctly.
-        if let Some(transition) = tree.screen_transition() {
-            let order = self.take_call_order();
-            let (quads, text) = crate::layout::collect_screen_transition_render_data(
-                transition,
-                interaction,
-                viewport,
-                animated,
-            );
-            queue_text(compositor, text, None, order);
-            self.extend_with_order(quads, order);
-        }
-        if let Some(shared) = tree.shared_transition() {
-            let order = self.take_call_order();
-            let (quads, text) = crate::layout::collect_shared_element_render_data(shared);
-            queue_text(compositor, text, None, order);
-            self.extend_with_order(quads, order);
-        }
-
-        let poses = crate::layout::overlay_poses(tree, viewport, OVERLAY_Z_STEP);
-        for (index, (overlay, pose)) in tree.overlays().zip(poses).enumerate() {
-            if !draws(&pose) {
-                continue;
-            }
-            let order = self.take_call_order();
-            self.extend_with_order(overlay_backdrop(overlay, index, &pose, viewport), order);
-            let scene = overlay.tree.flat_scene(animated.then_some(interaction));
-            note_scene_drops(compositor, scene.drops);
-            self.extend_with_order(
-                scene.quads.into_iter().map(|mut quad| {
-                    pose.apply_quad(&mut quad);
-                    quad
-                }),
-                order,
-            );
-            queue_text(
-                compositor,
-                posed_text(scene.text, &pose),
-                Some((&overlay.key, index)),
-                order,
-            );
-            self.note_overlay_cursor(&overlay.tree, interaction);
-        }
-    }
-
-    /// Adds `tree`'s main content as one image of `texels` texels, rendered
-    /// when the frame draws. Its transitions and overlays are appended right
-    /// after by [`add_tree`](Self::add_tree) at their own z bands.
-    fn add_tree_image(
-        &mut self,
-        interaction: &InteractionContext,
-        tree: &ViewTree,
-        animated: bool,
-        texels: u64,
-        call_order: u32,
-    ) {
-        self.image_texels += texels;
-        let transformed = TransformedTree::capture(tree, animated.then_some(interaction));
-        self.transformed_trees
-            .push((self.flat_len(), call_order, transformed));
-    }
-
-    /// Makes a laid-out tree the frame's clipped content: its clipped groups,
-    /// then its screen transition's screens, shared-element morphs and
-    /// overlays as groups the compositor draws in phases above it.
-    pub(crate) fn clipped_tree(
-        &mut self,
-        compositor: &mut Compositor,
-        interaction: &mut InteractionContext,
-        source: ClippedTree<'_>,
-    ) {
-        let viewport = compositor.logical_size();
 
         // Overlays are walked like their tree, and only those that draw this
         // frame: a cached walk warms fragments that exit ghosts later freeze.
         let (
             tree,
-            scene,
+            main_scene,
             poses,
             overlay_scenes,
             content_quiescent,
@@ -326,75 +268,135 @@ impl<'r> FrameScene<'r> {
         ) = match source {
             ClippedTree::Cached { tree, alpha } => {
                 use crate::layout::ContentCacheQuiescence;
-                let quiescence = tree.content_cache_quiescence(interaction);
-                let all_quiescent = matches!(quiescence, ContentCacheQuiescence::AllQuiescent);
-                let cached_keys = match &quiescence {
-                    ContentCacheQuiescence::NoneQuiescent => std::collections::HashSet::new(),
-                    ContentCacheQuiescence::AllQuiescent => compositor
-                        .valid_content_layer_keys_for_frame(tree, alpha, tree.rebuild_counter()),
-                    ContentCacheQuiescence::DirtyKeys { .. } => {
-                        let mut keys = compositor.valid_content_layer_keys_for_frame(
-                            tree,
-                            alpha,
-                            tree.rebuild_counter(),
-                        );
-                        let rejected: Vec<String> = keys
-                            .iter()
-                            .filter(|k| {
-                                !tree.is_scroll_container_quiescent(k, &quiescence, interaction)
-                            })
-                            .cloned()
-                            .collect();
-                        for k in &rejected {
-                            keys.remove(k);
-                        }
-                        if !rejected.is_empty() && !keys.is_empty() {
-                            // An outer cached container cannot skip if a nested
-                            // scroll container inside it must re-render this frame.
-                            keys.retain(|outer| {
-                                !rejected
+                let (scene, all_quiescent, non_quiescent_containers, strip_reuse_blocked) =
+                    if rendered_as_image {
+                        (None, false, None, std::collections::HashSet::new())
+                    } else {
+                        let quiescence = tree.content_cache_quiescence(walk_interaction);
+                        let all_quiescent =
+                            matches!(quiescence, ContentCacheQuiescence::AllQuiescent);
+                        let cached_keys = match &quiescence {
+                            ContentCacheQuiescence::NoneQuiescent => {
+                                std::collections::HashSet::new()
+                            }
+                            ContentCacheQuiescence::AllQuiescent => compositor
+                                .valid_content_layer_keys_for_frame(
+                                    tree,
+                                    alpha,
+                                    tree.rebuild_counter(),
+                                ),
+                            ContentCacheQuiescence::DirtyKeys { .. } => {
+                                let mut keys = compositor.valid_content_layer_keys_for_frame(
+                                    tree,
+                                    alpha,
+                                    tree.rebuild_counter(),
+                                );
+                                let rejected: Vec<String> = keys
                                     .iter()
-                                    .any(|inner| tree.key_is_strict_descendant_of(inner, outer))
-                            });
-                        }
-                        keys
-                    }
-                };
-                let scene =
-                    tree.generate_clipped_scene_with_cache(interaction, alpha, &cached_keys);
-                let non_quiescent_containers = match &quiescence {
-                    ContentCacheQuiescence::DirtyKeys { .. } => {
-                        let mut dirty = std::collections::HashSet::new();
-                        for sc in &scene.scroll_containers {
-                            if !tree.is_scroll_container_quiescent(
-                                &sc.key,
-                                &quiescence,
-                                interaction,
-                            ) {
-                                dirty.insert(sc.key.clone());
-                            }
-                        }
-                        // Propagate to outer containers wrapping a non-quiescent inner container.
-                        if !dirty.is_empty() {
-                            let dirty_snapshot: Vec<String> = dirty.iter().cloned().collect();
-                            for sc in &scene.scroll_containers {
-                                if !dirty.contains(&sc.key)
-                                    && dirty_snapshot.iter().any(|inner| {
-                                        tree.key_is_strict_descendant_of(inner, &sc.key)
+                                    .filter(|k| {
+                                        !tree.is_scroll_container_quiescent(
+                                            k,
+                                            &quiescence,
+                                            walk_interaction,
+                                        )
                                     })
-                                {
-                                    dirty.insert(sc.key.clone());
+                                    .cloned()
+                                    .collect();
+                                for k in &rejected {
+                                    keys.remove(k);
                                 }
+                                if !rejected.is_empty() && !keys.is_empty() {
+                                    keys.retain(|outer| {
+                                        !rejected.iter().any(|inner| {
+                                            tree.key_is_strict_descendant_of(inner, outer)
+                                        })
+                                    });
+                                }
+                                keys
                             }
-                        }
-                        Some(dirty)
-                    }
-                    ContentCacheQuiescence::AllQuiescent
-                    | ContentCacheQuiescence::NoneQuiescent => None,
-                };
+                        };
+                        let scene = tree.generate_clipped_scene_with_cache(
+                            walk_interaction,
+                            alpha,
+                            &cached_keys,
+                        );
+                        let non_quiescent_containers = match &quiescence {
+                            ContentCacheQuiescence::DirtyKeys { .. } => {
+                                let mut dirty = std::collections::HashSet::new();
+                                for sc in &scene.scroll_containers {
+                                    if !tree.is_scroll_container_quiescent(
+                                        &sc.key,
+                                        &quiescence,
+                                        walk_interaction,
+                                    ) {
+                                        dirty.insert(sc.key.clone());
+                                    }
+                                }
+                                if !dirty.is_empty() {
+                                    let dirty_snapshot: Vec<String> =
+                                        dirty.iter().cloned().collect();
+                                    for sc in &scene.scroll_containers {
+                                        if !dirty.contains(&sc.key)
+                                            && dirty_snapshot.iter().any(|inner| {
+                                                tree.key_is_strict_descendant_of(inner, &sc.key)
+                                            })
+                                        {
+                                            dirty.insert(sc.key.clone());
+                                        }
+                                    }
+                                }
+                                Some(dirty)
+                            }
+                            ContentCacheQuiescence::AllQuiescent
+                            | ContentCacheQuiescence::NoneQuiescent => None,
+                        };
+                        let stale_scrolled = tree.scroll_views_with_unbaked_offsets(alpha);
+                        let strip_reuse_blocked: std::collections::HashSet<String> =
+                            if stale_scrolled.is_empty() {
+                                std::collections::HashSet::new()
+                            } else {
+                                let cached_ids: std::collections::HashSet<crate::ViewId> = scene
+                                    .scroll_containers
+                                    .iter()
+                                    .filter_map(|sc| tree.find_view_by_key(&sc.key))
+                                    .collect();
+                                let uncached_stale: Vec<crate::ViewId> = stale_scrolled
+                                    .into_iter()
+                                    .filter(|vid| !cached_ids.contains(vid))
+                                    .collect();
+                                if uncached_stale.is_empty() {
+                                    std::collections::HashSet::new()
+                                } else {
+                                    scene
+                                        .scroll_containers
+                                        .iter()
+                                        .filter(|sc| {
+                                            let self_id = tree.find_view_by_key(&sc.key);
+                                            uncached_stale.iter().any(|&vid| {
+                                                Some(vid) != self_id
+                                                    && tree.view_bakes_into_scroll_container(
+                                                        vid, &sc.key,
+                                                    )
+                                            })
+                                        })
+                                        .map(|sc| sc.key.clone())
+                                        .collect()
+                                }
+                            };
+                        (
+                            Some(scene),
+                            all_quiescent,
+                            non_quiescent_containers,
+                            strip_reuse_blocked,
+                        )
+                    };
                 // The scene reflects any interaction flip; acknowledging the
                 // edge lets steady frames serve the content caches again.
-                interaction.clear_state_changed();
+                if animated && !rendered_as_image {
+                    interaction.clear_state_changed();
+                }
+                let walk_interaction: &InteractionContext =
+                    idle_interaction.as_ref().unwrap_or(interaction);
                 let poses = crate::layout::overlay_poses(tree, viewport, OVERLAY_Z_STEP);
                 let overlay_scenes: Vec<_> = tree
                     .overlays_mut()
@@ -403,41 +405,10 @@ impl<'r> FrameScene<'r> {
                         draws(pose).then(|| {
                             overlay
                                 .tree
-                                .generate_clipped_scene_for_overlay(interaction, 1.0)
+                                .generate_clipped_scene_for_overlay(walk_interaction, 1.0)
                         })
                     })
                     .collect();
-                let stale_scrolled = tree.scroll_views_with_unbaked_offsets(alpha);
-                let strip_reuse_blocked: std::collections::HashSet<String> =
-                    if stale_scrolled.is_empty() {
-                        std::collections::HashSet::new()
-                    } else {
-                        let cached_ids: std::collections::HashSet<crate::ViewId> = scene
-                            .scroll_containers
-                            .iter()
-                            .filter_map(|sc| tree.find_view_by_key(&sc.key))
-                            .collect();
-                        let uncached_stale: Vec<crate::ViewId> = stale_scrolled
-                            .into_iter()
-                            .filter(|vid| !cached_ids.contains(vid))
-                            .collect();
-                        if uncached_stale.is_empty() {
-                            std::collections::HashSet::new()
-                        } else {
-                            scene
-                                .scroll_containers
-                                .iter()
-                                .filter(|sc| {
-                                    let self_id = tree.find_view_by_key(&sc.key);
-                                    uncached_stale.iter().any(|&vid| {
-                                        Some(vid) != self_id
-                                            && tree.view_bakes_into_scroll_container(vid, &sc.key)
-                                    })
-                                })
-                                .map(|sc| sc.key.clone())
-                                .collect()
-                        }
-                    };
                 (
                     &*tree,
                     scene,
@@ -449,7 +420,8 @@ impl<'r> FrameScene<'r> {
                 )
             }
             ClippedTree::Uncached { tree, alpha } => {
-                let scene = tree.generate_clipped_scene_uncached(interaction, alpha);
+                let scene = (!rendered_as_image)
+                    .then(|| tree.generate_clipped_scene_uncached(walk_interaction, alpha));
                 let poses = crate::layout::overlay_poses(tree, viewport, OVERLAY_Z_STEP);
                 let overlay_scenes: Vec<_> = tree
                     .overlays()
@@ -458,7 +430,7 @@ impl<'r> FrameScene<'r> {
                         draws(pose).then(|| {
                             overlay
                                 .tree
-                                .generate_clipped_scene_uncached(interaction, 1.0)
+                                .generate_clipped_scene_uncached(walk_interaction, 1.0)
                         })
                     })
                     .collect();
@@ -475,26 +447,68 @@ impl<'r> FrameScene<'r> {
         };
 
         self.note_platform_state(tree, interaction);
-        note_scene_drops(compositor, scene.drops);
-        queue_text(compositor, scene.text, None, 0);
-        let mut clipped = ClippedScene {
-            groups: scene.quad_groups,
-            scroll_containers: scene.scroll_containers,
-            screen_composites: Vec::new(),
-            rebuild_counter: scene.rebuild_counter,
-            scroll_container_epochs: scene.scroll_container_epochs,
-            content_quiescent,
-            non_quiescent_scroll_containers,
-            strip_reuse_blocked,
-        };
+        let clipped = self.clipped.get_or_insert_with(ClippedScene::default);
+
+        if let Some(mut scene) = main_scene {
+            note_scene_drops(compositor, scene.drops);
+            queue_text(compositor, scene.text, None, main_order);
+            for group in &mut scene.quad_groups {
+                group.call_order = main_order;
+            }
+            for sc in &mut scene.scroll_containers {
+                sc.call_order = main_order;
+            }
+            clipped.groups.extend(scene.quad_groups);
+            clipped.scroll_containers.extend(scene.scroll_containers);
+            clipped
+                .scroll_container_epochs
+                .extend(scene.scroll_container_epochs);
+            clipped.strip_reuse_blocked.extend(strip_reuse_blocked);
+            if clipped.tree_count == 0 {
+                clipped.rebuild_counter = scene.rebuild_counter;
+                clipped.content_quiescent = content_quiescent;
+                clipped.non_quiescent_scroll_containers = non_quiescent_scroll_containers;
+            } else {
+                clipped.rebuild_counter = clipped
+                    .rebuild_counter
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(scene.rebuild_counter);
+                let prev_quiescent = clipped.content_quiescent;
+                clipped.content_quiescent = prev_quiescent && content_quiescent;
+                clipped.non_quiescent_scroll_containers = match (
+                    clipped.non_quiescent_scroll_containers.take(),
+                    non_quiescent_scroll_containers,
+                ) {
+                    (Some(mut a), Some(b)) => {
+                        a.extend(b);
+                        Some(a)
+                    }
+                    (Some(a), None) if content_quiescent => Some(a),
+                    (None, Some(b)) if prev_quiescent => Some(b),
+                    _ => None,
+                };
+            }
+        }
+        clipped.tree_count += 1;
 
         // Each screen renders into a target of its own and composites
         // between the main content and the overlays: two-screen occlusion
         // without a depth buffer, and an isolated layer per screen.
+        let walk_interaction: &InteractionContext =
+            idle_interaction.as_ref().unwrap_or(interaction);
         if let Some(transition) = tree.screen_transition() {
-            for layer in
-                crate::layout::collect_screen_transition_layers(transition, interaction, viewport)
-            {
+            let base_layer = clipped.next_screen_layer;
+            let mut max_layer_seen: Option<u8> = None;
+            let order = self.take_call_order();
+            let clipped = self.clipped.get_or_insert_with(ClippedScene::default);
+            for mut layer in crate::layout::collect_screen_transition_layers(
+                transition,
+                walk_interaction,
+                viewport,
+            ) {
+                let assigned_layer = base_layer.saturating_add(layer.layer);
+                max_layer_seen =
+                    Some(max_layer_seen.map_or(assigned_layer, |m| m.max(assigned_layer)));
                 let bounds = [
                     layer.bounds.x,
                     layer.bounds.y,
@@ -502,7 +516,7 @@ impl<'r> FrameScene<'r> {
                     layer.bounds.height,
                 ];
                 clipped.screen_composites.push(ScreenComposite {
-                    layer: layer.layer,
+                    layer: assigned_layer,
                     content_key: (transition.id(), transition.content_generation()),
                     cacheable: layer.content_is_static,
                     bounds,
@@ -511,48 +525,78 @@ impl<'r> FrameScene<'r> {
                     clip_rect: layer.clip_rect,
                     clip_rounded: layer.clip_rounded,
                 });
+                for group in &mut layer.groups {
+                    group.screen_layer = Some(assigned_layer);
+                    group.call_order = order;
+                }
+                for text in &mut layer.text {
+                    text.screen_layer = Some(assigned_layer);
+                }
                 clipped.groups.extend(layer.groups);
-                queue_text(compositor, layer.text, None, 0);
+                queue_text(compositor, layer.text, None, order);
+            }
+            if let Some(max_l) = max_layer_seen {
+                clipped.next_screen_layer = max_l.saturating_add(1);
             }
         }
 
         // One group per flying hero, clipped to its interpolated rounded
         // rect; the compositor draws them between the screens and overlays.
         if let Some(shared) = tree.shared_transition() {
-            let (groups, text) = crate::layout::collect_shared_element_clipped(shared);
+            let order = self.take_call_order();
+            let clipped = self.clipped.get_or_insert_with(ClippedScene::default);
+            let (mut groups, text) = crate::layout::collect_shared_element_clipped(shared);
+            for group in &mut groups {
+                group.call_order = order;
+            }
             clipped.groups.extend(groups);
-            queue_text(compositor, text, None, 0);
+            queue_text(compositor, text, None, order);
         }
 
         // Every overlay group carries its overlay's index, so the compositor
         // draws each overlay's quads and text in a phase of its own: an
         // overlay's background occludes the text below it.
         let overlays = tree.overlays().zip(poses).zip(overlay_scenes);
-        for (index, ((overlay, pose), scene)) in overlays.enumerate() {
+        for ((overlay, pose), scene) in overlays {
             let Some(scene) = scene else { continue };
+            let order = self.take_call_order();
+            let clipped = self.clipped.get_or_insert_with(ClippedScene::default);
+            let overlay_idx = clipped.next_overlay_index;
+            clipped.next_overlay_index += 1;
             note_scene_drops(compositor, scene.drops);
-            if let Some(backdrop) = overlay_backdrop(overlay, index, &pose, viewport) {
+            if let Some(backdrop) = overlay_backdrop(overlay, overlay_idx, &pose, viewport) {
                 clipped.groups.push(ClippedQuadGroup {
                     quads: vec![backdrop],
-                    overlay_index: Some(index),
+                    overlay_index: Some(overlay_idx),
+                    call_order: order,
                     ..ClippedQuadGroup::default()
                 });
             }
             for mut group in scene.quad_groups {
                 pose.apply_group(&mut group);
-                group.overlay_index = Some(index);
+                group.overlay_index = Some(overlay_idx);
+                group.call_order = order;
                 clipped.groups.push(group);
             }
             queue_text(
                 compositor,
                 posed_text(scene.text, &pose),
-                Some((&overlay.key, index)),
-                0,
+                Some((&overlay.key, overlay_idx)),
+                order,
             );
             self.note_overlay_cursor(&overlay.tree, interaction);
         }
+    }
 
-        self.clipped = Some(clipped);
+    /// Convenience alias for tests calling the animated clipped entry point.
+    #[cfg(test)]
+    pub(crate) fn clipped_tree(
+        &mut self,
+        compositor: &mut Compositor,
+        interaction: &mut InteractionContext,
+        source: ClippedTree<'_>,
+    ) {
+        self.add_tree(compositor, interaction, source, true);
     }
 
     /// Appends quads as a single flat-path verb and returns its assigned call
@@ -670,26 +714,40 @@ impl<'r> FrameScene<'r> {
         // transformed-tree RTTs or the main compositor pass sample them.
         textures.paint_pending_canvases(device, queue, encoder, time);
 
-        for (inserted, (quads_before, call_order, tree)) in
-            std::mem::take(&mut self.transformed_trees)
-                .into_iter()
-                .enumerate()
-        {
+        for (call_order, tree) in std::mem::take(&mut self.transformed_trees) {
             let quad = compositor
                 .transformed_tree_quad(device, queue, encoder, textures, &tree, time, cursor)?;
-            let accumulated = self.accumulated_mut();
-            let index = (quads_before + inserted).min(accumulated.len());
-            accumulated.insert(index, (quad, call_order));
+            self.accumulated_mut().push((quad, call_order));
         }
 
         if let Some(mut clipped) = self.clipped {
-            // Overlay-layer quads among the flat ones still draw above
-            // everything: the compositor lifts them into a phase of their own.
-            let flat = match self.accumulated {
-                Some(accumulated) => accumulated.into_iter().map(|(q, _)| q).collect(),
-                None => self.quads.map(<[Quad]>::to_vec).unwrap_or_default(),
-            };
-            clipped.groups.extend(ClippedQuadGroup::unclipped(flat));
+            // Flat quads (including transformed-tree RTT quads and explicit
+            // `quads()` / `add_render_data()` calls) keep their exact
+            // `call_order` as unclipped groups so `(z, call_order)` ordering
+            // matches across mixed trees and quads. Overlay-layer quads still
+            // lift into a phase of their own.
+            match self.accumulated {
+                Some(accumulated) => {
+                    let mut by_order: std::collections::BTreeMap<u32, Vec<Quad>> =
+                        std::collections::BTreeMap::new();
+                    for (q, ord) in accumulated {
+                        by_order.entry(ord).or_default().push(q);
+                    }
+                    for (ord, quads) in by_order {
+                        clipped
+                            .groups
+                            .extend(ClippedQuadGroup::unclipped_with_order(quads, ord));
+                    }
+                }
+                None => {
+                    if let Some(slice) = self.quads {
+                        clipped
+                            .groups
+                            .extend(ClippedQuadGroup::unclipped_with_order(slice.to_vec(), 0));
+                    }
+                }
+            }
+            sort_multi_order_main_groups(&mut clipped.groups);
             #[cfg(feature = "profiler")]
             let render_start = record_prepare(compositor, prepare_start);
 
@@ -808,13 +866,6 @@ impl<'r> FrameScene<'r> {
         drawn
     }
 
-    /// How many flat quads the frame holds so far.
-    fn flat_len(&self) -> usize {
-        self.accumulated
-            .as_ref()
-            .map_or_else(|| self.quads.map_or(0, <[Quad]>::len), Vec::len)
-    }
-
     /// The owned accumulation, promoting a quads-only frame's borrowed slice
     /// into it first under the next call order.
     fn accumulated_mut(&mut self) -> &mut Vec<(Quad, u32)> {
@@ -864,7 +915,103 @@ pub(crate) fn release_frame_targets(compositor: &mut Compositor, textures: &mut 
 /// Counts the filters a scene walk met but could not apply.
 fn note_scene_drops(compositor: &mut Compositor, drops: SceneDrops) {
     compositor.note_dropped(Dropped::NestedFilter, drops.nested_filters);
-    compositor.note_dropped(Dropped::FlatPathFilter, drops.flat_filters);
+}
+
+/// When a clipped frame combines groups from multiple submission `call_order`s
+/// (layered `view_tree`s, transformed trees, or `quads()` mixed with a tree),
+/// splits plain unclipped main-phase groups across distinct `z` values and
+/// stably orders main-phase groups by `(min_z, call_order)` so higher `z`
+/// always paints above lower `z` across separate frame verbs while equal `z`
+/// preserves call order.
+///
+/// No-op on single-tree frames (`<= 1` distinct main-phase `call_order`).
+fn sort_multi_order_main_groups(groups: &mut Vec<ClippedQuadGroup>) {
+    let is_main = |g: &ClippedQuadGroup| {
+        g.overlay_index.is_none()
+            && g.screen_layer.is_none()
+            && !g.shared_element
+            && g.scroll_container_key.is_none()
+    };
+    let mut first_order: Option<u32> = None;
+    let mut has_multiple_orders = false;
+    for g in groups.iter().filter(|g| is_main(g)) {
+        match first_order {
+            None => first_order = Some(g.call_order),
+            Some(first) if first != g.call_order => {
+                has_multiple_orders = true;
+                break;
+            }
+            Some(_) => {}
+        }
+    }
+    if !has_multiple_orders {
+        return;
+    }
+
+    let mut main_groups = Vec::new();
+    let mut other_groups = Vec::new();
+    for g in std::mem::take(groups) {
+        if !is_main(&g) {
+            other_groups.push(g);
+            continue;
+        }
+        let is_plain_unclipped = g.clip_rect.is_none()
+            && g.clip_shapes.is_empty()
+            && g.alpha_mask.is_none()
+            && g.filter.is_none()
+            && g.isolated_layer.is_none();
+        if is_plain_unclipped && g.quads.len() > 1 {
+            // Split contiguous runs by `z` so quads at different z from one
+            // call can interleave around quads from another call.
+            let mut cur_quads = Vec::new();
+            let mut cur_pre = Vec::new();
+            let has_pre = g.prelowered.len() == g.quads.len();
+            let mut cur_z: Option<f32> = None;
+            for (idx, q) in g.quads.into_iter().enumerate() {
+                let qz = q.position[2];
+                if cur_z.is_some_and(|z| z != qz) && !cur_quads.is_empty() {
+                    main_groups.push(ClippedQuadGroup {
+                        quads: std::mem::take(&mut cur_quads),
+                        prelowered: std::mem::take(&mut cur_pre),
+                        call_order: g.call_order,
+                        ..ClippedQuadGroup::default()
+                    });
+                }
+                cur_z = Some(qz);
+                cur_quads.push(q);
+                if has_pre {
+                    cur_pre.push(g.prelowered[idx]);
+                }
+            }
+            if !cur_quads.is_empty() {
+                main_groups.push(ClippedQuadGroup {
+                    quads: cur_quads,
+                    prelowered: cur_pre,
+                    call_order: g.call_order,
+                    ..ClippedQuadGroup::default()
+                });
+            }
+        } else {
+            main_groups.push(g);
+        }
+    }
+
+    let min_z = |g: &ClippedQuadGroup| -> f32 {
+        g.quads
+            .iter()
+            .map(|q| q.position[2])
+            .filter(|z| z.is_finite())
+            .fold(f32::INFINITY, f32::min)
+    };
+    main_groups.sort_by(|a, b| {
+        let za = min_z(a);
+        let zb = min_z(b);
+        za.partial_cmp(&zb)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.call_order.cmp(&b.call_order))
+    });
+    *groups = main_groups;
+    groups.extend(other_groups);
 }
 
 /// Queues a scene's text for rasterization — or, without the `text` feature,
@@ -1044,23 +1191,33 @@ mod tests {
             .background(Color::WHITE)
     }
 
+    fn flat_len(scene: &FrameScene<'_>) -> usize {
+        if let Some(ref acc) = scene.accumulated {
+            acc.len()
+        } else if let Some(quads) = scene.quads {
+            quads.len()
+        } else {
+            0
+        }
+    }
+
     #[test]
     fn quads_borrowed_slice_and_promotion_on_extend_preserve_order_and_len() {
         let mut scene = FrameScene::default();
-        assert_eq!(scene.flat_len(), 0);
+        assert_eq!(flat_len(&scene), 0);
 
         let initial = [
             solid_quad(0.0, 0.0, 10.0, 10.0, 0.0),
             solid_quad(20.0, 0.0, 10.0, 10.0, 1.0),
         ];
         scene.quads(&initial);
-        assert_eq!(scene.flat_len(), 2);
+        assert_eq!(flat_len(&scene), 2);
         assert!(scene.accumulated.is_none());
 
         // Replacing quads while still borrowed updates the slice.
         let replacement = [solid_quad(5.0, 5.0, 15.0, 15.0, 0.0)];
         scene.quads(&replacement);
-        assert_eq!(scene.flat_len(), 1);
+        assert_eq!(flat_len(&scene), 1);
         assert!(scene.accumulated.is_none());
 
         // Promoting via accumulated_mut() moves borrowed quads into owned vec and clears `quads`.
@@ -1069,11 +1226,11 @@ mod tests {
         assert_eq!(acc[0].0.position[0], 5.0);
         acc.push((solid_quad(30.0, 30.0, 10.0, 10.0, 2.0), 0));
         assert!(scene.quads.is_none());
-        assert_eq!(scene.flat_len(), 2);
+        assert_eq!(flat_len(&scene), 2);
 
         // Calling quads() after promotion appends to accumulated rather than discarding it.
         scene.quads(&initial);
-        assert_eq!(scene.flat_len(), 4);
+        assert_eq!(flat_len(&scene), 4);
         let acc = scene.accumulated.as_ref().expect("accumulated");
         assert_eq!(acc[0].0.position[0], 5.0);
         assert_eq!(acc[1].0.position[0], 30.0);
@@ -1283,12 +1440,21 @@ mod tests {
         .expect("tree");
         tree.compute_layout(300.0, 200.0).expect("layout");
 
-        // Flat path via add_tree.
+        // Unanimated tree via add_tree populates clipped scene.
         let mut interaction = InteractionContext::new();
-        let mut flat_scene = FrameScene::default();
-        flat_scene.add_tree(&mut comp, &interaction, &tree, false);
-        assert_eq!(flat_scene.flat_len(), 1);
-        assert!(flat_scene.clipped.is_none());
+        let mut static_scene = FrameScene::default();
+        static_scene.add_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Uncached {
+                tree: &tree,
+                alpha: 1.0,
+            },
+            false,
+        );
+        let static_clipped = static_scene.clipped.as_ref().expect("clipped scene");
+        assert_eq!(static_clipped.groups.len(), 1);
+        assert_eq!(static_clipped.groups[0].quads.len(), 1);
 
         // Transformed tree via add_tree keeps its overlays and overlay cursor.
         let mut overlay_tree = ViewTree::new(
@@ -1314,10 +1480,24 @@ mod tests {
         let mut ov_interaction = InteractionContext::new();
         ov_interaction.set_hovered(Some("ov-btn"));
         let mut xform_scene = FrameScene::default();
-        xform_scene.add_tree(&mut comp, &ov_interaction, &xform_tree, false);
+        xform_scene.add_tree(
+            &mut comp,
+            &mut ov_interaction,
+            ClippedTree::Uncached {
+                tree: &xform_tree,
+                alpha: 1.0,
+            },
+            false,
+        );
         assert_eq!(xform_scene.transformed_trees.len(), 1);
         assert_eq!(xform_scene.transformed_trees[0].0, 0);
-        assert_eq!(xform_scene.flat_len(), 1, "overlay quad must be appended");
+        let xform_clipped = xform_scene.clipped.as_ref().expect("clipped scene");
+        assert_eq!(
+            xform_clipped.groups.len(),
+            1,
+            "overlay clipped group must be appended"
+        );
+        assert_eq!(xform_clipped.groups[0].overlay_index, Some(0));
         assert_eq!(xform_scene.cursor(), Some(CursorStyle::Pointer));
 
         // Clipped path (Uncached) sets content_quiescent = false and records groups.
@@ -1837,16 +2017,9 @@ mod tests {
     #[test]
     fn note_scene_drops_forwards_counts_to_compositor_fidelity_report() {
         let mut comp = Compositor::create_empty(200, 200, 1.0);
-        note_scene_drops(
-            &mut comp,
-            SceneDrops {
-                nested_filters: 2,
-                flat_filters: 3,
-            },
-        );
+        note_scene_drops(&mut comp, SceneDrops { nested_filters: 2 });
         let report = comp.take_fidelity_report();
         assert_eq!(report.dropped(Dropped::NestedFilter), 2);
-        assert_eq!(report.dropped(Dropped::FlatPathFilter), 3);
     }
 
     #[cfg(all(feature = "text", feature = "default-fonts"))]
@@ -2663,7 +2836,7 @@ mod tests {
     #[test]
     fn flat_frame_verbs_assign_monotone_call_orders() {
         let mut comp = Compositor::create_empty(400, 300, 1.0);
-        let interaction = InteractionContext::new();
+        let mut interaction = InteractionContext::new();
 
         let make_tree = |label: &str| {
             let mut tree = ViewTree::new(
@@ -2683,18 +2856,44 @@ mod tests {
         // Leading borrowed quads promote under order 0 before tree_a (1), scrim (2), tree_b (3).
         let mut scene = FrameScene::default();
         scene.quads(&bg);
-        scene.add_tree(&mut comp, &interaction, &tree_a, false);
+        scene.add_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Uncached {
+                tree: &tree_a,
+                alpha: 1.0,
+            },
+            false,
+        );
         scene.quads(&scrim);
-        scene.add_tree(&mut comp, &interaction, &tree_b, false);
+        scene.add_tree(
+            &mut comp,
+            &mut interaction,
+            ClippedTree::Uncached {
+                tree: &tree_b,
+                alpha: 1.0,
+            },
+            false,
+        );
 
-        let quad_orders: Vec<u32> = scene
+        let flat_orders: Vec<u32> = scene
             .accumulated
             .as_ref()
             .expect("accumulated")
             .iter()
             .map(|(_, order)| *order)
             .collect();
-        assert_eq!(quad_orders, vec![0, 1, 2, 3]);
+        assert_eq!(flat_orders, vec![0, 2]);
+
+        let tree_orders: Vec<u32> = scene
+            .clipped
+            .as_ref()
+            .expect("clipped")
+            .groups
+            .iter()
+            .map(|g| g.call_order)
+            .collect();
+        assert_eq!(tree_orders, vec![1, 3]);
 
         let text_orders: Vec<u32> = comp
             .state

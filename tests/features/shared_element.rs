@@ -174,7 +174,7 @@ fn flight_start_shows_old_geometry_and_hides_destination() {
 
     for clipped in [false, true] {
         let pixels = if clipped {
-            ctx.render_clipped_view_tree(&tree, BG).expect("render")
+            ctx.render_view_tree(&tree, BG).expect("render")
         } else {
             ctx.frame(BG)
                 .animated_view_tree(&tree)
@@ -213,9 +213,7 @@ fn settled_morph_matches_plain_destination_tree() {
     let mut tree = morphing_tree(&mut ctx);
 
     // Render once so the destination's fragment caches, bind it, settle.
-    let _ = ctx
-        .render_clipped_view_tree(&tree, BG)
-        .expect("warm render");
+    let _ = ctx.render_view_tree(&tree, BG).expect("warm render");
     let state = lumina::layout::InteractionContext::new();
     let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
     tree.update_shared_transition(1.0 / 120.0);
@@ -232,8 +230,8 @@ fn settled_morph_matches_plain_destination_tree() {
     for clipped in [false, true] {
         let (morphed, reference) = if clipped {
             (
-                ctx.render_clipped_view_tree(&tree, BG).expect("render"),
-                ctx.render_clipped_view_tree(&plain, BG).expect("render"),
+                ctx.render_view_tree(&tree, BG).expect("render"),
+                ctx.render_view_tree(&plain, BG).expect("render"),
             )
         } else {
             (
@@ -287,8 +285,8 @@ fn reduced_motion_renders_the_plain_destination() {
     let mut plain = ViewTree::new(detail_route()).expect("plain tree");
     layout(&mut ctx, &mut plain);
 
-    let swapped = ctx.render_clipped_view_tree(&tree, BG).expect("render");
-    let reference = ctx.render_clipped_view_tree(&plain, BG).expect("render");
+    let swapped = ctx.render_view_tree(&tree, BG).expect("render");
+    let reference = ctx.render_view_tree(&plain, BG).expect("render");
     assert_eq!(
         diff_count(&swapped, &reference, 0),
         0,
@@ -338,7 +336,7 @@ fn hero_rides_above_both_screens_of_a_push() {
 
     for clipped in [false, true] {
         let pixels = if clipped {
-            ctx.render_clipped_view_tree(&main, BG).expect("render")
+            ctx.render_view_tree(&main, BG).expect("render")
         } else {
             ctx.frame(BG)
                 .animated_view_tree(&main)
@@ -419,9 +417,7 @@ fn held_morph(ctx: &mut HeadlessContext, from: Color, to: Color) -> ViewTree {
     tree.begin_shared_transition_interactive(Transition::SNAPPY);
     tree.set_root(probe_route_in(to)).expect("rebuild");
     layout(ctx, &mut tree);
-    let _ = ctx
-        .render_clipped_view_tree(&tree, BG)
-        .expect("warm render");
+    let _ = ctx.render_view_tree(&tree, BG).expect("warm render");
     let state = lumina::layout::InteractionContext::new();
     let _ = tree.generate_clipped_scene_with_cache(&state, 1.0, &std::collections::HashSet::new());
     tree.update_shared_transition(1.0 / 120.0);
@@ -445,10 +441,10 @@ fn crossfade_midpoint_reproduces_identical_endpoints() {
 
     let mut plain = ViewTree::new(probe_route()).expect("plain tree");
     layout(&mut ctx, &mut plain);
-    let reference = ctx.render_clipped_view_tree(&plain, BG).expect("render");
+    let reference = ctx.render_view_tree(&plain, BG).expect("render");
 
     tree.set_shared_transition_progress(0.0);
-    let endpoint = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let endpoint = ctx.render_view_tree(&tree, BG).expect("render");
     for (x, y) in PROBE_SAMPLES {
         assert_eq!(
             px(&endpoint, x, y),
@@ -458,7 +454,7 @@ fn crossfade_midpoint_reproduces_identical_endpoints() {
     }
 
     tree.set_shared_transition_progress(0.5);
-    let mid = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let mid = ctx.render_view_tree(&tree, BG).expect("render");
     for (x, y) in PROBE_SAMPLES {
         let (got, want) = (px(&mid, x, y), px(&reference, x, y));
         assert!(
@@ -488,11 +484,11 @@ fn crossfade_midpoint_is_the_same_frame_in_either_direction() {
     // exactly the hue shift a reversal shows as it straddles the turnaround.
     let mut forward = held_morph(&mut ctx, red(), blue());
     forward.set_shared_transition_progress(0.5);
-    let forward_px = ctx.render_clipped_view_tree(&forward, BG).expect("render");
+    let forward_px = ctx.render_view_tree(&forward, BG).expect("render");
 
     let mut backward = held_morph(&mut ctx, blue(), red());
     backward.set_shared_transition_progress(0.5);
-    let backward_px = ctx.render_clipped_view_tree(&backward, BG).expect("render");
+    let backward_px = ctx.render_view_tree(&backward, BG).expect("render");
 
     // One quantisation level of slack, and only that: the sum accumulates in
     // the render format, so the first layer's contribution is rounded to that
@@ -530,7 +526,7 @@ fn summing_two_opaque_white_endpoints_does_not_overshoot() {
     // neither blooms in the middle nor wraps.
     for progress in [0.0, 0.25, 0.5, 0.75, 1.0] {
         tree.set_shared_transition_progress(progress);
-        let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+        let pixels = ctx.render_view_tree(&tree, BG).expect("render");
         for (x, y) in PROBE_SAMPLES {
             assert_eq!(
                 px(&pixels, x, y),
@@ -543,7 +539,7 @@ fn summing_two_opaque_white_endpoints_does_not_overshoot() {
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn flat_path_crossfade_still_sags_at_the_midpoint() {
+fn animated_view_tree_crossfade_stays_exact_at_the_midpoint() {
     let mut ctx = ctx();
     let mut tree = identical_morph(&mut ctx);
 
@@ -562,12 +558,9 @@ fn flat_path_crossfade_still_sags_at_the_midpoint() {
         .render()
         .expect("render");
 
-    // A documented divergence, pinned so it cannot drift silently: the flat
-    // path is one z-interleaved instanced draw with no offscreen isolation, so
-    // its cross-fade stays source-over and its midpoint still sags toward the
-    // container. Every lumina-ui runner app renders on the clipped path, which
-    // is exact. If the flat path ever gains isolation, this test fails —
-    // update it and the divergence list together.
+    // `animated_view_tree` routes through the unified clipped pipeline with
+    // isolated fragment layers, so the cross-fade midpoint stays exact white
+    // without sagging toward the container beneath it.
     let (wx, wy) = PROBE_SAMPLES[0];
     let (r, g, b) = px(&mid, wx, wy);
     let (rr, rg, rb) = px(&reference, wx, wy);
@@ -576,9 +569,10 @@ fn flat_path_crossfade_still_sags_at_the_midpoint() {
         (255, 255, 255),
         "the fixture's probe point is opaque white in the plain tree"
     );
-    assert!(
-        g < rg && b < rb,
-        "flat-path midpoint should still sag toward the red container, \
+    assert_eq!(
+        (r, g, b),
+        (rr, rg, rb),
+        "animated_view_tree midpoint must stay exact white without sagging, \
          got ({r},{g},{b}) against ({rr},{rg},{rb})"
     );
 }
@@ -654,9 +648,7 @@ fn relayout_settled_morph_matches_plain_destination() {
     tree.set_root(para_route(340.0, TransitionContent::Relayout))
         .expect("rebuild");
     layout(&mut ctx, &mut tree);
-    let _ = ctx
-        .render_clipped_view_tree(&tree, BG)
-        .expect("warm render");
+    let _ = ctx.render_view_tree(&tree, BG).expect("warm render");
     settle_with_layout(&mut ctx, &mut tree);
 
     // The destination, plain — no transition. Cross-fade content mode: the
@@ -664,8 +656,8 @@ fn relayout_settled_morph_matches_plain_destination() {
     let mut plain = ViewTree::new(para_route(340.0, TransitionContent::CrossFade)).expect("plain");
     layout(&mut ctx, &mut plain);
 
-    let morphed = ctx.render_clipped_view_tree(&tree, BG).expect("render");
-    let reference = ctx.render_clipped_view_tree(&plain, BG).expect("render");
+    let morphed = ctx.render_view_tree(&tree, BG).expect("render");
+    let reference = ctx.render_view_tree(&plain, BG).expect("render");
 
     // Whole-frame: only sub-pixel AA edge differences are tolerable, as with
     // the cross-fade seamlessness test.
@@ -691,9 +683,7 @@ fn mixed_opt_in_renders_relaid_destination_over_frozen_origin() {
     tree.set_root(para_route(340.0, TransitionContent::Relayout))
         .expect("rebuild");
     layout(&mut ctx, &mut tree);
-    let _ = ctx
-        .render_clipped_view_tree(&tree, BG)
-        .expect("warm render");
+    let _ = ctx.render_view_tree(&tree, BG).expect("warm render");
     // Bind the frozen origin/destination content, then drive to mid-flight and
     // reflow.
     let state = lumina::layout::InteractionContext::new();
@@ -711,7 +701,7 @@ fn mixed_opt_in_renders_relaid_destination_over_frozen_origin() {
     );
 
     let frame = m.sample(0.5);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
     // Container center blends toward blue and wins over the background.
     let cx = (frame.rect.x + frame.rect.width / 2.0) as u32;
     let cy = (frame.rect.y + frame.rect.height / 2.0) as u32;

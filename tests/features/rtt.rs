@@ -1106,13 +1106,13 @@ fn a_trees_image_draws_the_tree_on_a_clipped_frame_at_every_scale() {
         let (fixture, image_tree) = (image_fixture(&mut ctx), image_of_fixture(&mut ctx));
         let direct = ctx
             .frame(CLEAR)
-            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .animated_view_tree(&backdrop())
             .view_tree(&fixture)
             .render()
             .expect("direct");
         let image = ctx
             .frame(CLEAR)
-            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .animated_view_tree(&backdrop())
             .view_tree(&image_tree)
             .render()
             .expect("image");
@@ -1198,13 +1198,13 @@ fn a_trees_image_draws_its_scalable_text_at_every_scale() {
         image_tree.set_transform(RenderTransform::new().force_rtt(true));
         let direct = ctx
             .frame(CLEAR)
-            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .animated_view_tree(&backdrop())
             .view_tree(&fixture)
             .render()
             .expect("direct");
         let image = ctx
             .frame(CLEAR)
-            .animated_clipped_view_tree(&backdrop(), 0.0)
+            .animated_view_tree(&backdrop())
             .view_tree(&image_tree)
             .render()
             .expect("image");

@@ -171,7 +171,7 @@ fn a_foreign_texture_is_its_views_image_on_the_clipped_path() {
         .expect("register");
 
     let tree = clipped_viewport(viewport, 0.0);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
     let frame = Frame::new(pixels, W, H);
     frame.capture("foreign_texture/clipped_viewport");
 
@@ -207,7 +207,7 @@ fn a_rounded_ancestor_clips_a_foreign_texture() {
         .expect("register");
 
     let tree = clipped_viewport(viewport, 16.0);
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
 
     assert_near(
         &pixels,
@@ -282,7 +282,7 @@ fn a_filtered_foreign_texture_shows_each_frames_pixels() {
     tree.compute_layout(W as f32, H as f32).expect("layout");
 
     producer.fill(ctx.queue(), |_, _| [255, 0, 0, 255]);
-    let first = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let first = ctx.render_view_tree(&tree, BG).expect("render");
     let [r, g, ..] = pixel_at(&first, 60, 50, W).expect("in bounds");
     assert!(
         r > 100 && g < 20,
@@ -290,7 +290,7 @@ fn a_filtered_foreign_texture_shows_each_frames_pixels() {
     );
 
     producer.fill(ctx.queue(), |_, _| [0, 255, 0, 255]);
-    let second = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let second = ctx.render_view_tree(&tree, BG).expect("render");
     let [r, g, ..] = pixel_at(&second, 60, 50, W).expect("in bounds");
     assert!(
         g > 100 && r < 20,
@@ -320,7 +320,7 @@ fn an_updated_foreign_texture_replaces_the_image_in_place() {
     let mut tree = ViewTree::new(root).expect("tree");
     tree.compute_layout(W as f32, H as f32).expect("layout");
 
-    let red = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let red = ctx.render_view_tree(&tree, BG).expect("render");
     assert_near(&red, 36, 36, [255, 0, 0, 255], "the first texture");
 
     let after = Producer::new(ctx.device(), (8, 8));
@@ -328,7 +328,7 @@ fn an_updated_foreign_texture_replaces_the_image_in_place() {
     ctx.update_foreign_texture(viewport, after.view.clone())
         .expect("update");
 
-    let blue = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let blue = ctx.render_view_tree(&tree, BG).expect("render");
     assert_near(
         &blue,
         36,

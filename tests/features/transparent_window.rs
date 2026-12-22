@@ -31,7 +31,7 @@ fn render_clipped_quad(
     tree.compute_layout(64.0, 64.0).expect("layout");
 
     ctx.frame(clear)
-        .animated_clipped_view_tree(&tree, 1.0)
+        .animated_view_tree(&tree)
         .submit()
         .expect("submit");
     let pixels = ctx.read_pixels().expect("readback");

@@ -102,14 +102,16 @@ fn a_table_is_shaped_and_prepared_once(
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_table_of_600_cells_is_shaped_and_prepared_once_on_the_flat_path() {
+fn a_table_of_600_cells_is_shaped_and_prepared_once_on_view_tree() {
     a_table_is_shaped_and_prepared_once(|ctx, tree| ctx.render_view_tree(tree, CLEAR));
 }
 
 #[test]
 #[ignore = "requires GPU backend"]
-fn a_table_of_600_cells_is_shaped_and_prepared_once_on_the_clipped_path() {
-    a_table_is_shaped_and_prepared_once(|ctx, tree| ctx.render_clipped_view_tree(tree, CLEAR));
+fn a_table_of_600_cells_is_shaped_and_prepared_once_on_animated_view_tree() {
+    a_table_is_shaped_and_prepared_once(|ctx, tree| {
+        ctx.frame(CLEAR).animated_view_tree(tree).render()
+    });
 }
 
 /// A run no frame uses any more is evicted at the end of a render call once

@@ -163,7 +163,7 @@ fn assert_identity_chains_change_nothing(name: &str, scene: fn(Option<&FilterCha
     for scale in SCALES {
         let (mut ctx, direct_tree) = laid_out(scale, scene(None));
         let direct = ctx
-            .render_clipped_view_tree(&direct_tree, CLEAR)
+            .render_view_tree(&direct_tree, CLEAR)
             .expect("direct render");
         for (chain_name, chain) in identity_chains() {
             let mut tree = ViewTree::new(scene(Some(&chain))).expect("tree");
@@ -177,9 +177,7 @@ fn assert_identity_chains_change_nothing(name: &str, scene: fn(Option<&FilterCha
                 .filter_map(|group| group.filter.as_ref())
                 .any(|filter| !filter.is_fade());
             assert!(layered, "{name}: the {chain_name} chain drew no layer");
-            let filtered = ctx
-                .render_clipped_view_tree(&tree, CLEAR)
-                .expect("filtered render");
+            let filtered = ctx.render_view_tree(&tree, CLEAR).expect("filtered render");
             crate::common::assert_renders_agree(
                 &format!("{name}_{chain_name}_{scale}x"),
                 ("direct", &direct),

@@ -77,7 +77,9 @@ fn context() -> HeadlessContext {
 fn render_scrolled(ctx: &mut HeadlessContext, tree: &mut ViewTree, scroll: f32) -> Vec<u8> {
     assert!(tree.set_scroll_offset_current_by_key("content", 0.0, -scroll));
     ctx.interaction_state_mut().drive_scroll_timelines(tree);
-    ctx.render_clipped_view_tree(tree, CLEAR)
+    ctx.frame(CLEAR)
+        .animated_view_tree(tree)
+        .render()
         .expect("Render failed")
 }
 

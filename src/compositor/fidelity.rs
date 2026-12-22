@@ -19,20 +19,12 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Dropped {
-    /// A transformed tree's screen transition, shared-element morphs and
-    /// overlays. Retained for `0.1.x` compatibility; transformed trees now
-    /// render their transitions and overlays above the transformed image.
-    TransformedTreeOverlays,
     /// Text instances cut off at the end of the text instance buffer.
     TextInstance,
     /// Glyphs with no room in a full glyph atlas.
     Glyph,
     /// Backdrop regions composited without their blur.
     BackdropBlur,
-    /// Backdrop regions in a frame with feedback enabled. Retained for `0.2.x`
-    /// compatibility; feedback frames now capture and blur backdrop regions
-    /// directly over the live feedback buffer.
-    FeedbackBackdrop,
     /// Backdrops that quads ask for, by their material or their flag, in a
     /// render call with no backdrop pass: `render_to_view`, or `render` and
     /// `render_instances` given no backdrop regions. Each quad draws its own
@@ -41,14 +33,10 @@ pub enum Dropped {
     /// A filtered element inside a filtered ancestor: it renders as its own
     /// layer, which the ancestor's filter never reaches.
     NestedFilter,
-    /// A filtered element in a tree drawn flat, which applies no filters:
-    /// the clipped verbs draw it filtered.
-    FlatPathFilter,
     /// Vibrant text inside a filter layer, drawn without the filter.
     VibrantTextFilter,
     /// Text on the clipped path routed to an overlay phase the frame does not
-    /// have. Retained for `0.1.x` compatibility; overlay text now carries its
-    /// overlay phase tag and creates its own phase even without quad groups.
+    /// have.
     OverlayText,
     /// An image whose decode or rasterization failed; its view renders
     /// without it.
@@ -70,15 +58,12 @@ pub enum Dropped {
 
 impl Dropped {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 14] = [
-        Self::TransformedTreeOverlays,
+    pub const ALL: &'static [Self] = &[
         Self::TextInstance,
         Self::Glyph,
         Self::BackdropBlur,
-        Self::FeedbackBackdrop,
         Self::SimplePathBackdrop,
         Self::NestedFilter,
-        Self::FlatPathFilter,
         Self::VibrantTextFilter,
         Self::OverlayText,
         Self::Image,
@@ -90,19 +75,9 @@ impl Dropped {
     /// What one is, what several are, and why it was dropped.
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::TransformedTreeOverlays => (
-                "transformed tree's overlays",
-                "transformed trees' overlays",
-                "a tree drawn as one image renders its content alone",
-            ),
             Self::TextInstance => ("text instance", "text instances", "text buffer full"),
             Self::Glyph => ("glyph", "glyphs", "glyph atlas full"),
             Self::BackdropBlur => ("backdrop blur", "backdrop blurs", "over the blur budget"),
-            Self::FeedbackBackdrop => (
-                "backdrop region",
-                "backdrop regions",
-                "a feedback frame draws no backdrop",
-            ),
             Self::SimplePathBackdrop => (
                 "backdrop",
                 "backdrops",
@@ -112,11 +87,6 @@ impl Dropped {
                 "nested filter",
                 "nested filters",
                 "an ancestor's filter does not reach a filtered descendant",
-            ),
-            Self::FlatPathFilter => (
-                "filter on the flat path",
-                "filters on the flat path",
-                "a flat frame applies no filters; draw the tree clipped",
             ),
             Self::VibrantTextFilter => (
                 "vibrant text run",
@@ -173,7 +143,7 @@ pub enum Degraded {
 
 impl Degraded {
     /// Every kind, in the order reports list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: &'static [Self] = &[
         Self::BlurReach,
         Self::TransformedTree,
         Self::Image,
@@ -247,7 +217,8 @@ impl FidelityReport {
     /// The kinds the frame dropped, with their counts.
     pub fn dropped_kinds(&self) -> impl Iterator<Item = (Dropped, u32)> + '_ {
         Dropped::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .map(|kind| (kind, self.dropped(kind)))
             .filter(|&(_, count)| count > 0)
     }
@@ -255,7 +226,8 @@ impl FidelityReport {
     /// The kinds the frame drew approximately, with their counts.
     pub fn degraded_kinds(&self) -> impl Iterator<Item = (Degraded, u32)> + '_ {
         Degraded::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .map(|kind| (kind, self.degraded(kind)))
             .filter(|&(_, count)| count > 0)
     }
@@ -307,12 +279,12 @@ impl FidelityReport {
     /// frame, for logging once rather than every frame.
     pub(crate) fn started_since(&self, previous: &Self) -> Self {
         let mut started = Self::default();
-        for kind in Dropped::ALL {
+        for &kind in Dropped::ALL {
             if previous.dropped(kind) == 0 {
                 started.dropped[kind as usize] = self.dropped(kind);
             }
         }
-        for kind in Degraded::ALL {
+        for &kind in Degraded::ALL {
             if previous.degraded(kind) == 0 {
                 started.degraded[kind as usize] = self.degraded(kind);
             }
@@ -400,10 +372,10 @@ mod tests {
     #[test]
     fn every_kind_is_listed_in_declaration_order() {
         // The counters index by discriminant, so `ALL` must match it.
-        for (index, kind) in Dropped::ALL.into_iter().enumerate() {
+        for (index, &kind) in Dropped::ALL.iter().enumerate() {
             assert_eq!(kind as usize, index, "{kind:?}");
         }
-        for (index, kind) in Degraded::ALL.into_iter().enumerate() {
+        for (index, &kind) in Degraded::ALL.iter().enumerate() {
             assert_eq!(kind as usize, index, "{kind:?}");
         }
     }

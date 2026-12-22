@@ -1,6 +1,6 @@
 //! Tests for overlay z-ordering in the clipped rendering path.
 //!
-//! Verifies that `render_clipped_view_tree` correctly renders overlays
+//! Verifies that `render_view_tree` correctly renders overlays
 //! so that overlay backgrounds occlude main-tree text (the fix for the
 //! clipped pipeline z-order bug).
 
@@ -94,7 +94,7 @@ fn clipped_overlay_occludes_main_text() {
     }
 
     // Render using the CLIPPED path
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
 
     // The overlay card is blue (0.3, 0.3, 0.9) centered on the viewport.
     // The scrim is 80% black over the background.
@@ -197,7 +197,7 @@ fn clipped_stacked_overlays_occlude_correctly() {
             .expect("layout");
     }
 
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
 
     // Center should be green (overlay 1 card)
     let cx = W / 2;
@@ -234,7 +234,7 @@ fn clipped_no_overlay_text_renders() {
             .expect("layout");
     }
 
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
 
     // Should have visible white text pixels
     let white_pixels = pixels
@@ -303,7 +303,7 @@ fn clipped_child_overlay_rides_its_parents_slide() {
     tree.set_overlay(menu);
     tree.compute_layout(W as f32, H as f32).expect("layout");
 
-    let pixels = ctx.render_clipped_view_tree(&tree, BG).expect("render");
+    let pixels = ctx.render_view_tree(&tree, BG).expect("render");
     let green_at = |x: u32, y: u32| {
         let i = ((y * W + x) * 4) as usize;
         pixels[i + 1] > 150 && pixels[i] < 100

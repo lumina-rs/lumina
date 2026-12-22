@@ -597,6 +597,7 @@ mod tests {
             shared_element: false,
             isolated_layer: None,
             scroll_container_key: None,
+            call_order: 0,
         };
         t.apply_clip(&mut group);
         assert_eq!(group.clip_rect.unwrap(), [30.0, 40.0, 100.0, 100.0]);

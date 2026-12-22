@@ -38,7 +38,7 @@ fn layout_tree(ctx: &mut HeadlessContext, width: f32, height: f32, root: View) -
 fn submit_clipped_frame(ctx: &mut HeadlessContext, tree: &ViewTree, time: f64) {
     ctx.frame(CLEAR)
         .time(time)
-        .animated_clipped_view_tree(tree, 0.0)
+        .animated_view_tree(tree)
         .submit()
         .expect("submit clipped frame");
 }

@@ -1064,7 +1064,8 @@ impl ViewTree {
     /// // Render with interpolation
     /// let alpha = engine.interpolation_alpha();
     /// renderer.frame(...)
-    ///     .animated_clipped_view_tree(&mut tree, alpha)
+    ///     .interpolation_alpha(alpha)
+    ///     .animated_view_tree(&mut tree)
     ///     .present()?;
     /// ```
     ///

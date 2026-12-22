@@ -75,7 +75,7 @@ fn render(root_overflow: Overflow, mode: TextOverflow) -> (usize, usize) {
         pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
     let tree = label_scene(&mut ctx, root_overflow, mode);
     let pixels = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .render_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
     coverage(&pixels)
 }

@@ -1,6 +1,6 @@
 //! Presence: children entering, leaving and moving (`animate_children`).
 //!
-//! These render through `HeadlessContext::render_clipped_view_tree`, the path
+//! These render through `HeadlessFrame::animated_view_tree`, the path
 //! that renders exit ghosts and group-opacity fades, while
 //! `update_presence_animations` drives the springs as the frame loop does.
 //!
@@ -162,7 +162,9 @@ fn presence_frames(
             continue;
         }
         let pixels = ctx
-            .render_clipped_view_tree(tree, PRESENCE_CLEAR)
+            .frame(PRESENCE_CLEAR)
+            .animated_view_tree(tree)
+            .render()
             .expect("render");
         capture(
             &format!("animations/{name}_{frame:02}"),
@@ -189,10 +191,14 @@ fn assert_settles_as(
 ) -> Option<usize> {
     settle(ctx, tree);
     let settled = ctx
-        .render_clipped_view_tree(tree, PRESENCE_CLEAR)
+        .frame(PRESENCE_CLEAR)
+        .animated_view_tree(tree)
+        .render()
         .expect("render");
     let still = ctx
-        .render_clipped_view_tree(&presence_tree(None, keys), PRESENCE_CLEAR)
+        .frame(PRESENCE_CLEAR)
+        .animated_view_tree(&presence_tree(None, keys))
+        .render()
         .expect("render");
     compare_renders(
         &format!("animations/{name}_settled"),

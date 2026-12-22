@@ -91,7 +91,7 @@ fn still_text_draws_as_itself_while_the_atlas_evicts() {
     let still = || label("Still here", 32.0, 10.0, 10.0);
     let alone = laid_out(&mut ctx, window(vec![still()]));
     let before = ctx
-        .render_clipped_view_tree(&alone, CLEAR)
+        .render_view_tree(&alone, CLEAR)
         .expect("the label alone draws");
 
     // Sizes beside the label's, in glyphs it does not use: the atlas fills
@@ -108,11 +108,11 @@ fn still_text_draws_as_itself_while_the_atlas_evicts() {
     ));
     let filled = laid_out(&mut ctx, window(filler));
     for _ in 0..4 {
-        ctx.render_clipped_view_tree(&filled, CLEAR)
+        ctx.render_view_tree(&filled, CLEAR)
             .expect("an allowed drop returns the frame");
     }
     for _ in 0..STILL_FRAMES {
-        ctx.render_clipped_view_tree(&alone, CLEAR)
+        ctx.render_view_tree(&alone, CLEAR)
             .expect("the label alone draws");
     }
 
@@ -123,7 +123,7 @@ fn still_text_draws_as_itself_while_the_atlas_evicts() {
         window(vec![still(), label("MNVWXZ", 32.0, 10.0, 200.0)]),
     );
     let after = ctx
-        .render_clipped_view_tree(&fresh, CLEAR)
+        .render_view_tree(&fresh, CLEAR)
         .expect("the frame draws");
     assert!(
         band(&before, 0..80) == band(&after, 0..80),
@@ -148,7 +148,7 @@ fn glyphs_that_outgrow_the_starting_atlas_draw_on_their_first_frame() {
         )),
     );
 
-    ctx.render_clipped_view_tree(&tree, CLEAR)
+    ctx.render_view_tree(&tree, CLEAR)
         .expect("every glyph draws on the first frame");
     assert!(
         atlas_side(&mut ctx) > SMALL,
@@ -177,7 +177,7 @@ fn the_previous_frames_glyphs_make_room_for_this_frames() {
     let both = laid_out(&mut together, window(both));
     together.allow_dropped(Dropped::Glyph, "the two sets outgrow the atlas together");
     together
-        .render_clipped_view_tree(&both, CLEAR)
+        .render_view_tree(&both, CLEAR)
         .expect("an allowed drop returns the frame");
     let report = together.last_fidelity_report();
     assert!(
@@ -188,10 +188,10 @@ fn the_previous_frames_glyphs_make_room_for_this_frames() {
     let mut ctx = context(SMALL, SMALL);
     let first = laid_out(&mut ctx, window(half_atlas(FIRST_HALF)));
     let second = laid_out(&mut ctx, window(half_atlas(SECOND_HALF)));
-    ctx.render_clipped_view_tree(&first, CLEAR)
+    ctx.render_view_tree(&first, CLEAR)
         .expect("the first set draws whole");
-    ctx.render_clipped_view_tree(&second, CLEAR)
+    ctx.render_view_tree(&second, CLEAR)
         .expect("the second set draws whole, in the space the first gives up");
-    ctx.render_clipped_view_tree(&first, CLEAR)
+    ctx.render_view_tree(&first, CLEAR)
         .expect("and the first again, in the space the second gives up");
 }

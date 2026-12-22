@@ -241,7 +241,7 @@ impl DesktopShellApp {
 
         renderer
             .frame(clear, time)?
-            .animated_clipped_view_tree(tree, 1.0)
+            .animated_view_tree(tree)
             .present()?;
 
         if self.state.hud_open {

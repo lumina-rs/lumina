@@ -77,8 +77,7 @@ fn a_polygon_drawn_every_frame_keeps_one_row_on_both_paths() {
             2,
             "flat frame {frame}: the default and the hexagon"
         );
-        ctx.render_clipped_view_tree(&tree, CLEAR)
-            .expect("clipped frame");
+        ctx.render_view_tree(&tree, CLEAR).expect("clipped frame");
         assert_eq!(live_rows(&mut ctx), 2, "clipped frame {frame}");
     }
 }

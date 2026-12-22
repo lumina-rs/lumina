@@ -191,6 +191,12 @@ pub struct Renderer<'window> {
     // The `time` of the last `frame()`, from which the next frame's `dt` is
     // taken for the verbs that lay a tree out themselves.
     last_frame_time: Option<f64>,
+    // Trees explicitly laid out via `Renderer::layout_view_tree` since the last
+    // `Frame::present()`, keyed by `(tree_ptr, rebuild_counter, width_bits, height_bits)`.
+    // Lets `Frame::view_tree` / `animated_view_tree` skip a redundant second
+    // layout pass (and avoid double-stepping size springs) when the caller
+    // already ran `layout_view_tree` before `frame()`.
+    laid_out_this_frame: Vec<(usize, u64, u32, u32)>,
 
     // Text measurer for ViewTree layout in builds without the `text` feature,
     // installed via `set_text_measurer`. Text builds measure with the
@@ -880,6 +886,7 @@ impl<'window> Renderer<'window> {
             interaction_state: InteractionContext::new(),
             design_tokens: crate::DesignTokens::default(),
             last_frame_time: None,
+            laid_out_this_frame: Vec::new(),
             #[cfg(not(feature = "text"))]
             text_measurer: None,
             preferences,
@@ -3187,6 +3194,7 @@ impl<'window> Renderer<'window> {
             clear_color,
             time,
             dt,
+            interpolation_alpha: 1.0,
             scene: FrameScene::default(),
             cursor: None, // None means use renderer's internal cursor
             texture: None,
@@ -3286,16 +3294,16 @@ impl<'window> Renderer<'window> {
         self.apply_arrived_fallback_fonts();
 
         #[cfg(feature = "text")]
-        {
+        let result = {
             let text_renderer = self
                 .compositor
                 .text_renderer_mut()
                 .ok_or(crate::layout::LayoutError::TextMeasurerNotAvailable)?;
             self.interaction_state
                 .layout_frame(tree, width, height, dt, text_renderer)
-        }
+        };
         #[cfg(not(feature = "text"))]
-        match self.text_measurer.as_mut() {
+        let result = match self.text_measurer.as_mut() {
             Some(measurer) => self
                 .interaction_state
                 .layout_frame(tree, width, height, dt, measurer),
@@ -3303,7 +3311,38 @@ impl<'window> Renderer<'window> {
                 self.interaction_state
                     .layout_frame(tree, width, height, dt, &mut ZeroTextMeasurer)
             }
+        };
+        if result.is_ok() {
+            let stamp = (
+                std::ptr::from_ref(tree) as usize,
+                tree.rebuild_counter(),
+                width.to_bits(),
+                height.to_bits(),
+            );
+            if !self.laid_out_this_frame.contains(&stamp) {
+                self.laid_out_this_frame.push(stamp);
+            }
         }
+        result
+    }
+
+    pub(super) fn was_laid_out_this_frame(
+        &self,
+        tree: &crate::layout::ViewTree,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let stamp = (
+            std::ptr::from_ref(tree) as usize,
+            tree.rebuild_counter(),
+            width.to_bits(),
+            height.to_bits(),
+        );
+        self.laid_out_this_frame.contains(&stamp)
+    }
+
+    pub(super) fn clear_laid_out_this_frame(&mut self) {
+        self.laid_out_this_frame.clear();
     }
 
     /// Runs text-measured layout on any overlays installed after

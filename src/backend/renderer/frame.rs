@@ -32,6 +32,10 @@ pub struct Frame<'r, 'window> {
     /// Seconds since the previous frame; the size springs of a tree this
     /// frame lays out advance by it.
     pub(super) dt: f32,
+    /// Fixed-timestep interpolation factor (`0.0..=1.0`, default `1.0`) used
+    /// to interpolate scroll offsets in subsequent [`view_tree`](Self::view_tree)
+    /// / [`animated_view_tree`](Self::animated_view_tree) calls.
+    pub(super) interpolation_alpha: f32,
     /// What the frame draws, gathered from its verbs.
     pub(super) scene: FrameScene<'r>,
     pub(super) cursor: Option<&'r CursorPosition>,
@@ -52,15 +56,12 @@ impl<'r, 'window> Frame<'r, 'window> {
     ///
     /// When used with [`view_tree`](Self::view_tree) /
     /// [`animated_view_tree`](Self::animated_view_tree), quads join the
-    /// accumulated scene and are z-sorted with the tree content — this works
-    /// whether `quads()` is called before or after the tree. On a quads-only
-    /// frame, replaces any previously set quads (and borrows the slice
-    /// directly, no copy).
+    /// accumulated scene and composite by `(z, call_order)` with the tree
+    /// content — this works whether `quads()` is called before or after the
+    /// tree. On a quads-only frame, replaces any previously set quads (and
+    /// borrows the slice directly, no copy).
     ///
-    /// On a clipped frame ([`animated_clipped_view_tree`](Self::animated_clipped_view_tree),
-    /// [`clipped_groups`](Self::clipped_groups)) they draw unclipped, after
-    /// the groups' main content. Quads on
-    /// [`RenderLayer::Overlay`](crate::RenderLayer::Overlay) draw
+    /// Quads on [`RenderLayer::Overlay`](crate::RenderLayer::Overlay) draw
     /// above everything on either path.
     #[inline]
     pub fn quads(mut self, quads: &'r [Quad]) -> Self {
@@ -193,22 +194,33 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Renders a ViewTree on the flat (unclipped) path, including both quads
-    /// and positioned text.
+    /// Sets the fixed-timestep interpolation factor (`0.0..=1.0`, default
+    /// `1.0`) used by subsequent [`view_tree`](Self::view_tree) and
+    /// [`animated_view_tree`](Self::animated_view_tree) calls to interpolate
+    /// scroll offsets between engine ticks (e.g.
+    /// [`Engine::interpolation_alpha`](crate::Engine::interpolation_alpha)).
     ///
-    /// Automatically re-layouts the tree before rendering. Accumulates: call
-    /// again to layer another tree on top — trees composite by z-index, with
-    /// later calls drawing above earlier ones at equal z (quads and text alike).
-    /// Each tree gets overlays, RTT compositing for transformed trees, and
-    /// platform cursor/IME capture.
+    /// Call this before [`view_tree`](Self::view_tree) /
+    /// [`animated_view_tree`](Self::animated_view_tree). When omitted, `1.0`
+    /// renders the latest scroll offset directly.
+    #[inline]
+    #[must_use]
+    pub fn interpolation_alpha(mut self, alpha: f32) -> Self {
+        self.interpolation_alpha = alpha;
+        self
+    }
+
+    /// Renders a ViewTree on the unified clipped path, including quads,
+    /// positioned text, `Overflow::Hidden` / `Overflow::Scroll` clipping (rect
+    /// and rounded), `clip_shape`, `alpha_mask`, and `filter` effects.
     ///
-    /// **Flat-path scope:** this method does not apply `Overflow::Hidden` /
-    /// `Overflow::Scroll` clipping (rect or rounded), `clip_shape`,
-    /// `alpha_mask`, or `filter` effects (`filter` drops are counted in
-    /// [`FidelityReport`](crate::FidelityReport) as
-    /// [`Dropped::FlatPathFilter`](crate::Dropped::FlatPathFilter)). Use
-    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) when
-    /// your tree uses clipping, masks, filters, or scroll containers.
+    /// Automatically lays out the tree before rendering (skipping a redundant
+    /// pass if [`Renderer::layout_view_tree`] already laid out this exact tree
+    /// for the current frame). Accumulates: call again to layer another tree on
+    /// top — trees composite by `(z, call_order)`, with later calls drawing
+    /// above earlier ones at equal z (quads and text alike). Each tree gets
+    /// overlays, screen transitions, shared-element morphs, RTT compositing for
+    /// transformed trees, and platform cursor/IME capture.
     ///
     /// For interactive UIs with hover/press/focus styles, use
     /// [`animated_view_tree`](Self::animated_view_tree) instead.
@@ -233,28 +245,28 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Renders a ViewTree with animated interactive styles on the flat
-    /// (unclipped) path.
+    /// Renders a ViewTree with animated interactive styles on the unified
+    /// clipped path.
     ///
-    /// This is the flat-path method for interactive UIs without clipping,
-    /// masks, or filters. It automatically:
-    /// 1. Re-layouts the tree (handles resize, text measurement)
+    /// This is the primary method for interactive UIs (including clipping,
+    /// masks, filters, scroll containers, and cached scroll layers). It
+    /// automatically:
+    /// 1. Lays out the tree if not already laid out this frame
     /// 2. Applies interactive style transitions (hover, focus, pressed)
-    /// 3. Generates render data for the frame
-    /// 4. Pushes the accessibility tree to the OS (desktop AccessKit bridge)
+    /// 3. Generates clipped render data using the frame's
+    ///    [`interpolation_alpha`](Self::interpolation_alpha) (default `1.0`)
+    /// 4. Pushes the accessibility tree to the OS (desktop AccessKit / web ARIA)
     ///
     /// Accumulates: call again to layer another tree on top — trees composite
-    /// by z-index, with later calls drawing above earlier ones at equal z
-    /// (quads and text alike). Like [`view_tree`](Self::view_tree), this does
-    /// not apply `Overflow::Hidden` / `Overflow::Scroll` clipping,
-    /// `clip_shape`, `alpha_mask`, or `filter` effects — use
-    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) for
-    /// trees that need them.
+    /// by `(z, call_order)`, with later calls drawing above earlier ones at
+    /// equal z (quads and text alike).
     ///
     /// # Example
     ///
     /// ```ignore
+    /// let alpha = engine.interpolation_alpha();
     /// renderer.frame(clear_color, time)?
+    ///     .interpolation_alpha(alpha)
     ///     .animated_view_tree(&mut view_tree)
     ///     .present()?;
     /// ```
@@ -264,14 +276,14 @@ impl<'r, 'window> Frame<'r, 'window> {
         self
     }
 
-    /// Accumulates one ViewTree into the frame: layout, then (animated only)
-    /// accessibility and the frame's time, then the tree's content.
-    ///
-    /// Every tree verb funnels through here, so a lone tree and the Nth
-    /// layered tree take the same path with the same capabilities.
+    /// Accumulates one ViewTree into the frame: layout (if not already laid out
+    /// this frame), then (animated only) accessibility and the frame's time,
+    /// then the tree's clipped content.
     fn accumulate_tree(&mut self, tree: &mut crate::layout::ViewTree, animated: bool) {
         let (w, h) = self.renderer.size();
-        if let Err(e) = self.renderer.layout_view_tree(tree, w, h, self.dt) {
+        if !self.renderer.was_laid_out_this_frame(tree, w, h)
+            && let Err(e) = self.renderer.layout_view_tree(tree, w, h, self.dt)
+        {
             let verb = if animated {
                 "animated_view_tree"
             } else {
@@ -289,8 +301,11 @@ impl<'r, 'window> Frame<'r, 'window> {
 
         self.scene.add_tree(
             &mut self.renderer.compositor,
-            &self.renderer.interaction_state,
-            tree,
+            &mut self.renderer.interaction_state,
+            ClippedTree::Cached {
+                tree,
+                alpha: self.interpolation_alpha,
+            },
             animated,
         );
     }
@@ -356,51 +371,6 @@ impl<'r, 'window> Frame<'r, 'window> {
                 tracing::warn!(%error, "web accessibility tree not published");
             }
         }
-    }
-
-    /// Like [`animated_view_tree`](Self::animated_view_tree), but with scissor-based
-    /// clipping for views with `Overflow::Hidden`.
-    ///
-    /// Use this when your ViewTree contains elements that need overflow clipping,
-    /// such as scroll containers or virtualized lists.
-    ///
-    /// # Arguments
-    ///
-    /// * `tree` - The ViewTree to render
-    /// * `alpha` - Interpolation factor (0.0-1.0) from [`Engine::interpolation_alpha`](crate::Engine::interpolation_alpha).
-    ///   Used to interpolate scroll offsets for smooth scrolling.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // In your render loop:
-    /// engine.update_timing();
-    /// while engine.consume_tick() {
-    ///     engine.tick_view_tree_animations(&mut view_tree);
-    ///     // Update scroll physics, then:
-    ///     view_tree.set_scroll_offset_by_key("content", 0.0, -offset);
-    /// }
-    ///
-    /// let alpha = engine.interpolation_alpha();
-    /// renderer.frame(clear_color, time)?
-    ///     .animated_clipped_view_tree(&mut view_tree, alpha)
-    ///     .present()?;
-    /// ```
-    #[must_use]
-    pub fn animated_clipped_view_tree(
-        mut self,
-        tree: &mut crate::layout::ViewTree,
-        alpha: f32,
-    ) -> Self {
-        self.sync_accessibility(tree);
-        // Continuous animations evaluate at the frame's time.
-        self.renderer.interaction_state.set_time(self.time);
-        self.scene.clipped_tree(
-            &mut self.renderer.compositor,
-            &mut self.renderer.interaction_state,
-            ClippedTree::Cached { tree, alpha },
-        );
-        self
     }
 
     /// Adds pre-rendered text instances to the frame.
@@ -539,6 +509,7 @@ impl<'r, 'window> Frame<'r, 'window> {
             frame = self.renderer.compositor.frame_number
         )
         .entered();
+        self.renderer.clear_laid_out_this_frame();
 
         // Fallback fonts that finished fetching since the last frame load
         // before any shaping, so this frame renders with the new coverage.

@@ -1,7 +1,7 @@
 //! Shared-element transitions: hero morphs across a rebuild and a screen push.
 //!
 //! Frames of the card → detail morph, rendered through
-//! `render_clipped_view_tree` (the path with the rounded morph clip and the
+//! `HeadlessFrame::animated_view_tree` (the path with the rounded morph clip and the
 //! shared-element phase) while `update_shared_transition` drives the spring
 //! as the frame loop does.
 //!
@@ -140,7 +140,9 @@ fn hero_rebuild(ctx: &mut HeadlessContext, from: View, to: View) -> ViewTree {
     tree.set_root(to).expect("set_root");
     hero_layout(ctx, &mut tree);
     let _ = ctx
-        .render_clipped_view_tree(&tree, HERO_CLEAR)
+        .frame(HERO_CLEAR)
+        .animated_view_tree(&tree)
+        .render()
         .expect("warm render");
     warm_cache(ctx, &mut tree);
     tree
@@ -219,7 +221,9 @@ impl HeroFrame {
     /// Renders `tree` and reads its flight.
     fn render(ctx: &mut HeadlessContext, tree: &ViewTree) -> Self {
         let pixels = ctx
-            .render_clipped_view_tree(tree, HERO_CLEAR)
+            .frame(HERO_CLEAR)
+            .animated_view_tree(tree)
+            .render()
             .expect("render");
         let transition = tree
             .shared_transition()

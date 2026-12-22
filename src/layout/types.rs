@@ -286,8 +286,6 @@ pub(crate) struct SceneDrops {
     /// Filtered elements inside a filtered ancestor: each renders as its own
     /// layer, which the ancestor's filter never reaches.
     pub(crate) nested_filters: usize,
-    /// Filtered elements in a flat walk, which applies no filters.
-    pub(crate) flat_filters: usize,
 }
 
 /// Opacity at or above which a fading subtree is not worth a layer: the fade
@@ -386,6 +384,10 @@ pub struct ScrollContainerInfo {
     /// Nested filters encountered while walking this container's children, so
     /// the compositor can preserve `Dropped::NestedFilter` on cached blit hits.
     pub(crate) nested_filters: usize,
+    /// Monotone frame submission order of the tree that produced this container
+    /// (`0` for single-tree frames), used to break equal-`z` ties across
+    /// layered trees and quads on the clipped path.
+    pub(crate) call_order: u32,
 }
 
 /// A group of quads sharing a clip region.
@@ -443,19 +445,24 @@ pub struct ClippedQuadGroup {
     /// invalidated by post-walk quad mutation).
     #[doc(hidden)]
     pub prelowered: Vec<Option<crate::backend::buffers::QuadInstance>>,
+    /// Monotone frame submission order (`0` for single-tree frames), used to
+    /// break equal-`z` ties across layered trees and quads on the clipped path.
+    pub(crate) call_order: u32,
 }
 
 impl ClippedQuadGroup {
     /// A clipped frame's flat quads — those added beside its tree rather than
-    /// generated from it — as one unclipped group, z-sorted as the flat path
-    /// sorts them (stable, so equal z keeps call order). No quads, no group.
-    pub(crate) fn unclipped(mut quads: Vec<Quad>) -> Option<Self> {
+    /// generated from it — as one unclipped group tagged with its frame
+    /// submission `call_order`, z-sorted (stable, so equal z keeps call order).
+    /// No quads, no group.
+    pub(crate) fn unclipped_with_order(mut quads: Vec<Quad>, call_order: u32) -> Option<Self> {
         if quads.is_empty() {
             return None;
         }
         quads.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
         Some(Self {
             quads,
+            call_order,
             ..Default::default()
         })
     }
@@ -1134,7 +1141,7 @@ mod tests {
             Quad::new().z(2.0).at(2.0, 0.0),
         ];
 
-        let joined = ClippedQuadGroup::unclipped(flat).expect("quads make a group");
+        let joined = ClippedQuadGroup::unclipped_with_order(flat, 0).expect("quads make a group");
 
         assert_eq!(joined.clip_rect, None);
         assert_eq!(joined.overlay_index, None);
@@ -1148,7 +1155,7 @@ mod tests {
 
     #[test]
     fn no_flat_quads_make_no_group() {
-        assert!(ClippedQuadGroup::unclipped(Vec::new()).is_none());
+        assert!(ClippedQuadGroup::unclipped_with_order(Vec::new(), 0).is_none());
     }
 
     #[test]

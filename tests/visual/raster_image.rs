@@ -308,7 +308,7 @@ fn raster_image_fades_under_every_opacity_channel() {
         ));
     }
     let pixels = ctx
-        .render_clipped_view_tree(&fade_tree, wgpu::Color::BLACK)
+        .render_view_tree(&fade_tree, wgpu::Color::BLACK)
         .expect("frame renders");
     let frame = Frame::new(pixels, FADE_W, FADE_H);
     frame.capture("raster_image/opacity_channels");
@@ -372,7 +372,7 @@ fn raster_image_fades_under_every_opacity_channel() {
             .child(icon(0.5));
         let icon_tree = tree(&mut ctx, icon_root, ICON_W, ICON_H);
         let pixels = ctx
-            .render_clipped_view_tree(&icon_tree, wgpu::Color::BLACK)
+            .render_view_tree(&icon_tree, wgpu::Color::BLACK)
             .expect("frame renders");
         let icon_frame = Frame::new(crop(&pixels, FADE_W, ICON_W, ICON_H), ICON_W, ICON_H);
         icon_frame.capture("raster_image/template_opacity");

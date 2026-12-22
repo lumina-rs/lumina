@@ -359,7 +359,7 @@ impl App for ClipShapeApp {
         frame
             .renderer
             .frame(clear_color, 0.0)?
-            .animated_clipped_view_tree(&mut tree, 0.0)
+            .animated_view_tree(&mut tree)
             .present()?;
         Ok(())
     }

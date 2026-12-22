@@ -40,7 +40,7 @@ fn render_view_hidpi(width: u32, height: u32, scale: f32, root: View) -> Frame {
     tree.compute_layout(width as f32, height as f32)
         .expect("layout");
     let px = ctx
-        .render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+        .render_view_tree(&tree, wgpu::Color::BLACK)
         .expect("render");
     Frame::new(px, pw, ph)
 }

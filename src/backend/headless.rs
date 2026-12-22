@@ -1585,11 +1585,12 @@ impl HeadlessContext {
             scene: FrameScene::default(),
             clear_color,
             time: 0.0,
+            interpolation_alpha: 1.0,
             cursor: None,
         }
     }
 
-    /// Renders one laid-out tree as
+    /// Renders one laid-out tree on the unified clipped path as
     /// [`HeadlessFrame::view_tree`] does, and returns the pixels as RGBA
     /// bytes.
     ///
@@ -1602,23 +1603,6 @@ impl HeadlessContext {
         clear_color: wgpu::Color,
     ) -> Result<Vec<u8>, HeadlessError> {
         self.frame(clear_color).view_tree(tree).render()
-    }
-
-    /// Renders one laid-out tree on the clipped path, as
-    /// [`HeadlessFrame::animated_clipped_view_tree`] does at alpha 0, and
-    /// returns the pixels as RGBA bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`HeadlessError`] if the frame could not be drawn or read back.
-    pub fn render_clipped_view_tree(
-        &mut self,
-        tree: &ViewTree,
-        clear_color: wgpu::Color,
-    ) -> Result<Vec<u8>, HeadlessError> {
-        self.frame(clear_color)
-            .animated_clipped_view_tree(tree, 0.0)
-            .render()
     }
 
     /// Renders pre-built [`ClippedQuadGroup`](crate::layout::ClippedQuadGroup)s
@@ -1655,6 +1639,7 @@ pub struct HeadlessFrame<'c> {
     scene: FrameScene<'c>,
     clear_color: wgpu::Color,
     time: f64,
+    interpolation_alpha: f32,
     cursor: Option<&'c crate::backend::CursorPosition>,
 }
 
@@ -1664,54 +1649,49 @@ impl<'c> HeadlessFrame<'c> {
         self.time = time;
         self
     }
-    /// Adds a laid-out tree on the flat (unclipped) path, as
-    /// [`Frame::view_tree`](crate::Frame::view_tree) does: its content (or,
-    /// when its transform draws it as one image, that image), then its screen
-    /// transition, shared-element morphs and overlays above it. Trees
-    /// accumulate, later calls drawing above earlier ones at equal z (quads
-    /// and text alike).
-    ///
-    /// Does not apply `Overflow::Hidden` / `Overflow::Scroll` clipping (rect
-    /// or rounded), `clip_shape`, `alpha_mask`, or `filter` effects — use
-    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) for
-    /// trees that need them.
+
+    /// Sets the fixed-timestep interpolation factor (`0.0..=1.0`, default
+    /// `1.0`) used by subsequent [`view_tree`](Self::view_tree) and
+    /// [`animated_view_tree`](Self::animated_view_tree) calls to interpolate
+    /// scroll offsets between ticks.
+    pub fn interpolation_alpha(mut self, alpha: f32) -> Self {
+        self.interpolation_alpha = alpha;
+        self
+    }
+
+    /// Adds a laid-out tree on the unified clipped path, as
+    /// [`Frame::view_tree`](crate::Frame::view_tree) does: `Overflow::Hidden` /
+    /// `Overflow::Scroll` clipping (rect and rounded), `clip_shape`,
+    /// `alpha_mask`, `filter` effects, transformed-tree RTT compositing, screen
+    /// transitions, shared-element morphs, and overlays. Trees accumulate in
+    /// `(z, call_order)` order, later calls drawing above earlier ones at equal
+    /// z (quads and text alike).
     pub fn view_tree(mut self, tree: &ViewTree) -> Self {
         self.scene.add_tree(
             &mut self.ctx.compositor,
-            &self.ctx.interaction_state,
-            tree,
+            &mut self.ctx.interaction_state,
+            ClippedTree::Uncached {
+                tree,
+                alpha: self.interpolation_alpha,
+            },
             false,
         );
         self
     }
 
-    /// Adds a laid-out tree on the flat (unclipped) path as
-    /// [`view_tree`](Self::view_tree) does, with the hover, press and focus
+    /// Adds a laid-out tree on the unified clipped path as
+    /// [`view_tree`](Self::view_tree) does, with the hover, press, and focus
     /// styles of the context's interaction state — as
     /// [`Frame::animated_view_tree`](crate::Frame::animated_view_tree) does.
-    /// Does not apply clipping, masks, or filters; use
-    /// [`animated_clipped_view_tree`](Self::animated_clipped_view_tree) when
-    /// those are needed.
     pub fn animated_view_tree(mut self, tree: &ViewTree) -> Self {
         self.scene.add_tree(
             &mut self.ctx.compositor,
-            &self.ctx.interaction_state,
-            tree,
-            true,
-        );
-        self
-    }
-
-    /// Makes a laid-out tree the frame's clipped content, as
-    /// [`Frame::animated_clipped_view_tree`](crate::Frame::animated_clipped_view_tree)
-    /// does: `Overflow::Hidden` clipping, with its screen transition,
-    /// shared-element morphs and overlays drawn in phases above it. `alpha`
-    /// places scroll offsets between engine ticks.
-    pub fn animated_clipped_view_tree(mut self, tree: &ViewTree, alpha: f32) -> Self {
-        self.scene.clipped_tree(
-            &mut self.ctx.compositor,
             &mut self.ctx.interaction_state,
-            ClippedTree::Uncached { tree, alpha },
+            ClippedTree::Uncached {
+                tree,
+                alpha: self.interpolation_alpha,
+            },
+            true,
         );
         self
     }
@@ -1789,6 +1769,7 @@ impl<'c> HeadlessFrame<'c> {
             clear_color,
             time,
             cursor,
+            interpolation_alpha: _,
         } = self;
         if let Some(ref mut timestamps) = ctx.compositor.gpu_timestamps {
             timestamps.begin_frame(&ctx.device, &ctx.queue);

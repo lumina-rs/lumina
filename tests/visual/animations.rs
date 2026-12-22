@@ -437,13 +437,17 @@ fn size_transition_springs_the_fill_width() {
         }
         let name = format!("animations/size_transition_width_{frame:02}");
         let animated = ctx
-            .render_clipped_view_tree(&tree, wgpu::Color::WHITE)
+            .frame(wgpu::Color::WHITE)
+            .animated_view_tree(&tree)
+            .render()
             .expect("render");
         let mut still =
             ViewTree::new(size_transition_track(Style::new().width(width), false)).expect("tree");
         still.compute_layout(300.0, 60.0).expect("layout");
         let at_width = ctx
-            .render_clipped_view_tree(&still, wgpu::Color::WHITE)
+            .frame(wgpu::Color::WHITE)
+            .animated_view_tree(&still)
+            .render()
             .expect("render");
         compare_renders(&name, &at_width, &animated, 300, 60, Fuzz::EXACT)
             .expect("the fill is drawn at its laid-out width");

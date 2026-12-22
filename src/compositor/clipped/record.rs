@@ -1665,7 +1665,10 @@ impl Compositor {
                 .iter()
                 .find(|sc| sc.key == key)
                 .map(|sc| {
-                    crate::compositor::z_band::band_of(&prepared.phases.phase_cuts.main, sc.z)
+                    crate::compositor::z_band::band_of(
+                        &prepared.phases.phase_cuts.main,
+                        crate::compositor::z_band::ZOrder::new(sc.z, sc.call_order),
+                    )
                 })
                 .unwrap_or(0)
         };

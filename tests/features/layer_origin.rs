@@ -89,11 +89,11 @@ fn slide(from: (f32, f32), to: (f32, f32)) -> (Vec<u8>, (u32, u32)) {
     let mut ctx = context();
     let blurred = |at| filtered_box(at, (100.0, 60.0), RED, Filter::Blur(2.0));
 
-    ctx.render_clipped_view_tree(&laid_out(blurred(from)), CLEAR)
+    ctx.render_view_tree(&laid_out(blurred(from)), CLEAR)
         .expect("first frame");
     ctx.compositor_mut().take_layer_filter_cache_stats();
     let pixels = ctx
-        .render_clipped_view_tree(&laid_out(blurred(to)), CLEAR)
+        .render_view_tree(&laid_out(blurred(to)), CLEAR)
         .expect("second frame");
     (pixels, ctx.compositor_mut().take_layer_filter_cache_stats())
 }
@@ -139,7 +139,7 @@ fn a_drop_shadow_cast_from_past_the_left_edge_draws() {
     );
 
     let pixels = ctx
-        .render_clipped_view_tree(&laid_out(shadowed), CLEAR)
+        .render_view_tree(&laid_out(shadowed), CLEAR)
         .expect("render");
     let cast_from_off_screen = (72..98).flat_map(|x| (46..74).map(move |y| (x, y)));
     assert_all(&pixels, cast_from_off_screen, GREEN);

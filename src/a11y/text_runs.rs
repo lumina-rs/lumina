@@ -753,7 +753,7 @@ mod tests {
                         .text_edit_info(Some(caret)),
                 )
         };
-        for clipped in [false, true] {
+        for animated in [false, true] {
             let mut ctx = pollster::block_on(HeadlessContext::new(
                 HeadlessConfig::new(200, 80).with_text(),
             ))
@@ -776,8 +776,10 @@ mod tests {
                 for overlay in tree.overlays_mut() {
                     overlay.animation_progress = 1.0;
                 }
-                let drawn = if clipped {
-                    ctx.render_clipped_view_tree(&tree, wgpu::Color::BLACK)
+                let drawn = if animated {
+                    ctx.frame(wgpu::Color::BLACK)
+                        .animated_view_tree(&tree)
+                        .render()
                 } else {
                     ctx.render_view_tree(&tree, wgpu::Color::BLACK)
                 };
@@ -792,7 +794,7 @@ mod tests {
                 for (layer, field, text) in fields {
                     let edit_text = edit_text_of(layer, field).expect("the field holds edit text");
                     let layout = layouts.get(&edit_text).unwrap_or_else(|| {
-                        panic!("frame {frame}, clipped {clipped}, layer {layer:?}: not recorded")
+                        panic!("frame {frame}, animated {animated}, layer {layer:?}: not recorded")
                     });
                     assert_eq!(layout.text, text);
                     assert_eq!(layout.selection, Some((3, 3)));

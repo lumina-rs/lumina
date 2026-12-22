@@ -131,12 +131,15 @@ impl Compositor {
         // between that phase's quad bands k and k+1. One band (everything in
         // band 0) when the phase has no cuts — the unbanded structure.
         let band_partition = |items: Vec<crate::compositor::state::QueuedText>,
-                              cuts: &[f32]|
+                              cuts: &[crate::compositor::z_band::ZOrder]|
          -> Vec<Vec<crate::compositor::state::QueuedText>> {
             let mut bands: Vec<Vec<_>> = (0..=cuts.len()).map(|_| Vec::new()).collect();
             for t in items {
                 // band_of returns at most cuts.len(), the last band's index.
-                let band = crate::compositor::z_band::band_of(cuts, t.z_index) as usize;
+                let band = crate::compositor::z_band::band_of(
+                    cuts,
+                    crate::compositor::z_band::ZOrder::new(t.z_index, t.call_order),
+                ) as usize;
                 if let Some(bucket) = bands.get_mut(band) {
                     bucket.push(t);
                 }
@@ -175,7 +178,11 @@ impl Compositor {
                 // queue order at equal z, as the flat path sorts.
                 let mut in_z_order: Vec<&crate::compositor::state::QueuedText> =
                     items.iter().collect();
-                in_z_order.sort_by(|a, b| a.z_index.total_cmp(&b.z_index));
+                in_z_order.sort_by(|a, b| {
+                    a.z_index
+                        .total_cmp(&b.z_index)
+                        .then_with(|| a.call_order.cmp(&b.call_order))
+                });
                 let mut band = BandText::default();
 
                 for text in in_z_order {

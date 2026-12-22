@@ -212,7 +212,12 @@ impl Compositor {
             scroll_containers
                 .iter()
                 .find(|sc| sc.key == key)
-                .map(|sc| crate::compositor::z_band::band_of(&phase_cuts.main, sc.z))
+                .map(|sc| {
+                    crate::compositor::z_band::band_of(
+                        &phase_cuts.main,
+                        crate::compositor::z_band::ZOrder::new(sc.z, sc.call_order),
+                    )
+                })
                 .unwrap_or(0)
         };
         let fresh_scroll_origins: HashMap<&str, [f32; 2]> = scroll_rtt_targets
@@ -2468,6 +2473,7 @@ mod tests {
             z: 0.0,
             clip_rounded_rect: None,
             nested_filters: 0,
+            call_order: 0,
         };
         let scroll_targets = vec![(
             "scroller".to_string(),
@@ -2706,6 +2712,7 @@ mod tests {
             z: 0.0,
             clip_rounded_rect: None,
             nested_filters: 0,
+            call_order: 0,
         };
         let scroll_targets = vec![(
             "scroller".to_string(),

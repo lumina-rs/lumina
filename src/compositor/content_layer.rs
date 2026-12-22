@@ -1728,6 +1728,7 @@ mod tests {
             z: 0.0,
             clip_rounded_rect: None,
             nested_filters: 0,
+            call_order: 0,
         }
     }
 

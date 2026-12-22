@@ -45,7 +45,7 @@ one-frame settle, no ambient rasterizer, no build-time renderer access.
 - Runner: after `renderer.layout_view_tree(tree, w, h, dt)`, before the frame's
   `view_tree` walk (app.rs).
 - Golden harness: after `view_to_tree` (which lays out) at scale 1.0, before
-  `render_clipped_view_tree`.
+  `frame(...).animated_view_tree(...)` / `render_view_tree`.
 
 ## Consumer (lumina-ui)
 

@@ -206,7 +206,7 @@ impl App for VibrantViewApp {
         frame
             .renderer
             .frame(clear, frame.time)?
-            .animated_clipped_view_tree(&mut tree, 0.0)
+            .animated_view_tree(&mut tree)
             .present()?;
         Ok(())
     }

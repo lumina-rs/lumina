@@ -43,6 +43,7 @@ struct ConvertedGroup {
     scroll_container_key: Option<std::sync::Arc<str>>,
     filter: Option<FilterLayer>,
     isolated_layer: Option<IsolatedLayer>,
+    call_order: u32,
 }
 
 /// Phase counts and z-band cut positions derived from the frame's groups and text.
@@ -367,12 +368,15 @@ impl Compositor {
             .any(|g| g.shared_element);
         let num_shared_phases = usize::from(has_shared_phase);
 
-        let container_z: Vec<f32> = scroll_containers.iter().map(|sc| sc.z).collect();
+        let container_orders: Vec<crate::compositor::z_band::ZOrder> = scroll_containers
+            .iter()
+            .map(|sc| crate::compositor::z_band::ZOrder::new(sc.z, sc.call_order))
+            .collect();
         #[cfg(feature = "text")]
         let phase_cuts = compute_phase_cuts(
             &self.state.text.queued_text,
             groups,
-            &container_z,
+            &container_orders,
             num_screen_layers,
             has_shared_phase,
             overlays,
@@ -380,11 +384,15 @@ impl Compositor {
         #[cfg(not(feature = "text"))]
         let phase_cuts = PhaseCuts {
             main: crate::compositor::z_band::compute_cuts(
-                container_z.iter().copied(),
+                container_orders.iter().copied(),
                 groups
                     .iter()
                     .filter(|g| is_main_phase_group(g))
-                    .flat_map(|g| kept_quads(g).map(|q| q.position[2])),
+                    .flat_map(|g| {
+                        kept_quads(g).map(move |q| {
+                            crate::compositor::z_band::ZOrder::new(q.position[2], g.call_order)
+                        })
+                    }),
             ),
             screen: Vec::new(),
             shared: Vec::new(),
@@ -666,6 +674,7 @@ impl Compositor {
                     cuts,
                     group.filter.is_some(),
                     group.isolated_layer.is_some(),
+                    group.call_order,
                     &instances,
                 );
 
@@ -673,7 +682,13 @@ impl Compositor {
                     let mut buckets: BTreeMap<u32, Vec<QuadInstance>> = BTreeMap::new();
                     for inst in instances {
                         buckets
-                            .entry(crate::compositor::z_band::band_of(cuts, inst.position[2]))
+                            .entry(crate::compositor::z_band::band_of(
+                                cuts,
+                                crate::compositor::z_band::ZOrder::new(
+                                    inst.position[2],
+                                    group.call_order,
+                                ),
+                            ))
                             .or_default()
                             .push(inst);
                     }
@@ -689,6 +704,7 @@ impl Compositor {
                             scroll_container_key: group.scroll_container_key.clone(),
                             filter: filter.clone(),
                             isolated_layer: group.isolated_layer.clone(),
+                            call_order: group.call_order,
                         });
                     }
                 } else {
@@ -703,6 +719,7 @@ impl Compositor {
                         scroll_container_key: group.scroll_container_key.clone(),
                         filter: filter.clone(),
                         isolated_layer: group.isolated_layer.clone(),
+                        call_order: group.call_order,
                     });
                 }
             }
@@ -956,7 +973,10 @@ impl Compositor {
                     cg.scroll_container_key.as_deref(),
                 );
                 if !cuts.is_empty() && raw_min_z.is_finite() {
-                    crate::compositor::z_band::band_of(cuts, raw_min_z)
+                    crate::compositor::z_band::band_of(
+                        cuts,
+                        crate::compositor::z_band::ZOrder::new(raw_min_z, cg.call_order),
+                    )
                 } else {
                     0
                 }
@@ -1206,7 +1226,10 @@ impl Compositor {
                             .get(scroll_key.as_ref())
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        let band = crate::compositor::z_band::band_of(cuts, text.z_index) as usize;
+                        let band = crate::compositor::z_band::band_of(
+                            cuts,
+                            crate::compositor::z_band::ZOrder::new(text.z_index, text.call_order),
+                        ) as usize;
                         let bands = scroll_buckets
                             .entry(scroll_key.as_ref().to_owned())
                             .or_insert_with(|| {
@@ -2013,7 +2036,10 @@ fn promote_post_split_rounded_masks<'a>(
             cg.shared_element,
             cg.scroll_container_key.as_deref(),
         );
-        let z_band = crate::compositor::z_band::band_of(cuts, cg.instances[0].position[2]);
+        let z_band = crate::compositor::z_band::band_of(
+            cuts,
+            crate::compositor::z_band::ZOrder::new(cg.instances[0].position[2], cg.call_order),
+        );
         let key: SplitClusterKey = (
             mask.bounds.map(f32::to_bits),
             mask.corner_radii.map(f32::to_bits),
@@ -2247,6 +2273,7 @@ fn promote_post_split_rounded_masks<'a>(
                 scroll_container_key: template.scroll_container_key.clone(),
                 filter: template.filter.clone(),
                 isolated_layer: template.isolated_layer.clone(),
+                call_order: template.call_order,
             }
         };
 
@@ -2269,17 +2296,23 @@ fn promote_post_split_rounded_masks<'a>(
 /// cannot split. Alpha-masked rounded clips (e.g. rounded cards/artboards)
 /// can split cleanly because each band reapplies the same mask region.
 fn group_straddles_z_band(
-    cuts: &[f32],
+    cuts: &[crate::compositor::z_band::ZOrder],
     has_filter: bool,
     has_isolated_layer: bool,
+    call_order: u32,
     instances: &[QuadInstance],
 ) -> bool {
     if cuts.is_empty() || has_filter || has_isolated_layer {
         return false;
     }
     instances.windows(2).any(|w| {
-        crate::compositor::z_band::band_of(cuts, w[0].position[2])
-            != crate::compositor::z_band::band_of(cuts, w[1].position[2])
+        crate::compositor::z_band::band_of(
+            cuts,
+            crate::compositor::z_band::ZOrder::new(w[0].position[2], call_order),
+        ) != crate::compositor::z_band::band_of(
+            cuts,
+            crate::compositor::z_band::ZOrder::new(w[1].position[2], call_order),
+        )
     })
 }
 
@@ -2298,12 +2331,12 @@ mod tests {
         // A rounded container (alpha_mask) with z=0 page quads and z=21/22
         // modal overlay quads around a scroll-container cut at z=0.0 must
         // split so the overlay paints in band 1 above the scroll container.
-        let cuts = [0.0_f32];
+        let cuts = [crate::compositor::z_band::ZOrder::new(0.0, 0)];
         let instances = [quad_at_z(0.0), quad_at_z(21.0), quad_at_z(22.0)];
-        assert!(group_straddles_z_band(&cuts, false, false, &instances));
+        assert!(group_straddles_z_band(&cuts, false, false, 0, &instances));
         // Filter and isolated layers stay atomic.
-        assert!(!group_straddles_z_band(&cuts, true, false, &instances));
-        assert!(!group_straddles_z_band(&cuts, false, true, &instances));
+        assert!(!group_straddles_z_band(&cuts, true, false, 0, &instances));
+        assert!(!group_straddles_z_band(&cuts, false, true, 0, &instances));
     }
 
     fn rounded_mask(bounds: [f32; 4], radii: [f32; 4], feather: f32) -> AlphaMaskRegion {
@@ -2517,6 +2550,7 @@ mod tests {
             scroll_container_key: None,
             filter: None,
             isolated_layer: None,
+            call_order: 0,
         }];
 
         let empty_cuts = PhaseCuts {

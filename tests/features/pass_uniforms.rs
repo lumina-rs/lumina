@@ -166,7 +166,7 @@ fn every_vibrant_label_draws_with_its_own_colours() {
     tree.compute_layout_with_text(W as f32, H as f32, measurer)
         .expect("layout");
     let pixels = ctx
-        .render_clipped_view_tree(&tree, CLEAR)
+        .render_view_tree(&tree, CLEAR)
         .expect("every label draws");
 
     let wrong: Vec<(usize, [u8; 3])> = (0..COLUMNS * ROWS)

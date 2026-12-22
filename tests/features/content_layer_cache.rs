@@ -1726,17 +1726,13 @@ fn cached_scroll_container_filter_blur_and_text_match_direct_render_at_1x_and_2x
             if scroll_y != 0.0 {
                 tree.set_scroll_offset_by_key("filter-scroll-viewport", 0.0, scroll_y);
             }
-            let frame1 = ctx
-                .render_clipped_view_tree(&tree, CLEAR)
-                .expect("frame 1 render");
+            let frame1 = ctx.render_view_tree(&tree, CLEAR).expect("frame 1 render");
             assert!(
                 ctx.last_fidelity_report().is_complete(),
                 "scroll filter frame 1 dropped content: {}",
                 ctx.last_fidelity_report()
             );
-            let frame2 = ctx
-                .render_clipped_view_tree(&tree, CLEAR)
-                .expect("frame 2 render");
+            let frame2 = ctx.render_view_tree(&tree, CLEAR).expect("frame 2 render");
             assert!(
                 ctx.last_fidelity_report().is_complete(),
                 "scroll filter frame 2 dropped content: {}",
@@ -1820,7 +1816,7 @@ fn cached_scroll_container_emptying_drops_stale_rtt_instead_of_blitting() {
     let mut tree = ViewTree::new(build(true)).expect("tree");
     tree.compute_layout(W as f32, H as f32).expect("layout 1");
     let frame_populated = ctx
-        .render_clipped_view_tree(&tree, clear)
+        .render_view_tree(&tree, clear)
         .expect("render populated");
 
     // Sanity check: the red item actually rendered inside the scroll viewport.
@@ -1834,11 +1830,9 @@ fn cached_scroll_container_emptying_drops_stale_rtt_instead_of_blitting() {
     // Rebuild with empty scroll content under the same key.
     tree.set_root(build(false)).expect("set_root empty");
     tree.compute_layout(W as f32, H as f32).expect("layout 2");
-    let frame_empty = ctx
-        .render_clipped_view_tree(&tree, clear)
-        .expect("render empty");
+    let frame_empty = ctx.render_view_tree(&tree, clear).expect("render empty");
     let frame_empty_idle = ctx
-        .render_clipped_view_tree(&tree, clear)
+        .render_view_tree(&tree, clear)
         .expect("render empty idle");
 
     // Reference: fresh empty tree with no prior cache.
@@ -1848,7 +1842,7 @@ fn cached_scroll_container_emptying_drops_stale_rtt_instead_of_blitting() {
         .compute_layout(W as f32, H as f32)
         .expect("fresh layout");
     let expected_empty = fresh_ctx
-        .render_clipped_view_tree(&fresh_tree, clear)
+        .render_view_tree(&fresh_tree, clear)
         .expect("render fresh empty");
 
     crate::common::assert_renders_agree(
