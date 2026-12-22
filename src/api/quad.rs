@@ -876,8 +876,9 @@ impl Quad {
         } else if self.style.backdrop || has_displacement {
             flags |= QuadInstance::FLAG_NEEDS_BACKDROP;
         }
-        // Set vertex count for polygon shapes
-        let vertex_count = shape.vertex_count();
+        // Set saturating vertex count hint in flags (full u32 vertex_count lives
+        // in PolygonRecord on the GPU so >255-vertex polygons/polylines never wrap).
+        let vertex_count = shape.vertex_count().min(u8::MAX as usize);
         if vertex_count > 0 {
             flags |= (vertex_count as u32) << QuadInstance::FLAG_VERTEX_COUNT_SHIFT;
         }

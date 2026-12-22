@@ -76,7 +76,7 @@ fn quad(placed: &Placed, color: Color, polygon: u32) -> QuadInstance {
         .corner_radii(placed.radii)
         .with_shape_type(placed.shape.shape_type_id())
         .with_polygon(polygon)
-        .with_vertex_count(placed.shape.vertex_count() as u8)
+        .with_vertex_count(placed.shape.vertex_count().min(u8::MAX as usize) as u8)
 }
 
 /// A line of mirror symmetry on the pixel grid.
@@ -643,7 +643,7 @@ fn polylines() -> [(Placed, Color, &'static str); 5] {
     };
     [
         (
-            polyline(&[(0.0, 0.5), (0.3, 0.5), (0.3, 0.0), (1.0, 0.0)], 0.08),
+            polyline(&[(0.0, 0.5), (0.3, 0.5), (0.3, 0.0), (1.0, 0.0)], 8.0),
             [30.0, 30.0, 150.0, 80.0],
             Color::rgb(102, 179, 230),
             "step",
@@ -651,20 +651,20 @@ fn polylines() -> [(Placed, Color, &'static str); 5] {
         (
             polyline(
                 &[(0.0, 1.0), (0.25, 0.0), (0.5, 1.0), (0.75, 0.0), (1.0, 1.0)],
-                0.06,
+                6.0,
             ),
             [220.0, 30.0, 200.0, 80.0],
             Color::rgb(230, 128, 77),
             "zigzag",
         ),
         (
-            polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 0.1),
+            polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 10.0),
             [30.0, 150.0, 100.0, 100.0],
             Color::rgb(128, 204, 102),
             "L",
         ),
         (
-            polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)], 0.08),
+            polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)], 8.0),
             [170.0, 150.0, 120.0, 100.0],
             Color::rgb(179, 102, 204),
             "U",
@@ -679,7 +679,7 @@ fn polylines() -> [(Placed, Color, &'static str); 5] {
                     (0.7, 1.0),
                     (0.7, 0.5),
                 ],
-                0.05,
+                6.0,
             ),
             [330.0, 150.0, 140.0, 100.0],
             Color::rgb(230, 179, 51),
@@ -707,7 +707,7 @@ fn check_polylines_are_cut_by_their_bounds(scene: &mut Scene) {
 /// styles pixel-by-pixel (Miter > Round > Bevel).
 fn check_polyline_joins_distinguish_miter_round_and_bevel(scene: &mut Scene) {
     let pts = &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.9)];
-    let width = 0.2;
+    let width = 30.0; // 30 logical px on 150×150 box (half_width = 15 px = 0.10 normalized)
     let color = Color::rgb(52, 132, 224);
     let specs = [
         (JoinStyle::Miter, [30.0, 100.0, 150.0, 150.0], "miter"),
@@ -768,26 +768,24 @@ fn check_polyline_joins_distinguish_miter_round_and_bevel(scene: &mut Scene) {
     }
 }
 
-/// `Shape::polyline_px` renders a uniform logical-pixel stroke width on a 3:1
-/// non-square element (horizontal and vertical legs both measure `12 ± 1 px`),
-/// matching its CPU SDF silhouette.
-fn check_polyline_px_keeps_uniform_width_on_non_square_box(scene: &mut Scene) {
+/// Unified GPU-evaluated `Shape::polyline` renders a uniform logical-pixel
+/// stroke width on a 3:1 non-square element (horizontal and vertical legs both
+/// measure `12 ± 1 px`) without needing build-time element dimensions.
+fn check_polyline_keeps_uniform_width_on_non_square_box(scene: &mut Scene) {
     let rect = [40.0, 120.0, 240.0, 80.0];
     let stroke_px = 12.0;
     let color = Color::rgb(46, 134, 193);
-    let shape = Shape::polyline_px(
+    let shape = Shape::polyline(
         &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.85)],
         stroke_px,
         JoinStyle::Round,
-        rect[2],
-        rect[3],
     )
-    .expect("valid polyline_px");
+    .expect("valid polyline");
     let placed = Placed::new(shape, rect);
 
     let frame = draw(scene, [(&placed, color)]);
-    frame.capture("shapes/polyline_px_non_square");
-    assert_silhouette(&frame, &placed, linear_rgb(color), WHITE, "polyline_px 3:1");
+    frame.capture("shapes/polyline_non_square");
+    assert_silhouette(&frame, &placed, linear_rgb(color), WHITE, "polyline 3:1");
 
     let is_filled = |x: u32, y: u32| -> bool {
         let [r, _, b, _] = frame.at(x, y);
@@ -813,6 +811,41 @@ fn check_polyline_px_keeps_uniform_width_on_non_square_box(scene: &mut Scene) {
     );
 }
 
+/// Polygons with >24 vertices (48-gon and 32-point star = 64 vertices) and a
+/// 64-point sparkline polyline render through the flat GPU vertex buffer and
+/// match their CPU reference silhouettes pixel-for-pixel.
+fn check_high_vertex_polygon_and_sparkline_polyline(scene: &mut Scene) {
+    let poly48 = Placed::new(Shape::regular_polygon(48), [30.0, 30.0, 140.0, 140.0]);
+    let star32 = Placed::new(Shape::star(32, 0.55), [220.0, 30.0, 140.0, 140.0]);
+    let spark_pts: Vec<(f32, f32)> = (0..64)
+        .map(|i| {
+            let t = i as f32 / 63.0;
+            let y = 0.5 + 0.35 * (t * TAU * 2.5).sin();
+            (0.04 + 0.92 * t, y)
+        })
+        .collect();
+    let sparkline = Placed::new(
+        Shape::polyline(&spark_pts, 6.0, JoinStyle::Round).expect("64-point sparkline"),
+        [30.0, 220.0, 520.0, 130.0],
+    );
+
+    let c1 = Color::rgb(72, 149, 239);
+    let c2 = Color::rgb(247, 127, 0);
+    let c3 = Color::rgb(42, 157, 143);
+    let frame = draw(scene, [(&poly48, c1), (&star32, c2), (&sparkline, c3)]);
+    frame.capture("shapes/high_vertex_and_sparkline");
+
+    assert_silhouette(&frame, &poly48, linear_rgb(c1), WHITE, "48-gon");
+    assert_silhouette(&frame, &star32, linear_rgb(c2), WHITE, "32-point star");
+    assert_silhouette(
+        &frame,
+        &sparkline,
+        linear_rgb(c3),
+        WHITE,
+        "64-point sparkline",
+    );
+}
+
 /// Every shape primitive (ellipses, triangles, regular polygons, stars, lines,
 /// callouts, rounded callouts, chevrons/arrows, polylines, and arcs) matches
 /// its documented geometry and area on one shared 600 × 400 harness.
@@ -830,7 +863,8 @@ fn shape_primitives_match_their_geometry() {
     check_chevrons_and_arrows_point_their_way(&mut scene);
     check_polylines_are_cut_by_their_bounds(&mut scene);
     check_polyline_joins_distinguish_miter_round_and_bevel(&mut scene);
-    check_polyline_px_keeps_uniform_width_on_non_square_box(&mut scene);
+    check_polyline_keeps_uniform_width_on_non_square_box(&mut scene);
+    check_high_vertex_polygon_and_sparkline_polyline(&mut scene);
     check_arcs_sweep_clockwise_from_twelve(&mut scene);
 }
 

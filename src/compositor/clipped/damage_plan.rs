@@ -1888,10 +1888,17 @@ fn hash_alpha_mask(mask: &crate::layout::AlphaMaskRegion) -> u64 {
         crate::api::Shape::RoundedRect => {}
         crate::api::Shape::Ellipse => {}
         crate::api::Shape::Polygon(poly) => {
-            poly.count.hash(&mut h);
-            let n = (poly.count as usize).min(poly.vertices.len());
-            for (v, r) in poly.vertices[..n].iter().zip(poly.radii[..n].iter()) {
-                hash_f32_slice(&mut h, &[v.0, v.1, *r]);
+            poly.len().hash(&mut h);
+            for (v, &r) in poly.vertices().iter().zip(poly.radii()) {
+                hash_f32_slice(&mut h, &[v.0, v.1, r]);
+            }
+        }
+        crate::api::Shape::Polyline(poly) => {
+            poly.len().hash(&mut h);
+            hash_f32_slice(&mut h, &[poly.width()]);
+            std::mem::discriminant(&poly.join()).hash(&mut h);
+            for v in poly.points() {
+                hash_f32_slice(&mut h, &[v.0, v.1]);
             }
         }
         crate::api::Shape::Line {

@@ -1365,6 +1365,7 @@ impl Compositor {
                     resources.gradients.gpu_buffer(),
                     resources.gradients.stops_gpu_buffer(),
                     resources.polygons.gpu_buffer(),
+                    resources.polygons.vertices_gpu_buffer(),
                     resources.styles.gpu_buffer(),
                     resources.materials.shadow_gpu_buffer(),
                 );

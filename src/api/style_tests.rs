@@ -1364,7 +1364,7 @@ fn alpha_mask_hexagon() {
     let style = Style::new().alpha_mask(Shape::hexagon());
     assert!(style.alpha_mask_ref().is_some());
     if let Some(Shape::Polygon(poly)) = style.alpha_mask_ref() {
-        assert_eq!(poly.count, 6);
+        assert_eq!(poly.len(), 6);
     } else {
         panic!("Expected polygon shape");
     }

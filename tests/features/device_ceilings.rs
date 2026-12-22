@@ -634,9 +634,11 @@ fn a_scene_past_one_instance_buffer_draws_whole() {
 }
 
 /// Tables past what the device binds: on 64 KiB buffers the style table holds
-/// 512 appearances, the polygon table 226 polygons, the material table 109
-/// materials beside their default rows, and the stop table 2048 stops. Quads past them are not drawn and the frame reports each; the quads
-/// with rows draw where they are, and so does everything after the dropped.
+/// 409 appearances, the polygon record table 1364 shapes, the polygon vertex
+/// table 4096 vertices, the material table 99 materials beside their default
+/// rows, and the stop table 2048 stops. Quads past them are not drawn and the
+/// frame reports each; the quads with rows draw where they are, and so does
+/// everything after the dropped.
 #[test]
 #[ignore = "requires GPU backend"]
 fn quads_past_a_full_table_are_dropped_and_reported() {
@@ -696,12 +698,27 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
         "the quad after them draws"
     );
 
-    // 240 rings of distinct sweeps under a full turn: 226 fit.
-    let arcs: Vec<Quad> = (0..240u32)
+    // Polygon record table ceiling: a 64 KiB buffer holds 65536 / 48 = 1365
+    // rows (default + 1364 distinct). Because `InstanceStyle` (160 B, 409 rows
+    // in 64 KiB) is wider than `PolygonRecord` (48 B), fill the record table
+    // with pinned arcs so a frame of 14 new arcs overflows the polygon table
+    // itself while a pinned arc beside them still draws.
+    let mut ctx = context();
+    let polygon_rows = (64 * 1024) / 48;
+    let first_pinned = Shape::arc(0.0, 0.5, 0.5, 1.0);
+    {
+        let polygons = ctx.compositor_mut().polygons_mut().expect("polygon table");
+        for i in 0..(polygon_rows - 1) {
+            let sweep = 0.5 + i as f32 * 0.004;
+            let id = polygons.add_shape(&Shape::arc(0.0, sweep, 0.5, 1.0));
+            assert_ne!(id, 0, "pinned arc {i} should fit in the record table");
+        }
+    }
+    let mut arcs: Vec<Quad> = (0..14u32)
         .map(|i| {
-            let sweep = 0.5 + i as f32 * 0.02;
+            let sweep = 0.5 + (polygon_rows + i as usize) as f32 * 0.004;
             Quad::new()
-                .at((i % 20 * 20) as f32, (i / 20 * 20) as f32)
+                .at((i * 20) as f32, 0.0)
                 .size(20.0, 20.0)
                 .with_style(
                     Style::new()
@@ -710,13 +727,63 @@ fn quads_past_a_full_table_are_dropped_and_reported() {
                 )
         })
         .collect();
-    let mut ctx = context();
+    arcs.push(
+        Quad::new()
+            .at(0.0, 100.0)
+            .size(100.0, 100.0)
+            .with_style(Style::new().shape(first_pinned).background(Color::WHITE)),
+    );
     ctx.allow_dropped(Dropped::TableFull, "the test fills the polygon table");
-    ctx.frame(CLEAR)
+    let pixels = ctx
+        .frame(CLEAR)
         .quads(&arcs)
         .render()
         .expect("the frame draws");
     assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 14);
+    assert_eq!(
+        at(&pixels, 10, 10),
+        at(&pixels, W - 1, H - 1),
+        "new arc past full record table is not drawn"
+    );
+    assert!(
+        (0..100).any(|x| (100..200).any(|y| at(&pixels, x, y) == [255, 255, 255])),
+        "pinned arc draws alongside dropped ones"
+    );
+
+    // A polygon of 4100 vertices, past the 64 KiB flat vertex table's 4096:
+    // it has no row and is dropped, while a hexagon beside it draws.
+    let huge_verts: Vec<(f32, f32)> = (0..4100usize)
+        .map(|i| {
+            let angle = (i as f32 / 4100.0) * std::f32::consts::TAU;
+            (0.5 + 0.45 * angle.cos(), 0.5 + 0.45 * angle.sin())
+        })
+        .collect();
+    let polygons = [
+        Quad::new().at(0.0, 0.0).size(100.0, 100.0).with_style(
+            Style::new()
+                .shape(Shape::polygon(&huge_verts).expect("4100-vertex polygon"))
+                .background(Color::WHITE),
+        ),
+        Quad::new().at(200.0, 0.0).size(100.0, 100.0).with_style(
+            Style::new()
+                .shape(Shape::hexagon())
+                .background(Color::WHITE),
+        ),
+    ];
+    let mut ctx = context();
+    ctx.allow_dropped(Dropped::TableFull, "the test passes the vertex table");
+    let pixels = ctx
+        .frame(CLEAR)
+        .quads(&polygons)
+        .render()
+        .expect("the frame draws");
+    assert_eq!(ctx.last_fidelity_report().dropped(Dropped::TableFull), 1);
+    assert_eq!(
+        at(&pixels, 50, 50),
+        at(&pixels, W - 1, H - 1),
+        "no vertex room, not drawn"
+    );
+    assert_eq!(at(&pixels, 250, 50), [255, 255, 255], "the hexagon draws");
 
     // 120 borders of distinct widths: the 64 KiB material table holds the
     // default row plus `(64 KiB / size_of::<QuadMaterial>()) - 1` distinct ones.

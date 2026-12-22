@@ -198,3 +198,73 @@ fn a_frame_of_more_polygons_than_the_tables_first_size_draws_every_one() {
         );
     }
 }
+
+/// One frame whose polygons and polylines exceed `INITIAL_VERTEX_CAPACITY` (512
+/// vertices): the flat vertex storage buffer grows within the frame, bind
+/// groups rebuild, and every shape draws identically to drawing alone.
+#[test]
+#[ignore = "requires GPU backend"]
+fn a_frame_past_the_vertex_tables_first_size_draws_every_shape() {
+    use lumina::api::JoinStyle;
+
+    const CELL: u32 = 40;
+    const COLS: u32 = 4;
+    const ROWS: u32 = 3;
+    const COUNT: u32 = COLS * ROWS; // 12 distinct 64-vertex shapes = 768 > 512 vertices
+    let mut ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(
+        CELL * COLS,
+        CELL * ROWS,
+    )))
+    .expect("headless context");
+
+    let make_shape = |i: u32| -> Shape {
+        if i.is_multiple_of(2) {
+            // Distinct 32-point star (64 vertices) with varying inner radius
+            let inner = 0.25 + (i as f32) * 0.04;
+            Shape::star(32, inner)
+        } else {
+            // Distinct 64-point sparkline polyline with varying phase
+            let phase = i as f32 * 0.5;
+            let pts: Vec<(f32, f32)> = (0..64)
+                .map(|k| {
+                    let t = k as f32 / 63.0;
+                    let y = 0.5 + 0.35 * (t * std::f32::consts::TAU * 2.0 + phase).sin();
+                    (0.05 + t * 0.9, y)
+                })
+                .collect();
+            Shape::polyline(&pts, 2.5, JoinStyle::Round).expect("64-point polyline")
+        }
+    };
+    let make_quad = |ctx: &mut HeadlessContext, i: u32| {
+        Quad::new()
+            .at(((i % COLS) * CELL) as f32, ((i / COLS) * CELL) as f32)
+            .size(CELL as f32, CELL as f32)
+            .with_style(Style::new().shape(make_shape(i)).background(Color::WHITE))
+            .to_instance(ctx.compositor_mut())
+    };
+    let cell = |pixels: &[u8], i: u32| -> Vec<u8> {
+        let width = CELL * COLS;
+        let (x0, y0) = ((i % COLS) * CELL, (i / COLS) * CELL);
+        (y0..y0 + CELL)
+            .flat_map(|y| {
+                let start = ((y * width + x0) * 4) as usize;
+                pixels[start..start + (CELL * 4) as usize].to_vec()
+            })
+            .collect()
+    };
+
+    let all: Vec<_> = (0..COUNT).map(|i| make_quad(&mut ctx, i)).collect();
+    ctx.render(&all, CLEAR)
+        .expect("frame past INITIAL_VERTEX_CAPACITY");
+    let together = ctx.read_pixels().expect("pixels");
+
+    for i in 0..COUNT {
+        let alone = make_quad(&mut ctx, i);
+        ctx.render(&[alone], CLEAR).expect("single shape");
+        let pixels = ctx.read_pixels().expect("pixels");
+        assert!(
+            cell(&together, i) == cell(&pixels, i),
+            "shape {i} drew differently after vertex-table reallocation"
+        );
+    }
+}

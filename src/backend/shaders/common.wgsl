@@ -329,89 +329,23 @@ fn glyph_transform_pos(
 // Shape SDFs & Polygon unpacking
 // ============================================================================
 
-// For Polygon shapes: stores up to 24 vertices and per-vertex corner radii.
-// For Line shapes (in sdf.wgsl): verts_01 = [start.x, start.y, end.x, end.y],
-// verts_23 = [cap_style, dash, gap, offset], verts_45 = [thickness, 0, 0, 0].
-struct PolygonData {
-    verts_01: vec4<f32>,
-    verts_23: vec4<f32>,
-    verts_45: vec4<f32>,
-    verts_67: vec4<f32>,
-    verts_89: vec4<f32>,
-    verts_ab: vec4<f32>,
-    verts_cd: vec4<f32>,
-    verts_ef: vec4<f32>,
-    verts_gh: vec4<f32>,
-    verts_ij: vec4<f32>,
-    verts_kl: vec4<f32>,
-    verts_mn: vec4<f32>,
-
-    radii_0: vec4<f32>,
-    radii_1: vec4<f32>,
-    radii_2: vec4<f32>,
-    radii_3: vec4<f32>,
-    radii_4: vec4<f32>,
-    radii_5: vec4<f32>,
-}
-
-// Unpack normalized (0-1) polygon vertices into element-local coordinates centered at origin.
-fn unpack_polygon_vertices(poly: PolygonData, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 24> {
-    var v: array<vec2<f32>, 24>;
-    v[0] = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
-    v[1] = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
-    v[2] = vec2<f32>(poly.verts_23.x, poly.verts_23.y) * size - half_size;
-    v[3] = vec2<f32>(poly.verts_23.z, poly.verts_23.w) * size - half_size;
-    v[4] = vec2<f32>(poly.verts_45.x, poly.verts_45.y) * size - half_size;
-    v[5] = vec2<f32>(poly.verts_45.z, poly.verts_45.w) * size - half_size;
-    v[6] = vec2<f32>(poly.verts_67.x, poly.verts_67.y) * size - half_size;
-    v[7] = vec2<f32>(poly.verts_67.z, poly.verts_67.w) * size - half_size;
-    v[8] = vec2<f32>(poly.verts_89.x, poly.verts_89.y) * size - half_size;
-    v[9] = vec2<f32>(poly.verts_89.z, poly.verts_89.w) * size - half_size;
-    v[10] = vec2<f32>(poly.verts_ab.x, poly.verts_ab.y) * size - half_size;
-    v[11] = vec2<f32>(poly.verts_ab.z, poly.verts_ab.w) * size - half_size;
-    v[12] = vec2<f32>(poly.verts_cd.x, poly.verts_cd.y) * size - half_size;
-    v[13] = vec2<f32>(poly.verts_cd.z, poly.verts_cd.w) * size - half_size;
-    v[14] = vec2<f32>(poly.verts_ef.x, poly.verts_ef.y) * size - half_size;
-    v[15] = vec2<f32>(poly.verts_ef.z, poly.verts_ef.w) * size - half_size;
-    v[16] = vec2<f32>(poly.verts_gh.x, poly.verts_gh.y) * size - half_size;
-    v[17] = vec2<f32>(poly.verts_gh.z, poly.verts_gh.w) * size - half_size;
-    v[18] = vec2<f32>(poly.verts_ij.x, poly.verts_ij.y) * size - half_size;
-    v[19] = vec2<f32>(poly.verts_ij.z, poly.verts_ij.w) * size - half_size;
-    v[20] = vec2<f32>(poly.verts_kl.x, poly.verts_kl.y) * size - half_size;
-    v[21] = vec2<f32>(poly.verts_kl.z, poly.verts_kl.w) * size - half_size;
-    v[22] = vec2<f32>(poly.verts_mn.x, poly.verts_mn.y) * size - half_size;
-    v[23] = vec2<f32>(poly.verts_mn.z, poly.verts_mn.w) * size - half_size;
-    return v;
-}
-
-// Unpack per-vertex polygon corner radii scaled by `scale`.
-fn unpack_polygon_radii(poly: PolygonData, scale: f32) -> array<f32, 24> {
-    var r: array<f32, 24>;
-    r[0] = poly.radii_0.x * scale;
-    r[1] = poly.radii_0.y * scale;
-    r[2] = poly.radii_0.z * scale;
-    r[3] = poly.radii_0.w * scale;
-    r[4] = poly.radii_1.x * scale;
-    r[5] = poly.radii_1.y * scale;
-    r[6] = poly.radii_1.z * scale;
-    r[7] = poly.radii_1.w * scale;
-    r[8] = poly.radii_2.x * scale;
-    r[9] = poly.radii_2.y * scale;
-    r[10] = poly.radii_2.z * scale;
-    r[11] = poly.radii_2.w * scale;
-    r[12] = poly.radii_3.x * scale;
-    r[13] = poly.radii_3.y * scale;
-    r[14] = poly.radii_3.z * scale;
-    r[15] = poly.radii_3.w * scale;
-    r[16] = poly.radii_4.x * scale;
-    r[17] = poly.radii_4.y * scale;
-    r[18] = poly.radii_4.z * scale;
-    r[19] = poly.radii_4.w * scale;
-    r[20] = poly.radii_5.x * scale;
-    r[21] = poly.radii_5.y * scale;
-    r[22] = poly.radii_5.z * scale;
-    r[23] = poly.radii_5.w * scale;
-    return r;
+// 48-byte shape record indexed by polygon_id. Mirrors Rust `PolygonRecord`.
+// - Polygon (2):  first_vertex, vertex_count into polygon_vertices ([x, y, radius, 0]);
+//                 flags bit 0 = has non-zero per-vertex corner radii.
+// - Line (3):     params0 = [start.x, start.y, end.x, end.y],
+//                 params1 = [cap_style, dash, gap, offset], scalar = thickness_px.
+// - Arc (4):      params0 = [start_angle, sweep_angle, inner_radius, outer_radius],
+//                 params1.x = round_caps.
+// - Polyline (5): params0 = [width_px, miter_limit, 0, 0],
+//                 first_vertex, vertex_count into polygon_vertices ([x, y, 0, 0]);
+//                 flags = join style (0 = Miter, 1 = Round, 2 = Bevel).
+struct PolygonRecord {
+    params0: vec4<f32>,
+    params1: vec4<f32>,
+    first_vertex: u32,
+    vertex_count: u32,
+    flags: u32,
+    scalar: f32,
 }
 
 // Signed distance to one unbounded rounded-corner region: the intersection
@@ -541,99 +475,155 @@ fn sd_ellipse(p: vec2<f32>, ab: vec2<f32>) -> f32 {
     return select(-distance, distance, dot(q / ab, q / ab) > 1.0);
 }
 
-// General simple polygon SDF (winding-number method).
-fn sd_polygon_general(p: vec2<f32>, v: array<vec2<f32>, 24>, n: i32) -> f32 {
-    if n < 3 {
+// Per-vertex circular-corner rounding contribution for a polygon vertex.
+// Returns `-1e10` when `p` is outside the corner arc wedge or the corner is
+// sharp/degenerate; callers fold with `base_dist = max(base_dist, ...)`.
+fn polygon_corner_arc_dist(
+    p: vec2<f32>,
+    v_prev: vec2<f32>,
+    v_curr: vec2<f32>,
+    v_next: vec2<f32>,
+    r_prev: f32,
+    r_curr: f32,
+    r_next: f32,
+) -> f32 {
+    if r_curr <= 0.0 {
+        return -1e10;
+    }
+
+    let dp = v_prev - v_curr;
+    let dn = v_next - v_curr;
+    let lp = length(dp);
+    let ln = length(dn);
+    if lp < 1e-6 || ln < 1e-6 {
+        return -1e10;
+    }
+    let dp_n = dp / lp;
+    let dn_n = dn / ln;
+
+    let cos_theta = dot(dp_n, dn_n);
+    let sin_half = sqrt(max((1.0 - cos_theta) * 0.5, 0.0));
+    if sin_half < 1e-4 {
+        return -1e10;
+    }
+    let cos_half = sqrt(max((1.0 + cos_theta) * 0.5, 1e-12));
+
+    // Split each edge proportionally to its endpoints' radii so tangent points never overlap.
+    let rp = max(r_prev, 0.0);
+    let rn = max(r_next, 0.0);
+    let share_p = select(lp * 0.5, lp * r_curr / (r_curr + rp), r_curr + rp > 0.0);
+    let share_n = select(ln * 0.5, ln * r_curr / (r_curr + rn), r_curr + rn > 0.0);
+    let max_tangent = min(share_p, share_n);
+    let ri = min(r_curr, max_tangent * sin_half / cos_half);
+
+    let bis = dp_n + dn_n;
+    let bis_len = length(bis);
+    if bis_len < 1e-6 {
+        return -1e10;
+    }
+    let offset = ri / sin_half;
+    let center = v_curr + (bis / bis_len) * offset;
+    let tangent_offset = ri * cos_half / sin_half;
+
+    let w = p - v_curr;
+    let proj_prev = dot(w, dp_n);
+    let proj_next = dot(w, dn_n);
+
+    if proj_prev < tangent_offset && proj_next < tangent_offset {
+        return length(p - center) - ri;
+    }
+    return -1e10;
+}
+
+// Flat-capped polyline segment SDF from `a` to `b` with half stroke width `half_width`.
+// Mirror of `lumina::math::sdf::sd_polyline_segment`.
+fn sd_polyline_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, half_width: f32) -> f32 {
+    let ab = b - a;
+    let len = length(ab);
+    if len < 1e-6 {
+        return 1e10;
+    }
+    let t = ab / len;
+    let n = vec2<f32>(-t.y, t.x);
+    let m = p - 0.5 * (a + b);
+    let q = vec2<f32>(abs(dot(m, t)) - 0.5 * len, abs(dot(m, n)) - half_width);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0)));
+}
+
+// Analytical polyline corner join SDF at vertex `v` connecting `t_in` (length `len_in`)
+// to `t_out` (length `len_out`). join: 0 = Miter, 1 = Round, 2 = Bevel.
+// Mirror of `lumina::math::sdf::sd_polyline_join`.
+fn sd_polyline_join(
+    p: vec2<f32>,
+    v: vec2<f32>,
+    t_in: vec2<f32>,
+    len_in: f32,
+    t_out: vec2<f32>,
+    len_out: f32,
+    half_width: f32,
+    join: u32,
+    miter_limit: f32,
+) -> f32 {
+    let w = p - v;
+    let d_back = max(-dot(w, t_in) - len_in, dot(w, t_out) - len_out);
+
+    let cross = t_in.x * t_out.y - t_in.y * t_out.x;
+    let dot_t = clamp(dot(t_in, t_out), -1.0, 1.0);
+
+    if abs(cross) < 1e-5 && dot_t >= 0.0 {
         return 1e10;
     }
 
-    var d = dot(p - v[0], p - v[0]);
-    var s = 1.0;
-
-    var j = n - 1;
-    for (var i = 0; i < n; i++) {
-        let e = v[j] - v[i];
-        let w = p - v[i];
-
-        let b = w - e * clamp(dot(w, e) / dot(e, e), 0.0, 1.0);
-        d = min(d, dot(b, b));
-
-        let c = vec3<bool>(
-            (p.y >= v[i].y),
-            (p.y < v[j].y),
-            (e.x * w.y > e.y * w.x)
-        );
-        if all(c) || all(!c) {
-            s = -s;
-        }
-
-        j = i;
+    if join == 1u {
+        return max(length(w) - half_width, d_back);
     }
 
-    return s * sqrt(d);
-}
-
-// Polygon SDF with per-vertex corner rounding.
-fn sd_polygon_rounded(
-    p: vec2<f32>,
-    v: array<vec2<f32>, 24>,
-    r: array<f32, 24>,
-    n: i32
-) -> f32 {
-    var base_dist = sd_polygon_general(p, v, n);
-
-    for (var i = 0; i < n; i++) {
-        if r[i] <= 0.0 {
-            continue;
-        }
-
-        let prev_idx = (i + n - 1) % n;
-        let next_idx = (i + 1) % n;
-
-        let dp = v[prev_idx] - v[i];
-        let dn = v[next_idx] - v[i];
-        let lp = length(dp);
-        let ln = length(dn);
-        if lp < 1e-6 || ln < 1e-6 {
-            continue;
-        }
-        let dp_n = dp / lp;
-        let dn_n = dn / ln;
-
-        let cos_theta = dot(dp_n, dn_n);
-        let sin_half = sqrt(max((1.0 - cos_theta) * 0.5, 0.0));
-        if sin_half < 1e-4 {
-            continue;
-        }
-        let cos_half = sqrt(max((1.0 + cos_theta) * 0.5, 1e-12));
-
-        // Split each edge proportionally to its endpoints' radii so tangent points never overlap.
-        let rp = max(r[prev_idx], 0.0);
-        let rn = max(r[next_idx], 0.0);
-        let share_p = select(lp * 0.5, lp * r[i] / (r[i] + rp), r[i] + rp > 0.0);
-        let share_n = select(ln * 0.5, ln * r[i] / (r[i] + rn), r[i] + rn > 0.0);
-        let max_tangent = min(share_p, share_n);
-        let ri = min(r[i], max_tangent * sin_half / cos_half);
-
-        let bis = dp_n + dn_n;
-        let bis_len = length(bis);
-        if bis_len < 1e-6 {
-            continue;
-        }
-        let offset = ri / sin_half;
-        let center = v[i] + (bis / bis_len) * offset;
-
-        let tangent_offset = ri * cos_half / sin_half;
-
-        let w = p - v[i];
-        let proj_prev = dot(w, dp_n);
-        let proj_next = dot(w, dn_n);
-
-        if proj_prev < tangent_offset && proj_next < tangent_offset {
-            let arc_dist = length(p - center) - ri;
-            base_dist = max(base_dist, arc_dist);
-        }
+    let cos_half = sqrt(max((1.0 + dot_t) * 0.5, 0.0));
+    if cos_half < 1e-4 {
+        return 1e10;
     }
 
-    return base_dist;
+    let s = select(-1.0, 1.0, cross >= 0.0);
+    let u_in = vec2<f32>(s * t_in.y, -s * t_in.x);
+    let u_out = vec2<f32>(s * t_out.y, -s * t_out.x);
+
+    let b_raw = u_in + u_out;
+    let b_len = length(b_raw);
+    if b_len < 1e-6 {
+        return 1e10;
+    }
+    let b = b_raw / b_len;
+
+    let w_u_in = dot(w, u_in);
+    let w_u_out = dot(w, u_out);
+    let d1 = w_u_in - half_width;
+    let d2 = w_u_out - half_width;
+    let d_bounds = max(max(-w_u_in - half_width, -w_u_out - half_width), d_back);
+
+    if join == 0u && (1.0 / cos_half) <= miter_limit {
+        let d_planes = max(max(d1, d2), d_bounds);
+        if d_planes <= 0.0 {
+            return d_planes;
+        }
+        let q = w - b * (half_width / cos_half);
+        if -dot(q, t_in) <= 0.0 && dot(q, t_out) <= 0.0 {
+            return max(length(q), d_planes);
+        }
+        return d_planes;
+    }
+
+    let c_bevel = half_width * cos_half;
+    let d_b = dot(w, b) - c_bevel;
+    let d_planes = max(max(max(d1, d2), d_b), d_bounds);
+    if d_planes <= 0.0 {
+        return d_planes;
+    }
+    let a_pt = u_in * half_width;
+    let b_pt = u_out * half_width;
+    let ab = b_pt - a_pt;
+    let wa = w - a_pt;
+    let ab_len2 = dot(ab, ab);
+    let t = select(0.0, clamp(dot(wa, ab) / ab_len2, 0.0, 1.0), ab_len2 > 1e-12);
+    let d_bevel_seg = length(wa - ab * t);
+    return max(d_bevel_seg, d_planes);
 }

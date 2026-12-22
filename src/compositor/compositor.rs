@@ -1032,6 +1032,7 @@ impl Compositor {
                                         p.update_polygon_buffer(
                                             dev,
                                             resources.polygons.gpu_buffer(),
+                                            resources.polygons.vertices_gpu_buffer(),
                                         );
                                     }
                                     resources.material_pipeline = Some(*p);
@@ -1197,7 +1198,11 @@ impl Compositor {
                     // it changes, so a table synced before the pipeline
                     // existed would never reach it: polygon-clipped regions
                     // would composite nothing.
-                    pipeline.update_polygon_buffer(device, resources.polygons.gpu_buffer());
+                    pipeline.update_polygon_buffer(
+                        device,
+                        resources.polygons.gpu_buffer(),
+                        resources.polygons.vertices_gpu_buffer(),
+                    );
                     resources.material_pipeline = Some(pipeline);
                 }
             }

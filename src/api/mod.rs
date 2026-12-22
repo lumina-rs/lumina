@@ -104,8 +104,8 @@ pub use scroll_timeline::{
 pub use shape::{
     CALLOUT_POINTER_HEIGHT_MIN, CALLOUT_POINTER_WIDTH_MIN, CALLOUT_POSITION_MAX,
     CALLOUT_POSITION_MIN, CLASSIC_STAR_RATIO, CalloutConfig, CapStyle, DeferredShape, Edge,
-    JoinStyle, MAX_POLYGON_VERTICES, POLYLINE_MITER_LIMIT, PolygonShape, Shape, ShapeError,
-    StrokePattern, TriangleDirection,
+    JoinStyle, POLYLINE_MITER_LIMIT, PolygonShape, PolylineShape, Shape, ShapeError, StrokePattern,
+    TriangleDirection,
 };
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
 #[cfg(not(target_arch = "wasm32"))]

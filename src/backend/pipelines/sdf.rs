@@ -378,8 +378,10 @@ pub struct SdfPipeline {
     default_gradients_buffer: wgpu::Buffer,
     /// Default gradient stop table: one unread stop, since a binding cannot be empty
     default_gradient_stops_buffer: wgpu::Buffer,
-    /// Default polygons buffer with single empty polygon (for creating combined bind groups)
+    /// Default polygons buffer with single empty record (for creating combined bind groups)
     default_polygons_buffer: wgpu::Buffer,
+    /// Default polygon vertices buffer: one unread vec4, since a binding cannot be empty
+    default_polygon_vertices_buffer: wgpu::Buffer,
     /// Default styles buffer with single default style (for creating combined bind groups)
     default_styles_buffer: wgpu::Buffer,
     /// Default (empty) shadow buffer for creating combined bind groups
@@ -545,6 +547,17 @@ impl SdfPipeline {
                     // Binding 5: Gradient stops, which binding 1's records index
                     wgpu::BindGroupLayoutEntry {
                         binding: 5,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    // Binding 6: Flat polygon/polyline vertex buffer, which binding 2's records index
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 6,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -755,11 +768,11 @@ impl SdfPipeline {
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             );
 
-        // Create default polygons buffer with a single empty polygon
-        // This is index 0 (unused placeholder) - actual polygons start at index 1
-        let default_polygon = crate::backend::polygon_buffer::PolygonData::DEFAULT;
+        // Create default polygons buffer with a single empty record (index 0)
+        // and a single-element flat vertex buffer (storage bindings cannot be empty).
+        let default_polygon = crate::backend::polygon_buffer::PolygonRecord::DEFAULT;
         let default_polygons_buffer =
-            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonData>(
+            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonRecord>(
                 device,
                 "SDF Default Polygons Buffer",
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
@@ -768,6 +781,11 @@ impl SdfPipeline {
             &default_polygons_buffer,
             0,
             bytemuck::bytes_of(&default_polygon),
+        );
+        let default_polygon_vertices_buffer = allocate::buffer_for::<[f32; 4]>(
+            device,
+            "SDF Default Polygon Vertices Buffer",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
 
         // Create default styles buffer with a single default style
@@ -827,6 +845,10 @@ impl SdfPipeline {
                         binding: 5,
                         resource: default_gradient_stops_buffer.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: default_polygon_vertices_buffer.as_entire_binding(),
+                    },
                 ],
             });
 
@@ -839,6 +861,7 @@ impl SdfPipeline {
             default_gradients_buffer,
             default_gradient_stops_buffer,
             default_polygons_buffer,
+            default_polygon_vertices_buffer,
             default_styles_buffer,
             default_shadows_buffer,
             default_materials_gradients_bind_group,
@@ -1080,6 +1103,7 @@ impl SdfPipeline {
     ///     resources.gradients.gpu_buffer(),
     ///     resources.gradients.stops_gpu_buffer(),
     ///     resources.polygons.gpu_buffer(),
+    ///     resources.polygons.vertices_gpu_buffer(),
     ///     resources.styles.gpu_buffer(),
     ///     resources.materials.shadow_gpu_buffer(),
     /// );
@@ -1092,6 +1116,7 @@ impl SdfPipeline {
         gradients_buffer: &wgpu::Buffer,
         gradient_stops_buffer: &wgpu::Buffer,
         polygons_buffer: &wgpu::Buffer,
+        polygon_vertices_buffer: &wgpu::Buffer,
         styles_buffer: &wgpu::Buffer,
         shadows_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
@@ -1123,6 +1148,10 @@ impl SdfPipeline {
                     binding: 5,
                     resource: gradient_stops_buffer.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: polygon_vertices_buffer.as_entire_binding(),
+                },
             ],
         })
     }
@@ -1153,6 +1182,7 @@ impl SdfPipeline {
             &self.default_gradients_buffer,
             &self.default_gradient_stops_buffer,
             &self.default_polygons_buffer,
+            &self.default_polygon_vertices_buffer,
             &self.default_styles_buffer,
             &self.default_shadows_buffer,
         )

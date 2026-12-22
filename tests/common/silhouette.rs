@@ -9,10 +9,10 @@
 
 use super::area::{CLEAR_OF_EDGE, covered};
 use super::frame::{Frame, over};
-use lumina::api::{CapStyle, Shape};
+use lumina::api::{CapStyle, JoinStyle, POLYLINE_MITER_LIMIT, Shape};
 use lumina::math::normalize_corner_radii;
 use lumina::math::sdf::{
-    sd_arc_capped, sd_box_2d, sd_ellipse, sd_line, sd_polygon_rounded, sd_rounded_box,
+    sd_arc_capped, sd_box_2d, sd_ellipse, sd_line, sd_polygon_rounded, sd_polyline, sd_rounded_box,
 };
 
 /// How far the coverage a silhouette's pixels add up to may stray from its
@@ -108,10 +108,20 @@ impl Placed {
                 sd_line(p, local(start), local(end), thickness / 2.0, cap).max(sd_box_2d(p, half))
             }
             Shape::Polygon(poly) => {
-                let n = usize::from(poly.count);
-                let v: Vec<[f32; 2]> = poly.vertices[..n].iter().copied().map(local).collect();
-                let r: Vec<f32> = poly.radii[..n].iter().map(|r| r * w.min(h)).collect();
+                let n = poly.len();
+                let v: Vec<[f32; 2]> = poly.vertices().iter().copied().map(local).collect();
+                let r: Vec<f32> = poly.radii().iter().map(|r| r * w.min(h)).collect();
                 sd_polygon_rounded(p, &v, &r, n).max(sd_box_2d(p, half))
+            }
+            Shape::Polyline(poly) => {
+                let pts: Vec<[f32; 2]> = poly.points().iter().copied().map(local).collect();
+                let join = match poly.join() {
+                    JoinStyle::Miter => 0,
+                    JoinStyle::Round => 1,
+                    JoinStyle::Bevel => 2,
+                };
+                sd_polyline(p, &pts, poly.width() * 0.5, join, POLYLINE_MITER_LIMIT)
+                    .max(sd_box_2d(p, half))
             }
             &Shape::Arc {
                 start_angle,
@@ -155,7 +165,8 @@ impl Placed {
     pub fn vertices(&self) -> Vec<[f32; 2]> {
         let [x, y, w, h] = self.rect;
         match &self.shape {
-            Shape::Polygon(poly) => poly.vertices[..usize::from(poly.count)]
+            Shape::Polygon(poly) => poly
+                .vertices()
                 .iter()
                 .map(|&(u, v)| [x + u * w, y + v * h])
                 .collect(),

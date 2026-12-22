@@ -540,6 +540,7 @@ pub(crate) fn build_material_uniforms_for_placed(
     uniform.polygon_id = pid as f32;
     uniform.vertex_count = vc as f32;
     uniform.rotation = region.rotation;
+    uniform.scale_factor = scale;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.tint = config.tint.into();
     uniform.rim_fill_color = config.rim_fill_color.into();

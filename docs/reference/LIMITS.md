@@ -634,17 +634,37 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/backend/polygon_buffer.rs`
 
 - **Value:** `64`
-- **Unit:** count (288-byte `PolygonData` rows)
-- **Bounds:** the starting size of the table that polygon, line and arc shapes index into
+- **Unit:** count (48-byte `PolygonRecord` rows)
+- **Bounds:** the starting size of the table that polygon, polyline, line and arc shapes index into
 - **Derived from:** any value works: `sync` reallocates at twice the row count before it uploads,
   in the same frame, and `sync_tables` rebuilds both bind groups that read it
-- **Past it:** a 65th row reallocates once and every polygon draws. Identical rows share one, and a
+- **Past it:** a 65th row reallocates once and every shape draws. Identical rows share one, and a
   row lives while render calls register or draw it, or while pinned through `PolygonBuffer::add`, so
   the table holds one render call's rows plus the pinned ones. It grows to what one storage binding
-  holds (466 thousand rows in 128 MiB); a new polygon past that gets `NO_ROW`, and its quad is not
+  holds (2.8 million rows in 128 MiB); a new shape past that gets `NO_ROW`, and its quad is not
   drawn and counts as `Dropped::TableFull`
 - **Tested by:** `a_frame_of_more_polygons_than_the_tables_first_size_draws_every_one`,
   `a_full_table_has_no_row_for_new_content_until_one_is_freed`,
+  `quads_past_a_full_table_are_dropped_and_reported`
+
+### `PolygonBuffer::INITIAL_VERTEX_CAPACITY`
+
+`src/backend/polygon_buffer.rs`
+
+- **Value:** `8 * Self::INITIAL_CAPACITY`
+- **Unit:** count (16-byte `[f32; 4]` vertex entries)
+- **Bounds:** the starting size of the flat vertex storage table holding polygon vertices and
+  polyline points
+- **Derived from:** any value works: `sync` reallocates at twice the vertex count before it uploads,
+  in the same frame, and reports `Reallocated` so both bind groups are rebuilt; 8 vertices per
+  initial record (8 KiB total) holds an octagon, arrow, or callout per starting record without
+  reallocating on the first frame
+- **Past it:** a 513th vertex reallocates once and every shape draws. A polygon or polyline holds
+  any number of vertices; there is no fixed per-shape vertex cap. Identical vertex lists share one
+  run, laid out from the live shapes, so the table holds their vertices; it grows to what one
+  storage binding holds (8.3 million vertices in 128 MiB), and a shape whose vertices are past that
+  gets `NO_ROW` and its quad counts as `Dropped::TableFull`
+- **Tested by:** `a_frame_past_the_vertex_tables_first_size_draws_every_shape`,
   `quads_past_a_full_table_are_dropped_and_reported`
 
 ## Blur, bloom and dither
@@ -931,35 +951,17 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   directly built one skips the clamp, its padding grows 3σ a side, and its blur stops at the top level.
 - **Tested by:** `progressive_blur_sigma_is_clamped`
 
-### `MAX_POLYGON_VERTICES`
-
-`src/api/shape.rs`
-
-- **Value:** `24`
-- **Unit:** count (vertices per polygon)
-- **Bounds:** a polygon's vertices: `PolygonShape`'s fixed arrays (boxed inside `Shape::Polygon`) and the GPU record's 24 slots
-- **Derived from:** fixed-size 288-byte `PolygonData` GPU storage row (`12 × vec4<f32>` = 24
-  vertices + `6 × vec4<f32>` = 24 corner radii, 16-byte aligned in WGSL `sd_polygon_rounded`);
-  also fixes `PolygonShape`'s public `[_; 24]` array layout in `0.2.x`
-- **Past it:** `polygon`/`polygon_rounded` return `TooManyVertices`, as does `polyline`/`polyline_px`
-  past 12 points (its outline takes two vertices a point, plus one extra vertex per beveled or
-  miter-limited bend); `regular_polygon` (24 sides) and `star` (12 points) clamp silently.
-- **Tested by:** `test_polygon_validation`, `test_regular_polygon_vertices`, `test_star_vertices`,
-  `polyline_holds_twelve_points_and_refuses_thirteen`
-
 ### `POLYLINE_MITER_LIMIT`
 
 `src/api/shape.rs`
 
 - **Value:** `4.0`
 - **Unit:** ratio (outer miter length ÷ half stroke width)
-- **Bounds:** the sharpest corner angle `Shape::polyline` renders with a single miter vertex before
-  falling back to a two-vertex bevel (`JoinStyle::Miter`) or two-vertex tangent-capped arc
-  (`JoinStyle::Round`)
+- **Bounds:** the sharpest corner angle `Shape::Polyline` (`Shape::polyline`) renders with a miter
+  join before falling back to a flat bevel in `sd_polyline_join`
 - **Derived from:** SVG 1.1, HTML Canvas 2D, and CSS `stroke-miterlimit` standard default `4.0`
   (bevels bends with interior angle below `2 * asin(1 / 4) ≈ 28.96°`)
-- **Past it:** an outer miter past `4.0 × half_width` falls back to a flat bevel (`Miter`) or a
-  two-vertex tangent-capped circular arc (`Round`), and the inner corner clamps to `4.0 × half_width`
+- **Past it:** an outer miter past `4.0 × half_width` falls back to a flat bevel join (`JoinStyle::Bevel`)
 - **Tested by:** `polyline_miter_limit_falls_back_to_bevel_on_acute_hairpin`
 
 ### `CALLOUT_POSITION_MAX`

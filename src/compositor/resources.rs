@@ -1976,6 +1976,7 @@ impl CompositorResources {
             gradients.gpu_buffer(),
             gradients.stops_gpu_buffer(),
             polygons.gpu_buffer(),
+            polygons.vertices_gpu_buffer(),
             styles.gpu_buffer(),
             materials.shadow_gpu_buffer(),
         );
@@ -2107,6 +2108,7 @@ impl CompositorResources {
                     self.gradients.gpu_buffer(),
                     self.gradients.stops_gpu_buffer(),
                     self.polygons.gpu_buffer(),
+                    self.polygons.vertices_gpu_buffer(),
                     self.styles.gpu_buffer(),
                     self.materials.shadow_gpu_buffer(),
                 );
@@ -2114,7 +2116,11 @@ impl CompositorResources {
         if !matches!(poly_sync, crate::backend::SyncResult::NoChanges)
             && let Some(ref mut material_pipeline) = self.material_pipeline
         {
-            material_pipeline.update_polygon_buffer(device, self.polygons.gpu_buffer());
+            material_pipeline.update_polygon_buffer(
+                device,
+                self.polygons.gpu_buffer(),
+                self.polygons.vertices_gpu_buffer(),
+            );
         }
         Ok(())
     }
@@ -2165,6 +2171,7 @@ impl CompositorResources {
                 self.gradients.gpu_buffer(),
                 self.gradients.stops_gpu_buffer(),
                 self.polygons.gpu_buffer(),
+                self.polygons.vertices_gpu_buffer(),
                 self.styles.gpu_buffer(),
                 self.materials.shadow_gpu_buffer(),
             );

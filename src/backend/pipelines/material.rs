@@ -106,8 +106,11 @@ pub struct MaterialUniforms {
     /// the AABB from `clip_rect + rotation` to remap displaced UVs
     /// into `composite_uv_rect` space.
     pub rotation: f32,
+    /// Display scale factor (physical pixels per logical pixel) for logical-px
+    /// shape widths such as `Shape::Polyline`.
+    pub scale_factor: f32,
     /// Padding for alignment.
-    pub _pad2: [f32; 2],
+    pub _pad2: f32,
     /// `DisplacementShape::EdgeBand` in physical px: x = e-fold width,
     /// y = pull at the edge; z, w unused.
     pub edge_band: [f32; 4],
@@ -141,7 +144,8 @@ impl Default for MaterialUniforms {
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
             vertex_count: 0.0,
             rotation: 0.0,
-            _pad2: [0.0; 2],
+            scale_factor: 1.0,
+            _pad2: 0.0,
             edge_band: [0.0; 4],
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
@@ -206,7 +210,8 @@ impl MaterialUniforms {
             composite_uv_scale: [0.0, 0.0, 1.0, 1.0], // Default: offset=(0,0), scale=(1,1)
             vertex_count: 0.0,
             rotation: 0.0,
-            _pad2: [0.0; 2],
+            scale_factor: 1.0,
+            _pad2: 0.0,
             edge_band: [0.0; 4],
             glass_fill_color: [0.0; 4],
             tint: [0.0; 4],
@@ -598,9 +603,20 @@ impl MaterialPipeline {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                         count: None,
                     },
-                    // Polygon storage buffer for polygon SDF masking
+                    // Polygon storage buffer for polygon/polyline SDF masking
                     wgpu::BindGroupLayoutEntry {
                         binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    // Flat polygon/polyline vertex buffer indexed by binding 2
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -617,15 +633,20 @@ impl MaterialPipeline {
             blue_noise::create_blue_noise_texture(device, queue);
         let blue_noise_sampler = blue_noise::create_blue_noise_sampler(device);
 
-        // Create default polygon buffer (single PolygonData::DEFAULT for initialization)
+        // Create default polygon buffers (single PolygonRecord::DEFAULT + 1 vertex)
         let default_polygon_buffer =
-            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonData>(
+            allocate::buffer_for::<crate::backend::polygon_buffer::PolygonRecord>(
                 device,
                 "Material Default Polygon Buffer",
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             );
+        let default_polygon_vertices_buffer = allocate::buffer_for::<[f32; 4]>(
+            device,
+            "Material Default Polygon Vertices Buffer",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
 
-        // Create auxiliary bind group with blue noise + default polygon buffer
+        // Create auxiliary bind group with blue noise + default polygon buffers
         let auxiliary_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Auxiliary Bind Group"),
             layout: &auxiliary_bind_group_layout,
@@ -641,6 +662,10 @@ impl MaterialPipeline {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: default_polygon_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: default_polygon_vertices_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -1248,7 +1273,12 @@ impl MaterialPipeline {
     /// `PolygonBuffer::sync()` returns `SyncResult::Reallocated`).
     /// Recreates the auxiliary bind group with the new polygon buffer while
     /// preserving the existing blue noise texture and sampler bindings.
-    pub fn update_polygon_buffer(&mut self, device: &wgpu::Device, polygon_buffer: &wgpu::Buffer) {
+    pub fn update_polygon_buffer(
+        &mut self,
+        device: &wgpu::Device,
+        polygon_buffer: &wgpu::Buffer,
+        polygon_vertices_buffer: &wgpu::Buffer,
+    ) {
         let blue_noise_view = self
             .blue_noise_texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1267,6 +1297,10 @@ impl MaterialPipeline {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: polygon_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: polygon_vertices_buffer.as_entire_binding(),
                 },
             ],
         });

@@ -326,7 +326,7 @@ fn create_shapes(width: f32, height: f32, time: f64) -> Vec<Quad> {
     // Step connector (typical flowchart pattern)
     if let Ok(step_path) = Shape::polyline(
         &[(0.0, 0.5), (0.4, 0.5), (0.4, 0.0), (1.0, 0.0)],
-        0.06,
+        5.0,
         JoinStyle::Miter,
     ) {
         quads.push(
@@ -342,7 +342,7 @@ fn create_shapes(width: f32, height: f32, time: f64) -> Vec<Quad> {
     // Zigzag connector
     if let Ok(zigzag) = Shape::polyline(
         &[(0.0, 0.8), (0.33, 0.2), (0.66, 0.8), (1.0, 0.2)],
-        0.05,
+        4.0,
         JoinStyle::Miter,
     ) {
         quads.push(
@@ -356,11 +356,9 @@ fn create_shapes(width: f32, height: f32, time: f64) -> Vec<Quad> {
     }
 
     // L-shaped connector
-    if let Ok(l_shape) = Shape::polyline(
-        &[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
-        0.08,
-        JoinStyle::Miter,
-    ) {
+    if let Ok(l_shape) =
+        Shape::polyline(&[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)], 6.0, JoinStyle::Miter)
+    {
         quads.push(
             Quad::new().at(390.0, row_5_y).size(85.0, 64.0).with_style(
                 Style::new()
@@ -374,7 +372,7 @@ fn create_shapes(width: f32, height: f32, time: f64) -> Vec<Quad> {
     // U-shaped path
     if let Ok(u_shape) = Shape::polyline(
         &[(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
-        0.07,
+        5.5,
         JoinStyle::Miter,
     ) {
         quads.push(
@@ -397,7 +395,7 @@ fn create_shapes(width: f32, height: f32, time: f64) -> Vec<Quad> {
             (0.7, 0.0),
             (1.0, 0.0),
         ],
-        0.05,
+        4.0,
         JoinStyle::Miter,
     ) {
         quads.push(

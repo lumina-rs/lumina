@@ -36,12 +36,6 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 // Constants
 // ============================================================================
 
-/// Maximum vertices supported in a polygon shape.
-///
-/// 24 covers: triangles (3), quads (4), pentagons-dodecagons (5-12),
-/// callouts (7), stars (up to 12-pointed), and most practical UI shapes.
-pub const MAX_POLYGON_VERTICES: usize = 24;
-
 /// Default miter-length-to-half-width limit for [`Shape::polyline`] joins.
 ///
 /// Matches SVG 1.1, HTML Canvas 2D, and CSS `stroke-miterlimit` (`4.0`), which
@@ -79,7 +73,7 @@ pub enum ShapeError {
         /// The number of vertices provided.
         count: usize,
     },
-    /// Polygon exceeds MAX_POLYGON_VERTICES.
+    /// Geometry exceeds the maximum representable vertex count.
     TooManyVertices {
         /// The number of vertices provided.
         count: usize,
@@ -425,16 +419,93 @@ impl DeferredShape {
 ///
 /// Stored behind a `Box` inside [`Shape::Polygon`] so that common shapes
 /// (`RoundedRect`, `Ellipse`, `Line`, `Arc`) keep `Shape` (and therefore
-/// [`crate::Style`] and [`crate::View`]) compact on the stack.
+/// [`crate::Style`] and [`crate::View`]) compact on the stack. Vertices and
+/// per-vertex corner radii are stored dynamically and uploaded into the GPU
+/// flat vertex buffer with no fixed 24-vertex cap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolygonShape {
-    /// Vertex positions in normalized coordinates (0-1).
-    /// Unused vertices (beyond `count`) are ignored.
-    pub vertices: [(f32, f32); MAX_POLYGON_VERTICES],
-    /// Corner radius for each vertex. Unused radii are ignored.
-    pub radii: [f32; MAX_POLYGON_VERTICES],
-    /// Number of active vertices (3-24).
-    pub count: u8,
+    vertices: Vec<(f32, f32)>,
+    radii: Vec<f32>,
+}
+
+impl PolygonShape {
+    fn new(vertices: Vec<(f32, f32)>, radii: Vec<f32>) -> Self {
+        debug_assert_eq!(vertices.len(), radii.len());
+        Self { vertices, radii }
+    }
+
+    fn sharp(vertices: Vec<(f32, f32)>) -> Self {
+        let radii = vec![0.0; vertices.len()];
+        Self { vertices, radii }
+    }
+
+    /// Vertex positions in normalized `[0, 1]²` element coordinates.
+    #[inline]
+    pub fn vertices(&self) -> &[(f32, f32)] {
+        &self.vertices
+    }
+
+    /// Per-vertex corner radii as fractions of `min(width, height)`.
+    #[inline]
+    pub fn radii(&self) -> &[f32] {
+        &self.radii
+    }
+
+    /// Number of vertices in the polygon.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.vertices.len()
+    }
+
+    /// Returns `true` if the polygon has no vertices.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+}
+
+/// Open polyline geometry for [`Shape::Polyline`], evaluated analytically on
+/// the GPU in logical pixel space.
+///
+/// Stored behind a `Box` inside [`Shape::Polyline`] to keep [`Shape`],
+/// [`crate::Style`], and [`crate::View`] compact on the stack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PolylineShape {
+    points: Vec<(f32, f32)>,
+    width: f32,
+    join: JoinStyle,
+}
+
+impl PolylineShape {
+    /// Centerline points in normalized `[0, 1]²` element coordinates.
+    #[inline]
+    pub fn points(&self) -> &[(f32, f32)] {
+        &self.points
+    }
+
+    /// Uniform stroke width in logical pixels.
+    #[inline]
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Corner join style between consecutive segments.
+    #[inline]
+    pub fn join(&self) -> JoinStyle {
+        self.join
+    }
+
+    /// Number of centerline points in the polyline.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    /// Returns `true` if the polyline has no points.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
 }
 
 /// Shape primitive for SDF rendering.
@@ -513,7 +584,7 @@ pub enum Shape {
         thickness: f32,
     },
 
-    /// Arbitrary polygon with up to MAX_POLYGON_VERTICES vertices.
+    /// Arbitrary simple polygon with any number of vertices (`>= 3`).
     ///
     /// ## Coordinate System
     ///
@@ -539,13 +610,21 @@ pub enum Shape {
     ///
     /// ## Element Bounds Clipping
     ///
-    /// Every polygon (including strokes built by [`Shape::polyline`] and
-    /// [`Shape::polyline_px`]) is intersected with the element's `[0, 1]²`
-    /// bounding box in the SDF shader. Any vertex or stroke half-width
-    /// extending past `0.0` or `1.0` is cleanly anti-aliased along the element
-    /// edge rather than overflowing the quad; inset centerline points by half
-    /// the stroke width when a full-width stroke near an edge is desired.
+    /// Every polygon is intersected with the element's `[0, 1]²` bounding box
+    /// in the SDF shader. Any vertex extending past `0.0` or `1.0` is cleanly
+    /// anti-aliased along the element edge rather than overflowing the quad.
     Polygon(Box<PolygonShape>),
+
+    /// Open polyline evaluated analytically on the GPU in logical pixel space.
+    ///
+    /// Centerline points are specified in normalized `[0, 1]²` coordinates
+    /// while stroke width is in **logical pixels**, so strokes stay uniform
+    /// across non-square boxes, responsive resizes, and HiDPI scales without
+    /// rebuilding the shape.
+    ///
+    /// Like [`Shape::Line`] and [`Shape::Polygon`], the rendered stroke is
+    /// clipped cleanly to the element's `[0, 1]²` bounding box.
+    Polyline(Box<PolylineShape>),
 
     /// Arc (annular sector) for progress rings, spinners, gauges, pie slices.
     ///
@@ -725,7 +804,13 @@ impl Shape {
                 cap,
                 thickness,
             },
-            // For non-line shapes, thickness has no effect - return unchanged
+            Self::Polyline(mut poly) => {
+                if thickness.is_finite() && thickness > 0.0 {
+                    poly.width = thickness;
+                }
+                Self::Polyline(poly)
+            }
+            // For non-line/polyline shapes, thickness has no effect - return unchanged
             other => other,
         }
     }
@@ -895,116 +980,12 @@ impl Shape {
     #[inline]
     pub fn triangle(direction: TriangleDirection) -> Self {
         let vertices = match direction {
-            TriangleDirection::Up => [
-                (0.5, 0.0),
-                (1.0, 1.0),
-                (0.0, 1.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-            ],
-            TriangleDirection::Down => [
-                (0.0, 0.0),
-                (1.0, 0.0),
-                (0.5, 1.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-            ],
-            TriangleDirection::Left => [
-                (1.0, 0.0),
-                (1.0, 1.0),
-                (0.0, 0.5),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-            ],
-            TriangleDirection::Right => [
-                (0.0, 0.0),
-                (1.0, 0.5),
-                (0.0, 1.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-            ],
+            TriangleDirection::Up => vec![(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            TriangleDirection::Down => vec![(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)],
+            TriangleDirection::Left => vec![(1.0, 0.0), (1.0, 1.0), (0.0, 0.5)],
+            TriangleDirection::Right => vec![(0.0, 0.0), (1.0, 0.5), (0.0, 1.0)],
         };
-        Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: 3,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vertices)))
     }
 
     /// Custom triangle with arbitrary vertices.
@@ -1012,36 +993,7 @@ impl Shape {
     /// Vertices are normalized coordinates where (0,0) is top-left.
     #[inline]
     pub fn triangle_custom(v0: (f32, f32), v1: (f32, f32), v2: (f32, f32)) -> Self {
-        Self::Polygon(Box::new(PolygonShape {
-            vertices: [
-                v0,
-                v1,
-                v2,
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-            ],
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: 3,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vec![v0, v1, v2])))
     }
 
     // ========================================================================
@@ -1055,22 +1007,18 @@ impl Shape {
     ///
     /// # Arguments
     ///
-    /// * `sides` - Number of sides (clamped to 3-24)
+    /// * `sides` - Number of sides (clamped to at least 3)
     pub fn regular_polygon(sides: u8) -> Self {
-        let n = sides.max(3).min(MAX_POLYGON_VERTICES as u8) as usize;
-        let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
+        let n = sides.max(3) as usize;
+        let vertices = (0..n)
+            .map(|i| {
+                // Start at top (- PI/2), go counter-clockwise
+                let angle = (i as f32 / n as f32) * TAU - FRAC_PI_2;
+                (0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin())
+            })
+            .collect();
 
-        for (i, vertex) in vertices.iter_mut().take(n).enumerate() {
-            // Start at top (- PI/2), go counter-clockwise
-            let angle = (i as f32 / n as f32) * TAU - FRAC_PI_2;
-            *vertex = (0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin());
-        }
-
-        Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: n as u8,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vertices)))
     }
 
     /// Convenience: regular hexagon.
@@ -1090,36 +1038,12 @@ impl Shape {
     /// Useful for decorative elements, status indicators, and game UI.
     #[inline]
     pub fn diamond() -> Self {
-        Self::Polygon(Box::new(PolygonShape {
-            vertices: [
-                (0.5, 0.0), // top
-                (1.0, 0.5), // right
-                (0.5, 1.0), // bottom
-                (0.0, 0.5), // left
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-            ],
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: 4,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vec![
+            (0.5, 0.0), // top
+            (1.0, 0.5), // right
+            (0.5, 1.0), // bottom
+            (0.0, 0.5), // left
+        ])))
     }
 
     /// Chevron pointing in the given direction.
@@ -1137,117 +1061,41 @@ impl Shape {
         let t = thickness.clamp(0.1, 0.5);
 
         let vertices = match direction {
-            TriangleDirection::Right => [
+            TriangleDirection::Right => vec![
                 (0.0, 0.0),     // top-left outer
                 (1.0 - t, 0.5), // right point
                 (0.0, 1.0),     // bottom-left outer
                 (t, 1.0),       // bottom-left inner
                 (1.0, 0.5),     // right point (outer)
                 (t, 0.0),       // top-left inner
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
-            TriangleDirection::Left => [
+            TriangleDirection::Left => vec![
                 (1.0, 0.0),     // top-right outer
                 (1.0 - t, 0.0), // top-right inner
                 (0.0, 0.5),     // left point (outer)
                 (1.0 - t, 1.0), // bottom-right inner
                 (1.0, 1.0),     // bottom-right outer
                 (t, 0.5),       // left point
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
-            TriangleDirection::Down => [
+            TriangleDirection::Down => vec![
                 (0.0, 0.0),     // top-left outer
                 (0.0, t),       // top-left inner
                 (0.5, 1.0),     // bottom point (outer)
                 (1.0, t),       // top-right inner
                 (1.0, 0.0),     // top-right outer
                 (0.5, 1.0 - t), // bottom point
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
-            TriangleDirection::Up => [
+            TriangleDirection::Up => vec![
                 (0.0, 1.0),     // bottom-left outer
                 (0.5, 1.0 - t), // top point
                 (1.0, 1.0),     // bottom-right outer
                 (1.0, 1.0 - t), // bottom-right inner
                 (0.5, 0.0),     // top point (outer)
                 (0.0, 1.0 - t), // bottom-left inner
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
         };
 
-        Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: 6,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vertices)))
     }
 
     /// Arrow pointing in the given direction.
@@ -1267,7 +1115,7 @@ impl Shape {
         let head_size = 0.4; // Arrow head takes 40% of length
 
         let vertices = match direction {
-            TriangleDirection::Right => [
+            TriangleDirection::Right => vec![
                 (1.0, 0.5),                       // tip
                 (1.0 - head_size, 0.0),           // head top
                 (1.0 - head_size, 0.5 - half_tw), // neck top
@@ -1275,25 +1123,8 @@ impl Shape {
                 (0.0, 0.5 + half_tw),             // tail bottom
                 (1.0 - head_size, 0.5 + half_tw), // neck bottom
                 (1.0 - head_size, 1.0),           // head bottom
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
-            TriangleDirection::Left => [
+            TriangleDirection::Left => vec![
                 (0.0, 0.5),                 // tip
                 (head_size, 1.0),           // head bottom
                 (head_size, 0.5 + half_tw), // neck bottom
@@ -1301,25 +1132,8 @@ impl Shape {
                 (1.0, 0.5 - half_tw),       // tail top
                 (head_size, 0.5 - half_tw), // neck top
                 (head_size, 0.0),           // head top
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
-            TriangleDirection::Down => [
+            TriangleDirection::Down => vec![
                 (0.5, 1.0),                       // tip
                 (0.0, 1.0 - head_size),           // head left
                 (0.5 - half_tw, 1.0 - head_size), // neck left
@@ -1327,25 +1141,8 @@ impl Shape {
                 (0.5 + half_tw, 0.0),             // tail right
                 (0.5 + half_tw, 1.0 - head_size), // neck right
                 (1.0, 1.0 - head_size),           // head right
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
-            TriangleDirection::Up => [
+            TriangleDirection::Up => vec![
                 (0.5, 0.0),                 // tip
                 (1.0, head_size),           // head right
                 (0.5 + half_tw, head_size), // neck right
@@ -1353,31 +1150,10 @@ impl Shape {
                 (0.5 - half_tw, 1.0),       // tail left
                 (0.5 - half_tw, head_size), // neck left
                 (0.0, head_size),           // head left
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0.0, 0.0),
             ],
         };
 
-        Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: 7,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vertices)))
     }
 
     /// Pill/stadium shape (rectangle with fully rounded ends).
@@ -1429,22 +1205,18 @@ impl Shape {
     ///     .size(32.0, 32.0);
     /// ```
     pub fn star(points: u8, inner_radius: f32) -> Self {
-        let n = points.max(3).min((MAX_POLYGON_VERTICES / 2) as u8) as usize;
-        let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
+        let n = points.max(3) as usize;
         let inner = inner_radius.clamp(0.1, 0.9);
+        let vertices = (0..(n * 2))
+            .map(|i| {
+                // Start at top (- PI/2)
+                let angle = (i as f32 / (n * 2) as f32) * TAU - FRAC_PI_2;
+                let radius = if i % 2 == 0 { 0.5 } else { 0.5 * inner };
+                (0.5 + radius * angle.cos(), 0.5 + radius * angle.sin())
+            })
+            .collect();
 
-        for (i, vertex) in vertices.iter_mut().take(n * 2).enumerate() {
-            // Start at top (- PI/2)
-            let angle = (i as f32 / (n * 2) as f32) * TAU - FRAC_PI_2;
-            let radius = if i % 2 == 0 { 0.5 } else { 0.5 * inner };
-            *vertex = (0.5 + radius * angle.cos(), 0.5 + radius * angle.sin());
-        }
-
-        Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: (n * 2) as u8,
-        }))
+        Self::Polygon(Box::new(PolygonShape::sharp(vertices)))
     }
 
     // ========================================================================
@@ -1561,134 +1333,54 @@ impl Shape {
         };
 
         // Build 7-vertex polygon: rectangle with one edge having a triangular notch
-        let (vertices, count) = match config.edge {
+        let vertices = match config.edge {
             Edge::Top => {
                 let inset = ph; // How far down the rect starts
-                (
-                    [
-                        (0.0, inset),           // top-left of rect body
-                        (pos - half_pw, inset), // left of pointer base
-                        (pos, 0.0),             // pointer apex
-                        (pos + half_pw, inset), // right of pointer base
-                        (1.0, inset),           // top-right of rect body
-                        (1.0, 1.0),             // bottom-right
-                        (0.0, 1.0),             // bottom-left
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                    ],
-                    7,
-                )
+                vec![
+                    (0.0, inset),           // top-left of rect body
+                    (pos - half_pw, inset), // left of pointer base
+                    (pos, 0.0),             // pointer apex
+                    (pos + half_pw, inset), // right of pointer base
+                    (1.0, inset),           // top-right of rect body
+                    (1.0, 1.0),             // bottom-right
+                    (0.0, 1.0),             // bottom-left
+                ]
             }
             Edge::Bottom => {
                 let inset = 1.0 - ph;
-                (
-                    [
-                        (0.0, 0.0),             // top-left
-                        (1.0, 0.0),             // top-right
-                        (1.0, inset),           // bottom-right of rect body
-                        (pos + half_pw, inset), // right of pointer base
-                        (pos, 1.0),             // pointer apex
-                        (pos - half_pw, inset), // left of pointer base
-                        (0.0, inset),           // bottom-left of rect body
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                    ],
-                    7,
-                )
+                vec![
+                    (0.0, 0.0),             // top-left
+                    (1.0, 0.0),             // top-right
+                    (1.0, inset),           // bottom-right of rect body
+                    (pos + half_pw, inset), // right of pointer base
+                    (pos, 1.0),             // pointer apex
+                    (pos - half_pw, inset), // left of pointer base
+                    (0.0, inset),           // bottom-left of rect body
+                ]
             }
             Edge::Left => {
                 let inset = ph;
-                (
-                    [
-                        (inset, 0.0),           // top-left of rect body
-                        (1.0, 0.0),             // top-right
-                        (1.0, 1.0),             // bottom-right
-                        (inset, 1.0),           // bottom-left of rect body
-                        (inset, pos + half_pw), // below pointer base
-                        (0.0, pos),             // pointer apex
-                        (inset, pos - half_pw), // above pointer base
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                    ],
-                    7,
-                )
+                vec![
+                    (inset, 0.0),           // top-left of rect body
+                    (1.0, 0.0),             // top-right
+                    (1.0, 1.0),             // bottom-right
+                    (inset, 1.0),           // bottom-left of rect body
+                    (inset, pos + half_pw), // below pointer base
+                    (0.0, pos),             // pointer apex
+                    (inset, pos - half_pw), // above pointer base
+                ]
             }
             Edge::Right => {
                 let inset = 1.0 - ph;
-                (
-                    [
-                        (0.0, 0.0),             // top-left
-                        (inset, 0.0),           // top-right of rect body
-                        (inset, pos - half_pw), // above pointer base
-                        (1.0, pos),             // pointer apex
-                        (inset, pos + half_pw), // below pointer base
-                        (inset, 1.0),           // bottom-right of rect body
-                        (0.0, 1.0),             // bottom-left
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                        (0.0, 0.0),
-                    ],
-                    7,
-                )
+                vec![
+                    (0.0, 0.0),             // top-left
+                    (inset, 0.0),           // top-right of rect body
+                    (inset, pos - half_pw), // above pointer base
+                    (1.0, pos),             // pointer apex
+                    (inset, pos + half_pw), // below pointer base
+                    (inset, 1.0),           // bottom-right of rect body
+                    (0.0, 1.0),             // bottom-left
+                ]
             }
         };
 
@@ -1702,7 +1394,7 @@ impl Shape {
             0.0
         });
         let radii = match config.edge {
-            Edge::Top => [
+            Edge::Top => vec![
                 corner_radius,
                 0.0,
                 apex_radius,
@@ -1710,77 +1402,26 @@ impl Shape {
                 corner_radius,
                 corner_radius,
                 corner_radius,
+            ],
+            Edge::Bottom => vec![
+                corner_radius,
+                corner_radius,
+                corner_radius,
                 0.0,
+                apex_radius,
                 0.0,
+                corner_radius,
+            ],
+            Edge::Left => vec![
+                corner_radius,
+                corner_radius,
+                corner_radius,
+                corner_radius,
                 0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
+                apex_radius,
                 0.0,
             ],
-            Edge::Bottom => [
-                corner_radius,
-                corner_radius,
-                corner_radius,
-                0.0,
-                apex_radius,
-                0.0,
-                corner_radius,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            ],
-            Edge::Left => [
-                corner_radius,
-                corner_radius,
-                corner_radius,
-                corner_radius,
-                0.0,
-                apex_radius,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            ],
-            Edge::Right => [
+            Edge::Right => vec![
                 corner_radius,
                 corner_radius,
                 0.0,
@@ -1788,31 +1429,10 @@ impl Shape {
                 0.0,
                 corner_radius,
                 corner_radius,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
             ],
         };
 
-        Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii,
-            count,
-        }))
+        Self::Polygon(Box::new(PolygonShape::new(vertices, radii)))
     }
 
     // ========================================================================
@@ -1830,8 +1450,7 @@ impl Shape {
     /// # Errors
     ///
     /// - `ShapeError::TooFewVertices` if fewer than 3 vertices
-    /// - `ShapeError::TooManyVertices` if more than MAX_POLYGON_VERTICES
-    /// - `ShapeError::CollinearVertices` if all vertices are on a line
+    /// - `ShapeError::CollinearVertices` if all vertices are on a line (or non-finite)
     /// - `ShapeError::SelfIntersecting` if polygon edges cross
     ///
     /// # Example
@@ -1843,16 +1462,7 @@ impl Shape {
     /// ```
     pub fn polygon(verts: &[(f32, f32)]) -> Result<Self, ShapeError> {
         Self::validate_polygon(verts)?;
-
-        let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
-        for (i, v) in verts.iter().enumerate() {
-            vertices[i] = *v;
-        }
-        Ok(Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii: [0.0; MAX_POLYGON_VERTICES],
-            count: verts.len() as u8,
-        })))
+        Ok(Self::Polygon(Box::new(PolygonShape::sharp(verts.to_vec()))))
     }
 
     /// Create an arbitrary polygon with per-vertex corner radii.
@@ -1864,9 +1474,8 @@ impl Shape {
     /// # Errors
     ///
     /// - `ShapeError::TooFewVertices` if fewer than 3 vertices
-    /// - `ShapeError::TooManyVertices` if more than MAX_POLYGON_VERTICES
     /// - `ShapeError::MismatchedRadii` if vertices and radii counts differ
-    /// - `ShapeError::CollinearVertices` if all vertices are on a line
+    /// - `ShapeError::CollinearVertices` if all vertices are on a line (or non-finite)
     /// - `ShapeError::SelfIntersecting` if polygon edges cross
     ///
     /// # Example
@@ -1885,134 +1494,66 @@ impl Shape {
             });
         }
         Self::validate_polygon(verts)?;
-
-        let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
-        let mut radii = [0.0f32; MAX_POLYGON_VERTICES];
-        for (i, (v, r)) in verts.iter().zip(corner_radii.iter()).enumerate() {
-            vertices[i] = *v;
-            radii[i] = *r;
-        }
-        Ok(Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii,
-            count: verts.len() as u8,
-        })))
+        Ok(Self::Polygon(Box::new(PolygonShape::new(
+            verts.to_vec(),
+            corner_radii.to_vec(),
+        ))))
     }
 
-    /// Create a polyline from connected points in normalized `[0, 1]²` space.
+    /// Create a GPU-evaluated open polyline from connected points in normalized
+    /// `[0, 1]²` space with a uniform logical-pixel stroke width.
     ///
-    /// The polyline is rendered as a polygon with proper joins between segments:
+    /// Centerline points are evaluated directly on the GPU in pixel space, so
+    /// the stroke stays uniform logical-pixel width across non-square elements,
+    /// responsive resizes, and HiDPI scales without rebuilding the shape or
+    /// passing element dimensions. There is no 12-point / 24-vertex cap:
+    /// sparklines, waveforms, and charts can carry hundreds or thousands of
+    /// points.
+    ///
+    /// Corner joins between segments:
     /// - [`JoinStyle::Miter`]: sharp outer corner at the exact offset-edge
     ///   intersection, falling back to a bevel when the miter-to-half-width
     ///   ratio exceeds [`POLYLINE_MITER_LIMIT`] (interior angle sharper than
     ///   ≈ 29°).
     /// - [`JoinStyle::Bevel`]: flat outer corner bridging the incoming and
-    ///   outgoing offset edges (adds one outline vertex per bent corner).
-    /// - [`JoinStyle::Round`]: exact circular arc of radius `width / 2` around
-    ///   each bent vertex using per-vertex polygon corner rounding (one vertex
-    ///   per normal bend, two tangent-capped vertices on ultra-acute hairpins
-    ///   past [`POLYLINE_MITER_LIMIT`]).
-    ///
-    /// Each point takes at least two outline vertices (one per side), so up to
-    /// `MAX_POLYGON_VERTICES / 2` (12) points fit when joins add no extra
-    /// vertices; beveled corners and miter-limit fallbacks consume one extra
-    /// vertex per bend.
-    ///
-    /// ## Aspect Ratio and Bounds Clipping
-    ///
-    /// Offsets are computed in normalized `[0, 1]²` space, so on non-square
-    /// elements `width` stretches differently along X and Y. Use
-    /// [`Shape::polyline_px`] when you want a uniform logical-pixel stroke
-    /// width across non-square elements.
-    ///
-    /// Because polylines compile to [`Shape::Polygon`] and polygons are clipped
-    /// to the element's `[0, 1]²` bounds, a centerline running directly along
-    /// `0.0` or `1.0` renders only its inner half. Inset centerline coordinates
-    /// by at least `width / 2` from the edges to show the full stroke width.
-    ///
-    /// # Arguments
-    ///
-    /// * `points` - Sequence of points in normalized coordinates (0-1)
-    /// * `width` - Line width as fraction of element size (typically 0.01-0.1)
-    /// * `join` - Style for corners between segments
-    ///
-    /// # Errors
-    ///
-    /// - `ShapeError::TooFewVertices` if fewer than 2 points
-    /// - `ShapeError::TooManyVertices` if the resulting outline needs more than
-    ///   `MAX_POLYGON_VERTICES` vertices
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Simple connector with 3 segments (inset by width / 2 to avoid edge clipping)
-    /// let path = Shape::polyline(
-    ///     &[(0.02, 0.5), (0.3, 0.5), (0.3, 0.02), (0.98, 0.02)],
-    ///     0.02,  // 2% of element size
-    ///     JoinStyle::Round,
-    /// )?;
-    /// ```
-    pub fn polyline(
-        points: &[(f32, f32)],
-        width: f32,
-        join: JoinStyle,
-    ) -> Result<Self, ShapeError> {
-        Self::build_polyline_outline(points, width, join, 1.0, 1.0)
-    }
-
-    /// Create a polyline with a uniform logical-pixel stroke width on an
-    /// element of size `(element_width, element_height)`.
-    ///
-    /// Unlike [`Shape::polyline`], which offsets segments in normalized
-    /// `[0, 1]²` space (stretching stroke widths unevenly on non-square
-    /// rectangles), `polyline_px` maps `points` into logical pixel space
-    /// `(x * element_width, y * element_height)`, computes perpendicular
-    /// offsets, miters, bevels, and round-join arcs at exact `width_px`, and
-    /// maps the resulting polygon vertices and corner radii back to normalized
-    /// coordinates.
+    ///   outgoing offset edges.
+    /// - [`JoinStyle::Round`]: exact circular arc of radius `width_px / 2`
+    ///   around each bent vertex.
     ///
     /// ## Bounds Clipping
     ///
-    /// Like all [`Shape::Polygon`] values, the resulting stroke is clipped to
-    /// the element's `[0, 1]²` bounds. To keep the entire stroke inside the
-    /// element near an edge, inset centerline points by at least
-    /// `width_px / (2.0 * element_width)` in X and
-    /// `width_px / (2.0 * element_height)` in Y.
+    /// Like [`Shape::Line`] and [`Shape::Polygon`], polylines are clipped to
+    /// the element's `[0, 1]²` bounds in the SDF shader, so a centerline
+    /// running directly along `0.0` or `1.0` renders only its inner half. Inset
+    /// centerline coordinates by half the stroke width when a full-width stroke
+    /// near an edge is desired.
     ///
     /// # Arguments
     ///
     /// * `points` - Sequence of centerline points in normalized coordinates (0-1)
     /// * `width_px` - Uniform stroke width in logical pixels (must be finite and `> 0`)
     /// * `join` - Style for corners between segments
-    /// * `element_width` - Rendered element width in logical pixels (must be finite and `> 0`)
-    /// * `element_height` - Rendered element height in logical pixels (must be finite and `> 0`)
     ///
     /// # Errors
     ///
     /// - [`ShapeError::TooFewVertices`] if fewer than 2 points
-    /// - [`ShapeError::CollinearVertices`] if `width_px`, `element_width`, or
-    ///   `element_height` is not finite and strictly positive
-    /// - [`ShapeError::TooManyVertices`] if the resulting outline needs more than
-    ///   [`MAX_POLYGON_VERTICES`] vertices
+    /// - [`ShapeError::CollinearVertices`] if `width_px` is not finite and
+    ///   strictly positive, or if any point coordinate is non-finite
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // 8 px uniform stroke on a 240×80 non-square element
-    /// let path = Shape::polyline_px(
-    ///     &[(0.05, 0.5), (0.5, 0.5), (0.5, 0.85)],
-    ///     8.0,
+    /// // 4 px uniform stroke on any element size or aspect ratio
+    /// let path = Shape::polyline(
+    ///     &[(0.05, 0.5), (0.3, 0.5), (0.3, 0.15), (0.95, 0.15)],
+    ///     4.0,
     ///     JoinStyle::Round,
-    ///     240.0,
-    ///     80.0,
     /// )?;
     /// ```
-    pub fn polyline_px(
+    pub fn polyline(
         points: &[(f32, f32)],
         width_px: f32,
         join: JoinStyle,
-        element_width: f32,
-        element_height: f32,
     ) -> Result<Self, ShapeError> {
         if points.len() < 2 {
             return Err(ShapeError::TooFewVertices {
@@ -2021,237 +1562,16 @@ impl Shape {
         }
         if !width_px.is_finite()
             || width_px <= 0.0
-            || !element_width.is_finite()
-            || element_width <= 0.0
-            || !element_height.is_finite()
-            || element_height <= 0.0
+            || points
+                .iter()
+                .any(|&(x, y)| !x.is_finite() || !y.is_finite())
         {
             return Err(ShapeError::CollinearVertices);
         }
-        Self::build_polyline_outline(points, width_px, join, element_width, element_height)
-    }
-
-    fn build_polyline_outline(
-        points: &[(f32, f32)],
-        width: f32,
-        join: JoinStyle,
-        scale_x: f32,
-        scale_y: f32,
-    ) -> Result<Self, ShapeError> {
-        if points.len() < 2 {
-            return Err(ShapeError::TooFewVertices {
-                count: points.len(),
-            });
-        }
-
-        let n = points.len();
-        let half_width = width * 0.5;
-        let scaled: Vec<(f32, f32)> = points
-            .iter()
-            .map(|&(px, py)| (px * scale_x, py * scale_y))
-            .collect();
-
-        // Unit direction and left normal (+90° in Y-down) for each segment.
-        let mut dirs: Vec<(f32, f32)> = Vec::with_capacity(n - 1);
-        for i in 0..(n - 1) {
-            let dx = scaled[i + 1].0 - scaled[i].0;
-            let dy = scaled[i + 1].1 - scaled[i].1;
-            let len = dx.hypot(dy);
-            if len > 1e-6 {
-                dirs.push((dx / len, dy / len));
-            } else {
-                dirs.push(dirs.last().copied().unwrap_or((1.0, 0.0)));
-            }
-        }
-        let normals: Vec<(f32, f32)> = dirs.iter().map(|&(dx, dy)| (-dy, dx)).collect();
-
-        // Build both sides in forward polyline order; side_b is reversed when
-        // assembling the closed polygon outline.
-        let mut side_a: Vec<((f32, f32), f32)> = Vec::with_capacity(n);
-        let mut side_b: Vec<((f32, f32), f32)> = Vec::with_capacity(n);
-
-        // Start cap (flat)
-        let p0 = scaled[0];
-        let n0 = normals[0];
-        side_a.push(((p0.0 + n0.0 * half_width, p0.1 + n0.1 * half_width), 0.0));
-        side_b.push(((p0.0 - n0.0 * half_width, p0.1 - n0.1 * half_width), 0.0));
-
-        // Interior joins
-        for i in 1..(n - 1) {
-            let p = scaled[i];
-            let d_in = dirs[i - 1];
-            let d_out = dirs[i];
-            let n_in = normals[i - 1];
-            let n_out = normals[i];
-
-            let cross = d_in.0 * d_out.1 - d_in.1 * d_out.0;
-            let dot = (d_in.0 * d_out.0 + d_in.1 * d_out.1).clamp(-1.0, 1.0);
-
-            // Straight continuation: no corner bend.
-            if cross.abs() < 1e-5 && dot >= 0.0 {
-                side_a.push(((p.0 + n_in.0 * half_width, p.1 + n_in.1 * half_width), 0.0));
-                side_b.push(((p.0 - n_in.0 * half_width, p.1 - n_in.1 * half_width), 0.0));
-                continue;
-            }
-
-            // 180° reversal: cap with flat bevel or exact semicircular round join.
-            let denom = 1.0 + dot;
-            if denom < 1e-6 {
-                match join {
-                    JoinStyle::Round => {
-                        let c_a = (
-                            p.0 + (n_in.0 + d_in.0) * half_width,
-                            p.1 + (n_in.1 + d_in.1) * half_width,
-                        );
-                        let c_b = (
-                            p.0 + (-n_in.0 + d_in.0) * half_width,
-                            p.1 + (-n_in.1 + d_in.1) * half_width,
-                        );
-                        side_a.push((c_a, half_width));
-                        side_a.push((c_b, half_width));
-                        side_b.push(((p.0 - n_in.0 * half_width, p.1 - n_in.1 * half_width), 0.0));
-                    }
-                    JoinStyle::Miter | JoinStyle::Bevel => {
-                        side_a.push(((p.0 + n_in.0 * half_width, p.1 + n_in.1 * half_width), 0.0));
-                        side_a.push((
-                            (p.0 + n_out.0 * half_width, p.1 + n_out.1 * half_width),
-                            0.0,
-                        ));
-                        side_b.push(((p.0 - n_in.0 * half_width, p.1 - n_in.1 * half_width), 0.0));
-                    }
-                }
-                continue;
-            }
-
-            // Exact miter offset vector for the +normal side; negate for -normal.
-            let miter_x = (n_in.0 + n_out.0) / denom;
-            let miter_y = (n_in.1 + n_out.1) / denom;
-            let miter_ratio = miter_x.hypot(miter_y);
-
-            // cross > 0 turns toward +n_in, so -normal (side_b) is the outer corner;
-            // cross < 0 turns toward -n_in, so +normal (side_a) is the outer corner.
-            let outer_is_a = cross < 0.0;
-            let outer_sign = if outer_is_a { 1.0_f32 } else { -1.0_f32 };
-            let inner_sign = -outer_sign;
-
-            // Inner corner: exact intersection, clamped at POLYLINE_MITER_LIMIT on
-            // extreme hairpins so it cannot overshoot opposite edges.
-            let inner_scale = if miter_ratio > POLYLINE_MITER_LIMIT {
-                half_width * (POLYLINE_MITER_LIMIT / miter_ratio)
-            } else {
-                half_width
-            };
-            let inner_pt = (
-                p.0 + inner_sign * miter_x * inner_scale,
-                p.1 + inner_sign * miter_y * inner_scale,
-            );
-
-            // Outer corner vertices (in forward polyline order).
-            let mut outer_pts: [((f32, f32), f32); 2] = [((0.0, 0.0), 0.0); 2];
-            let outer_count = match join {
-                JoinStyle::Miter if miter_ratio <= POLYLINE_MITER_LIMIT => {
-                    outer_pts[0] = (
-                        (
-                            p.0 + outer_sign * miter_x * half_width,
-                            p.1 + outer_sign * miter_y * half_width,
-                        ),
-                        0.0,
-                    );
-                    1
-                }
-                JoinStyle::Miter | JoinStyle::Bevel => {
-                    outer_pts[0] = (
-                        (
-                            p.0 + outer_sign * n_in.0 * half_width,
-                            p.1 + outer_sign * n_in.1 * half_width,
-                        ),
-                        0.0,
-                    );
-                    outer_pts[1] = (
-                        (
-                            p.0 + outer_sign * n_out.0 * half_width,
-                            p.1 + outer_sign * n_out.1 * half_width,
-                        ),
-                        0.0,
-                    );
-                    2
-                }
-                JoinStyle::Round if miter_ratio <= POLYLINE_MITER_LIMIT => {
-                    // At the exact miter vertex, sd_polygon_rounded places the
-                    // circular arc of radius `half_width` centered at `p`.
-                    outer_pts[0] = (
-                        (
-                            p.0 + outer_sign * miter_x * half_width,
-                            p.1 + outer_sign * miter_y * half_width,
-                        ),
-                        half_width,
-                    );
-                    1
-                }
-                JoinStyle::Round => {
-                    // Ultra-acute hairpin past the miter limit: two tangent-capped
-                    // vertices at distance `half_width * tan(turn / 4)` along each
-                    // outer edge meet tangentially on the circle `(p, half_width)`.
-                    let turn = dot.acos();
-                    let t = half_width * (turn * 0.25).tan();
-                    outer_pts[0] = (
-                        (
-                            p.0 + outer_sign * n_in.0 * half_width + d_in.0 * t,
-                            p.1 + outer_sign * n_in.1 * half_width + d_in.1 * t,
-                        ),
-                        half_width,
-                    );
-                    outer_pts[1] = (
-                        (
-                            p.0 + outer_sign * n_out.0 * half_width - d_out.0 * t,
-                            p.1 + outer_sign * n_out.1 * half_width - d_out.1 * t,
-                        ),
-                        half_width,
-                    );
-                    2
-                }
-            };
-
-            if outer_is_a {
-                side_a.extend_from_slice(&outer_pts[..outer_count]);
-                side_b.push((inner_pt, 0.0));
-            } else {
-                side_a.push((inner_pt, 0.0));
-                side_b.extend_from_slice(&outer_pts[..outer_count]);
-            }
-        }
-
-        // End cap (flat)
-        let pn = scaled[n - 1];
-        let nn = normals[n - 2];
-        side_a.push(((pn.0 + nn.0 * half_width, pn.1 + nn.1 * half_width), 0.0));
-        side_b.push(((pn.0 - nn.0 * half_width, pn.1 - nn.1 * half_width), 0.0));
-
-        let total = side_a.len() + side_b.len();
-        if total > MAX_POLYGON_VERTICES {
-            return Err(ShapeError::TooManyVertices {
-                count: total,
-                max: MAX_POLYGON_VERTICES,
-            });
-        }
-
-        // Polygon corner radii scale by `min(width, height)` in the shader.
-        let radius_scale = scale_x.min(scale_y);
-        let mut vertices = [(0.0f32, 0.0f32); MAX_POLYGON_VERTICES];
-        let mut radii = [0.0f32; MAX_POLYGON_VERTICES];
-        for (idx, (v, r)) in side_a
-            .into_iter()
-            .chain(side_b.into_iter().rev())
-            .enumerate()
-        {
-            vertices[idx] = (v.0 / scale_x, v.1 / scale_y);
-            radii[idx] = r / radius_scale;
-        }
-
-        Ok(Self::Polygon(Box::new(PolygonShape {
-            vertices,
-            radii,
-            count: total as u8,
+        Ok(Self::Polyline(Box::new(PolylineShape {
+            points: points.to_vec(),
+            width: width_px,
+            join,
         })))
     }
 
@@ -2259,11 +1579,13 @@ impl Shape {
     // Query Methods
     // ========================================================================
 
-    /// Returns the number of vertices if this is a polygon, 0 otherwise.
+    /// Returns the number of vertices (for [`Shape::Polygon`]) or centerline
+    /// points (for [`Shape::Polyline`]), and `0` for other shapes.
     #[inline]
     pub fn vertex_count(&self) -> usize {
         match self {
-            Self::Polygon(poly) => poly.count as usize,
+            Self::Polygon(poly) => poly.len(),
+            Self::Polyline(poly) => poly.len(),
             Self::RoundedRect | Self::Ellipse | Self::Line { .. } | Self::Arc { .. } => 0,
         }
     }
@@ -2273,7 +1595,7 @@ impl Shape {
     pub const fn needs_polygon_buffer(&self) -> bool {
         matches!(
             self,
-            Self::Polygon(_) | Self::Line { .. } | Self::Arc { .. }
+            Self::Polygon(_) | Self::Polyline(_) | Self::Line { .. } | Self::Arc { .. }
         )
     }
 
@@ -2284,6 +1606,7 @@ impl Shape {
     /// - 2: Polygon
     /// - 3: Line
     /// - 4: Arc
+    /// - 5: Polyline
     #[inline]
     pub const fn shape_type_id(&self) -> u8 {
         match self {
@@ -2292,6 +1615,7 @@ impl Shape {
             Self::Polygon(_) => 2,
             Self::Line { .. } => 3,
             Self::Arc { .. } => 4,
+            Self::Polyline(_) => 5,
         }
     }
 
@@ -2304,11 +1628,8 @@ impl Shape {
         if verts.len() < 3 {
             return Err(ShapeError::TooFewVertices { count: verts.len() });
         }
-        if verts.len() > MAX_POLYGON_VERTICES {
-            return Err(ShapeError::TooManyVertices {
-                count: verts.len(),
-                max: MAX_POLYGON_VERTICES,
-            });
+        if verts.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+            return Err(ShapeError::CollinearVertices);
         }
 
         // Check for collinear vertices (zero signed area)
@@ -2377,12 +1698,9 @@ mod tests {
         let Shape::Polygon(poly) = shape else {
             panic!("a callout is a polygon");
         };
-        let PolygonShape {
-            vertices,
-            count,
-            radii,
-        } = *poly;
-        assert_eq!(count, 7);
+        let vertices = poly.vertices();
+        let radii = poly.radii();
+        assert_eq!(poly.len(), 7);
         // Base vertices are 3 (right) and 5 (left), in normalized x.
         let (right, left) = (vertices[3].0 * w, vertices[5].0 * w);
         assert!(
@@ -2411,7 +1729,7 @@ mod tests {
         let Shape::Polygon(poly) = shape else {
             panic!("a callout is a polygon");
         };
-        let vertices = poly.vertices;
+        let vertices = poly.vertices();
         let (right, left) = (vertices[3].0 * w, vertices[5].0 * w);
         assert!((right - left - 30.0).abs() < 1e-3);
         assert!(((left + right) / 2.0 - 0.3 * w).abs() < 1e-3);
@@ -2453,9 +1771,9 @@ mod tests {
         let tri = Shape::regular_polygon(2);
         assert_eq!(tri.vertex_count(), 3);
 
-        // Maximum sides is 24
-        let max = Shape::regular_polygon(30);
-        assert_eq!(max.vertex_count(), 24);
+        // More than 24 sides is supported without clamping
+        let big = Shape::regular_polygon(48);
+        assert_eq!(big.vertex_count(), 48);
     }
 
     #[test]
@@ -2468,13 +1786,13 @@ mod tests {
         let star3 = Shape::star(3, 0.4);
         assert_eq!(star3.vertex_count(), 6);
 
-        // Max 12-pointed star (24 vertices)
+        // 12-pointed star (24 vertices)
         let star12 = Shape::star(12, 0.4);
         assert_eq!(star12.vertex_count(), 24);
 
-        // Clamped to max
+        // More than 12 points (>24 vertices) works without clamping
         let star_big = Shape::star(20, 0.4);
-        assert_eq!(star_big.vertex_count(), 24); // 12 points max = 24 vertices
+        assert_eq!(star_big.vertex_count(), 40);
     }
 
     #[test]
@@ -2497,7 +1815,7 @@ mod tests {
             .build(100.0, 100.0);
         if let Shape::Polygon(poly) = low {
             // The apex vertex should be at clamped position
-            assert!((poly.vertices[2].0 - 0.1).abs() < 0.001);
+            assert!((poly.vertices()[2].0 - 0.1).abs() < 0.001);
         }
 
         // Position too high should clamp to 0.9
@@ -2505,7 +1823,7 @@ mod tests {
             .position(1.0)
             .build(100.0, 100.0);
         if let Shape::Polygon(poly) = high {
-            assert!((poly.vertices[2].0 - 0.9).abs() < 0.001);
+            assert!((poly.vertices()[2].0 - 0.9).abs() < 0.001);
         }
     }
 
@@ -2599,13 +1917,15 @@ mod tests {
             Err(ShapeError::TooFewVertices { count: 2 })
         ));
 
-        // Too many vertices
-        let too_many: Vec<_> = (0..30).map(|i| (i as f32 * 0.1, 0.0)).collect();
-        let result = Shape::polygon(&too_many);
-        assert!(matches!(
-            result,
-            Err(ShapeError::TooManyVertices { count: 30, max: 24 })
-        ));
+        // Polygons with more than 24 vertices are supported
+        let circle64: Vec<_> = (0..64)
+            .map(|i| {
+                let a = (i as f32 / 64.0) * TAU;
+                (0.5 + 0.4 * a.cos(), 0.5 + 0.4 * a.sin())
+            })
+            .collect();
+        let poly64 = Shape::polygon(&circle64).expect("64-vertex polygon must succeed");
+        assert_eq!(poly64.vertex_count(), 64);
 
         // Collinear vertices
         let result = Shape::polygon(&[(0.0, 0.0), (0.5, 0.0), (1.0, 0.0)]);
@@ -2659,250 +1979,88 @@ mod tests {
     #[test]
     fn test_polyline() {
         // Valid polyline
-        let result = Shape::polyline(
-            &[(0.0, 0.5), (0.5, 0.5), (0.5, 0.0), (1.0, 0.0)],
-            0.05,
-            JoinStyle::Miter,
-        );
-        assert!(result.is_ok());
-        let shape = result.unwrap();
-        // 4 points → 8 polygon vertices
-        assert_eq!(shape.vertex_count(), 8);
+        let pts = &[(0.0, 0.5), (0.5, 0.5), (0.5, 0.0), (1.0, 0.0)];
+        let shape = Shape::polyline(pts, 4.0, JoinStyle::Miter).expect("valid polyline");
+        assert_eq!(shape.vertex_count(), 4);
+        assert_eq!(shape.shape_type_id(), 5);
+        assert!(shape.needs_polygon_buffer());
+        let Shape::Polyline(poly) = &shape else {
+            panic!("Shape::polyline returns Shape::Polyline");
+        };
+        assert_eq!(poly.points(), pts);
+        assert!((poly.width() - 4.0).abs() < 1e-6);
+        assert_eq!(poly.join(), JoinStyle::Miter);
 
-        // Too few points
-        let result = Shape::polyline(&[(0.0, 0.0)], 0.05, JoinStyle::Miter);
-        assert!(matches!(
-            result,
-            Err(ShapeError::TooFewVertices { count: 1 })
-        ));
-    }
+        // thickness() updates Polyline width
+        let thicker = shape.thickness(8.0);
+        let Shape::Polyline(poly) = thicker else {
+            panic!("polyline");
+        };
+        assert!((poly.width() - 8.0).abs() < 1e-6);
 
-    /// Each point puts one outline vertex on either side, so the last point a
-    /// polygon holds is its 12th; a 13th is refused, never written past the
-    /// vertex array.
-    #[test]
-    fn polyline_holds_twelve_points_and_refuses_thirteen() {
-        let points =
-            |n: usize| -> Vec<(f32, f32)> { (0..n).map(|i| (i as f32 / n as f32, 0.5)).collect() };
-
-        let twelve = Shape::polyline(&points(12), 0.05, JoinStyle::Miter)
-            .expect("12 points fill the 24 vertices exactly");
-        assert_eq!(twelve.vertex_count(), MAX_POLYGON_VERTICES);
-
+        // Validates inputs
         assert_eq!(
-            Shape::polyline(&points(13), 0.05, JoinStyle::Miter),
-            Err(ShapeError::TooManyVertices {
-                count: 26,
-                max: MAX_POLYGON_VERTICES
-            })
+            Shape::polyline(&[(0.0, 0.0)], 4.0, JoinStyle::Miter),
+            Err(ShapeError::TooFewVertices { count: 1 })
+        );
+        assert_eq!(
+            Shape::polyline(pts, 0.0, JoinStyle::Miter),
+            Err(ShapeError::CollinearVertices)
+        );
+        assert_eq!(
+            Shape::polyline(pts, f32::NAN, JoinStyle::Miter),
+            Err(ShapeError::CollinearVertices)
+        );
+        assert_eq!(
+            Shape::polyline(&[(0.0, f32::INFINITY), (1.0, 0.5)], 4.0, JoinStyle::Round),
+            Err(ShapeError::CollinearVertices)
         );
     }
 
     #[test]
-    fn polyline_miter_join_keeps_exact_stroke_width_at_right_angle() {
-        let Shape::Polygon(poly) =
-            Shape::polyline(&[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0)], 0.2, JoinStyle::Miter)
-                .expect("right-angle miter")
-        else {
-            panic!("polyline produces a polygon");
-        };
-        assert_eq!(poly.count, 6);
-        let verts = &poly.vertices[..6];
-        // Inner corner at (0.4, 0.6), outer miter tip at (0.6, 0.4) — both exactly
-        // half_width (0.1) from both segments, with zero corner radii.
-        let approx =
-            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
-        assert!(approx(verts[1], (0.4, 0.6)), "inner corner {:?}", verts[1]);
-        assert!(approx(verts[4], (0.6, 0.4)), "outer miter {:?}", verts[4]);
-        assert!(poly.radii[..6].iter().all(|&r| r == 0.0));
-    }
-
-    #[test]
-    fn polyline_bevel_join_cuts_outer_corner_with_two_vertices() {
-        let Shape::Polygon(poly) =
-            Shape::polyline(&[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0)], 0.2, JoinStyle::Bevel)
-                .expect("right-angle bevel")
-        else {
-            panic!("polyline produces a polygon");
-        };
-        // 3 points * 2 + 1 outer bevel corner = 7 vertices.
-        assert_eq!(poly.count, 7);
-        let verts = &poly.vertices[..7];
-        let approx =
-            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
-        // Inner corner stays at (0.4, 0.6); outer side (reversed) walks
-        // (0.6, 1.0) -> (0.6, 0.5) -> (0.5, 0.4) -> (0.0, 0.4).
-        assert!(approx(verts[1], (0.4, 0.6)), "inner corner {:?}", verts[1]);
-        assert!(approx(verts[4], (0.6, 0.5)), "bevel out {:?}", verts[4]);
-        assert!(approx(verts[5], (0.5, 0.4)), "bevel in {:?}", verts[5]);
-        assert!(poly.radii[..7].iter().all(|&r| r == 0.0));
-    }
-
-    #[test]
-    fn polyline_round_join_sets_half_width_radius_on_outer_miter_only() {
-        let Shape::Polygon(poly) =
-            Shape::polyline(&[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0)], 0.2, JoinStyle::Round)
-                .expect("right-angle round")
-        else {
-            panic!("polyline produces a polygon");
-        };
-        assert_eq!(poly.count, 6);
-        let approx =
-            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
-        // Outer miter at index 4 gets radius == half_width (0.1), so sd_polygon_rounded
-        // centers its circular arc on (0.5, 0.5). Every other vertex stays sharp.
-        assert!(approx(poly.vertices[4], (0.6, 0.4)));
-        assert!((poly.radii[4] - 0.1).abs() < 1e-5);
-        for (i, &r) in poly.radii[..6].iter().enumerate() {
-            if i != 4 {
-                assert_eq!(r, 0.0, "non-outer vertex {i} must have radius 0");
-            }
-        }
+    fn polyline_supports_arbitrarily_many_points() {
+        let sparkline: Vec<(f32, f32)> = (0..128)
+            .map(|i| {
+                let x = i as f32 / 127.0;
+                let y = 0.5 + 0.35 * (x * TAU * 3.0).sin();
+                (x, y)
+            })
+            .collect();
+        let shape =
+            Shape::polyline(&sparkline, 2.5, JoinStyle::Round).expect("128-point sparkline");
+        assert_eq!(shape.vertex_count(), 128);
     }
 
     #[test]
     fn polyline_miter_limit_falls_back_to_bevel_on_acute_hairpin() {
         // Interior angle ~11.4° (miter_ratio ~10.05 > POLYLINE_MITER_LIMIT = 4.0).
-        let hairpin = &[(0.0, 0.4), (0.8, 0.5), (0.0, 0.6)];
-        let Shape::Polygon(miter) =
-            Shape::polyline(hairpin, 0.08, JoinStyle::Miter).expect("hairpin miter")
-        else {
-            panic!("polyline produces a polygon");
-        };
-        let Shape::Polygon(bevel) =
-            Shape::polyline(hairpin, 0.08, JoinStyle::Bevel).expect("hairpin bevel")
-        else {
-            panic!("polyline produces a polygon");
-        };
-        // Past the miter limit, Miter produces the exact same 7-vertex beveled outline.
-        assert_eq!(miter.count, 7);
-        assert_eq!(miter.count, bevel.count);
-        for i in 0..7 {
-            assert!((miter.vertices[i].0 - bevel.vertices[i].0).abs() < 1e-5);
-            assert!((miter.vertices[i].1 - bevel.vertices[i].1).abs() < 1e-5);
+        let hairpin = [[-80.0, -10.0], [0.0, 0.0], [-80.0, 10.0]];
+        let half_w = 8.0;
+        let probes = [
+            [12.0, 0.0],
+            [8.0, 0.0],
+            [4.0, 0.0],
+            [0.0, 0.0],
+            [10.0, 6.0],
+            [-20.0, 0.0],
+        ];
+        for p in probes {
+            let d_miter =
+                crate::math::sdf::sd_polyline(p, &hairpin, half_w, 0, POLYLINE_MITER_LIMIT);
+            let d_bevel =
+                crate::math::sdf::sd_polyline(p, &hairpin, half_w, 2, POLYLINE_MITER_LIMIT);
+            assert!(
+                (d_miter - d_bevel).abs() < 1e-5,
+                "past miter limit at {p:?}: miter={d_miter}, bevel={d_bevel}"
+            );
         }
-
-        // Round on the same acute hairpin uses 2 tangent-capped vertices with radius half_width.
-        let Shape::Polygon(round) =
-            Shape::polyline(hairpin, 0.08, JoinStyle::Round).expect("hairpin round")
-        else {
-            panic!("polyline produces a polygon");
-        };
-        assert_eq!(round.count, 7);
-        let rounded_count = round.radii[..7]
-            .iter()
-            .filter(|&&r| (r - 0.04).abs() < 1e-5)
-            .count();
-        assert_eq!(rounded_count, 2);
-    }
-
-    #[test]
-    fn polyline_bevel_respects_max_polygon_vertices() {
-        // 10-point zigzag has 8 bends -> 20 + 8 = 28 > 24 vertices under Bevel.
-        let zigzag: Vec<(f32, f32)> = (0..10)
-            .map(|i| (i as f32 / 9.0, if i % 2 == 0 { 0.2 } else { 0.8 }))
-            .collect();
-        assert_eq!(
-            Shape::polyline(&zigzag, 0.04, JoinStyle::Bevel),
-            Err(ShapeError::TooManyVertices {
-                count: 28,
-                max: MAX_POLYGON_VERTICES
-            })
-        );
-    }
-
-    #[test]
-    fn polyline_px_keeps_uniform_pixel_width_on_non_square_box() {
-        // 3:1 element (240 × 80) with 12 px L-bend: horizontal and vertical
-        // legs must both span exactly 12 px after scaling by (240, 80).
-        let (w, h, stroke) = (240.0_f32, 80.0_f32, 12.0_f32);
-        let Shape::Polygon(poly) = Shape::polyline_px(
-            &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.9)],
-            stroke,
-            JoinStyle::Miter,
-            w,
-            h,
-        )
-        .expect("valid polyline_px") else {
-            panic!("polyline_px produces a polygon");
-        };
-        assert_eq!(poly.count, 6);
-        let px: Vec<(f32, f32)> = poly.vertices[..6]
-            .iter()
-            .map(|&(vx, vy)| (vx * w, vy * h))
-            .collect();
-        // Start cap at (24, 40) -> Y spans 34..=46 (12 px)
-        assert!((px[0].0 - 24.0).abs() < 1e-4 && (px[0].1 - 46.0).abs() < 1e-4);
-        assert!((px[5].0 - 24.0).abs() < 1e-4 && (px[5].1 - 34.0).abs() < 1e-4);
-        // End cap at (120, 72) -> X spans 114..=126 (12 px)
-        assert!((px[2].0 - 114.0).abs() < 1e-4 && (px[2].1 - 72.0).abs() < 1e-4);
-        assert!((px[3].0 - 126.0).abs() < 1e-4 && (px[3].1 - 72.0).abs() < 1e-4);
-        // Inner/outer miter at (120, 40) ± 6 px
-        assert!((px[1].0 - 114.0).abs() < 1e-4 && (px[1].1 - 46.0).abs() < 1e-4);
-        assert!((px[4].0 - 126.0).abs() < 1e-4 && (px[4].1 - 34.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn polyline_px_round_join_scales_radius_by_min_dimension() {
-        let (w, h, stroke) = (240.0_f32, 80.0_f32, 12.0_f32);
-        let Shape::Polygon(poly) = Shape::polyline_px(
-            &[(0.1, 0.5), (0.5, 0.5), (0.5, 0.9)],
-            stroke,
-            JoinStyle::Round,
-            w,
-            h,
-        )
-        .expect("valid round polyline_px") else {
-            panic!("polyline_px produces a polygon");
-        };
-        // Outer miter at index 4 gets radius = (stroke / 2) / min(w, h) = 6 / 80 = 0.075,
-        // which multiplies by min(w, h) = 80 in sdf.wgsl back to an exact 6 px arc.
-        let expected_r = (stroke * 0.5) / w.min(h);
-        assert!((poly.radii[4] - expected_r).abs() < 1e-5);
-        for &i in &[0usize, 1, 2, 3, 5] {
-            assert_eq!(poly.radii[i], 0.0);
-        }
-    }
-
-    #[test]
-    fn polyline_px_matches_normalized_polyline_on_square_box() {
-        let pts = &[(0.1, 0.2), (0.5, 0.8), (0.9, 0.3)];
-        let Shape::Polygon(norm) = Shape::polyline(pts, 0.1, JoinStyle::Round).expect("normalized")
-        else {
-            panic!("polygon");
-        };
-        let Shape::Polygon(px) =
-            Shape::polyline_px(pts, 10.0, JoinStyle::Round, 100.0, 100.0).expect("pixel")
-        else {
-            panic!("polygon");
-        };
-        assert_eq!(norm.count, px.count);
-        for i in 0..usize::from(norm.count) {
-            assert!((norm.vertices[i].0 - px.vertices[i].0).abs() < 1e-5);
-            assert!((norm.vertices[i].1 - px.vertices[i].1).abs() < 1e-5);
-            assert!((norm.radii[i] - px.radii[i]).abs() < 1e-5);
-        }
-    }
-
-    #[test]
-    fn polyline_px_validates_inputs() {
-        let pts = &[(0.1, 0.5), (0.9, 0.5)];
-        assert_eq!(
-            Shape::polyline_px(&[(0.5, 0.5)], 4.0, JoinStyle::Miter, 100.0, 50.0),
-            Err(ShapeError::TooFewVertices { count: 1 })
-        );
-        assert_eq!(
-            Shape::polyline_px(pts, 0.0, JoinStyle::Miter, 100.0, 50.0),
-            Err(ShapeError::CollinearVertices)
-        );
-        assert_eq!(
-            Shape::polyline_px(pts, 4.0, JoinStyle::Miter, 0.0, 50.0),
-            Err(ShapeError::CollinearVertices)
-        );
-        assert_eq!(
-            Shape::polyline_px(pts, 4.0, JoinStyle::Miter, 100.0, f32::NAN),
-            Err(ShapeError::CollinearVertices)
-        );
+        // Round join keeps its circular arc of radius half_w past the fold.
+        let d_round =
+            crate::math::sdf::sd_polyline([6.0, 0.0], &hairpin, half_w, 1, POLYLINE_MITER_LIMIT);
+        let d_bevel =
+            crate::math::sdf::sd_polyline([6.0, 0.0], &hairpin, half_w, 2, POLYLINE_MITER_LIMIT);
+        assert!(d_round < 0.0, "inside round cap: {d_round}");
+        assert!(d_bevel > 0.0, "outside bevel cap: {d_bevel}");
     }
 
     #[test]
@@ -2942,6 +2100,11 @@ mod tests {
         assert!(Shape::line_horizontal().needs_polygon_buffer());
         assert!(Shape::triangle(TriangleDirection::Up).needs_polygon_buffer());
         assert!(Shape::arc(0.0, 1.0, 0.5, 1.0).needs_polygon_buffer());
+        assert!(
+            Shape::polyline(&[(0.0, 0.5), (1.0, 0.5)], 2.0, JoinStyle::Miter)
+                .unwrap()
+                .needs_polygon_buffer()
+        );
     }
 
     #[test]
@@ -2951,6 +2114,12 @@ mod tests {
         assert_eq!(Shape::triangle(TriangleDirection::Up).shape_type_id(), 2);
         assert_eq!(Shape::line_horizontal().shape_type_id(), 3);
         assert_eq!(Shape::arc(0.0, 1.0, 0.5, 1.0).shape_type_id(), 4);
+        assert_eq!(
+            Shape::polyline(&[(0.0, 0.5), (1.0, 0.5)], 2.0, JoinStyle::Miter)
+                .unwrap()
+                .shape_type_id(),
+            5
+        );
     }
 
     // ========================================================================

@@ -377,7 +377,7 @@ pub fn sd_line(
 ///
 /// Mirror of `sd_polygon_general` in `sdf.wgsl`. Parameters:
 /// - `p`: point relative to polygon center
-/// - `v`: slice of vertex positions (max 24 in the WGSL version)
+/// - `v`: slice of vertex positions
 /// - `n`: number of active vertices (must be >= 3)
 pub fn sd_polygon_general(p: [f32; 2], v: &[[f32; 2]], n: usize) -> f32 {
     if n < 3 {
@@ -510,6 +510,193 @@ pub fn sd_polygon_rounded(p: [f32; 2], v: &[[f32; 2]], r: &[f32], n: usize) -> f
     }
 
     base_dist
+}
+
+/// Signed distance to a flat-capped polyline segment from `a` to `b` with
+/// stroke half-width `half_width`.
+///
+/// Mirror of `sd_polyline_segment` in `common.wgsl`.
+#[inline]
+pub fn sd_polyline_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2], half_width: f32) -> f32 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-6 {
+        return 1e10;
+    }
+    let tx = dx / len;
+    let ty = dy / len;
+    let nx = -ty;
+    let ny = tx;
+    let mx = p[0] - 0.5 * (a[0] + b[0]);
+    let my = p[1] - 0.5 * (a[1] + b[1]);
+    let qx = (mx * tx + my * ty).abs() - 0.5 * len;
+    let qy = (mx * nx + my * ny).abs() - half_width;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    qx.max(qy).min(0.0) + outside
+}
+
+/// Signed distance to the join primitive at interior polyline vertex `v`,
+/// connecting incoming segment direction `t_in` (length `len_in`) to outgoing
+/// segment direction `t_out` (length `len_out`).
+///
+/// - `join`: `0` = Miter (falls back to Bevel past `miter_limit`), `1` = Round,
+///   `2` = Bevel.
+///
+/// Mirror of `sd_polyline_join` in `common.wgsl`.
+#[allow(clippy::too_many_arguments)]
+pub fn sd_polyline_join(
+    p: [f32; 2],
+    v: [f32; 2],
+    t_in: [f32; 2],
+    len_in: f32,
+    t_out: [f32; 2],
+    len_out: f32,
+    half_width: f32,
+    join: u32,
+    miter_limit: f32,
+) -> f32 {
+    let w = [p[0] - v[0], p[1] - v[1]];
+    let d_back1 = -(w[0] * t_in[0] + w[1] * t_in[1]) - len_in;
+    let d_back2 = (w[0] * t_out[0] + w[1] * t_out[1]) - len_out;
+    let d_back = d_back1.max(d_back2);
+
+    let cross = t_in[0] * t_out[1] - t_in[1] * t_out[0];
+    let dot_t = (t_in[0] * t_out[0] + t_in[1] * t_out[1]).clamp(-1.0, 1.0);
+
+    // Straight continuation: adjacent segments already meet flush.
+    if cross.abs() < 1e-5 && dot_t >= 0.0 {
+        return 1e10;
+    }
+
+    // Round join: disk of radius half_width clamped to adjacent segment lengths.
+    if join == 1 {
+        let r = (w[0] * w[0] + w[1] * w[1]).sqrt() - half_width;
+        return r.max(d_back);
+    }
+
+    // 180-degree reversal: Miter (exceeds limit) and Bevel both cap flat, which
+    // the flat-capped segments already produce.
+    let cos_half = ((1.0 + dot_t) * 0.5).max(0.0).sqrt();
+    if cos_half < 1e-4 {
+        return 1e10;
+    }
+
+    // Outward normals on the convex side of the bend.
+    let s = if cross >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+    let u_in = [s * t_in[1], -s * t_in[0]];
+    let u_out = [s * t_out[1], -s * t_out[0]];
+
+    let bx_raw = u_in[0] + u_out[0];
+    let by_raw = u_in[1] + u_out[1];
+    let b_len = (bx_raw * bx_raw + by_raw * by_raw).sqrt();
+    if b_len < 1e-6 {
+        return 1e10;
+    }
+    let b = [bx_raw / b_len, by_raw / b_len];
+
+    let w_u_in = w[0] * u_in[0] + w[1] * u_in[1];
+    let w_u_out = w[0] * u_out[0] + w[1] * u_out[1];
+    let d1 = w_u_in - half_width;
+    let d2 = w_u_out - half_width;
+    let d_in1 = -w_u_in - half_width;
+    let d_in2 = -w_u_out - half_width;
+    let d_bounds = d_in1.max(d_in2).max(d_back);
+
+    let use_miter = join == 0 && (1.0 / cos_half) <= miter_limit;
+    if use_miter {
+        let d_planes = d1.max(d2).max(d_bounds);
+        if d_planes <= 0.0 {
+            return d_planes;
+        }
+        let miter_dist = half_width / cos_half;
+        let q = [w[0] - b[0] * miter_dist, w[1] - b[1] * miter_dist];
+        let past_in = -(q[0] * t_in[0] + q[1] * t_in[1]) <= 0.0;
+        let past_out = (q[0] * t_out[0] + q[1] * t_out[1]) <= 0.0;
+        if past_in && past_out {
+            let tip_dist = (q[0] * q[0] + q[1] * q[1]).sqrt();
+            return tip_dist.max(d_planes);
+        }
+        return d_planes;
+    }
+
+    // Bevel join (explicit JoinStyle::Bevel or Miter past miter_limit).
+    let c_bevel = half_width * cos_half;
+    let d_b = (w[0] * b[0] + w[1] * b[1]) - c_bevel;
+    let d_planes = d1.max(d2).max(d_b).max(d_bounds);
+    if d_planes <= 0.0 {
+        return d_planes;
+    }
+    let a_pt = [u_in[0] * half_width, u_in[1] * half_width];
+    let b_pt = [u_out[0] * half_width, u_out[1] * half_width];
+    let ab = [b_pt[0] - a_pt[0], b_pt[1] - a_pt[1]];
+    let wa = [w[0] - a_pt[0], w[1] - a_pt[1]];
+    let ab_len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if ab_len2 > 1e-12 {
+        ((wa[0] * ab[0] + wa[1] * ab[1]) / ab_len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let rx = wa[0] - ab[0] * t;
+    let ry = wa[1] - ab[1] * t;
+    let d_bevel_seg = (rx * rx + ry * ry).sqrt();
+    d_bevel_seg.max(d_planes)
+}
+
+/// Signed distance to an open polyline with flat end caps and analytical joins.
+///
+/// Mirror of `sd_polyline` in `sdf.wgsl` and `material.wgsl`. Parameters:
+/// - `p`: point relative to element center (in pixel space)
+/// - `pts`: centerline points in the same coordinate space (must have `len >= 2`)
+/// - `half_width`: half the stroke width in the same coordinate space
+/// - `join`: `0` = Miter, `1` = Round, `2` = Bevel
+/// - `miter_limit`: maximum outer miter-to-half-width ratio before beveling
+pub fn sd_polyline(
+    p: [f32; 2],
+    pts: &[[f32; 2]],
+    half_width: f32,
+    join: u32,
+    miter_limit: f32,
+) -> f32 {
+    if pts.len() < 2 || half_width <= 0.0 {
+        return 1e10;
+    }
+
+    let mut d = 1e10_f32;
+    let mut has_prev = false;
+    let mut prev_t = [1.0_f32, 0.0];
+    let mut prev_len = 0.0_f32;
+
+    for i in 0..(pts.len() - 1) {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-6 {
+            continue;
+        }
+        let t = [dx / len, dy / len];
+        d = d.min(sd_polyline_segment(p, a, b, half_width));
+        if has_prev {
+            d = d.min(sd_polyline_join(
+                p,
+                a,
+                prev_t,
+                prev_len,
+                t,
+                len,
+                half_width,
+                join,
+                miter_limit,
+            ));
+        }
+        prev_t = t;
+        prev_len = len;
+        has_prev = true;
+    }
+
+    d
 }
 
 // ============================================================================

@@ -298,7 +298,7 @@ mod tests {
     type PolygonRows = TableRows<PolygonData>;
 
     fn table(max_rows: usize) -> PolygonRows {
-        TableRows::new(PolygonData::DEFAULT, max_rows)
+        TableRows::new(PolygonData::default(), max_rows)
     }
 
     /// A distinct row per `n`: an arc whose sweep is `n` hundredths of a turn.
@@ -361,10 +361,10 @@ mod tests {
         let first = held(&mut rows, arc(30), false);
         let second = held(&mut rows, arc(40), false);
         let mut freed = Vec::new();
-        rows.end_call(|row| freed.push(*row));
+        rows.end_call(|row| freed.push(row.clone()));
         assert!(freed.is_empty(), "both were registered");
         held(&mut rows, arc(40), false);
-        rows.end_call(|row| freed.push(*row));
+        rows.end_call(|row| freed.push(row.clone()));
         assert!(
             freed.len() == 1 && freed[0].same(&arc(30)),
             "the arc of 30 was not"

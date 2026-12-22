@@ -924,11 +924,20 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
             thickness.to_bits().hash(hasher);
         }
         Shape::Polygon(poly) => {
-            poly.count.hash(hasher);
-            for i in 0..(poly.count as usize) {
-                poly.vertices[i].0.to_bits().hash(hasher);
-                poly.vertices[i].1.to_bits().hash(hasher);
-                poly.radii[i].to_bits().hash(hasher);
+            poly.len().hash(hasher);
+            for (v, &r) in poly.vertices().iter().zip(poly.radii()) {
+                v.0.to_bits().hash(hasher);
+                v.1.to_bits().hash(hasher);
+                r.to_bits().hash(hasher);
+            }
+        }
+        Shape::Polyline(poly) => {
+            poly.len().hash(hasher);
+            poly.width().to_bits().hash(hasher);
+            discriminant(&poly.join()).hash(hasher);
+            for v in poly.points() {
+                v.0.to_bits().hash(hasher);
+                v.1.to_bits().hash(hasher);
             }
         }
         Shape::Arc {

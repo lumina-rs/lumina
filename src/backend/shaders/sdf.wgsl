@@ -337,12 +337,13 @@ var<storage, read> gradient_stops: array<GradientStop>;
 // Polygon Data (Bind Group 1, Binding 2)
 // ============================================================================
 
-// Polygon vertex and radius data for arbitrary shapes (288 bytes).
-// Matches Rust PolygonData struct layout exactly.
-//
-// Polygon storage buffer (PolygonData lives in common.wgsl) - indexed by polygon_id
+// Polygon record storage buffer (PolygonRecord lives in common.wgsl) - indexed by polygon_id
 @group(1) @binding(2)
-var<storage, read> polygons: array<PolygonData>;
+var<storage, read> polygons: array<PolygonRecord>;
+
+// Flat vertex/radius table ([x, y, radius, 0]) indexed by (first_vertex, vertex_count)
+@group(1) @binding(6)
+var<storage, read> polygon_vertices: array<vec4<f32>>;
 
 // Instance styles storage buffer - indexed by style_id from CompactInstance
 // Phase 15: style-indexed instancing (deduplicated appearance data)
@@ -402,6 +403,7 @@ const SHAPE_ELLIPSE: u32 = 1u;
 const SHAPE_POLYGON: u32 = 2u;
 const SHAPE_LINE: u32 = 3u;
 const SHAPE_ARC: u32 = 4u;
+const SHAPE_POLYLINE: u32 = 5u;
 
 // Line cap style constants (matches Rust CapStyle enum)
 const CAP_ROUND: i32 = 0;
@@ -1146,12 +1148,127 @@ fn apply_dash_pattern(
     return pos_in_pattern < dash;
 }
 
-fn get_polygon_vertices(polygon_id: u32, size: vec2<f32>, half_size: vec2<f32>) -> array<vec2<f32>, 24> {
-    return unpack_polygon_vertices(polygons[polygon_id], size, half_size);
+// General simple polygon SDF reading directly from `polygon_vertices`.
+fn sd_polygon_general_buf(
+    p: vec2<f32>,
+    first: u32,
+    n: u32,
+    size: vec2<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    if n < 3u {
+        return 1e10;
+    }
+
+    let v0 = polygon_vertices[first].xy * size - half_size;
+    var d = dot(p - v0, p - v0);
+    var s = 1.0;
+
+    var vj = polygon_vertices[first + n - 1u].xy * size - half_size;
+    for (var i = 0u; i < n; i++) {
+        let vi = polygon_vertices[first + i].xy * size - half_size;
+        let e = vj - vi;
+        let w = p - vi;
+
+        let ee = dot(e, e);
+        let t = select(0.0, clamp(dot(w, e) / ee, 0.0, 1.0), ee > 1e-12);
+        let b = w - e * t;
+        d = min(d, dot(b, b));
+
+        let c = vec3<bool>(
+            (p.y >= vi.y),
+            (p.y < vj.y),
+            (e.x * w.y > e.y * w.x)
+        );
+        if all(c) || all(!c) {
+            s = -s;
+        }
+
+        vj = vi;
+    }
+
+    return s * sqrt(d);
 }
 
-fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 24> {
-    return unpack_polygon_radii(polygons[polygon_id], scale);
+// Polygon SDF with optional per-vertex corner rounding, reading from `polygon_vertices`.
+fn sd_polygon_rounded_buf(
+    p: vec2<f32>,
+    first: u32,
+    n: u32,
+    has_radii: bool,
+    size: vec2<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    var base_dist = sd_polygon_general_buf(p, first, n, size, half_size);
+    if !has_radii || n < 3u {
+        return base_dist;
+    }
+
+    let scale = min(size.x, size.y);
+    for (var i = 0u; i < n; i++) {
+        let curr = polygon_vertices[first + i];
+        let r_curr = curr.z * scale;
+        if r_curr <= 0.0 {
+            continue;
+        }
+        let prev_idx = select(i - 1u, n - 1u, i == 0u);
+        let next_idx = select(i + 1u, 0u, i + 1u == n);
+        let prev = polygon_vertices[first + prev_idx];
+        let next = polygon_vertices[first + next_idx];
+        let arc_dist = polygon_corner_arc_dist(
+            p,
+            prev.xy * size - half_size,
+            curr.xy * size - half_size,
+            next.xy * size - half_size,
+            prev.z * scale,
+            r_curr,
+            next.z * scale,
+        );
+        base_dist = max(base_dist, arc_dist);
+    }
+
+    return base_dist;
+}
+
+// Open polyline SDF reading normalized centerline points from `polygon_vertices`.
+fn sd_polyline_buf(
+    p: vec2<f32>,
+    first: u32,
+    n: u32,
+    half_width: f32,
+    join: u32,
+    miter_limit: f32,
+    size: vec2<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    if n < 2u || half_width <= 0.0 {
+        return 1e10;
+    }
+
+    var d = 1e10;
+    var has_prev = false;
+    var prev_t = vec2<f32>(1.0, 0.0);
+    var prev_len = 0.0;
+    var a = polygon_vertices[first].xy * size - half_size;
+
+    for (var i = 0u; i + 1u < n; i++) {
+        let b = polygon_vertices[first + i + 1u].xy * size - half_size;
+        let ab = b - a;
+        let len = length(ab);
+        if len >= 1e-6 {
+            let t = ab / len;
+            d = min(d, sd_polyline_segment(p, a, b, half_width));
+            if has_prev {
+                d = min(d, sd_polyline_join(p, a, prev_t, prev_len, t, len, half_width, join, miter_limit));
+            }
+            prev_t = t;
+            prev_len = len;
+            has_prev = true;
+        }
+        a = b;
+    }
+
+    return d;
 }
 
 // ============================================================================
@@ -1160,17 +1277,18 @@ fn get_polygon_radii(polygon_id: u32, scale: f32) -> array<f32, 24> {
 
 // Calculate SDF for any shape type.
 //
-// A line's stroke and caps, and a polygon's points, can reach past the quad. The
-// quad's rect bounds what the element draws, as an SVG viewport clips what
-// overflows it, so those two are cut by the rect here: the cut is an edge like
-// any other, anti-aliased where it lands, and nothing past it is drawn.
+// A line's stroke and caps, and a polygon's or polyline's points, can reach
+// past the quad. The quad's rect bounds what the element draws, as an SVG
+// viewport clips what overflows it, so those are cut by the rect here: the cut
+// is an edge like any other, anti-aliased where it lands, and nothing past it
+// is drawn.
 fn calculate_shape_sdf(
     p: vec2<f32>,
     half_size: vec2<f32>,
     rect_radii: vec4<f32>,
     shape_type: u32,
     polygon_id: u32,
-    vertex_count: u32,
+    _vertex_count: u32,
     corner_smoothing: f32,
 ) -> f32 {
     let size = half_size * 2.0;
@@ -1183,27 +1301,23 @@ fn calculate_shape_sdf(
             return sd_ellipse(p, half_size);
         }
         case 3u: { // Line
-            let poly = polygons[polygon_id];
-            // Line endpoints from verts_01
-            let start = vec2<f32>(poly.verts_01.x, poly.verts_01.y) * size - half_size;
-            let end = vec2<f32>(poly.verts_01.z, poly.verts_01.w) * size - half_size;
-            // Cap style from verts_23.x
-            let cap_style = i32(poly.verts_23.x);
-            // Line thickness from verts_45.x (in logical pixels)
-            let half_width = poly.verts_45.x * 0.5;
+            let rec = polygons[polygon_id];
+            let start = rec.params0.xy * size - half_size;
+            let end = rec.params0.zw * size - half_size;
+            let cap_style = i32(rec.params1.x);
+            let half_width = rec.scalar * 0.5;
 
             var d = sd_line(p, start, end, half_width, cap_style);
 
             // Apply dash pattern if present
-            let dash = poly.verts_23.y;
-            let gap = poly.verts_23.z;
+            let dash = rec.params1.y;
+            let gap = rec.params1.z;
             if dash > 0.0 && gap > 0.0 {
-                // Calculate position along line for dash pattern
                 let ba = end - start;
                 let pa = p - start;
                 let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
                 let line_pos = h * length(ba);
-                let offset = poly.verts_23.w;
+                let offset = rec.params1.w;
 
                 if !apply_dash_pattern(line_pos, dash, gap, offset) {
                     d = 1e10;  // In gap, make invisible
@@ -1213,23 +1327,43 @@ fn calculate_shape_sdf(
             return max(d, sd_box_2d(p, half_size));
         }
         case 2u: { // Polygon
-            let v = get_polygon_vertices(polygon_id, size, half_size);
-            let scale = min(size.x, size.y);
-            let r = get_polygon_radii(polygon_id, scale);
-            return max(sd_polygon_rounded(p, v, r, i32(vertex_count)), sd_box_2d(p, half_size));
+            let rec = polygons[polygon_id];
+            let d = sd_polygon_rounded_buf(
+                p,
+                rec.first_vertex,
+                rec.vertex_count,
+                (rec.flags & 1u) != 0u,
+                size,
+                half_size,
+            );
+            return max(d, sd_box_2d(p, half_size));
         }
         case 4u: { // Arc
-            let poly = polygons[polygon_id];
-            let start_angle = poly.verts_01.x;
-            let sweep_angle = poly.verts_01.y;
-            let inner_frac = poly.verts_01.z;
-            let outer_frac = poly.verts_01.w;
-            let round_caps = poly.verts_23.x > 0.5;
-            // Scale radii to pixel space (fraction of half the min dimension)
+            let rec = polygons[polygon_id];
+            let start_angle = rec.params0.x;
+            let sweep_angle = rec.params0.y;
+            let inner_frac = rec.params0.z;
+            let outer_frac = rec.params0.w;
+            let round_caps = rec.params1.x > 0.5;
             let half_min = min(half_size.x, half_size.y);
             let inner_r = inner_frac * half_min;
             let outer_r = outer_frac * half_min;
             return sd_arc(p, start_angle, sweep_angle, inner_r, outer_r, round_caps);
+        }
+        case 5u: { // Polyline
+            let rec = polygons[polygon_id];
+            let half_width = rec.params0.x * frame.scale * 0.5;
+            let d = sd_polyline_buf(
+                p,
+                rec.first_vertex,
+                rec.vertex_count,
+                half_width,
+                rec.flags,
+                rec.params0.y,
+                size,
+                half_size,
+            );
+            return max(d, sd_box_2d(p, half_size));
         }
         default: {
             return sd_rounded_box_smooth(p, half_size, rect_radii, corner_smoothing);

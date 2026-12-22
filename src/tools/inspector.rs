@@ -260,6 +260,7 @@ fn shape_display_name(shape: &Shape) -> &'static str {
         Shape::Ellipse => "Ellipse",
         Shape::Line { .. } => "Line",
         Shape::Polygon(_) => "Polygon",
+        Shape::Polyline(_) => "Polyline",
         Shape::Arc { .. } => "Arc",
     }
 }
