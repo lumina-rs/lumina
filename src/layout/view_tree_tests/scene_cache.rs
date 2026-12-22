@@ -2511,3 +2511,73 @@ fn scene_cache_invalidates_keyed_child_when_ancestor_typography_changes() {
         scene2.text[0].font_size
     );
 }
+
+#[test]
+fn scene_cache_invalidates_keyed_child_when_ancestor_z_index_changes() {
+    let build = |window_z: f32| {
+        View::new()
+            .key("desktop")
+            .style(Style::new().width(400.0).height(300.0))
+            .child(
+                View::new()
+                    .key("window")
+                    .style(
+                        Style::new()
+                            .position(crate::api::Position::Absolute)
+                            .left(20.0)
+                            .top(20.0)
+                            .width(200.0)
+                            .height(160.0)
+                            .z_index(window_z)
+                            .column(),
+                    )
+                    .child(
+                        View::new()
+                            .key("window-body")
+                            .style(
+                                Style::new()
+                                    .width(200.0)
+                                    .height(120.0)
+                                    .z_index(1.0)
+                                    .background(Color::BLUE),
+                            )
+                            .text("Viewport"),
+                    ),
+            )
+    };
+
+    let mut tree = ViewTree::new(build(40.0)).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout 1");
+    let state = InteractionContext::new();
+    let scene1 = tree.generate_clipped_scene(&state, 1.0);
+    assert_eq!(scene1.quad_groups.len(), 1);
+    assert_eq!(scene1.quad_groups[0].quads.len(), 1);
+    assert!((scene1.quad_groups[0].quads[0].position[2] - 41.0).abs() < 1e-4);
+    assert_eq!(scene1.text.len(), 1);
+    assert!((scene1.text[0].z_index - 41.0).abs() < 1e-4);
+
+    // Demote only the ancestor window's z_index; `window-body` stays identical.
+    tree.set_root(build(20.0)).expect("set_root");
+    tree.compute_layout(400.0, 300.0).expect("layout 2");
+    let scene2 = tree.generate_clipped_scene(&state, 1.0);
+    assert_eq!(scene2.quad_groups.len(), 1);
+    assert_eq!(scene2.quad_groups[0].quads.len(), 1);
+    assert!(
+        (scene2.quad_groups[0].quads[0].position[2] - 21.0).abs() < 1e-4,
+        "cached child quad must re-emit at z=21 after ancestor demotion, got {}",
+        scene2.quad_groups[0].quads[0].position[2]
+    );
+    if let Some(Some(lowered)) = scene2.quad_groups[0].prelowered.first() {
+        assert!(
+            (lowered.position[2] - 21.0).abs() < 1e-4,
+            "prelowered quad instance must also update to z=21, got {}",
+            lowered.position[2]
+        );
+    }
+    assert_eq!(scene2.text.len(), 1);
+    assert!(
+        (scene2.text[0].z_index - 21.0).abs() < 1e-4,
+        "cached child text must re-emit at z=21 after ancestor demotion, got {}",
+        scene2.text[0].z_index
+    );
+}

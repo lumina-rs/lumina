@@ -133,6 +133,7 @@ pub(super) fn hash_traversal_context(
     current_clip_shapes: &[ClipRegion],
     current_alpha_mask: Option<&AlphaMaskRegion>,
     current_filter: Option<&FilterRegion>,
+    parent_z: f32,
     accumulated_scale: f32,
     accumulated_rotation: f32,
     accumulated_opacity: f32,
@@ -196,6 +197,12 @@ pub(super) fn hash_traversal_context(
         }
         filter.chain.hash_params(&mut hasher);
     }
+
+    // Inherited stacking depth (`effective_z = parent_z + style.z_index`):
+    // cached quads, pre-lowered GPU instances, text runs, and scroll
+    // containers all bake in their resolved z, so promoting or demoting an
+    // ancestor's `z_index` must miss rather than replaying stale z-order.
+    (parent_z + 0.0).to_bits().hash(&mut hasher);
 
     accumulated_scale.to_bits().hash(&mut hasher);
     accumulated_rotation.to_bits().hash(&mut hasher);
@@ -808,6 +815,7 @@ mod tests {
             &[],
             None,
             None,
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -824,6 +832,7 @@ mod tests {
             &[],
             None,
             None,
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -843,6 +852,7 @@ mod tests {
             &[],
             None,
             None,
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -876,6 +886,7 @@ mod tests {
             &[],
             None,
             None,
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -892,6 +903,7 @@ mod tests {
             &[],
             None,
             Some(&region_a),
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -908,6 +920,7 @@ mod tests {
             &[],
             None,
             Some(&region_b),
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -932,6 +945,7 @@ mod tests {
                 &[],
                 None,
                 Some(&region_a),
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -959,6 +973,7 @@ mod tests {
             &[],
             None,
             None,
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -975,6 +990,7 @@ mod tests {
             &[],
             None,
             None,
+            0.0,
             1.0,
             0.0,
             1.0,
@@ -1000,6 +1016,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -1029,6 +1046,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -1063,6 +1081,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -1095,6 +1114,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -1134,6 +1154,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                0.0,
                 1.0,
                 rot,
                 1.0,
@@ -1161,6 +1182,7 @@ mod tests {
                 &[],
                 None,
                 None,
+                0.0,
                 1.0,
                 0.0,
                 1.0,
@@ -1181,6 +1203,36 @@ mod tests {
             with_vp(Some([0.0, 0.0, 200.0, 100.0])),
             with_vp(Some([0.0, 0.0, 200.0, 100.0]))
         );
+    }
+
+    /// A keyed subtree bakes `parent_z` into every cached quad, text run, and
+    /// scroll container; changing an ancestor's `z_index` must change the hash.
+    #[test]
+    fn context_hash_tracks_parent_z() {
+        use crate::layout::types::ScrollContent::Layered;
+
+        let at_z = |z| {
+            hash_traversal_context(
+                None,
+                None,
+                &[],
+                None,
+                None,
+                z,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                None,
+                None,
+                None,
+                crate::api::TextMetricOverrides::default(),
+            )
+        };
+        assert_ne!(at_z(20.0), at_z(40.0));
+        assert_eq!(at_z(30.0), at_z(30.0));
+        assert_eq!(at_z(0.0), at_z(-0.0));
     }
 
     // =========================================================================
