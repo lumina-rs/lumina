@@ -944,24 +944,53 @@ fn text_node_context(
         effective_font_features,
         tc.font_features.as_ref(),
     );
-    Some(NodeContext::Text {
-        text: tc.text.clone(),
-        spans: tc.spans.clone(),
-        font_size: metrics.font_size,
-        line_height: metrics.line_height,
-        wrap: !truncates(tc.overflow),
-        max_lines: tc.overflow.max_lines(),
-        intrinsic: measured.map_or((f32::MAX, metrics.line_height), |m| m.intrinsic),
-        min_content: measured.and_then(|m| m.min_content),
-        font_weight: metrics.weight.map(|w| w.to_value()),
-        font_family: tc
-            .font_family
-            .clone()
-            .or_else(|| effective_font_family.map(str::to_owned)),
-        font_style: tc.style,
-        font_features: resolved_features.map(std::borrow::Cow::into_owned),
-        letter_spacing: metrics.letter_spacing,
-    })
+    let text = tc.text.clone();
+    let spans = tc.spans.clone();
+    let font_size = metrics.font_size;
+    let line_height = metrics.line_height;
+    let wrap = !truncates(tc.overflow);
+    let max_lines = tc.overflow.max_lines();
+    let intrinsic = measured.map_or((f32::MAX, metrics.line_height), |m| m.intrinsic);
+    let min_content = measured.and_then(|m| m.min_content);
+    let font_weight = metrics.weight.map(|w| w.to_value());
+    let font_family = tc
+        .font_family
+        .clone()
+        .or_else(|| effective_font_family.map(str::to_owned));
+    let font_style = tc.style;
+    let font_features = resolved_features.map(std::borrow::Cow::into_owned);
+    if metrics.letter_spacing == 0.0 {
+        Some(NodeContext::Text {
+            text,
+            spans,
+            font_size,
+            line_height,
+            wrap,
+            max_lines,
+            intrinsic,
+            min_content,
+            font_weight,
+            font_family,
+            font_style,
+            font_features,
+        })
+    } else {
+        Some(NodeContext::TrackedText {
+            text,
+            spans,
+            font_size,
+            line_height,
+            wrap,
+            max_lines,
+            intrinsic,
+            min_content,
+            font_weight,
+            font_family,
+            font_style,
+            font_features,
+            letter_spacing: metrics.letter_spacing,
+        })
+    }
 }
 
 /// A view's taffy style with what its text asks of layout.

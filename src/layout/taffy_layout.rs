@@ -46,6 +46,37 @@ pub enum NodeContext {
         font_style: Option<crate::api::FontStyle>,
         /// OpenType font features, or `None` for font defaults.
         font_features: Option<crate::api::FontFeatures>,
+    },
+    /// A text node with run-level letter spacing (tracking) that needs
+    /// measurement during layout.
+    #[non_exhaustive]
+    TrackedText {
+        /// The text content to measure.
+        text: String,
+        /// Per-range style overrides over `text` (empty for plain text).
+        spans: Vec<crate::api::StyledSpan>,
+        /// Font size in logical pixels.
+        font_size: f32,
+        /// Line height in logical pixels.
+        line_height: f32,
+        /// Whether text should wrap.
+        wrap: bool,
+        /// The line cap of a wrapped run; its measured height stops there.
+        max_lines: Option<u32>,
+        /// The run's unbounded single-line size from the pre-pass: the
+        /// answer to any probe whose width it fits.
+        intrinsic: (f32, f32),
+        /// The run's size at zero width (its longest word), measured at
+        /// most once per layout tree.
+        min_content: Option<(f32, f32)>,
+        /// Font weight (100–900), or `None` for default (400).
+        font_weight: Option<u16>,
+        /// Font family name, or `None` for system default.
+        font_family: Option<String>,
+        /// Font style, or `None` for normal.
+        font_style: Option<crate::api::FontStyle>,
+        /// OpenType font features, or `None` for font defaults.
+        font_features: Option<crate::api::FontFeatures>,
         /// Run-level letter spacing (tracking) in logical pixels.
         letter_spacing: f32,
     },
@@ -258,7 +289,7 @@ impl Layout {
                     style,
                     |_, _| 0.0,
                     |known_dimensions, available_space| {
-                        let Some(NodeContext::Text {
+                        let (
                             text,
                             spans,
                             font_size,
@@ -271,14 +302,72 @@ impl Layout {
                             font_family,
                             font_style,
                             font_features,
-                            letter_spacing,
-                        }) = node_context
-                        else {
-                            // No context or non-text node - return zero size
-                            return Size {
-                                width: 0.0,
-                                height: 0.0,
-                            };
+                            ls,
+                        ) = match node_context {
+                            Some(NodeContext::Text {
+                                text,
+                                spans,
+                                font_size,
+                                line_height,
+                                wrap,
+                                max_lines,
+                                intrinsic,
+                                min_content,
+                                font_weight,
+                                font_family,
+                                font_style,
+                                font_features,
+                            }) => (
+                                text,
+                                spans,
+                                font_size,
+                                line_height,
+                                wrap,
+                                max_lines,
+                                intrinsic,
+                                min_content,
+                                font_weight,
+                                font_family,
+                                font_style,
+                                font_features,
+                                0.0,
+                            ),
+                            Some(NodeContext::TrackedText {
+                                text,
+                                spans,
+                                font_size,
+                                line_height,
+                                wrap,
+                                max_lines,
+                                intrinsic,
+                                min_content,
+                                font_weight,
+                                font_family,
+                                font_style,
+                                font_features,
+                                letter_spacing,
+                            }) => (
+                                text,
+                                spans,
+                                font_size,
+                                line_height,
+                                wrap,
+                                max_lines,
+                                intrinsic,
+                                min_content,
+                                font_weight,
+                                font_family,
+                                font_style,
+                                font_features,
+                                *letter_spacing,
+                            ),
+                            None => {
+                                // No context or non-text node - return zero size
+                                return Size {
+                                    width: 0.0,
+                                    height: 0.0,
+                                };
+                            }
                         };
 
                         // The width a wrapping run breaks at: the width taffy
@@ -299,7 +388,6 @@ impl Layout {
                         let ff = font_family.as_deref();
                         let fs = *font_style;
                         let feats = font_features.as_ref();
-                        let ls = *letter_spacing;
                         let mut do_measure = |w_opt| {
                             if spans.is_empty() && fs.is_none() && feats.is_none() && ls == 0.0 {
                                 measurer.measure_text(text, *font_size, *line_height, w_opt, fw, ff)
