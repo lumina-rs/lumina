@@ -184,3 +184,154 @@ fn ime_stays_with_the_focused_view() {
 
     assert!(log.entries().is_empty());
 }
+
+#[test]
+fn command_bubbles_from_focused_view_to_ancestor_until_consumed() {
+    use crate::api::StandardCommand;
+
+    let log = Log::default();
+    let pane_log = log.clone();
+    let tile_log = log.clone();
+    let (mut tree, mut state) = focused_tile(
+        View::new().on_command(move |cmd| {
+            pane_log.push(match cmd {
+                StandardCommand::Undo => "pane undo",
+                _ => "pane other",
+            });
+            if cmd == StandardCommand::Undo {
+                EventResult::Consume
+            } else {
+                EventResult::Propagate
+            }
+        }),
+        View::new().on_command(move |cmd| {
+            tile_log.push(match cmd {
+                StandardCommand::Copy => "tile copy",
+                StandardCommand::Undo => "tile undo",
+                _ => "tile other",
+            });
+            if cmd == StandardCommand::Copy {
+                EventResult::Consume
+            } else {
+                EventResult::Propagate
+            }
+        }),
+    );
+
+    assert!(tree.handle_command(&mut state, StandardCommand::Copy));
+    assert!(tree.handle_command(&mut state, StandardCommand::Undo));
+    assert!(!tree.handle_command(&mut state, StandardCommand::Paste));
+
+    assert_eq!(
+        log.entries(),
+        [
+            "tile copy",
+            "tile undo",
+            "pane undo",
+            "tile other",
+            "pane other"
+        ]
+    );
+}
+
+#[test]
+fn command_without_focus_returns_false() {
+    use crate::api::StandardCommand;
+
+    let called = Log::default();
+    let c = called.clone();
+    let root = View::new().on_command(move |_| {
+        c.push("root");
+        EventResult::Consume
+    });
+    let mut tree = ViewTree::new(root).expect("tree");
+    tree.compute_layout(400.0, 300.0).expect("layout");
+    let mut state = InteractionContext::new();
+
+    assert!(!tree.handle_command(&mut state, StandardCommand::Copy));
+    assert!(called.entries().is_empty());
+}
+
+#[test]
+fn chained_on_command_handlers_fall_through_on_propagate() {
+    use crate::api::StandardCommand;
+
+    let log = Log::default();
+    let l1 = log.clone();
+    let l2 = log.clone();
+    let (mut tree, mut state) = focused_tile(
+        View::new(),
+        View::new()
+            .on_command(move |cmd| {
+                l1.push("inner");
+                if cmd == StandardCommand::SelectAll {
+                    EventResult::Consume
+                } else {
+                    EventResult::Propagate
+                }
+            })
+            .on_command(move |cmd| {
+                l2.push("outer");
+                if cmd == StandardCommand::Copy {
+                    EventResult::Consume
+                } else {
+                    EventResult::Propagate
+                }
+            }),
+    );
+
+    assert!(tree.handle_command(&mut state, StandardCommand::Copy));
+    assert!(tree.handle_command(&mut state, StandardCommand::SelectAll));
+    assert_eq!(log.entries(), ["outer", "outer", "inner"]);
+}
+
+#[test]
+fn command_respects_focus_trapping_overlay_and_event_filter() {
+    use crate::api::{Event, FilterResult, StandardCommand};
+    use crate::layout::{OverlayFocus, OverlayLayer};
+
+    let log = Log::default();
+    let bg_log = log.clone();
+    let modal_log = log.clone();
+    let (mut tree, mut state) = focused_tile(
+        View::new().on_command(move |_| {
+            bg_log.push("background");
+            EventResult::Consume
+        }),
+        View::new(),
+    );
+
+    // Push a focus-trapping modal whose field is focused.
+    let modal = View::new().key("modal").style(sized(200.0, 100.0)).child(
+        View::new()
+            .key("modal-field")
+            .style(sized(100.0, 40.0))
+            .focusable(true)
+            .event_filter(|ev| match ev {
+                Event::Command(StandardCommand::Cut) => FilterResult::Consume,
+                _ => FilterResult::Pass,
+            })
+            .on_command(move |cmd| {
+                if cmd == StandardCommand::Copy {
+                    modal_log.push("modal copy");
+                    EventResult::Consume
+                } else {
+                    EventResult::Propagate
+                }
+            }),
+    );
+    let mut modal_tree = ViewTree::new(modal).expect("modal tree");
+    modal_tree
+        .compute_layout(200.0, 100.0)
+        .expect("modal layout");
+    tree.set_overlay(OverlayLayer::new("modal-layer", modal_tree).focus(OverlayFocus::Trapped));
+    state.set_focused(Some("modal-field"));
+
+    // Cut is intercepted by event_filter on modal-field.
+    assert!(tree.handle_command(&mut state, StandardCommand::Cut));
+    // Copy is consumed by modal-field's on_command.
+    assert!(tree.handle_command(&mut state, StandardCommand::Copy));
+    // Undo is unhandled in modal and MUST NOT leak into background!
+    assert!(!tree.handle_command(&mut state, StandardCommand::Undo));
+    assert_eq!(log.entries(), ["modal copy"]);
+}

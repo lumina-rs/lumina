@@ -2070,6 +2070,23 @@ impl<'window> Renderer<'window> {
         self.dispatch_to_tree(tree, event)
     }
 
+    /// Dispatches a [`StandardCommand`](crate::api::StandardCommand) through
+    /// `tree` using the renderer's interaction state (focused view and
+    /// ancestors).
+    ///
+    /// Returns `true` if a view consumed the command.
+    pub fn dispatch_command(
+        &mut self,
+        tree: &mut crate::layout::ViewTree,
+        command: crate::api::StandardCommand,
+    ) -> bool {
+        let consumed = tree.handle_command(&mut self.interaction_state, command);
+        if consumed {
+            self.window_driver.mark_a11y_dirty();
+        }
+        consumed
+    }
+
     /// Dispatches a winit event to a ViewTree and applies the platform output
     /// it produces (cursor style, IME state) to the window. The renderer's
     /// own part of the event is the caller's:

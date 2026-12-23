@@ -74,7 +74,7 @@ pub use display::DisplayConfig;
 pub use drag::{DEFAULT_DRAG_THRESHOLD, DragConfig, DragData, DragSource, DragState, DropTarget};
 pub use events::{
     Event, EventResult, FilterResult, GesturePhase, KeyEvent, MagnifyEvent, Modifiers,
-    PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase,
+    PointerEvent, PointerEventKind, PointerType, ScrollEvent, ScrollPhase, StandardCommand,
 };
 pub use file_drop::{FileDropFilter, FileDropHandler, FileDropState};
 pub use filter::{
@@ -135,9 +135,9 @@ pub use view::RasterImageSource;
 #[cfg(feature = "svg")]
 pub use view::SvgImageSource;
 pub use view::{
-    ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
-    InteractionState, InteractionStateSet, InteractiveStyles, KeyHandler, MagnifyHandler,
-    PointerHandler, ScrollHandler, TransitionContent, View, ViewId,
+    CommandHandler, ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler,
+    ImeHandler, InteractionState, InteractionStateSet, InteractiveStyles, KeyHandler,
+    MagnifyHandler, PointerHandler, ScrollHandler, TransitionContent, View, ViewId,
 };
 pub use view_pool::{SharedViewPool, ViewPool, ViewPoolMetrics};
 pub use view_transition::ViewTransition;

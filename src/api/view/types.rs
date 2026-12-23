@@ -386,6 +386,9 @@ pub type MagnifyHandler = Box<dyn Fn(&MagnifyEvent) -> EventResult>;
 /// Type alias for IME event handlers.
 pub type ImeHandler = Box<dyn Fn(&ImeEvent) -> EventResult>;
 
+/// Type alias for standard command handlers (responder chain).
+pub type CommandHandler = Box<dyn Fn(crate::api::events::StandardCommand) -> EventResult>;
+
 /// Type alias for event filter callbacks.
 ///
 /// Runs before any handler on the view. Return [`FilterResult::Consume`]

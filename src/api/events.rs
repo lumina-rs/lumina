@@ -648,6 +648,35 @@ pub enum FilterResult {
     Consume,
 }
 
+/// Standard editing commands delivered through the view tree's responder chain.
+///
+/// Dispatched by [`ViewTree::handle_command`](crate::ViewTree::handle_command)
+/// (or [`Renderer::dispatch_command`](crate::Renderer::dispatch_command)) to
+/// the currently focused view and bubbled up through its ancestors until a
+/// [`View::on_command`](crate::View::on_command) handler returns a handled
+/// [`EventResult`].
+///
+/// Menu bars (including macOS native menus whose key equivalents intercept
+/// editing chords before the window receives key-down events) use these
+/// commands so editing actions target whichever text field, list, table, or
+/// document currently owns focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StandardCommand {
+    /// Undo the most recent edit.
+    Undo,
+    /// Redo the most recently undone edit.
+    Redo,
+    /// Cut the current selection to the clipboard.
+    Cut,
+    /// Copy the current selection to the clipboard.
+    Copy,
+    /// Paste from the clipboard at the caret or selection.
+    Paste,
+    /// Select all content in the focused control or document.
+    SelectAll,
+}
+
 /// Unified event reference for event filter callbacks.
 ///
 /// Wraps all input event types so that a single filter closure can inspect
@@ -662,6 +691,8 @@ pub enum Event<'a> {
     Key(&'a KeyEvent),
     /// A trackpad pinch/magnify gesture event.
     Magnify(&'a MagnifyEvent),
+    /// A standard editing command routed along the responder chain.
+    Command(StandardCommand),
 }
 
 /// The kind of pointer event for dispatch purposes.

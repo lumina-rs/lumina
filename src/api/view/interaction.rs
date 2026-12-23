@@ -438,6 +438,37 @@ impl View {
         self
     }
 
+    /// Registers a standard command handler on the focus responder chain.
+    ///
+    /// Receives [`StandardCommand`] values dispatched through
+    /// [`ViewTree::handle_command`](crate::ViewTree::handle_command) while this
+    /// view or one of its descendants has focus and no closer view consumed the
+    /// command. Return [`EventResult::Propagate`] for commands this view does
+    /// not handle so they bubble to ancestors and the app-level fallback.
+    ///
+    /// If this view already carries an `on_command` handler, the newly
+    /// registered handler runs first and falls through to the existing handler
+    /// whenever it returns [`EventResult::Propagate`].
+    #[inline]
+    pub fn on_command<F: Fn(StandardCommand) -> EventResult + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        let next: CommandHandler = match self.command_handler.take() {
+            Some(prev) => Box::new(move |cmd| {
+                let res = handler(cmd);
+                if res == EventResult::Propagate {
+                    prev(cmd)
+                } else {
+                    res
+                }
+            }),
+            None => Box::new(handler),
+        };
+        self.command_handler = Some(Box::new(next));
+        self
+    }
+
     /// Registers an IME event handler.
     ///
     /// IME (Input Method Editor) events are used for international text input,

@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use crate::a11y::{AccessibilityAttrs, Live, Role};
 use crate::api::events::{
     Event, EventResult, FilterResult, KeyEvent, MagnifyEvent, PointerEvent, ScrollEvent,
+    StandardCommand,
 };
 use crate::api::ime::ImeEvent;
 use crate::api::scroll_timeline::{ScrollKeyframes, ScrollTimeline};
@@ -27,9 +28,9 @@ mod text_and_a11y;
 mod types;
 
 pub use types::{
-    ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler, ImeHandler,
-    InteractionState, InteractionStateSet, InteractiveStyles, KeyHandler, MagnifyHandler,
-    PointerHandler, ScrollHandler, TransitionContent,
+    CommandHandler, ContinuousAnimation, EventFilterHandler, EventHandlers, FocusHandler,
+    ImeHandler, InteractionState, InteractionStateSet, InteractiveStyles, KeyHandler,
+    MagnifyHandler, PointerHandler, ScrollHandler, TransitionContent,
 };
 
 /// A view in the UI hierarchy.
@@ -95,6 +96,10 @@ pub struct View {
     pub(crate) a11y: Option<Box<AccessibilityAttrs>>,
     /// Optional event handlers (None for most views to save memory)
     pub(crate) handlers: Option<Box<EventHandlers>>,
+    /// Optional responder-chain command handler (`View::on_command`).
+    /// Double-boxed so views without a command handler pay a single null pointer
+    /// and `EventHandlers` keeps its public field layout intact.
+    pub(crate) command_handler: Option<Box<CommandHandler>>,
     /// Interactive state styles (None for non-interactive views to save memory)
     ///
     /// NOTE: The actual interaction state (hovered, focused, pressed, selected, disabled)
@@ -277,6 +282,7 @@ impl View {
             text_content: None,
             a11y: None,
             handlers: None,
+            command_handler: None,
             interactive: None,
             tab_index: None,
             focus_group: None,
@@ -362,6 +368,7 @@ impl View {
         // will allocate fresh ones when needed. The primary allocation savings
         // come from the children Vec capacity and the View struct itself.
         self.handlers = None;
+        self.command_handler = None;
         self.interactive = None;
 
         self.tab_index = None;

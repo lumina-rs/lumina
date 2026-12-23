@@ -501,6 +501,23 @@ impl ViewTree {
         Some(handler(event))
     }
 
+    pub(super) fn call_command_handler(
+        &self,
+        view_id: ViewId,
+        command: crate::api::StandardCommand,
+    ) -> Option<EventResult> {
+        let view = self.view_at(view_id)?;
+
+        if let Some(ref filter) = view.handlers.as_ref().and_then(|h| h.event_filter.as_ref())
+            && filter(&Event::Command(command)) == FilterResult::Consume
+        {
+            return Some(EventResult::Consume);
+        }
+
+        let handler = view.command_handler.as_deref()?;
+        Some(handler(command))
+    }
+
     pub(super) fn call_scroll_handler(
         &self,
         view_id: ViewId,
@@ -1965,6 +1982,69 @@ impl ViewTree {
                 .is_some();
         }
         false
+    }
+
+    /// Dispatches a [`StandardCommand`](crate::api::StandardCommand) to the
+    /// currently focused view and bubbles it through its ancestors until a
+    /// [`View::on_command`](crate::api::View::on_command) handler consumes it.
+    ///
+    /// Respects focus-trapping overlays: when a trapping overlay is active, the
+    /// command is offered only within that overlay's tree and never leaks to
+    /// background views beneath it.
+    ///
+    /// Returns `true` if a view (or its event filter) consumed the command, or
+    /// `false` if no view handled it (allowing an application-level fallback
+    /// such as document undo to run).
+    pub fn handle_command(
+        &mut self,
+        state: &mut super::InteractionContext,
+        command: crate::api::StandardCommand,
+    ) -> bool {
+        crate::api::batch(|| {
+            self.reconcile_overlay_focus(state);
+            self.handle_command_batched(state, command)
+        })
+    }
+
+    fn handle_command_batched(
+        &mut self,
+        state: &mut super::InteractionContext,
+        command: crate::api::StandardCommand,
+    ) -> bool {
+        if let Some(i) = self.focus_trap_layer() {
+            return self.overlays[i].tree.handle_command_batched(state, command);
+        }
+        self.deliver_command_to_focus(state, command)
+    }
+
+    fn deliver_command_to_focus(
+        &mut self,
+        state: &mut super::InteractionContext,
+        command: crate::api::StandardCommand,
+    ) -> bool {
+        let Some(focused_key) = state.focused() else {
+            return false;
+        };
+        let Some(focused_id) = self.find_view_by_key(focused_key) else {
+            let holder = self
+                .layers_in_tab_order()
+                .map(|(index, _)| index)
+                .find(|&index| {
+                    self.overlays[index]
+                        .tree
+                        .tree_holding(focused_key)
+                        .is_some()
+                });
+            return holder.is_some_and(|index| {
+                self.overlays[index]
+                    .tree
+                    .deliver_command_to_focus(state, command)
+            });
+        };
+
+        let path = path_to_root(self, focused_id);
+        path.iter()
+            .any(|&id| self.call_command_handler(id, command).is_some_and(handled))
     }
 
     /// Dismisses the topmost dismissible overlay in response to a dismissal
