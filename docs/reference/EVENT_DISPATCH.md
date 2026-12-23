@@ -6,8 +6,8 @@ How an input event finds the handlers that see it. The code is
 Every rule below is a walk along one of two paths:
 
 - **The hit path**: the deepest view under the pointer (`node_at`, which honours
-  `pointer_events(false)`, inert subtrees, transforms and scroll offsets), then its ancestors up to
-  the root (`hit_path`, `path_to_root`).
+  `pointer_events(false)`, `hit_slop`, inert subtrees, transforms and scroll offsets), then its
+  ancestors up to the root (`hit_path`, `path_to_root`).
 - **The focus path**: the focused view, then its ancestors.
 
 An event reaches a view, and if that view has no handler for it or its handler returns

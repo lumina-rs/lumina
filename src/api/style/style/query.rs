@@ -236,7 +236,7 @@ impl Style {
     /// has changed between rebuilds.
     ///
     /// Excludes behavior-only fields that don't affect rendering:
-    /// `cursor`, `pointer_events`, `inert`, `contain_scroll`.
+    /// `cursor`, `pointer_events`, `hit_slop`, `inert`, `contain_scroll`.
     pub fn visual_hash(&self) -> u64 {
         use std::hash::Hasher;
 

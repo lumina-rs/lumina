@@ -432,6 +432,72 @@ impl Style {
         self
     }
 
+    /// Expands this view's pointer hit-test target outward on all four edges
+    /// by `all` logical pixels without changing layout or painted geometry.
+    ///
+    /// Useful for thin draggable dividers, resize handles, or small icon
+    /// buttons that need an ergonomic grab area larger than their visual size.
+    /// Negative or non-finite values clamp to `0.0`.
+    ///
+    /// Hit slop is scaled with the view's rendered scale and remains bounded
+    /// by any clipping ancestor (`Overflow::Hidden` / `Overflow::Scroll`) and
+    /// the viewport. To ensure the expanded zone takes priority over later
+    /// siblings at the same level, pair it with a higher [`z_index`](Self::z_index).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // 1px visual divider with an 8px horizontal grab target (±3.5px)
+    /// Style::new()
+    ///     .width(1.0)
+    ///     .hit_slop_vh(0.0, 3.5)
+    ///     .z_index(1.0)
+    /// ```
+    #[inline]
+    pub fn hit_slop(self, all: f32) -> Self {
+        self.hit_slop_edges(all, all, all, all)
+    }
+
+    /// Expands this view's pointer hit-test target symmetrically along the
+    /// vertical (top/bottom) and horizontal (left/right) axes in logical
+    /// pixels without changing layout or painted geometry.
+    ///
+    /// Negative or non-finite values clamp to `0.0`. See
+    /// [`hit_slop`](Self::hit_slop) for clipping and stacking semantics.
+    #[inline]
+    pub fn hit_slop_vh(self, vertical: f32, horizontal: f32) -> Self {
+        self.hit_slop_edges(vertical, horizontal, vertical, horizontal)
+    }
+
+    /// Expands this view's pointer hit-test target outward per edge
+    /// (`top`, `right`, `bottom`, `left`) in logical pixels without changing
+    /// layout or painted geometry.
+    ///
+    /// Negative or non-finite values clamp to `0.0`. See
+    /// [`hit_slop`](Self::hit_slop) for clipping and stacking semantics.
+    #[inline]
+    pub fn hit_slop_edges(mut self, top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let insets = [
+            sanitize(top),
+            sanitize(right),
+            sanitize(bottom),
+            sanitize(left),
+        ];
+        if insets == [0.0; 4] && self.insets.is_none() {
+            return self;
+        }
+        self.insets_mut().hit_slop = insets;
+        self
+    }
+
+    /// Returns this view's outward pointer hit-test expansion
+    /// `[top, right, bottom, left]` in logical pixels (`[0.0; 4]` by default).
+    #[inline]
+    pub fn hit_slop_insets(&self) -> [f32; 4] {
+        self.insets.as_deref().map_or([0.0; 4], |i| i.hit_slop)
+    }
+
     /// Makes this view and its entire subtree inert (non-interactive).
     ///
     /// An inert subtree is rendered normally but receives no pointer events,

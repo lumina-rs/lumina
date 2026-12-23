@@ -28,7 +28,9 @@ use super::view_tree::ViewTree;
 /// scroll offsets, [`Style::translation`], and planar [`Style::rotation`]
 /// (about [`Style::transform_origin`]). Translation and planar 2D rotation
 /// cascade to children; 3D rotation and perspective stay paint-only and fall
-/// back to the flat layout rect.
+/// back to the flat layout rect. Outward [`Style::hit_slop`] expands a view's
+/// own hit rect (scaled with its rendered scale) without changing layout or
+/// clipping bounds.
 pub fn node_at(tree: &ViewTree, x: f32, y: f32) -> Option<ViewId> {
     let (test_x, test_y) = window_to_tree(tree, x, y)?;
 
@@ -73,86 +75,96 @@ fn node_at_recursive(
     target_y: f32,
     is_root: bool,
 ) -> Option<ViewId> {
+    // Inert views and all their descendants never receive pointer hits, even
+    // when `hit_slop` is configured.
+    if view.style.inert {
+        return None;
+    }
+
     // Opacity is deliberately not part of the placement: it never gates hits
     // (CSS `opacity:0` ≠ `pointer-events:none`), and a faded-out view that
     // should stop responding is an out-of-tree exit ghost, which `node_at`
     // never visits.
     let Placement {
         bounds,
+        scale,
         rotation,
         children,
-        ..
     } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
 
     // Test against the view's box counter-rotated by its accumulated planar
     // rotation about its painted center (`bounds` is centered on that pivot).
-    let inside_bounds = if rotation != 0.0 {
+    let (test_x, test_y) = if rotation != 0.0 {
         let (ox, oy) = (
             bounds.x + bounds.width * 0.5,
             bounds.y + bounds.height * 0.5,
         );
-        let (lx, ly) = rotate_about(target_x, target_y, ox, oy, -rotation);
-        bounds.contains(lx, ly)
+        rotate_about(target_x, target_y, ox, oy, -rotation)
     } else {
-        bounds.contains(target_x, target_y)
+        (target_x, target_y)
+    };
+    let inside_bounds = bounds.contains(test_x, test_y);
+
+    // The root is always clipped to the viewport, including any hit slop.
+    if is_root && !inside_bounds {
+        return None;
+    }
+
+    let [slop_t, slop_r, slop_b, slop_l] = view.style.hit_slop_insets();
+    let inside_hit_bounds = if slop_t == 0.0 && slop_r == 0.0 && slop_b == 0.0 && slop_l == 0.0 {
+        inside_bounds
+    } else {
+        let hit_bounds = Rect::new(
+            bounds.x - slop_l * scale,
+            bounds.y - slop_t * scale,
+            bounds.width + (slop_l + slop_r) * scale,
+            bounds.height + (slop_t + slop_b) * scale,
+        );
+        hit_bounds.contains(test_x, test_y)
     };
 
     // A clipping view — Overflow::Hidden/Scroll, or the root under the
-    // viewport — hides everything painted outside its box, its own quad and
-    // every descendant alike. Any other view may be overflowed by its
-    // children (absolute positions, a `subtree_scale`d canvas larger than
-    // the box it scales from), so a point outside a non-clipping view still
-    // has to be tested against them.
-    let clips = is_root || view.style.overflow.clips();
-    if clips && !inside_bounds {
-        return None;
-    }
-
-    // Inert views and all their descendants are non-interactive
-    if view.style.inert {
-        return None;
-    }
-
-    // Perspective (Style::perspective) is paint-only and deliberately absent
-    // here: a projected subtree hit-tests against its flat layout rects,
-    // matching how rotation_3d is treated. Projected-bounds hit-testing is
-    // a named follow-up in the perspective transform plan.
-    //
-    // Visit children topmost-first, in the order the paint walk stacks
-    // them: a higher `z_index` paints above its siblings, equal z keeps
-    // tree order with later siblings on top (CSS stacking). Hitting in any
-    // other order would let a sibling shadow a view that visibly covers it.
-    let hit_child =
-        |child: &View| node_at_recursive(tree, child, children, target_x, target_y, false);
-    let siblings_differ_in_z = view
-        .children
-        .windows(2)
-        .any(|pair| pair[0].style.z_index != pair[1].style.z_index);
-    if siblings_differ_in_z {
-        let mut by_paint_order: Vec<&View> = view.children.iter().collect();
-        by_paint_order.sort_by(|a, b| a.style.z_index.total_cmp(&b.style.z_index));
-        for child in by_paint_order.into_iter().rev() {
-            if let Some(child_id) = hit_child(child) {
-                return Some(child_id);
+    // viewport — hides children painted outside its box, so only recurse into
+    // children when unclipped or inside `bounds`. The view's own `hit_slop`
+    // overhang still hits below (while ancestor clips prevent it from escaping
+    // an enclosing clipping container).
+    let clips_children = is_root || view.style.overflow.clips();
+    if !clips_children || inside_bounds {
+        // Perspective (Style::perspective) is paint-only and deliberately absent
+        // here: a projected subtree hit-tests against its flat layout rects,
+        // matching how rotation_3d is treated. Projected-bounds hit-testing is
+        // a named follow-up in the perspective transform plan.
+        //
+        // Visit children topmost-first, in the order the paint walk stacks
+        // them: a higher `z_index` paints above its siblings, equal z keeps
+        // tree order with later siblings on top (CSS stacking). Hitting in any
+        // other order would let a sibling shadow a view that visibly covers it.
+        let hit_child =
+            |child: &View| node_at_recursive(tree, child, children, target_x, target_y, false);
+        let siblings_differ_in_z = view
+            .children
+            .windows(2)
+            .any(|pair| pair[0].style.z_index != pair[1].style.z_index);
+        if siblings_differ_in_z {
+            let mut by_paint_order: Vec<&View> = view.children.iter().collect();
+            by_paint_order.sort_by(|a, b| a.style.z_index.total_cmp(&b.style.z_index));
+            for child in by_paint_order.into_iter().rev() {
+                if let Some(child_id) = hit_child(child) {
+                    return Some(child_id);
+                }
             }
-        }
-    } else {
-        for child in view.children.iter().rev() {
-            if let Some(child_id) = hit_child(child) {
-                return Some(child_id);
+        } else {
+            for child in view.children.iter().rev() {
+                if let Some(child_id) = hit_child(child) {
+                    return Some(child_id);
+                }
             }
         }
     }
 
-    // This view itself is only hittable if the point is within its bounds
-    if !inside_bounds {
-        return None;
-    }
-
-    // Check if this view participates in hit testing
-    // If pointer_events is false, this view doesn't count as a hit
-    // (but children were already checked above)
-    if !view.style.pointer_events {
+    // This view itself is only hittable if the point is within its expanded
+    // hit box and pointer events are enabled.
+    if !inside_hit_bounds || !view.style.pointer_events {
         return None;
     }
 
@@ -2460,5 +2472,201 @@ mod tests {
         // Child stays at [100..120, 100..120], while parent's scaled quad covers [70..190].
         assert_eq!(node_at(&tree3, 110.0, 110.0), Some(child_id));
         assert_eq!(node_at(&tree3, 80.0, 80.0), Some(parent_id));
+    }
+
+    #[test]
+    fn node_at_honors_hit_slop_and_z_index_without_changing_layout_bounds() {
+        let left = View::new()
+            .key("left")
+            .style(Style::new().width(100.0).height(200.0));
+        let divider = View::new().key("divider").style(
+            Style::new()
+                .width(1.0)
+                .height(200.0)
+                .hit_slop_vh(0.0, 3.5)
+                .z_index(1.0),
+        );
+        let right = View::new()
+            .key("right")
+            .style(Style::new().width(100.0).height(200.0));
+
+        let left_id = left.id();
+        let divider_id = divider.id();
+        let right_id = right.id();
+
+        let root = View::new()
+            .style(Style::new().row().width(201.0).height(200.0))
+            .children(vec![left, divider, right]);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(201.0, 200.0).expect("layout");
+
+        // Layout bounds stay 1px wide at x = 100..101.
+        let b = get_bounds(&tree, divider_id).expect("divider bounds");
+        assert!((b.x - 100.0).abs() < 0.01 && (b.width - 1.0).abs() < 0.01);
+
+        // Hit slop expands [96.5 .. 104.5) over both panes while z_index=1 beats right.
+        assert_eq!(node_at(&tree, 96.4, 100.0), Some(left_id));
+        assert_eq!(node_at(&tree, 97.0, 100.0), Some(divider_id));
+        assert_eq!(node_at(&tree, 100.5, 100.0), Some(divider_id));
+        assert_eq!(node_at(&tree, 104.0, 100.0), Some(divider_id));
+        assert_eq!(node_at(&tree, 104.6, 100.0), Some(right_id));
+    }
+
+    #[test]
+    fn hit_slop_survives_own_overflow_hidden_but_respects_ancestor_clip_and_inert() {
+        // 1. Own Overflow::Hidden clips children, not the view's own hit_slop.
+        let divider = View::new().key("inset-divider").style(
+            Style::new()
+                .position(crate::api::Position::Absolute)
+                .left(50.0)
+                .top(20.0)
+                .width(1.0)
+                .height(60.0)
+                .overflow(crate::api::Overflow::Hidden)
+                .hit_slop_vh(0.0, 4.0)
+                .z_index(1.0),
+        );
+        let divider_id = divider.id();
+        let clip_box = View::new()
+            .key("clip")
+            .style(
+                Style::new()
+                    .position(crate::api::Position::Absolute)
+                    .left(0.0)
+                    .top(0.0)
+                    .width(52.0)
+                    .height(100.0)
+                    .overflow(crate::api::Overflow::Hidden),
+            )
+            .child(divider);
+        let root = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(clip_box);
+        let root_id = root.id();
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+
+        // Left overhang [46..50) is inside ancestor clip [0..52) -> hits divider.
+        assert_eq!(node_at(&tree, 47.0, 50.0), Some(divider_id));
+        // Right overhang at x=51.5 is inside ancestor clip -> hits divider.
+        assert_eq!(node_at(&tree, 51.5, 50.0), Some(divider_id));
+        // Right overhang past ancestor clip [0..52) -> blocked by ancestor clip.
+        assert_eq!(node_at(&tree, 53.0, 50.0), Some(root_id));
+
+        // 2. Inert and pointer_events(false) never hit even with hit_slop.
+        let inert = View::new().style(
+            Style::new()
+                .position(crate::api::Position::Absolute)
+                .left(10.0)
+                .top(10.0)
+                .width(10.0)
+                .height(10.0)
+                .hit_slop(10.0)
+                .inert(),
+        );
+        let no_ptr = View::new().style(
+            Style::new()
+                .position(crate::api::Position::Absolute)
+                .left(50.0)
+                .top(10.0)
+                .width(10.0)
+                .height(10.0)
+                .hit_slop(10.0)
+                .pointer_events(false),
+        );
+        let root2 = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .children(vec![inert, no_ptr]);
+        let root2_id = root2.id();
+        let mut tree2 = ViewTree::new(root2).expect("tree2");
+        tree2.compute_layout(200.0, 100.0).expect("layout2");
+
+        assert_eq!(node_at(&tree2, 15.0, 15.0), Some(root2_id));
+        assert_eq!(node_at(&tree2, 55.0, 15.0), Some(root2_id));
+        assert_eq!(node_at(&tree2, 2.0, 2.0), Some(root2_id));
+    }
+
+    #[test]
+    fn hit_slop_scales_and_rotates_with_view_and_dispatches_pointer_events() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        // 1. Subtree scale multiplies hit_slop proportionally.
+        let target = View::new().key("scaled-target").style(
+            Style::new()
+                .position(crate::api::Position::Absolute)
+                .left(20.0)
+                .top(20.0)
+                .width(10.0)
+                .height(10.0)
+                .hit_slop_edges(2.0, 4.0, 6.0, 8.0),
+        );
+        let target_id = target.id();
+        let scaled_parent = View::new()
+            .style(Style::new().width(200.0).height(200.0).subtree_scale(2.0))
+            .child(target);
+        let root = View::new()
+            .style(Style::new().width(400.0).height(400.0))
+            .child(scaled_parent);
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout(400.0, 400.0).expect("layout");
+
+        // Scaled bounds: [40..60, 40..60]; scaled slop: top=4, right=8, bottom=12, left=16
+        // => hit rect [24..68, 36..72).
+        assert_eq!(node_at(&tree, 25.0, 50.0), Some(target_id));
+        assert_ne!(node_at(&tree, 23.0, 50.0), Some(target_id));
+        assert_eq!(node_at(&tree, 67.0, 50.0), Some(target_id));
+        assert_ne!(node_at(&tree, 69.0, 50.0), Some(target_id));
+        assert_eq!(node_at(&tree, 50.0, 37.0), Some(target_id));
+        assert_ne!(node_at(&tree, 50.0, 35.0), Some(target_id));
+        assert_eq!(node_at(&tree, 50.0, 71.0), Some(target_id));
+        assert_ne!(node_at(&tree, 50.0, 73.0), Some(target_id));
+
+        // 2. Real pointer dispatch (hover cursor + click) works inside the slop zone.
+        let clicks = Rc::new(Cell::new(0u32));
+        let clicks_c = Rc::clone(&clicks);
+        let thin = View::new()
+            .key("thin-bar")
+            .style(
+                Style::new()
+                    .position(crate::api::Position::Absolute)
+                    .left(100.0)
+                    .top(0.0)
+                    .width(1.0)
+                    .height(100.0)
+                    .hit_slop_vh(0.0, 4.0)
+                    .cursor(crate::api::CursorStyle::ColResize),
+            )
+            .on_click(move || {
+                clicks_c.set(clicks_c.get() + 1);
+            });
+        let root2 = View::new()
+            .style(Style::new().width(200.0).height(100.0))
+            .child(thin);
+        let mut tree2 = ViewTree::new(root2).expect("tree2");
+        tree2.compute_layout(200.0, 100.0).expect("layout2");
+
+        let mut ctx = crate::layout::InteractionContext::new();
+        // Hover 3px left of the 1px bar -> cursor switches to ColResize.
+        tree2.handle_pointer_event(
+            &mut ctx,
+            crate::api::PointerEvent::new(97.0, 50.0),
+            crate::PointerEventKind::Move,
+        );
+        assert_eq!(
+            tree2.hovered_cursor(&ctx),
+            crate::api::CursorStyle::ColResize
+        );
+
+        // Press and release 3px right of the 1px bar -> click fires.
+        let mut down = crate::api::PointerEvent::new(103.5, 50.0);
+        down.buttons_down = 1;
+        tree2.handle_pointer_event(&mut ctx, down, crate::PointerEventKind::Down);
+        tree2.handle_pointer_event(
+            &mut ctx,
+            crate::api::PointerEvent::new(103.5, 50.0),
+            crate::PointerEventKind::Up,
+        );
+        assert_eq!(clicks.get(), 1);
     }
 }

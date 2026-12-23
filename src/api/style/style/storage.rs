@@ -359,6 +359,7 @@ pub(crate) struct StyleInsets {
     pub(crate) content_fit_scale_bounds: Option<(f32, f32)>,
     pub(crate) typography: crate::api::TextMetricOverrides,
     pub(crate) font_features: Option<std::sync::Arc<crate::api::FontFeatures>>,
+    pub(crate) hit_slop: [f32; 4],
 }
 
 impl Default for StyleInsets {
@@ -378,6 +379,7 @@ impl Default for StyleInsets {
             content_fit_scale_bounds: None,
             typography: crate::api::TextMetricOverrides::default(),
             font_features: None,
+            hit_slop: [0.0; 4],
         }
     }
 }

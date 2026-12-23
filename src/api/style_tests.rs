@@ -1870,6 +1870,25 @@ fn layout_hash_pointer_events_does_not_change_hash() {
 }
 
 #[test]
+fn hit_slop_builders_sanitize_and_preserve_hashes() {
+    let base = Style::new();
+    assert_eq!(base.hit_slop_insets(), [0.0; 4]);
+
+    let uniform = Style::new().hit_slop(4.0);
+    assert_eq!(uniform.hit_slop_insets(), [4.0, 4.0, 4.0, 4.0]);
+
+    let vh = Style::new().hit_slop_vh(2.0, 3.5);
+    assert_eq!(vh.hit_slop_insets(), [2.0, 3.5, 2.0, 3.5]);
+
+    let edges = Style::new().hit_slop_edges(-1.0, f32::NAN, f32::INFINITY, 5.0);
+    assert_eq!(edges.hit_slop_insets(), [0.0, 0.0, 0.0, 5.0]);
+
+    // Hit slop is behavior-only: neither layout nor painted quads change.
+    assert_eq!(base.layout_hash(), vh.layout_hash());
+    assert_eq!(base.visual_hash(), vh.visual_hash());
+}
+
+#[test]
 fn layout_hash_backdrop_blur_does_not_change_hash() {
     let base = Style::new();
     let mut modified = Style::new();
