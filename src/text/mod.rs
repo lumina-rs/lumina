@@ -72,6 +72,7 @@ pub(crate) mod colr;
 mod commands;
 mod contrast;
 mod dilation;
+mod document;
 mod fallback;
 mod field;
 mod hinting;
@@ -79,7 +80,9 @@ pub(crate) mod instance_cache;
 mod raster_placement;
 mod rasterizer;
 mod renderer;
+mod rope;
 mod selection;
+mod selection_set;
 pub(crate) mod shelf_packer;
 mod shortcuts;
 pub(crate) mod size;
@@ -113,6 +116,7 @@ pub use color_atlas::ColorGlyphAtlas;
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
 pub use contrast::GlyphContrast;
 pub use dilation::GlyphDilation;
+pub use document::{DocumentBuffer, LineEnding, TextEdit};
 pub use fallback::{
     CssFetch, FallbackEngine, FallbackResolver, FetchFailure, FetchPlan, FontFetch, FontSlice,
     FontSliceManifest,
@@ -126,11 +130,13 @@ pub use renderer::{
     BufferCacheStats, CursorAffinity, TextCursor, TextPrepareOptions, TextRenderer, TextRun,
     TextSelection,
 };
+pub use rope::{EditDelta, RopeChunks, RopeSnapshot, TextPosition, TextRope, TextSummary};
 pub use selection::{
     SelectionGranularity, expand_selection, find_line_boundaries, find_paragraph_boundaries,
     find_word_boundaries, grapheme_at, line_end, line_start, next_grapheme, next_word,
     prev_grapheme, prev_word,
 };
+pub use selection_set::{SelectionRange, SelectionSet};
 pub use shortcuts::{
     TextEditAction, base_movement_action, is_selection_action, match_text_edit_action,
 };

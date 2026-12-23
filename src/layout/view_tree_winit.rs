@@ -179,16 +179,45 @@ fn surrounding_text_of_view(
     })
 }
 
-/// Depth-first search for the first text content carrying edit state.
+/// Depth-first search for the text content carrying edit state, prioritizing
+/// the view with an active caret (for multi-line virtualized editors where
+/// sibling lines carry `TextEditInfo { caret: None, .. }` for hit-testing),
+/// then a selection, then any edit info.
 fn find_edit_text(
     view: &crate::api::View,
 ) -> Option<(&str, &crate::api::text_content::TextEditInfo)> {
-    if let Some(tc) = view.text_content.as_ref()
-        && let Some(edit) = tc.edit_info.as_ref()
-    {
-        return Some((&tc.text, edit));
+    fn search<'a>(
+        view: &'a crate::api::View,
+        best: &mut Option<(u8, &'a str, &'a crate::api::text_content::TextEditInfo)>,
+    ) {
+        if let Some(tc) = view.text_content.as_ref()
+            && let Some(edit) = tc.edit_info.as_ref()
+        {
+            let rank = if edit.caret.is_some() {
+                3
+            } else if edit.selection.is_some() {
+                2
+            } else {
+                1
+            };
+            if best.as_ref().is_none_or(|(r, _, _)| rank > *r) {
+                *best = Some((rank, &tc.text, edit));
+                if rank == 3 {
+                    return;
+                }
+            }
+        }
+        for child in &view.children {
+            search(child, best);
+            if best.as_ref().is_some_and(|(r, _, _)| *r == 3) {
+                return;
+            }
+        }
     }
-    view.children.iter().find_map(find_edit_text)
+
+    let mut best = None;
+    search(view, &mut best);
+    best.map(|(_, text, edit)| (text, edit))
 }
 
 impl ViewTree {
@@ -1361,6 +1390,41 @@ mod ime_tests {
             output.ime_allowed,
             "a modifier press must not report IME as unwanted"
         );
+    }
+
+    #[test]
+    fn multi_line_edit_text_prioritizes_active_caret_line() {
+        let inactive = TextEditInfo {
+            caret: None,
+            selection: None,
+        };
+        let editor = View::new()
+            .key("editor")
+            .on_ime(|_| EventResult::Consume)
+            .child(
+                View::new()
+                    .key("line-0")
+                    .text("first line")
+                    .text_edit_info(Some(inactive.clone())),
+            )
+            .child(
+                View::new()
+                    .key("line-1")
+                    .text("active line")
+                    .text_edit_info(Some(edit_info(6, None))),
+            )
+            .child(
+                View::new()
+                    .key("line-2")
+                    .text("third line")
+                    .text_edit_info(Some(inactive)),
+            );
+        let tree = ViewTree::new(View::new().child(editor)).expect("tree");
+        let ctx = focused("editor");
+        let ime = tree.focused_ime(&ctx).expect("focused ime");
+        let surrounding = ime.surrounding_text.expect("surrounding text");
+        assert_eq!(surrounding.text, "active line");
+        assert_eq!(surrounding.selection, (6, 6));
     }
 
     #[test]

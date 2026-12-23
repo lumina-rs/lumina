@@ -36,16 +36,33 @@ const PASSWORD_CHAR: &str = "\u{2022}";
 /// holding the value and never on decoration. The frame files that text's
 /// layout under the same identity.
 pub(crate) fn edit_text_of(layer: Option<&str>, field: &View) -> Option<PublishedNodeId> {
-    fn holding(view: &View) -> Option<&View> {
-        if view
-            .text_content()
-            .is_some_and(|content| content.edit_info.is_some())
-        {
-            return Some(view);
+    fn search<'a>(view: &'a View, best: &mut Option<(u8, &'a View)>) {
+        if let Some(edit) = view.text_content().and_then(|c| c.edit_info.as_ref()) {
+            let rank = if edit.caret.is_some() {
+                3
+            } else if edit.selection.is_some() {
+                2
+            } else {
+                1
+            };
+            if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+                *best = Some((rank, view));
+                if rank == 3 {
+                    return;
+                }
+            }
         }
-        view.child_views().iter().find_map(holding)
+        for child in view.child_views() {
+            search(child, best);
+            if best.as_ref().is_some_and(|(r, _)| *r == 3) {
+                return;
+            }
+        }
     }
-    holding(field).map(|view| PublishedNodeId::for_view(layer, view))
+
+    let mut best = None;
+    search(field, &mut best);
+    best.map(|(_, view)| PublishedNodeId::for_view(layer, view))
 }
 
 /// Byte offset of each grapheme boundary in `text`, ending with `text.len()`.
@@ -641,6 +658,60 @@ mod tests {
         );
         let label_only = View::new().child(View::new().text("label"));
         assert_eq!(edit_text_of(None, &label_only), None);
+    }
+
+    #[test]
+    fn edit_text_of_prefers_caret_line_over_hit_only_siblings() {
+        use crate::api::Color;
+        use crate::api::text_content::{CaretInfo, SelectionInfo, TextEditInfo};
+
+        let hit_only = TextEditInfo {
+            caret: None,
+            selection: None,
+        };
+        let selected_only = TextEditInfo {
+            caret: None,
+            selection: Some(SelectionInfo {
+                anchor: 0,
+                active: 4,
+                color: Color::rgb(0, 120, 255),
+            }),
+        };
+        let with_caret = TextEditInfo {
+            caret: Some(CaretInfo {
+                byte_offset: 2,
+                color: Color::WHITE,
+                width: 2.0,
+                corner_radius: 1.0,
+                height_padding: 0.0,
+            }),
+            selection: None,
+        };
+
+        let editor = View::new()
+            .child(
+                View::new()
+                    .key("line-0")
+                    .text("line zero")
+                    .text_edit_info(Some(hit_only)),
+            )
+            .child(
+                View::new()
+                    .key("line-1")
+                    .text("line one")
+                    .text_edit_info(Some(selected_only)),
+            )
+            .child(
+                View::new()
+                    .key("line-2")
+                    .text("line two")
+                    .text_edit_info(Some(with_caret)),
+            );
+
+        assert_eq!(
+            edit_text_of(None, &editor),
+            Some(PublishedNodeId::for_key(None, "line-2"))
+        );
     }
 
     /// Publishes `text` with a caret at `caret` as a field of `role`, and
