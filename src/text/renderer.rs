@@ -730,6 +730,15 @@ pub struct TextRenderer {
     /// Glyphs turned into texels, as coverage or as a distance field, since
     /// the renderer was made.
     glyphs_rasterized: u64,
+    /// Per-face shared byte buffers and collection face indices for SDF
+    /// generation, populated lazily from `fontdb` (`Arc::clone` for binary and
+    /// shared-file faces; one `std::fs::read` per file-backed system face).
+    /// Invalidated whenever `sdf_face_cache_gen != font_generation`.
+    #[cfg(feature = "text-sdf")]
+    sdf_face_cache: HashMap<fontdb::ID, (crate::text::sdf_generator::SharedFontBytes, u32)>,
+    /// `font_generation` at which `sdf_face_cache` was last validated.
+    #[cfg(feature = "text-sdf")]
+    sdf_face_cache_gen: u64,
 }
 
 impl TextRenderer {
@@ -932,6 +941,10 @@ impl TextRenderer {
             skipped_glyphs: 0,
             degraded_glyphs: 0,
             glyphs_rasterized: 0,
+            #[cfg(feature = "text-sdf")]
+            sdf_face_cache: HashMap::new(),
+            #[cfg(feature = "text-sdf")]
+            sdf_face_cache_gen: 0,
         }
     }
 

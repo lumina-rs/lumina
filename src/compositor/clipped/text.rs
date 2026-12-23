@@ -185,7 +185,42 @@ impl Compositor {
                 });
                 let mut band = BandText::default();
 
-                for text in in_z_order {
+                // When a band carries multiple scalable items, shape them once
+                // and generate all unique missing SDF glyphs in a single
+                // frame-level batch before building instances in z-order.
+                #[cfg(feature = "text-sdf")]
+                let mut preshaped_sdf: std::collections::HashMap<
+                    usize,
+                    cosmic_text::Buffer,
+                > = {
+                    let scalable_indices: Vec<usize> = in_z_order
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, text)| {
+                            (text.vibrant.is_none() && text.draws_scalable(sdf_ready))
+                                .then_some(idx)
+                        })
+                        .collect();
+                    if scalable_indices.len() >= 2 {
+                        let refs: Vec<&crate::compositor::state::QueuedText> = scalable_indices
+                            .iter()
+                            .map(|&idx| in_z_order[idx])
+                            .collect();
+                        let buffers =
+                            crate::compositor::render::text_helpers::prewarm_sdf_text_batch(
+                                resources, queue, &refs,
+                            )?;
+                        scalable_indices
+                            .into_iter()
+                            .zip(buffers)
+                            .filter_map(|(idx, buf)| buf.map(|b| (idx, b)))
+                            .collect()
+                    } else {
+                        std::collections::HashMap::new()
+                    }
+                };
+
+                for (item_idx, text) in in_z_order.into_iter().enumerate() {
                     let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
                     let color_before = state.text.scaled_color_text_buffer.len();
                     if let Some(config) = text.vibrant {
@@ -211,8 +246,14 @@ impl Compositor {
                     #[cfg(feature = "text-sdf")]
                     if text.draws_scalable(sdf_ready) {
                         let before = state.text.scaled_sdf_text_buffer.len() as u32;
-                        crate::compositor::render::text_helpers::accumulate_sdf_text_instances(
-                            state, resources, queue, text, scale,
+                        let buf = preshaped_sdf.remove(&item_idx);
+                        crate::compositor::render::text_helpers::accumulate_sdf_text_instances_with_buffer(
+                            state,
+                            resources,
+                            queue,
+                            text,
+                            buf.as_ref(),
+                            scale,
                         )?;
                         let after = state.text.scaled_sdf_text_buffer.len() as u32;
                         band.push_glyphs(GlyphLane::Scalable, before, after - before);
@@ -223,6 +264,7 @@ impl Compositor {
                         band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
                         continue;
                     }
+                    let _ = item_idx;
 
                     let plain_before = state.text.scaled_text_buffer.len();
                     let styled_before = state.text.scaled_styled_text_buffer.len();

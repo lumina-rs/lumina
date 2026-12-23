@@ -821,6 +821,23 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   until the decode lands and wakes the host
 - **Tested by:** `decode_worker_count_clamps_and_pool_drains_past_max_workers`
 
+### `MAX_SDF_WORKERS`
+
+`src/text/sdf_generator.rs`
+
+- **Value:** `16`
+- **Unit:** count (threads)
+- **Bounds:** dedicated rayon pool worker threads (`lumina-sdf-glyph-{i}`) for batched MTSDF glyph
+  generation: disabled (`None`) on 1-core hosts, otherwise `available_parallelism - 1` clamped at
+  16
+- **Derived from:** `benches/sdf_glyph.rs` shows MTSDF generation is ALU-bound (~1.2 ms/glyph
+  Latin, ~2.4–3.2 ms/glyph CJK) and scales across cores up to desktop/workstation widths while
+  bounding thread count on 64/128-core hosts; rayon's indexed `par_iter().collect()` preserves
+  exact input order regardless of thread count
+- **Past it:** batches with more than 16 glyphs work-steal across the 16 pool threads in exact
+  collection order; nothing drawn or packed changes
+- **Tested by:** `sdf_worker_count_clamps_to_max_and_disables_pool_on_single_core`
+
 ### `SVG_CACHE_DEFAULT_BUDGET`
 
 `src/backend/textures.rs`

@@ -95,6 +95,10 @@ jobs:
         env: { RUSTFLAGS: "-D warnings" }
       - run: cargo check --no-default-features --features testing
         env: { RUSTFLAGS: "-D warnings" }
+      # Serial `text-sdf` (without `parallel`): guarantees the non-rayon arm
+      # compiles cleanly for embedded/single-core/minimal consumers.
+      - run: cargo check --no-default-features --features text-sdf
+        env: { RUSTFLAGS: "-D warnings" }
       # Every check above skips example targets: `cargo check` doesn't build
       # them, and `cargo hack --no-dev-deps` strips them. Examples are the only
       # no-text consumer of the public API.
@@ -146,6 +150,9 @@ jobs:
             .
             examples/web_demo
       - run: cargo clippy --target wasm32-unknown-unknown --no-default-features --features text,webgpu -- -D warnings
+      # Prove `parallel` (target-gated off wasm32) resolves to a clean serial
+      # build on wasm32 alongside `text-sdf` without pulling rayon.
+      - run: cargo clippy --target wasm32-unknown-unknown --no-default-features --features text,text-sdf,parallel,webgpu -- -D warnings
       # The browser gate is a native test binary built with the default
       # features, whose desktop stack links GTK.
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev

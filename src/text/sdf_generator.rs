@@ -19,10 +19,72 @@
 //! SdfAtlas (GPU texture)
 //! ```
 
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+use std::sync::OnceLock;
+
 use fontdf::{
     CubicSegment, DistanceFieldFormat, EdgeSegment, FontSource, LineSegment, MsdfGenerator,
     PlaneBounds, Point2, QuadraticSegment, Shape, SwashFontSource,
 };
+
+/// Upper bound on worker threads spawned for the dedicated SDF glyph pool.
+///
+/// MTSDF generation is ALU-bound (~1.2 ms/glyph Latin, ~2.4–3.2 ms/glyph CJK)
+/// and scales cleanly across cores (`benches/sdf_glyph.rs`), unlike image
+/// decoding which saturates memory bandwidth at 4 threads. Capping at 16
+/// keeps high-core-count servers from spawning excessive idle pools while
+/// capturing desktop/workstation speedups.
+#[cfg_attr(
+    not(all(feature = "parallel", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const MAX_SDF_WORKERS: usize = 16;
+
+/// Smallest batch size dispatched to the parallel SDF worker pool.
+///
+/// Measured in `benches/sdf_glyph.rs`: even a 2-glyph batch is faster in
+/// parallel (`0.46 ms` vs `0.58 ms` serial on M4) because MTSDF generation
+/// dominates rayon's microsecond dispatch cost; single-glyph misses skip the
+/// pool.
+#[cfg_attr(
+    not(all(feature = "parallel", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+const MIN_PARALLEL_SDF_BATCH: usize = 2;
+
+/// Worker count for `cores` logical CPUs: returns `None` on single-core hosts
+/// (and cgroup-constrained 1-CPU containers) so no worker pool is created and
+/// generation stays serial; otherwise reserves one core for the render thread
+/// and caps at [`MAX_SDF_WORKERS`].
+#[cfg_attr(
+    not(all(feature = "parallel", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) fn sdf_worker_count_for(cores: usize) -> Option<usize> {
+    if cores <= 1 {
+        None
+    } else {
+        Some(cores.saturating_sub(1).min(MAX_SDF_WORKERS))
+    }
+}
+
+/// Shared, immutable raw font file bytes (`Arc::clone` from `fontdb` or cached
+/// from disk once per face).
+pub(crate) type SharedFontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// One glyph queued for batched MTSDF generation.
+pub(crate) struct SdfGlyphRequest {
+    /// Shared raw font file bytes (zero-copy `Arc` clone for bundled/shared
+    /// fonts, cached once per face for file-backed system fonts).
+    pub font_data: SharedFontBytes,
+    /// Face index within the font file or TrueType Collection (`.ttc`).
+    pub font_index: u32,
+    /// Glyph ID to generate from that face.
+    pub glyph_id: u16,
+}
 
 /// Configuration for SDF glyph generation.
 #[derive(Debug, Clone)]
@@ -67,22 +129,26 @@ pub struct GeneratedSdfGlyph {
 
 /// SDF glyph generator.
 ///
-/// Wraps fontdf's MSDF generation with caching and configuration appropriate
-/// for UI text rendering.
+/// Wraps fontdf's MSDF generation with configuration appropriate for UI text
+/// rendering, plus a lazily constructed dedicated rayon pool (under the
+/// `parallel` feature on non-WASM targets) for multi-glyph batch generation.
 pub struct SdfGenerator {
     /// The fontdf generator
     generator: MsdfGenerator,
     /// Configuration
     config: SdfGeneratorConfig,
+    /// Lazily initialized dedicated thread pool (`lumina-sdf-glyph-{i}`), so
+    /// host-owned global rayon pools cannot stall text rendering and single-
+    /// core hosts spawn zero threads. Wrapped in `AssertUnwindSafe` so adding
+    /// the internal worker pool preserves `SdfGenerator: UnwindSafe + RefUnwindSafe`.
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    pool: AssertUnwindSafe<OnceLock<Option<rayon::ThreadPool>>>,
 }
 
 impl SdfGenerator {
     /// Creates a new SDF generator with default configuration.
     pub fn new() -> Self {
-        Self {
-            generator: MsdfGenerator::new(),
-            config: SdfGeneratorConfig::default(),
-        }
+        Self::with_config(SdfGeneratorConfig::default())
     }
 
     /// Creates a new SDF generator with custom configuration.
@@ -90,6 +156,8 @@ impl SdfGenerator {
         Self {
             generator: MsdfGenerator::new(),
             config,
+            #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+            pool: AssertUnwindSafe(OnceLock::new()),
         }
     }
 
@@ -177,6 +245,85 @@ impl SdfGenerator {
             return None;
         }
         self.generate_glyph(font_data, font_index, glyph_id)
+    }
+
+    /// Generates a batch of MTSDF glyphs, preserving exact input order.
+    ///
+    /// When the `parallel` feature is enabled on a multi-core non-WASM host
+    /// and the batch has at least [`MIN_PARALLEL_SDF_BATCH`] requests, work is
+    /// dispatched to a dedicated `lumina-sdf-glyph-{i}` rayon pool; indexed
+    /// `par_iter().collect()` preserves the exact input order so downstream
+    /// atlas packing is byte-identical to serial execution.
+    pub(crate) fn generate_batch(
+        &self,
+        requests: &[SdfGlyphRequest],
+    ) -> Vec<Option<GeneratedSdfGlyph>> {
+        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+        if requests.len() >= MIN_PARALLEL_SDF_BATCH
+            && let Some(pool) = self.worker_pool()
+        {
+            use rayon::prelude::*;
+            return pool.install(|| {
+                requests
+                    .par_iter()
+                    .map(|req| {
+                        self.generate_glyph(
+                            req.font_data.as_ref().as_ref(),
+                            req.font_index,
+                            req.glyph_id,
+                        )
+                    })
+                    .collect()
+            });
+        }
+        self.generate_batch_serial(requests)
+    }
+
+    /// Generates a batch of MTSDF glyphs serially in input order.
+    pub(crate) fn generate_batch_serial(
+        &self,
+        requests: &[SdfGlyphRequest],
+    ) -> Vec<Option<GeneratedSdfGlyph>> {
+        requests
+            .iter()
+            .map(|req| {
+                self.generate_glyph(
+                    req.font_data.as_ref().as_ref(),
+                    req.font_index,
+                    req.glyph_id,
+                )
+            })
+            .collect()
+    }
+
+    /// Lazily initializes and returns the dedicated SDF worker pool, or `None`
+    /// on single-core hosts (or if thread creation fails).
+    #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+    fn worker_pool(&self) -> Option<&rayon::ThreadPool> {
+        self.pool
+            .0
+            .get_or_init(|| {
+                let cores = std::thread::available_parallelism()
+                    .map(usize::from)
+                    .unwrap_or(1);
+                let workers = sdf_worker_count_for(cores)?;
+                match rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .thread_name(|i| format!("lumina-sdf-glyph-{i}"))
+                    .build()
+                {
+                    Ok(pool) => Some(pool),
+                    Err(err) => {
+                        tracing::warn!(
+                            %err,
+                            workers,
+                            "failed to spawn SDF glyph worker pool; falling back to serial generation"
+                        );
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 }
 
@@ -501,5 +648,151 @@ mod tests {
         assert!((glyph.plane_bounds.bottom - 0.2).abs() < 0.001);
         assert!((glyph.plane_bounds.right - 0.9).abs() < 0.001);
         assert!((glyph.plane_bounds.top - 0.8).abs() < 0.001);
+    }
+
+    // =========================================================================
+    // Batch & Parallel Equivalence Tests
+    // =========================================================================
+
+    #[test]
+    fn sdf_generator_is_send_and_sync() {
+        fn assert_auto_traits<
+            T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+        >() {
+        }
+        assert_auto_traits::<SdfGenerator>();
+    }
+
+    #[test]
+    fn sdf_worker_count_clamps_to_max_and_disables_pool_on_single_core() {
+        assert_eq!(sdf_worker_count_for(0), None);
+        assert_eq!(sdf_worker_count_for(1), None);
+        assert_eq!(sdf_worker_count_for(2), Some(1));
+        assert_eq!(sdf_worker_count_for(4), Some(3));
+        assert_eq!(
+            sdf_worker_count_for(MAX_SDF_WORKERS + 1),
+            Some(MAX_SDF_WORKERS)
+        );
+        assert_eq!(sdf_worker_count_for(64), Some(MAX_SDF_WORKERS));
+
+        // Drive a batch larger than MAX_SDF_WORKERS and confirm every slot
+        // matches serial generation byte-for-bit.
+        let ttf = wuff::decompress_woff2(include_bytes!("../../fonts/Inter-Regular.woff2"))
+            .expect("decompress bundled Inter");
+        let data: SharedFontBytes = Arc::new(ttf);
+        let font = swash::FontRef::from_index(data.as_ref().as_ref(), 0).expect("font");
+        let charmap = font.charmap();
+        let requests: Vec<SdfGlyphRequest> = ('!'..='~')
+            .take(MAX_SDF_WORKERS + 8)
+            .map(|c| SdfGlyphRequest {
+                font_data: Arc::clone(&data),
+                font_index: 0,
+                glyph_id: charmap.map(c),
+            })
+            .collect();
+
+        let generator = SdfGenerator::new();
+        let batched = generator.generate_batch(&requests);
+        let serial = generator.generate_batch_serial(&requests);
+        assert_eq!(batched.len(), serial.len());
+        for (i, (b, s)) in batched.iter().zip(serial.iter()).enumerate() {
+            match (b, s) {
+                (Some(b), Some(s)) => {
+                    assert_eq!(b.width, s.width, "width mismatch at index {i}");
+                    assert_eq!(b.height, s.height, "height mismatch at index {i}");
+                    assert_eq!(
+                        b.plane_bounds, s.plane_bounds,
+                        "plane_bounds mismatch at index {i}"
+                    );
+                    assert_eq!(b.data, s.data, "bitmap mismatch at index {i}");
+                }
+                (None, None) => {}
+                _ => panic!("Some/None mismatch at index {i}"),
+            }
+        }
+    }
+
+    #[test]
+    fn generate_batch_matches_serial_bit_for_bit_across_full_ascii() {
+        let ttf = wuff::decompress_woff2(include_bytes!("../../fonts/Inter-Regular.woff2"))
+            .expect("decompress bundled Inter");
+        let data: SharedFontBytes = Arc::new(ttf);
+        let font = swash::FontRef::from_index(data.as_ref().as_ref(), 0).expect("font");
+        let charmap = font.charmap();
+        let requests: Vec<SdfGlyphRequest> = (' '..='~')
+            .map(|c| SdfGlyphRequest {
+                font_data: Arc::clone(&data),
+                font_index: 0,
+                glyph_id: charmap.map(c),
+            })
+            .collect();
+
+        let generator = SdfGenerator::new();
+        let batched = generator.generate_batch(&requests);
+        let serial = generator.generate_batch_serial(&requests);
+        assert_eq!(batched.len(), serial.len());
+        // Space (' ') has no outline and must yield None in both paths.
+        assert!(batched[0].is_none() && serial[0].is_none());
+        let non_empty = batched.iter().filter(|g| g.is_some()).count();
+        assert_eq!(non_empty, 94, "all 94 visible ASCII glyphs must generate");
+
+        for (i, (b, s)) in batched.iter().zip(serial.iter()).enumerate() {
+            match (b, s) {
+                (Some(b), Some(s)) => {
+                    assert_eq!(b.width, s.width, "width mismatch at {i}");
+                    assert_eq!(b.height, s.height, "height mismatch at {i}");
+                    assert_eq!(b.plane_bounds, s.plane_bounds, "bounds mismatch at {i}");
+                    assert_eq!(b.data, s.data, "pixel mismatch at {i}");
+                }
+                (None, None) => {}
+                _ => panic!("presence mismatch at {i}"),
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(12))]
+
+        #[test]
+        fn generate_batch_preserves_order_for_arbitrary_glyph_permutations(
+            indices in proptest::collection::vec(0usize..32, 2..14)
+        ) {
+            let ttf = wuff::decompress_woff2(include_bytes!("../../fonts/Inter-Regular.woff2"))
+                .expect("decompress bundled Inter");
+            let font = swash::FontRef::from_index(&ttf, 0).expect("font");
+            let charmap = font.charmap();
+            let alphabet: Vec<u16> = ('A'..='Z')
+                .chain('0'..='5')
+                .map(|c| charmap.map(c))
+                .collect();
+            let data: SharedFontBytes = Arc::new(ttf);
+
+            let requests: Vec<SdfGlyphRequest> = indices
+                .iter()
+                .map(|&idx| SdfGlyphRequest {
+                    font_data: Arc::clone(&data),
+                    font_index: 0,
+                    glyph_id: alphabet[idx],
+                })
+                .collect();
+
+            let generator = SdfGenerator::new();
+            let batched = generator.generate_batch(&requests);
+            let serial = generator.generate_batch_serial(&requests);
+            proptest::prop_assert_eq!(batched.len(), serial.len());
+            for (b, s) in batched.iter().zip(serial.iter()) {
+                match (b, s) {
+                    (Some(b), Some(s)) => {
+                        proptest::prop_assert_eq!(b.width, s.width);
+                        proptest::prop_assert_eq!(b.height, s.height);
+                        proptest::prop_assert_eq!(b.plane_bounds, s.plane_bounds);
+                        proptest::prop_assert_eq!(&b.data, &s.data);
+                    }
+                    (None, None) => {}
+                    _ => proptest::prop_assert!(false, "Some/None mismatch"),
+                }
+            }
+        }
     }
 }

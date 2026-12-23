@@ -293,10 +293,14 @@ ios-text-input = "0.1"
 # Already transitive via cosmic-text; direct for `IosFallback`'s script table.
 unicode-script = { version = "0.5", optional = true }
 
-# Native non-web runtime dependency (synchronous GPU init on desktop, Android, and iOS)
+# Native non-web runtime dependencies (desktop, Android, and iOS — never compiled on wasm32)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Synchronous GPU init for the native AppLoop runner (block on async adapter/device)
 pollster = "1.0.1"
+# Dedicated worker pool for CPU-bound parallel SDF glyph generation (behind `parallel`).
+# Target-gated off wasm32 so enabling `parallel` (or default features) on web never
+# pulls rayon or requires SharedArrayBuffer / atomics.
+rayon = { version = "1.12", optional = true }
 
 # Desktop integration dependencies (not available on wasm32, Android, or iOS)
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
@@ -311,8 +315,13 @@ tray-icon = { version = "0.21.2", optional = true, default-features = false }
 arboard = { version = "3.6.1", optional = true, features = ["wayland-data-control"] }
 
 [features]
-# Default: full desktop experience with text, accessibility, raster images, and derive macros
-default = ["desktop", "a11y", "text", "default-fonts", "raster-images", "macros"]
+# Default: full desktop experience with text, accessibility, raster images, derive macros, and parallel CPU work
+default = ["desktop", "a11y", "text", "default-fonts", "raster-images", "macros", "parallel"]
+
+# Multi-threaded CPU work (e.g. parallel SDF glyph generation via a dedicated rayon pool).
+# Target-gated to non-wasm32 targets; on wasm32 this feature is a no-op and the serial
+# path compiles cleanly without rayon. Omitted from `embedded` and `embedded-minimal`.
+parallel = ["dep:rayon"]
 
 # Derive macros (`#[derive(Store)]`)
 macros = ["dep:lumina-macros"]
@@ -437,7 +446,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "profiler", "raster-images-extra"]
+full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "profiler", "raster-images-extra", "parallel"]
 
 [lints.rust]
 # `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the
@@ -768,3 +777,11 @@ test = false
 [[bench]]
 name = "raster_image"
 harness = false
+
+# Per-glyph and multi-threaded scaling curve for MTSDF glyph generation.
+# Prints a table rather than asserting; run with:
+#   cargo bench --bench sdf_glyph --features text-sdf,parallel
+[[bench]]
+name = "sdf_glyph"
+harness = false
+required-features = ["text-sdf"]

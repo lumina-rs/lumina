@@ -1046,6 +1046,18 @@ pub(crate) fn sdf_text_instances(
     scale: f32,
     text_blend: crate::backend::BlendSpace,
 ) -> Result<ScaledSdfText, CompositorError> {
+    sdf_text_instances_with_buffer(resources, queue, text, None, scale, text_blend)
+}
+
+#[cfg(feature = "text-sdf")]
+fn sdf_text_instances_with_buffer(
+    resources: &mut CompositorResources,
+    queue: &wgpu::Queue,
+    text: &QueuedText,
+    preshaped: Option<&cosmic_text::Buffer>,
+    scale: f32,
+    text_blend: crate::backend::BlendSpace,
+) -> Result<ScaledSdfText, CompositorError> {
     resources.text.sync_shared_fonts();
     let text_renderer = resources
         .text
@@ -1078,12 +1090,19 @@ pub(crate) fn sdf_text_instances(
         });
     }
     let dilation = text_renderer.glyph_dilation();
-    let buffer = create_sdf_text_buffer(text_renderer, text, font_size);
+    let owned_buffer;
+    let buffer = match preshaped {
+        Some(buf) => buf,
+        None => {
+            owned_buffer = create_sdf_text_buffer(text_renderer, text, font_size);
+            &owned_buffer
+        }
+    };
     let prepared = match text.style {
         Some(mut style) => {
             style.letter_spacing = 0.0;
             text_renderer.prepare_buffer_sdf_styled_with_color(
-                &buffer,
+                buffer,
                 &mut sdf_atlas,
                 color_atlas,
                 sdf_generator,
@@ -1094,7 +1113,7 @@ pub(crate) fn sdf_text_instances(
             )
         }
         None => text_renderer.prepare_buffer_sdf_with_color(
-            &buffer,
+            buffer,
             &mut sdf_atlas,
             color_atlas,
             sdf_generator,
@@ -1183,7 +1202,26 @@ pub(crate) fn accumulate_sdf_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
-    let prepared = sdf_text_instances(resources, queue, text, scale, state.text.text_blend_space)?;
+    accumulate_sdf_text_instances_with_buffer(state, resources, queue, text, None, scale)
+}
+
+#[cfg(feature = "text-sdf")]
+pub(crate) fn accumulate_sdf_text_instances_with_buffer(
+    state: &mut CompositorState,
+    resources: &mut CompositorResources,
+    queue: &wgpu::Queue,
+    text: &QueuedText,
+    preshaped: Option<&cosmic_text::Buffer>,
+    scale: f32,
+) -> Result<(), CompositorError> {
+    let prepared = sdf_text_instances_with_buffer(
+        resources,
+        queue,
+        text,
+        preshaped,
+        scale,
+        state.text.text_blend_space,
+    )?;
     state
         .text
         .scaled_sdf_text_buffer
@@ -1193,6 +1231,59 @@ pub(crate) fn accumulate_sdf_text_instances(
         .scaled_color_text_buffer
         .extend(prepared.color.into_iter().map(|i| i.z(text.z_index)));
     Ok(())
+}
+
+/// Shapes a slice of scalable text items once, generates every unique missing
+/// SDF glyph across all of them in a single parallel batch, inserts them into
+/// the SDF atlas in layout order, and returns the shaped buffers so the caller
+/// can build instances without shaping twice.
+#[cfg(feature = "text-sdf")]
+pub(crate) fn prewarm_sdf_text_batch(
+    resources: &mut CompositorResources,
+    queue: &wgpu::Queue,
+    texts: &[&QueuedText],
+) -> Result<Vec<Option<cosmic_text::Buffer>>, CompositorError> {
+    resources.text.sync_shared_fonts();
+    let text_renderer = resources
+        .text
+        .text_renderer
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?;
+    let mut sdf_atlas = resources
+        .text
+        .sdf_atlas
+        .as_mut()
+        .ok_or(CompositorError::TextNotEnabled)?
+        .lock_mut();
+    let has_color_atlas = resources.text.color_glyph_atlas.is_some();
+    let sdf_generator = resources
+        .text
+        .sdf_generator
+        .as_ref()
+        .ok_or(CompositorError::TextNotEnabled)?;
+
+    let buffers: Vec<Option<cosmic_text::Buffer>> = texts
+        .iter()
+        .map(|text| {
+            let font_size = crate::text::size::drawable_size(text.font_size);
+            if font_size == 0.0 {
+                None
+            } else {
+                Some(create_sdf_text_buffer(text_renderer, text, font_size))
+            }
+        })
+        .collect();
+    let buf_refs: Vec<&cosmic_text::Buffer> = buffers.iter().flatten().collect();
+    if !buf_refs.is_empty() {
+        text_renderer.ensure_sdf_buffers_in_atlas(
+            &buf_refs,
+            &mut sdf_atlas,
+            has_color_atlas,
+            sdf_generator,
+            queue,
+        );
+    }
+    Ok(buffers)
 }
 
 /// Creates a cosmic-text buffer for a queued text item.
@@ -1629,8 +1720,23 @@ pub(crate) fn prepare_batch_text(
             } => {
                 let start = state.text.scaled_sdf_text_buffer.len() as u32;
                 let color_start = state.text.scaled_color_text_buffer.len() as u32;
-                for text in texts {
-                    accumulate_sdf_text_instances(state, resources, queue, text, scale)?;
+                if texts.len() >= 2 {
+                    let text_refs: Vec<&QueuedText> = texts.iter().collect();
+                    let buffers = prewarm_sdf_text_batch(resources, queue, &text_refs)?;
+                    for (text, buf) in texts.iter().zip(buffers.iter()) {
+                        accumulate_sdf_text_instances_with_buffer(
+                            state,
+                            resources,
+                            queue,
+                            text,
+                            buf.as_ref(),
+                            scale,
+                        )?;
+                    }
+                } else {
+                    for text in texts {
+                        accumulate_sdf_text_instances(state, resources, queue, text, scale)?;
+                    }
                 }
                 TextBatchRange {
                     sdf: filled(start, state.text.scaled_sdf_text_buffer.len()),

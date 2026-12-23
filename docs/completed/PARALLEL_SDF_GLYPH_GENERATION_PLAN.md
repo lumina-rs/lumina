@@ -1,6 +1,6 @@
 # Parallel SDF Glyph Generation Plan
 
-> **Status:** PROPOSED
+> **Status:** IMPLEMENTED (2026-12-23 — Phases 0–5 shipped: `benches/sdf_glyph.rs`, `sdf_face_cache` + `FaceInfo::index`, chunked Collect/Generate/Insert + frame-level batching, target-gated `parallel` feature with lazy `lumina-sdf-glyph-{i}` pool capped at `MAX_SDF_WORKERS = 16`, and startup default-font ASCII warmup; measured 5.35× speedup on M4 for 94 Inter ASCII glyphs (`132.4 ms` → `24.7 ms`), 0 glyphs generated on Frame 1 of scalable Latin text, and 0 golden drift across all `text-sdf` visual tests.)
 >
 > **Problem:** Every SDF atlas miss generates an MTSDF inline, on the render thread, inside the frame that first draws the glyph. One glyph costs 1.18 ms for Inter and 3.25 ms for Noto Sans JP — 360× a coverage raster of the same glyph. A first screen of scalable Latin text stalls for ~112 ms; a Japanese one for roughly a second. Each miss also copies the whole font file (1.34 ms for the 19.5 MB Noto Sans CJK collection) and reads it at face index 0, which is the wrong face for every CJK face in that collection.
 >

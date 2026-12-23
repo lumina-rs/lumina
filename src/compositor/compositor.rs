@@ -595,6 +595,18 @@ impl Compositor {
                     resources.text.sdf_atlas =
                         Some(super::resources::AtlasSlot::Shared(text_slice.sdf_atlas));
                     resources.text.sdf_generator = Some(SdfGenerator::new());
+                    #[cfg(feature = "default-fonts")]
+                    if let (Some(tr), Some(atlas_slot), Some(sdf_gen)) = (
+                        resources.text.text_renderer.as_mut(),
+                        resources.text.sdf_atlas.as_mut(),
+                        resources.text.sdf_generator.as_ref(),
+                    ) {
+                        let mut atlas = atlas_slot.lock_mut();
+                        if atlas.is_empty() {
+                            tr.warm_sdf_ascii(&mut atlas, sdf_gen, &queue);
+                            atlas.end_frame();
+                        }
+                    }
                     resources.text.sdf_text_instance_buffer =
                         Some(InstanceBuffer::<SdfTextInstance>::new(
                             &device,
@@ -860,6 +872,18 @@ impl Compositor {
                     sdf_atlas_max_size,
                 )));
                 resources.text.sdf_generator = Some(SdfGenerator::new());
+                #[cfg(feature = "default-fonts")]
+                if let (Some(tr), Some(atlas_slot), Some(sdf_gen)) = (
+                    resources.text.text_renderer.as_mut(),
+                    resources.text.sdf_atlas.as_mut(),
+                    resources.text.sdf_generator.as_ref(),
+                ) {
+                    let mut atlas = atlas_slot.lock_mut();
+                    if atlas.is_empty() {
+                        tr.warm_sdf_ascii(&mut atlas, sdf_gen, &queue);
+                        atlas.end_frame();
+                    }
+                }
                 resources.text.sdf_text_instance_buffer =
                     Some(InstanceBuffer::<SdfTextInstance>::new(
                         &device,

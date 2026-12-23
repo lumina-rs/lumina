@@ -228,6 +228,7 @@ struct SharedFontDatabase {
 
 #[cfg(feature = "text")]
 impl SharedTextState {
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     fn new(device: &wgpu::Device, cfg: &SharedTextConfig) -> Self {
         let baseline_renderer = if cfg.bundled_fonts_only {
             TextRenderer::new_bundled_with_locale(cfg.locale.as_deref())
@@ -485,6 +486,7 @@ impl SharedGpuResourcesBuilder {
     }
 
     /// Builds the [`SharedGpuResources`] pool on `(device, queue, surface_format)`.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn build(
         self,
         device: Arc<wgpu::Device>,
