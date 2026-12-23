@@ -181,9 +181,9 @@ pub struct View {
     pub(crate) gpu_canvas: Option<GpuCanvas>,
 
     /// SVG source rasterized at the laid-out size by the post-layout resolve
-    /// pass (None for most views to save memory).
+    /// pass (boxed; None for most views to keep `View` compact).
     #[cfg(feature = "svg")]
-    pub(crate) svg_image: Option<SvgImageSource>,
+    pub(crate) svg_image: Option<Box<SvgImageSource>>,
 
     /// Encoded raster image decoded by the post-layout resolve pass (None for
     /// most views to save memory).
@@ -196,9 +196,9 @@ pub struct View {
     #[cfg(feature = "raster-images")]
     pub(crate) raster_image_loop_mode: Option<crate::backend::textures::LoopMode>,
     /// Encoded raster mask image decoded by the post-layout resolve pass and
-    /// written into `style.effects.texture_mask` (None for most views).
+    /// written into `style.effects.texture_mask` (boxed; None for most views).
     #[cfg(feature = "raster-images")]
-    pub(crate) raster_mask_image: Option<RasterImageSource>,
+    pub(crate) raster_mask_image: Option<Box<RasterImageSource>>,
 
     /// Presence/layout animation configuration (boxed; `None` for the vast
     /// majority of views). Set by [`animate_children`](Self::animate_children)
@@ -883,11 +883,11 @@ impl View {
     pub fn svg_image(mut self, data: impl Into<std::sync::Arc<[u8]>>, template: bool) -> Self {
         let data: std::sync::Arc<[u8]> = data.into();
         self.clear_media_sources();
-        self.svg_image = Some(SvgImageSource {
+        self.svg_image = Some(Box::new(SvgImageSource {
             hash: content_hash(&data),
             data,
             template,
-        });
+        }));
         self
     }
 
@@ -1090,10 +1090,10 @@ impl View {
         mut config: crate::api::TextureMaskConfig,
     ) -> Self {
         let data: std::sync::Arc<[u8]> = data.into();
-        self.raster_mask_image = Some(RasterImageSource {
+        self.raster_mask_image = Some(Box::new(RasterImageSource {
             hash: content_hash(&data),
             data,
-        });
+        }));
         config.texture = TextureId::NONE;
         self.style.effects_mut().texture_mask = Some(config);
         self
@@ -1362,6 +1362,7 @@ impl View {
             view.raster_image = self.raster_image.clone();
             view.raster_image_playing = self.raster_image_playing;
             view.raster_image_loop_mode = self.raster_image_loop_mode;
+            view.raster_mask_image = self.raster_mask_image.clone();
         }
         view.presence = self.presence.clone();
         view.children = self.children.iter().map(View::clone_structural).collect();

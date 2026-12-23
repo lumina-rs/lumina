@@ -348,7 +348,7 @@ impl ViewTree {
                     1.0,
                     scale,
                     &mut |view, eff_scale, layout| {
-                        if let Some(source) = view.svg_image.as_ref()
+                        if let Some(source) = view.svg_image.as_deref()
                             && let Some(layout) = layout
                         {
                             let width = (layout.size.width * eff_scale).round() as u32;
@@ -463,7 +463,7 @@ impl ViewTree {
                         });
                     }
                     #[cfg(feature = "raster-images")]
-                    if let Some(source) = view.raster_mask_image.as_ref() {
+                    if let Some(source) = view.raster_mask_image.as_deref() {
                         let (width, height) = layout.map_or((0, 0), |l| {
                             (
                                 (l.size.width * eff_scale).round() as u32,
@@ -490,7 +490,7 @@ impl ViewTree {
                         });
                     }
                     #[cfg(feature = "svg")]
-                    if let Some(source) = view.svg_image.as_ref()
+                    if let Some(source) = view.svg_image.as_deref()
                         && let Some(layout) = layout
                     {
                         let width = (layout.size.width * eff_scale).round() as u32;
