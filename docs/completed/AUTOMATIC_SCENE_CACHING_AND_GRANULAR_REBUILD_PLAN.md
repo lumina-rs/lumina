@@ -1,6 +1,6 @@
 # Automatic Scene Caching & Granular Rebuild Plan
 
-> **Status:** Phases 1–3 complete. Phase 4 complete, including the 4d OS shell benchmark (target met; see §4d findings). Phase 5a (`examples/component_clock.rs` smoke test) has shipped — it's the only `component()` callsite anywhere in lumina-ui. Phase 5b (devtools dogfood) was **rejected** on architectural grounds after auditing the panel implementations — see the §5b note below for the reasoning. lumina-builder's exporter still doesn't emit `component()` at all, so the remaining Phase 5 work is the cross-repo builder adoption (5c–5e).
+> **Status:** Complete (Phases 1–5 shipped, 2026-12-23). Phases 1–4 shipped universal auto-keying, `ViewTree::patch_subtree`, `lumina_ui::component()`, app-runner integration, and the §4d OS shell benchmark (`2–4 µs` clock patch). Phase 5a shipped `examples/component_clock.rs`; Phase 5b (devtools dogfood) was rejected on architectural grounds; Phases 5c–5e shipped in `lumina-builder` (route screens isolated by `NavigationStack`'s per-entry `component("nav-entry-{id}", ...)`, overlay screens isolated by `StandardResolver`'s per-presentation `Effect`, reactive App Shell chrome wrapped in `component("shell.<name>", ...)`, repeater items wrapped in `component("<screen>.<item>.<key>", ...)`, and end-to-end exported-crate runtime benchmark `exported_granular_rebuild_runtime_and_benchmark`: `19.7 µs` at 5 rows → `35.2 µs` at 50 rows with 0 root/screen/shell rebuilds).
 >
 > **Goal:** Make scene fragment caching automatic for all views (not just explicitly keyed ones), and introduce sub-tree rebuild granularity so that a signal change doesn't reconstruct the entire view tree.
 
@@ -584,12 +584,12 @@ Phase 4: App Runner Integration (Part 2, Phase C — lumina-ui)
                                                         for clock-sized components (2–4 µs); window
                                                         (67–71 µs) is O(component), not O(tree)
 
-Phase 5: Adoption (lumina-ui + lumina-builder)
+Phase 5: Adoption (lumina-ui + lumina-builder)                ✅ COMPLETE
   ├── 5a: examples/component_clock.rs                ✅ done — smoke test that ships with the primitive
   ├── 5b: lumina-ui devtools dogfood                 ✗ rejected — see §5b note (architectural mismatch)
-  ├── 5c: lumina-builder screen-level wrapping        ← emit component() per screen in the exporter
-  ├── 5d: lumina-builder repeater wrapping            ← emit component() per item in repeater export
-  └── 5e: lumina-builder benchmark                    ← follows 5c+5d; measures real exported output
+  ├── 5c: lumina-builder screen-level wrapping       ✅ done — NavigationStack + StandardResolver + App Shell chrome `component("shell.<name>", ...)`
+  ├── 5d: lumina-builder repeater wrapping           ✅ done — `component("<screen>.<item>.<key>", ...)` (keyed, unkeyed `{idx}`, multi-child, nested, responsive, overlays)
+  └── 5e: lumina-builder benchmark                   ✅ done — `exported_granular_rebuild_runtime_and_benchmark` (19.7 µs @ 5 rows → 35.2 µs @ 50 rows, 0 root/screen/shell rebuilds)
 ```
 
 **Why Phase 2 before Phase 3:** `patch_subtree` is a lumina primitive with no lumina-ui dependency. It can be built and tested in isolation against ViewTree directly. The Component primitive in lumina-ui *consumes* `patch_subtree` — building it first means the Component implementation is straightforward wiring rather than co-developing two systems.
@@ -646,79 +646,27 @@ The original §5b proposed wrapping the inspector's property panel body in `comp
 
 None of these is justified by the §5b goal. The devtools panels are not the highest-leverage adoption sites — the lumina-builder exporter changes (§5c–5e) are, because they affect every app exported by the builder. The devtools panels affect only developers debugging their own apps, and they have no bearing on the §4d benchmark, which uses its own harness rather than the visual `ProfilerPanel`.
 
-### 5c. lumina-builder: wrap each screen in a component
+### 5c. lumina-builder: screen-level & App Shell chrome isolation ✅ shipped
 
-The builder exporter is where the real unlock lives. The primitive exists in lumina-ui's public API and is consumable today — no new lumina-builder features, just a template change in the code generator.
+*Implementation note (2026-12-23):* By the time §5c was implemented, `lumina-builder` had already migrated `view()` from a raw `match state.screen.get()` to `NavigationStack::new(&state.nav).destination(...)`, and `NavigationStack::build_screen` already wraps every active route screen in `component("nav-entry-{id}", ...)`. Double-wrapping `destination(...)`'s return value in `component("screen.<name>", ...)` is actively harmful: when `clip_to_bounds == false` (non-shell apps), `NavigationStack` attaches `Role::Navigation`/back-swipe directly to the returned view and `component("nav-entry-{id}", ...)` overwrites the root key, causing `sync_components` to immediately evict `"screen.<name>"` and drop its `Effect`; during animated transitions, `NavigationStack::snapshot_builder` also calls `destination(...)` a second time and would collide on `"screen.<name>"`. Similarly, `StandardResolver::resolve_presentation_entry` already isolates overlay screens inside their own `Effect` and overlay `ViewTree`.
 
-§1.5 of the builder plan generates:
+The remaining screen-level gap was **App Shell chrome** (`app_shell_view(state, outlet)`): reactive non-outlet siblings along the `RouteOutlet` spine (sidebars, navigation bars, status bars) ran directly in `pub fn view(state)`. The exporter now wraps each reactive non-outlet shell chrome subtree in `component("shell.<name>", { let state = state.clone(); move || ... })` (leaving static `Spacer`/`Divider`/stateless chrome unwrapped and emitting `let theme = ThemeContext::current_theme();` inside the closure when needed), so live indicators or controls in shell chrome patch in place without rebuilding `NavigationStack` or the active screen.
 
-```rust
-pub fn view(state: &AppState) -> View {
-    match state.screen.get() {
-        Screen::Home => home_view(state),
-        Screen::Settings => settings_view(state),
-        // ...
-    }
-}
-```
+### 5d. lumina-builder: wrap repeater items in components ✅ shipped
 
-Change the exporter to wrap each match arm in `component()`, keyed by screen name:
+*Implementation note (2026-12-23):* Every repeater lowered outside a reusable `ComponentDef` (route screens, App Shells, and overlays, including responsive repeater containers) now wraps each template child in `component(...)`:
 
-```rust
-pub fn view(state: &AppState) -> View {
-    match state.screen.get() {
-        Screen::Home => component("screen.home", {
-            let state = state.clone();
-            move || home_view(&state)
-        }),
-        Screen::Settings => component("screen.settings", {
-            let state = state.clone();
-            move || settings_view(&state)
-        }),
-        // ...
-    }
-}
-```
+- **Key format & uniqueness:** `<screen_slug>.<item_var>.<key>` when `RepeaterBinding::key` is set (deduplicated per screen if multiple repeaters share `item_var`, e.g. `main.item.` / `main.item2.`), `<screen_slug>.<item_var>.{idx}` (with bare ident inlined for `clippy::uninlined_format_args` and collision-free `idx`/`idx2` naming) when `key` is `None`, `-<child_idx>` suffixes for multi-child `flat_map` templates, and composed outer+inner segments (`main.group.{}.entry.{}`) for nested repeaters.
+- **Minimal captures & zero extra cloning:** Single-child `Signal<Vec<Item>>` repeaters use `.get().into_iter()` so `item` moves into `move ||` without a second per-item clone; multi-child and custom-iterable repeaters use `.iter()` and clone `item` only in children that reference it. `let state = state.clone();` and outer repeater items are cloned only when referenced (with `state_is_owned` forwarding `&state` to `ComponentInstance` callees, custom slots, and `constructor_args`), and `let theme = ThemeContext::current_theme();` is emitted inside the component closure rather than the outer screen function.
+- **Reusable `ComponentDef` bodies** retain plain `.key(...)` iteration because multiple instances on one screen could collide on global registry keys and may capture borrowed `&str` props.
 
-*Effect:* signals read inside `home_view` no longer register on the outer `view` Effect. Screen contents become an independent rebuild scope. A clock, a battery indicator, or any other live subsystem inside a screen stops triggering the top-level dispatch closure to re-run.
+### 5e. lumina-builder benchmark ✅ shipped
 
-*Key stability:* screen names are stable identifiers in the project file. Re-exports produce the same key, so scene caches and interaction state survive a save/reload cycle — a non-obvious invariant the exporter must preserve when refactoring screen-name handling.
+`lumina-builder::export::tests::exported_granular_rebuild_runtime_and_benchmark` exports a real App Shell + `LiveClock` status slot + `Tasks` screen (`Checkbox` + 50-row `Toggle` repeater) via `export::generate` + `write_to_dir`, compiles the untouched generated `src/ui.rs` with `RUSTFLAGS="-D warnings"` in release mode, and drives `ui::view(&state)` through a real `ViewTree`, `Effect`, `sync_components`, and `process_partial_updates`:
 
-### 5d. lumina-builder: wrap repeater items in components
-
-§1.13 of the builder plan defines `RepeaterBinding` with a `key: Option<String>` identity field already — the builder already tracks per-item stable identity. The exporter generates `for` loops (or `.iter().map(...)`) over bound collections. Change it to wrap each iteration's output in a component keyed by the bound identity field:
-
-```rust
-// Before
-container.children(
-    state.items.iter().map(|item| item_card(item)).collect()
-)
-
-// After
-container.children(
-    state.items.iter().map(|item| component(
-        format!("item.{}", item.id),
-        {
-            let item = item.clone();
-            move || item_card(&item)
-        },
-    )).collect()
-)
-```
-
-When `RepeaterBinding.key` is `None`, fall back to the loop index (less stable across reorders, but still isolates items from each other).
-
-*Effect:* changing one row's state patches only that row's card, not every other row in the list. List-heavy apps are the common shape of builder output — this is the highest-leverage adoption site in the entire plan. A 50-row table where the user edits one row stops rebuilding the other 49.
-
-*Why this is the right granularity:* repeaters are already structural boundaries in the builder. Each item has a stable identity (by design — without it, diffing can't track items across collection changes). Emitting a component at each iteration aligns the reactive boundary with an existing conceptual boundary, so users never have to think about it.
-
-### 5e. lumina-builder benchmark
-
-After §5c and §5d land in the exporter, verify that a real builder-exported app observes the benefit. Pick a representative project from the builder's sample set — the criterion is "a screen containing at least one repeater-heavy list and at least one live indicator" — export it, run it, and measure with the profiler panel.
-
-**Assertion:** changing one item's state in the repeated list produces a partial patch scoped to that item's component (observable via the profiler's rebuild counts), not a full screen rebuild. A live indicator in the screen (e.g. a clock or status badge) ticks without triggering the parent screen's rebuild counter.
-
-This is listed as a Phase 5 task rather than a Phase 4 task because it measures cross-repo adoption output. The test subject literally cannot exist before the exporter changes — it's not an example someone writes as part of the benchmark, it's whatever the builder emits from a specific project. Its dependency on 5c/5d is structural, not logistical.
+- **Repeater row mutation (100 iterations):** `5 rows` median = **19.7 µs**, `50 rows` median = **35.2 µs** (`1.79×` over a `10×` list increase, well under the `50 µs` target); **0** root `view()` rebuilds, **0** screen rebuilds, **0** shell clock rebuilds, **1** partial patch (`tasks.param.p{mid}`) per mutation.
+- **App Shell live clock tick:** **1** partial patch (`shell.status_bar`), **0** root rebuilds, **0** screen rebuilds.
+- **Screen-level `UiState` change:** **1** partial patch (`nav-entry-0`), **0** root rebuilds, **0** shell chrome rebuilds.
 
 ### What's intentionally out of scope
 
@@ -822,10 +770,10 @@ All five were necessary. The first four removed real O(tree) work from `patch_su
 - [x] `examples/component_clock.rs` ships as a minimal smoke test. On-screen `parent builds` / `clock builds` counters make the cache-hit ratio visible without a separate profiler trace; in the steady state `parent builds` stays at 1 while `clock builds` increments once per 100 ms tick (§5a)
 - ~~`InspectorPanel` property-panel body wrapped in `component("inspector.properties", ...)`~~ — **rejected**, see §5b note
 - ~~`ProfilerPanel` timeline bar wrapped in `component("profiler.timeline", ...)`~~ — **rejected**, see §5b note
-- [ ] lumina-builder exporter wraps each screen in `component("screen.{name}", ...)` at the top-level dispatch match (§5c)
-- [ ] lumina-builder exporter wraps each repeater iteration in `component("{item_var}.{key}", ...)` using `RepeaterBinding.key` as stable identity (§5d)
-- [ ] An existing builder-exported app re-exports cleanly after the exporter changes, with scene caches and interaction state surviving the re-export (key-stability invariant) (§5c + §5d)
-- [ ] lumina-builder benchmark: a representative builder-exported app is measured under the profiler; changing one item's state patches only that item's component, and a live indicator in the screen ticks without triggering the parent screen's rebuild counter (§5e)
+- [x] lumina-builder screen-level & App Shell chrome isolation: route screens isolated by `NavigationStack`'s per-entry `component("nav-entry-{id}", ...)`, overlay screens isolated by `StandardResolver`'s per-presentation `Effect`, and reactive App Shell chrome subtrees wrapped in `component("shell.<name>", ...)` (§5c)
+- [x] lumina-builder exporter wraps each repeater iteration in `component("<screen>.<item>.<key>", ...)` (falling back to `{idx}` when `RepeaterBinding.key` is `None`, with multi-child `-<n>` suffixes and composed nested repeater keys) (§5d)
+- [x] An existing builder-exported app re-exports cleanly after the exporter changes, with stable keys surviving container renames and re-exports (key-stability invariant + `exported_crates_compile_cleanly` / `wasm32`) (§5c + §5d)
+- [x] lumina-builder benchmark (`exported_granular_rebuild_runtime_and_benchmark`): real exported crate measured in release mode — 5 rows `19.7 µs` → 50 rows `35.2 µs` (`1.79×`), with 0 root/screen/shell rebuilds on row mutations, 1 partial patch on App Shell `shell.status_bar` clock ticks, and 1 partial patch on screen-level `UiState` mutations (§5e)
 
 ---
 
