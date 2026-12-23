@@ -85,7 +85,7 @@ fn ramp_section(width: f32) -> View {
         .child(ramp)
         .child(
             overlay_label(
-                "Luminance ramp: the default palette flips between 0.3 and 0.7",
+                "Luminance ramp: adaptive ink flips at equal contrast",
                 24.0,
                 30.0,
                 26.0,

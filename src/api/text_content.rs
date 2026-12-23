@@ -439,44 +439,65 @@ impl TextOutline {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct VibrantTextConfig {
-    /// Primary color used for dark backgrounds (usually white/light).
+    /// Primary linear-RGBA color used over dark backdrops (default: white).
     pub primary_color: [f32; 4],
-    /// Secondary color used for light backgrounds (usually dark).
+    /// Secondary linear-RGBA color used over light backdrops (default: near-black `#101010`).
     pub secondary_color: [f32; 4],
-    /// Minimum luminance threshold (below this, use primary color).
-    /// Default: 0.3
+    /// Lower linear-luminance threshold (below this, use `primary_color`).
+    ///
+    /// Defaults to the WCAG 2.1 equal-contrast crossover between
+    /// `primary_color` and `secondary_color` (~`0.19` linear, sRGB `#787878`),
+    /// equal to `lum_max` so the shader snaps cleanly without a low-contrast
+    /// mid-gray dead zone while anti-aliasing across smooth gradients.
     pub lum_min: f32,
-    /// Maximum luminance threshold (above this, use secondary color).
-    /// Default: 0.7
+    /// Upper linear-luminance threshold (above this, use `secondary_color`).
+    ///
+    /// Set equal to `lum_min` (the default) for a contrast-preserving switch
+    /// with 1-pixel gradient anti-aliasing; widen only if a deliberate soft
+    /// blend between the two colors is desired.
     pub lum_max: f32,
-    /// Contrast boost factor (0.0-1.0) for improved readability.
+    /// Contrast boost factor (0.0-1.0) for improved readability near the crossover.
     /// Default: 0.2
     pub contrast_boost: f32,
 }
 
 impl Default for VibrantTextConfig {
     fn default() -> Self {
-        Self {
-            primary_color: [1.0, 1.0, 1.0, 1.0], // White for dark backgrounds
-            secondary_color: [0.1, 0.1, 0.1, 1.0], // Dark for light backgrounds
-            lum_min: 0.3,
-            lum_max: 0.7,
-            contrast_boost: 0.2,
-        }
+        // Linear 0.005 ≈ sRGB #101010: crisp dark ink in both Linear and Srgb
+        // blend spaces, giving >= 4.37:1 WCAG contrast at every backdrop luminance.
+        Self::with_colors([1.0, 1.0, 1.0, 1.0], [0.005, 0.005, 0.005, 1.0])
     }
 }
 
 impl VibrantTextConfig {
-    /// Creates a new VibrantTextConfig with custom colors.
+    /// Returns the Rec. 709 linear luminance at which `primary` and `secondary`
+    /// achieve equal WCAG 2.1 contrast ratio against the backdrop:
+    /// `sqrt((L_primary + 0.05) * (L_secondary + 0.05)) - 0.05`.
+    pub fn equal_contrast_threshold(primary: [f32; 4], secondary: [f32; 4]) -> f32 {
+        let linear_lum = |c: [f32; 4]| {
+            (0.2126 * c[0].max(0.0) + 0.7152 * c[1].max(0.0) + 0.0722 * c[2].max(0.0))
+                .clamp(0.0, 1.0)
+        };
+        let lp = linear_lum(primary);
+        let ls = linear_lum(secondary);
+        (((lp + 0.05) * (ls + 0.05)).sqrt() - 0.05).clamp(0.0, 1.0)
+    }
+
+    /// Creates a new `VibrantTextConfig` with custom linear-RGBA colors and sets
+    /// `lum_min` and `lum_max` to their WCAG equal-contrast crossover so text
+    /// never blends into a low-contrast midtone.
     pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {
+        let threshold = Self::equal_contrast_threshold(primary, secondary);
         Self {
             primary_color: primary,
             secondary_color: secondary,
-            ..Default::default()
+            lum_min: threshold,
+            lum_max: threshold,
+            contrast_boost: 0.2,
         }
     }
 
-    /// Sets the luminance thresholds.
+    /// Sets the linear-luminance thresholds.
     pub fn with_thresholds(mut self, min: f32, max: f32) -> Self {
         self.lum_min = min;
         self.lum_max = max;
@@ -2257,6 +2278,36 @@ mod tests {
         let content = TextContent::new("Test").vibrant(config);
         assert_eq!(content.vibrant, Some(config));
         assert_eq!(TextContent::new("Test").vibrant, None);
+    }
+
+    #[test]
+    fn vibrant_text_default_maintains_wcag_contrast_across_all_luminances() {
+        let cfg = VibrantTextConfig::default();
+        assert!((cfg.lum_min - cfg.lum_max).abs() < 1e-6);
+
+        let lp = 0.2126 * cfg.primary_color[0]
+            + 0.7152 * cfg.primary_color[1]
+            + 0.0722 * cfg.primary_color[2];
+        let ls = 0.2126 * cfg.secondary_color[0]
+            + 0.7152 * cfg.secondary_color[1]
+            + 0.0722 * cfg.secondary_color[2];
+        let cr = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+
+        // At the crossover itself, primary and secondary have equal contrast.
+        let cross = cfg.lum_min;
+        assert!((cr(lp, cross) - cr(ls, cross)).abs() < 1e-4);
+
+        // Every flat background luminance in [0, 1] picks the higher-contrast
+        // ink and clears >= 4.3:1 (never collapsing into mid-gray).
+        for step in 0..=200 {
+            let bg = step as f32 / 200.0;
+            let chosen = if bg >= cross { ls } else { lp };
+            let ratio = cr(chosen, bg);
+            assert!(
+                ratio >= 4.3,
+                "vibrant text contrast dropped to {ratio:.2}:1 at bg luminance {bg:.3}"
+            );
+        }
     }
 
     #[test]

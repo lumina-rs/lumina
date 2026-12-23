@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Vibrant text midtone contrast collapse & `BlendSpace::Srgb` parity (`VibrantTextConfig`, `VibrantTextPipeline`, `vibrant_text.wgsl`):**
+  - Replaced the wide `[0.3, 0.7]` luminance blend in `VibrantTextConfig::default()` (which linearly mixed white and dark ink into invisible mid-gray-on-mid-gray over frosted glass, specular highlights, and midtone gradients) with the WCAG 2.1 equal-contrast linear crossover (`VibrantTextConfig::equal_contrast_threshold`, ~`0.19` for default white / near-black `#101010`) and bounded screen-space derivative anti-aliasing (`fwidth`), eliminating the mid-gray dead zone even on flat midtone backdrops while keeping explicit `with_thresholds(min, max)` ramps working.
+  - Corrected `VibrantTextConfig::default()`'s `secondary_color` from linear `0.1` (sRGB `#595959` medium gray) to linear `0.005` (sRGB `#101010`), clamped boosted alpha to `[0.0, 1.0]` for HDR targets, and added `BlendSpace::Srgb` fragment entry points (`fs_main_srgb` / `fs_simple_srgb`) so `VibrantTextPipeline` decodes sRGB backdrops to linear luminance and gamma-encodes output on raw UNORM targets (matching `BlendSpace::Linear` and fixing `lumina-ui` apps).
+
 ### Added
 - **`ContentFit` layout primitive (`ContentFit::{Contain, Cover, ScaleDown, Scale}`, `Style::{content_fit, content_fit_scale_bounds, content_fit_val, content_fit_scale_bounds_val}`, `PointerEvent::{scale, with_scale}`, `ViewTree::get_rendered_scale`):**
   - Scales and centers each direct child of a `Style::content_fit(...)` container inside its content box (inside borders and padding) in the same layout pass that sizes the container — eliminating 1-frame-late `after_layout` measurement loops for canvases, artboards, and live previews, including while the container animates via `View::animate_size()`.

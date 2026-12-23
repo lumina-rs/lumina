@@ -44,18 +44,29 @@ fn luminances_read(behind: [f32; 3]) -> (f32, f32) {
     (luminance_of(behind) - error, luminance_of(behind) + error)
 }
 
-/// What the vibrant shader draws over a backdrop it reads at `luminance`:
+/// What the vibrant shader draws over a flat backdrop it reads at `luminance`:
 /// its ink, and the alpha a fully covered pixel takes, its contrast boost
-/// included (vibrant_text.wgsl's `fs_main`).
+/// included (vibrant_text.wgsl's `vibrant_fragment`).
 fn ink(config: &VibrantTextConfig, luminance: f32) -> ([f32; 3], f32) {
-    let range = (config.lum_max - config.lum_min).max(0.001);
-    let t = ((luminance - config.lum_min) / range).clamp(0.0, 1.0);
-    let toward_secondary = t * t * (3.0 - 2.0 * t);
+    let mid = (config.lum_min + config.lum_max) * 0.5;
+    let half_range = (config.lum_max - config.lum_min).max(0.0) * 0.5;
+    let toward_secondary = if half_range <= 1e-6 {
+        if luminance >= mid { 1.0 } else { 0.0 }
+    } else {
+        let t = ((luminance - (mid - half_range)) / (2.0 * half_range)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
     let [r, g, b, a] = [0, 1, 2, 3].map(|i| {
         let (primary, secondary) = (config.primary_color[i], config.secondary_color[i]);
         primary + (secondary - primary) * toward_secondary
     });
-    let boost = 1.0 + config.contrast_boost * (1.0 - (luminance - 0.5).abs() * 2.0);
+    let side_span = if luminance < mid {
+        mid.max(1e-4)
+    } else {
+        (1.0 - mid).max(1e-4)
+    };
+    let mid_proximity = (1.0 - (luminance - mid).abs() / side_span).clamp(0.0, 1.0);
+    let boost = 1.0 + config.contrast_boost * mid_proximity;
     ([r, g, b], a * boost)
 }
 
@@ -93,9 +104,10 @@ fn vibrant_over(
     };
     // Across a read this narrow the ink moves monotonically between the
     // shader's breakpoints (its clamps at `lum_min` and `lum_max`, and the
-    // boost's peak at 0.5), so those and the read's ends bound it.
+    // boost's peak at `mid`), so those and the read's ends bound it.
+    let mid = (config.lum_min + config.lum_max) * 0.5;
     let (dimmest, brightest) = luminances_read(behind);
-    let reads = [brightest, config.lum_min, config.lum_max, 0.5]
+    let reads = [brightest, config.lum_min, config.lum_max, mid]
         .map(|read: f32| read.clamp(dimmest, brightest));
     Some(
         reads
@@ -623,5 +635,129 @@ fn vibrant_text_in_feedback_frame() {
             .flat_map(|x| (20..56).map(move |y| (x, y)))
             .any(|(x, y)| c.at(x, y) > 0.99);
         assert!(inked, "feedback label must cover a pixel over {side} half");
+    }
+}
+
+/// WCAG 2.1 contrast ratio between two linear luminances.
+fn contrast_ratio(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Default vibrant text must never collapse into low-contrast gray-on-gray on
+/// midtone surfaces (frosted glass, specular highlights, gray ramps) — in
+/// either `BlendSpace::Linear` or `BlendSpace::Srgb` (used by `lumina-ui`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn vibrant_text_stays_readable_across_midtones_and_blend_spaces() {
+    use lumina::backend::BlendSpace;
+    use lumina::testing::CompositorTestHarness;
+
+    const W: u32 = 400;
+    const H: u32 = 80;
+    // Covers dark, perceptual mid-gray (~120, right on the 0.19 linear
+    // crossover), frosted-glass midtone (135, where the old [0.3, 0.7] ramp
+    // collapsed to ~1:1), upper midtone (180), and bright cream (235).
+    const SHADES: [u8; 8] = [24, 68, 104, 120, 135, 160, 195, 235];
+    let stripe_w = W as f32 / SHADES.len() as f32;
+
+    let render_in_space = |space: BlendSpace| -> (Frame, Frame) {
+        let mut harness = pollster::block_on(CompositorTestHarness::with_config(
+            HeadlessConfig::new(W, H)
+                .blend_space(space)
+                .with_text()
+                .bundled_fonts_only(),
+        ))
+        .expect("harness");
+        crate::common::frame::blend_text_coverage_as_it_is(harness.compositor_mut());
+        let bg: Vec<_> = SHADES
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                Quad::new()
+                    .at(i as f32 * stripe_w, 0.0)
+                    .size(stripe_w, H as f32)
+                    .color(Color::rgb(s, s, s))
+                    .to_instance(harness.compositor_mut())
+            })
+            .collect();
+        let behind = Frame::new(
+            harness.render_simple(&bg, wgpu::Color::BLACK).expect("bg"),
+            W,
+            H,
+        );
+        // Repeat a wide bold-like token in every stripe so every shade gets
+        // fully covered interior glyph pixels well away from stripe seams.
+        for (i, _) in SHADES.iter().enumerate() {
+            harness
+                .compositor_mut()
+                .text("WM")
+                .at(i as f32 * stripe_w + 6.0, 22.0)
+                .size(28.0)
+                .vibrant_auto()
+                .queue();
+        }
+        let frame = Frame::new(
+            harness
+                .render_simple(&bg, wgpu::Color::BLACK)
+                .expect("vibrant"),
+            W,
+            H,
+        );
+        (behind, frame)
+    };
+
+    let (behind_lin, frame_lin) = render_in_space(BlendSpace::Linear);
+    let (behind_srgb, frame_srgb) = render_in_space(BlendSpace::Srgb);
+    frame_lin.capture("vibrant_text/midtone_ramp_linear");
+    frame_srgb.capture("vibrant_text/midtone_ramp_srgb");
+
+    for (space_name, behind, frame) in [
+        ("Linear", &behind_lin, &frame_lin),
+        ("Srgb", &behind_srgb, &frame_srgb),
+    ] {
+        for (i, &shade) in SHADES.iter().enumerate() {
+            let x0 = (i as u32 * (W / SHADES.len() as u32)) + 4;
+            let x1 = ((i + 1) as u32 * (W / SHADES.len() as u32)) - 4;
+            let bg_lum = luminance_of(behind.linear(x0, 10));
+            let mut best_cr = 1.0f32;
+            for y in 20..60 {
+                for x in x0..x1 {
+                    let fg_lum = luminance_of(frame.linear(x, y));
+                    best_cr = best_cr.max(contrast_ratio(fg_lum, bg_lum));
+                }
+            }
+            assert!(
+                best_cr >= 4.0,
+                "{space_name}: vibrant text over sRGB({shade}) (linear Y={bg_lum:.3}) \
+                 only reached {best_cr:.2}:1 contrast (must stay >= 4.0:1)"
+            );
+        }
+    }
+
+    // Both BlendSpace::Linear and BlendSpace::Srgb must choose the same dark
+    // vs light ink side on every stripe (no gamma-space threshold drift).
+    for (i, &shade) in SHADES.iter().enumerate() {
+        let x0 = (i as u32 * (W / SHADES.len() as u32)) + 4;
+        let x1 = ((i + 1) as u32 * (W / SHADES.len() as u32)) - 4;
+        let bg_lin = luminance_of(behind_lin.linear(x0, 10));
+        let max_delta = |frame: &Frame, bg: f32| -> f32 {
+            let mut best = 0.0f32;
+            for y in 20..60 {
+                for x in x0..x1 {
+                    let d = luminance_of(frame.linear(x, y)) - bg;
+                    if d.abs() > best.abs() {
+                        best = d;
+                    }
+                }
+            }
+            best
+        };
+        let d_lin = max_delta(&frame_lin, bg_lin);
+        let d_srgb = max_delta(&frame_srgb, luminance_of(behind_srgb.linear(x0, 10)));
+        assert!(
+            d_lin.signum() == d_srgb.signum(),
+            "Linear (ΔY={d_lin:+.3}) and Srgb (ΔY={d_srgb:+.3}) disagreed on ink polarity \
+             over sRGB({shade})"
+        );
     }
 }

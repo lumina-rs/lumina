@@ -312,8 +312,9 @@ impl<'c> TextBuilder<'c> {
     ///
     /// This is a convenience method that applies sensible defaults:
     /// - White text on dark backgrounds
-    /// - Dark text on light backgrounds
-    /// - Smooth luminance transition (0.3-0.7)
+    /// - Near-black text on light backgrounds
+    /// - Contrast-preserving switch at the WCAG equal-contrast linear luminance
+    ///   crossover (~0.19) with 1-pixel gradient anti-aliasing
     /// - Moderate contrast boost (0.2)
     ///
     /// # Example
@@ -896,10 +897,12 @@ mod tests {
         let queued = &compositor.state.text.queued_text[0];
         assert!(queued.vibrant.is_some());
         let config = queued.vibrant.unwrap();
+        let expected = VibrantTextConfig::default();
+        assert_eq!(config, expected);
         assert_eq!(config.primary_color, [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(config.secondary_color, [0.1, 0.1, 0.1, 1.0]);
-        assert!((config.lum_min - 0.3).abs() < 0.001);
-        assert!((config.lum_max - 0.7).abs() < 0.001);
+        assert_eq!(config.secondary_color, [0.005, 0.005, 0.005, 1.0]);
+        assert!((config.lum_min - config.lum_max).abs() < 1e-6);
+        assert!((config.lum_min - 0.1903).abs() < 0.001);
     }
 
     #[test]

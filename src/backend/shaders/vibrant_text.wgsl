@@ -122,36 +122,49 @@ fn glyph_alpha_at(in: VertexOutput) -> f32 {
     return glyph_coverage(in.glyph_rect, in.texel_pos, exact, filtered);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+// Maximum half-width (in linear luminance) for derivative-based anti-aliasing
+// along the threshold contour. Bounding this prevents a sharp step seam in the
+// same 2x2 fragment quad from pulling adjacent flat pixels into gray.
+const VIBRANT_AA_MAX_HALF_WIDTH: f32 = 0.02;
+
+fn vibrant_fragment(in: VertexOutput, is_srgb: bool) -> vec4<f32> {
     let glyph_alpha = glyph_alpha_at(in);
+
+    // Sample backdrop and take its screen-space derivative before any discard
+    // so both stay in uniform control flow (WebGPU) with live quad lanes.
+    let backdrop_uv = in.screen_pos * uniforms.backdrop_scale;
+    let backdrop_raw = textureSample(backdrop_texture, backdrop_sampler, backdrop_uv);
+    let backdrop_linear = select(
+        backdrop_raw.rgb,
+        srgb_to_linear(max(backdrop_raw.rgb, vec3<f32>(0.0))),
+        is_srgb,
+    );
+    let bg_luminance = luminance(backdrop_linear);
+    let lum_fw = fwidth(bg_luminance);
 
     if glyph_alpha < 0.01 {
         discard;
     }
 
-    // Sample backdrop at this position
-    // Apply backdrop_scale to account for texture bucketing
-    let backdrop_uv = in.screen_pos * uniforms.backdrop_scale;
-    let backdrop = textureSample(backdrop_texture, backdrop_sampler, backdrop_uv);
-    let bg_luminance = luminance(backdrop.rgb);
-
-    // Vibrancy parameters
     let lum_min = uniforms.vibrancy_params.x;
     let lum_max = uniforms.vibrancy_params.y;
     let contrast_boost = uniforms.vibrancy_params.z;
 
-    // Determine text color based on background luminance
-    // Dark backgrounds -> use primary color (usually white/light)
-    // Light backgrounds -> use secondary color (usually dark)
-    let lum_range = lum_max - lum_min;
-    let t = clamp((bg_luminance - lum_min) / max(lum_range, 0.001), 0.0, 1.0);
+    let mid = (lum_min + lum_max) * 0.5;
+    let explicit_half = max(lum_max - lum_min, 0.0) * 0.5;
+    let aa_half = min(lum_fw * 0.5, VIBRANT_AA_MAX_HALF_WIDTH);
+    let half_range = max(explicit_half, aa_half);
 
-    // Mix between primary and secondary based on background luminance
-    // Use smoothstep for softer transition
-    let transition = smoothstep(0.0, 1.0, t);
+    var transition: f32;
+    if half_range <= 1e-6 {
+        // Flat backdrop with zero-width threshold: snap cleanly instead of
+        // blending primary and secondary into low-contrast mid-gray.
+        transition = select(0.0, 1.0, bg_luminance >= mid);
+    } else {
+        transition = smoothstep(mid - half_range, mid + half_range, bg_luminance);
+    }
 
-    // Primary is for dark backgrounds, secondary for light backgrounds
+    // Primary is for dark backgrounds, secondary for light backgrounds.
     var text_color = mix(uniforms.primary_color, uniforms.secondary_color, transition);
 
     // Vibrancy replaces the text's own color, so only the instance alpha
@@ -160,17 +173,35 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // adapted glyph.
     text_color.a = text_color.a * in.color.a;
 
-    // Apply contrast boost
-    // When contrast boost is high, increase alpha for better readability
-    let contrast_factor = 1.0 + contrast_boost * (1.0 - abs(bg_luminance - 0.5) * 2.0);
-    text_color.a = text_color.a * glyph_alpha * contrast_factor;
+    // Gentle stroke-weight lift nearest the crossover luminance, fading to 0
+    // at pure black (0.0) and pure white (1.0) where contrast is already maximal.
+    let side_span = select(max(1.0 - mid, 1e-4), max(mid, 1e-4), bg_luminance < mid);
+    let mid_proximity = clamp(1.0 - abs(bg_luminance - mid) / side_span, 0.0, 1.0);
+    let contrast_factor = 1.0 + contrast_boost * mid_proximity;
+    text_color.a = clamp(text_color.a * glyph_alpha * contrast_factor, 0.0, 1.0);
+
+    if is_srgb {
+        text_color = vec4<f32>(
+            linear_to_srgb(max(text_color.rgb, vec3<f32>(0.0))),
+            text_color.a,
+        );
+    }
 
     return text_color;
 }
 
-// Simple variant without backdrop sampling (fallback)
 @fragment
-fn fs_simple(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vibrant_fragment(in, false);
+}
+
+@fragment
+fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vibrant_fragment(in, true);
+}
+
+// Simple variant without backdrop sampling (fallback)
+fn simple_fragment(in: VertexOutput, is_srgb: bool) -> vec4<f32> {
     let glyph_alpha = glyph_alpha_at(in);
 
     if glyph_alpha < 0.01 {
@@ -179,5 +210,18 @@ fn fs_simple(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var color = in.color * uniforms.primary_color;
     color.a = color.a * glyph_alpha;
+    if is_srgb {
+        color = vec4<f32>(linear_to_srgb(max(color.rgb, vec3<f32>(0.0))), color.a);
+    }
     return color;
+}
+
+@fragment
+fn fs_simple(in: VertexOutput) -> @location(0) vec4<f32> {
+    return simple_fragment(in, false);
+}
+
+@fragment
+fn fs_simple_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+    return simple_fragment(in, true);
 }

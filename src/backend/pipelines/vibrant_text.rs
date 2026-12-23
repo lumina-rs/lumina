@@ -16,6 +16,8 @@ use super::view_bind_group::ViewBindGroup;
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::api::VibrantTextConfig;
+use crate::backend::BlendSpace;
 use crate::backend::buffers::{QuadVertex, TextInstance};
 
 /// Uniform data for vibrant text rendering.
@@ -50,15 +52,13 @@ pub struct VibrantTextUniforms {
 
 impl Default for VibrantTextUniforms {
     fn default() -> Self {
+        let cfg = VibrantTextConfig::default();
         Self {
             viewport_size: [800.0, 600.0],
             backdrop_scale: [1.0, 1.0], // 1.0 = texture matches viewport
-            // White text for dark backgrounds
-            primary_color: [1.0, 1.0, 1.0, 1.0],
-            // Dark text for light backgrounds
-            secondary_color: [0.1, 0.1, 0.1, 1.0],
-            // Default thresholds: switch at 0.5 luminance
-            vibrancy_params: [0.3, 0.7, 0.2, 0.0],
+            primary_color: cfg.primary_color,
+            secondary_color: cfg.secondary_color,
+            vibrancy_params: [cfg.lum_min, cfg.lum_max, cfg.contrast_boost, 0.0],
             viewport_offset: [0.0, 0.0],
             _padding: [0.0, 0.0],
         }
@@ -66,19 +66,29 @@ impl Default for VibrantTextUniforms {
 }
 
 impl VibrantTextUniforms {
-    /// Creates uniforms with custom primary and secondary colors.
+    /// Creates uniforms with custom primary and secondary colors (linear RGBA)
+    /// and sets both luminance thresholds to their equal-contrast crossover.
     pub fn with_colors(primary: [f32; 4], secondary: [f32; 4]) -> Self {
+        let threshold = VibrantTextConfig::equal_contrast_threshold(primary, secondary);
         Self {
             primary_color: primary,
             secondary_color: secondary,
+            vibrancy_params: [
+                threshold,
+                threshold,
+                VibrantTextConfig::default().contrast_boost,
+                0.0,
+            ],
             ..Default::default()
         }
     }
 
-    /// Sets the luminance thresholds for text color switching.
+    /// Sets the linear luminance thresholds for text color switching.
     ///
-    /// - `min`: Below this luminance, use primary color (default: 0.3)
-    /// - `max`: Above this luminance, use secondary color (default: 0.7)
+    /// - `min`: Below this linear luminance, use primary color.
+    /// - `max`: Above this linear luminance, use secondary color.
+    ///   Set `min == max` for a crisp contrast-preserving switch with 1-pixel
+    ///   gradient anti-aliasing and no mid-gray dead zone.
     pub fn with_thresholds(mut self, min: f32, max: f32) -> Self {
         self.vibrancy_params[0] = min;
         self.vibrancy_params[1] = max;
@@ -168,12 +178,20 @@ impl VibrantTextPipeline {
             immediate_size: 0,
         });
 
+        let is_srgb = !BlendSpace::of_format(target_format).is_linear();
+        let main_entry = if is_srgb { "fs_main_srgb" } else { "fs_main" };
+        let simple_entry = if is_srgb {
+            "fs_simple_srgb"
+        } else {
+            "fs_simple"
+        };
+
         let pipeline = super::glyph_render_pipeline(
             device,
             "Vibrant Text Pipeline",
             &pipeline_layout,
             &shader,
-            "fs_main",
+            main_entry,
             TextInstance::LAYOUT,
             target_format,
             wgpu::BlendState::ALPHA_BLENDING,
@@ -194,7 +212,7 @@ impl VibrantTextPipeline {
             "Simple Text Pipeline (Vibrant Fallback)",
             &simple_pipeline_layout,
             &shader,
-            "fs_simple",
+            simple_entry,
             TextInstance::LAYOUT,
             target_format,
             wgpu::BlendState::ALPHA_BLENDING,
@@ -348,8 +366,11 @@ mod tests {
     #[test]
     fn vibrant_text_uniforms_default() {
         let uniforms = VibrantTextUniforms::default();
+        let cfg = VibrantTextConfig::default();
         assert_eq!(uniforms.primary_color, [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(uniforms.secondary_color, [0.1, 0.1, 0.1, 1.0]);
+        assert_eq!(uniforms.secondary_color, cfg.secondary_color);
+        assert!((uniforms.vibrancy_params[0] - cfg.lum_min).abs() < 1e-6);
+        assert!((uniforms.vibrancy_params[1] - cfg.lum_max).abs() < 1e-6);
     }
 
     #[test]
