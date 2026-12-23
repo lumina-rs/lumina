@@ -53,7 +53,14 @@ pub(crate) fn resolve_images(
                 (request.width, request.height),
                 request.fit,
             ) {
-                textures.sync_cached_animated_view(id, request.playing, request.loop_mode);
+                let id = textures.resolve_cached_animated_view(
+                    device,
+                    queue,
+                    layout,
+                    id,
+                    request.playing,
+                    request.loop_mode,
+                );
                 resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
             }
         }

@@ -284,7 +284,7 @@ pub struct AnimatedTextureInfo {
 pub(crate) struct AnimatedTextureState {
     width: u32,
     height: u32,
-    frames: Vec<AnimatedFrame>,
+    frames: std::sync::Arc<[AnimatedFrame]>,
     loop_mode: LoopMode,
     /// Original container loop mode so clearing a view override restores it.
     #[cfg(feature = "raster-images")]
@@ -316,7 +316,7 @@ impl AnimatedTextureState {
         Self {
             width: data.width,
             height: data.height,
-            frames: data.frames,
+            frames: std::sync::Arc::from(data.frames),
             loop_mode,
             #[cfg(feature = "raster-images")]
             default_loop_mode: loop_mode,
@@ -349,6 +349,42 @@ impl AnimatedTextureState {
     pub(crate) fn current_pixels(&self) -> &[u8] {
         let idx = self.displayed_frame();
         &self.frames[idx].pixels
+    }
+
+    #[cfg(feature = "raster-images")]
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    #[cfg(feature = "raster-images")]
+    pub(crate) fn frame_zero_pixels(&self) -> &[u8] {
+        &self.frames[0].pixels
+    }
+
+    /// Creates an independent playback state sharing the same decoded frame
+    /// buffers (`Arc<[AnimatedFrame]>`, zero pixel copies) for views displaying
+    /// the same animated image with distinct `playing` or `loop_mode` settings.
+    #[cfg(feature = "raster-images")]
+    pub(crate) fn spawn_variant(&self, playing: bool, loop_mode: Option<LoopMode>) -> Self {
+        let resolved_mode = loop_mode.unwrap_or(self.default_loop_mode);
+        Self {
+            width: self.width,
+            height: self.height,
+            frames: std::sync::Arc::clone(&self.frames),
+            loop_mode: resolved_mode,
+            default_loop_mode: self.default_loop_mode,
+            current_frame: 0,
+            elapsed_in_frame: Duration::ZERO,
+            completed_loops: 0,
+            direction: 1,
+            playing,
+            finished: false,
+            speed: 1.0,
+            frame_override: None,
+            cached_raster: true,
+            active_this_pass: true,
+            reduced_motion_paused: self.reduced_motion_paused,
+        }
     }
 
     #[cfg(feature = "raster-images")]
@@ -1307,5 +1343,84 @@ mod tests {
         assert_eq!(ctx.animated_texture_info(id).unwrap().current_frame, 2);
         assert!(ctx.advance_animated_textures(Duration::from_millis(100)));
         assert_eq!(ctx.animated_texture_info(id).unwrap().current_frame, 1);
+    }
+
+    #[cfg(feature = "raster-images")]
+    #[test]
+    #[ignore = "requires GPU backend"]
+    fn same_gif_with_paused_and_playing_views_stays_isolated() {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+
+        let mut raw_gif = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut raw_gif);
+            enc.set_repeat(Repeat::Infinite).expect("repeat");
+            enc.encode_frames([
+                Frame::from_parts(
+                    RgbaImage::from_pixel(16, 16, Rgba([255, 0, 0, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(60, 1),
+                ),
+                Frame::from_parts(
+                    RgbaImage::from_pixel(16, 16, Rgba([0, 255, 0, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(60, 1),
+                ),
+            ])
+            .expect("encode gif");
+        }
+        let gif_bytes: std::sync::Arc<[u8]> = raw_gif.into();
+
+        let mut ctx = pollster::block_on(crate::HeadlessContext::new(crate::HeadlessConfig::new(
+            64, 32,
+        )))
+        .expect("headless context");
+
+        // Left half: paused thumbnail; right half: playing OnceAndHold. Both
+        // reference the exact same GIF bytes and ladder step.
+        let paused_view = crate::View::new()
+            .key("paused-thumb")
+            .style(crate::Style::new().size(32.0, 32.0))
+            .raster_image(std::sync::Arc::clone(&gif_bytes))
+            .image_playing(false);
+        let playing_view = crate::View::new()
+            .key("playing-canvas")
+            .style(crate::Style::new().size(32.0, 32.0))
+            .raster_image(std::sync::Arc::clone(&gif_bytes))
+            .image_playing(true)
+            .image_loop_mode(LoopMode::OnceAndHold);
+        let root = crate::View::new()
+            .style(crate::Style::new().size(64.0, 32.0).row())
+            .child(paused_view)
+            .child(playing_view);
+
+        let mut tree = crate::ViewTree::new(root).expect("tree");
+        tree.compute_layout(64.0, 32.0).expect("layout");
+        ctx.resolve_images(&mut tree, 1.0);
+
+        let pixel_at = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * 64 + x) * 4;
+            [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
+        };
+
+        // Advance past frame 0: paused left view must remain red while playing
+        // right view advances to green.
+        assert!(ctx.advance_animated_textures(Duration::from_millis(75)));
+        let rendered = ctx
+            .render_view_tree(&tree, wgpu::Color::BLACK)
+            .expect("render isolated views");
+        let left_px = pixel_at(&rendered, 16, 16);
+        let right_px = pixel_at(&rendered, 48, 16);
+        assert!(
+            left_px[0] > 230 && left_px[1] < 20,
+            "paused view must stay on frame 0 (red), got {left_px:?}"
+        );
+        assert!(
+            right_px[1] > 230 && right_px[0] < 20,
+            "playing view must advance to frame 1 (green), got {right_px:?}"
+        );
     }
 }

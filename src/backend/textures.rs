@@ -311,6 +311,13 @@ pub struct TextureManager {
     /// Active animated textures (GIF, APNG, animated WebP, or procedural frame
     /// sequences), keyed by raw [`TextureId`] value.
     animated: HashMap<u32, animated::AnimatedTextureState>,
+    /// Independent playback variants (`(base_texture_id, playing, loop_mode)`)
+    /// sharing the decoded frame buffers of a cached animated raster texture so
+    /// views displaying the same GIF with different playback settings (e.g. a
+    /// paused sidebar thumbnail alongside an animated canvas) never clobber
+    /// each other.
+    #[cfg(feature = "raster-images")]
+    animated_variants: HashMap<(u32, bool, Option<LoopMode>), ImageCacheEntry>,
     /// Wall-clock timestamp of the last automatic animation tick in
     /// [`tick_animated_textures`](Self::tick_animated_textures).
     last_animated_tick: Option<web_time::Instant>,
@@ -540,6 +547,8 @@ impl TextureManager {
             failed_images: 0,
             shrunk_images: 0,
             animated: HashMap::new(),
+            #[cfg(feature = "raster-images")]
+            animated_variants: HashMap::new(),
             last_animated_tick: None,
         }
     }
@@ -1666,8 +1675,41 @@ impl TextureManager {
         }
         #[cfg(feature = "raster-images")]
         {
-            for entry in evict_unused(
+            let evicted_bases: Vec<u32> = evict_unused(
                 &mut self.raster_cache,
+                self.image_pass,
+                self.raster_cache_budget,
+            )
+            .into_iter()
+            .map(|entry| {
+                if let Some(removed) = self.textures.remove(&entry.texture.0) {
+                    removed.generation.fetch_add(1, Ordering::Relaxed);
+                }
+                self.bind_groups.remove(&entry.texture.0);
+                self.animated.remove(&entry.texture.0);
+                entry.texture.0
+            })
+            .collect();
+            if !evicted_bases.is_empty() {
+                let mut orphaned = Vec::new();
+                self.animated_variants.retain(|&(base_id, ..), entry| {
+                    if evicted_bases.contains(&base_id) {
+                        orphaned.push(entry.texture);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for tex_id in orphaned {
+                    if let Some(removed) = self.textures.remove(&tex_id.0) {
+                        removed.generation.fetch_add(1, Ordering::Relaxed);
+                    }
+                    self.bind_groups.remove(&tex_id.0);
+                    self.animated.remove(&tex_id.0);
+                }
+            }
+            for entry in evict_unused(
+                &mut self.animated_variants,
                 self.image_pass,
                 self.raster_cache_budget,
             ) {
@@ -2171,7 +2213,27 @@ impl TextureManager {
             }
         }
         #[cfg(feature = "raster-images")]
-        self.raster_cache.retain(|_, entry| entry.texture != id);
+        {
+            self.raster_cache.retain(|_, entry| entry.texture != id);
+            let mut orphaned = Vec::new();
+            self.animated_variants.retain(|&(base_id, ..), entry| {
+                if entry.texture == id {
+                    false
+                } else if base_id == id.0 {
+                    orphaned.push(entry.texture);
+                    false
+                } else {
+                    true
+                }
+            });
+            for tex_id in orphaned {
+                if let Some(removed) = self.textures.remove(&tex_id.0) {
+                    removed.generation.fetch_add(1, Ordering::Relaxed);
+                }
+                self.bind_groups.remove(&tex_id.0);
+                self.animated.remove(&tex_id.0);
+            }
+        }
         self.animated.remove(&id.0);
         Ok(())
     }
@@ -2397,23 +2459,81 @@ impl TextureManager {
         }
     }
 
-    /// Applies per-view playback settings from `View::raster_image` to a cached
-    /// animated texture during `resolve_images`. Reduced-motion toggling and
-    /// GPU frame-0 snap are handled uniformly by
-    /// [`sync_reduced_motion_animated`](Self::sync_reduced_motion_animated).
+    /// Resolves a cached animated raster texture for a view's `(playing,
+    /// loop_mode)` controls. Default playback (`playing == true &&
+    /// loop_mode.is_none()`) reuses `base_id` directly; non-default playback
+    /// uses a lightweight variant texture sharing the same `Arc<[AnimatedFrame]>`
+    /// buffers so paused thumbnails and distinct loop-mode views never clobber
+    /// each other.
     #[cfg(feature = "raster-images")]
-    pub(crate) fn sync_cached_animated_view(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_cached_animated_view(
         &mut self,
-        id: TextureId,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        base_id: TextureId,
         playing: bool,
         loop_mode: Option<LoopMode>,
-    ) {
-        if let Some(state) = self.animated.get_mut(&id.0)
-            && state.cached_raster
-        {
-            state.active_this_pass = true;
-            state.sync_view_controls(playing, loop_mode);
+    ) -> TextureId {
+        let is_cached_animated = self
+            .animated
+            .get(&base_id.0)
+            .is_some_and(|state| state.cached_raster);
+        if !is_cached_animated {
+            return base_id;
         }
+        if playing && loop_mode.is_none() {
+            if let Some(state) = self.animated.get_mut(&base_id.0) {
+                state.active_this_pass = true;
+                state.sync_view_controls(true, None);
+            }
+            return base_id;
+        }
+
+        let key = (base_id.0, playing, loop_mode);
+        if let Some(entry) = self.animated_variants.get_mut(&key) {
+            entry.last_used = self.image_pass;
+            let variant_id = entry.texture;
+            if let Some(state) = self.animated.get_mut(&variant_id.0) {
+                state.active_this_pass = true;
+            }
+            return variant_id;
+        }
+
+        let Some(base_state) = self.animated.get(&base_id.0) else {
+            return base_id;
+        };
+        let (width, height) = base_state.dimensions();
+        let variant_state = base_state.spawn_variant(playing, loop_mode);
+        let first_pixels = variant_state.frame_zero_pixels().to_vec();
+        let gpu_bytes = mip_chain_bytes(width, height, 1);
+
+        let Ok(variant_id) = self.load_rgba_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            &first_pixels,
+            Some("Animated raster variant"),
+            TextureOptions {
+                mipmaps: Mipmaps::None,
+            },
+        ) else {
+            return base_id;
+        };
+
+        self.animated.insert(variant_id.0, variant_state);
+        self.animated_variants.insert(
+            key,
+            ImageCacheEntry {
+                texture: variant_id,
+                bytes: gpu_bytes,
+                last_used: self.image_pass,
+            },
+        );
+        variant_id
     }
 
     /// Syncs `reduce_motion` without advancing wall-clock time (used by
