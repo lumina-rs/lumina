@@ -1,9 +1,13 @@
 # Smooth Live Resize Plan
 
-**Status: PLANNED — not started.** Best sequenced after lumina-ui's responsive-design
-Phase 1 (viewport signal) lands: that phase removes the build-effect recreation from
-the per-resize-frame path, which lowers the CPU cost of every live-resize frame and
-makes the synchronization work here easier to evaluate in isolation.
+**Status: PHASES 1–2 IMPLEMENTED & VERIFIED ON MACOS (2026-12-23); PHASES 3–4 PENDING (Linux/Wayland & Windows verification).**
+
+- **Phase 1 (macOS baseline on unmodified `main`):** `lumina-ui/examples/resize_ruler.rs` + real OS corner-drag `screencapture -v` frame decoder measured **88/89 moving frames with wobble (98.9%)**, max mismatch **13 logical px** (`avg 8.1 px`), with `cell_step` stretching/squishing `11.80–12.23 px` (expected `12.00 px`).
+- **Phase 2 (implemented & verified on macOS):**
+  - AppKit spike confirmed `NSView::setLayer(CAMetalLayer)` turns `WinitView` layer-hosting (`delegate = nil`, `contentsScale = 1.0`, `drawRect:` disabled); isolated the two narrow `unsafe` calls (`AppKitWindowHandle::ns_view` ref cast + `CALayer::sublayers` read) in `crates/lumina-macos-shell` (`unsafe_code = "deny"`, zero exported `unsafe fn`) while keeping `lumina` `unsafe_code = "forbid"`.
+  - Added `Renderer::{set_transactional_present, is_transactional_present, is_in_live_resize, sync_live_resize}`, `PlatformBackend::{is_in_live_resize, set_transactional_present}`, `ActivityState::clear_pending`, synchronous resize rendering in `AppLoop` and `lumina-ui` (`RunnerState::render_frame`), and immediate transactional-present reset in `about_to_wait`.
+  - **After-fix macOS verification:** **0/88 moving frames with wobble (0.0%)**, max mismatch **0 px** (`err=(0, 0)`, `cell_step=12.00 px` on every moving frame); `widgets_demo` steady-state `submit` p50 unchanged (`427 µs` before drag → `440 µs` after drag, 0.0% idle damage).
+- **Remaining:** Phase 3 Wayland/X11 live-drag verification on Linux; Phase 4 bounded Windows D3D12/DirectComposition spike.
 
 ## Problem
 

@@ -474,6 +474,7 @@ impl AppLoop {
             pacer: None,
             app,
             last_time: 0.0,
+            rendering: false,
             error: None,
             #[cfg(feature = "devtools")]
             inspector: Inspector::new(),
@@ -525,6 +526,8 @@ struct Runner<A: App> {
     app: A,
     /// Visible time of the previous rendered frame, for `FrameCx::dt`.
     last_time: f64,
+    /// Re-entrancy guard: macOS can fire `frameDidChange:` during a render.
+    rendering: bool,
     /// Set if renderer init fails; surfaced from `run`.
     error: Option<AppLoopError>,
     /// The F12 overlay. Inert until the app exposes a tree through
@@ -721,11 +724,28 @@ impl<A: App> ApplicationHandler for Runner<A> {
             return;
         }
 
-        // The app sees the redraw before rendering it, so what it dispatches
-        // for it (the cursor and IME catching up with a focus change made
-        // without input) applies before this frame.
-        if let WindowEvent::RedrawRequested = event {
-            self.draw(now);
+        // The app sees the event before rendering it, so what it dispatches
+        // for it (cursor/IME catch-up or resize handling) applies before this
+        // frame. On `Resized`, render synchronously so AppKit's live-resize
+        // CATransaction and Wayland's configure/ack commit receive a frame at
+        // the exact new size on the same display refresh.
+        match event {
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 && !self.rendering => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.sync_live_resize();
+                }
+                if let Some(pacer) = self.pacer.as_mut() {
+                    pacer.activity().clear_pending();
+                }
+                self.draw(now);
+            }
+            WindowEvent::RedrawRequested if !self.rendering => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.sync_live_resize();
+                }
+                self.draw(now);
+            }
+            _ => {}
         }
     }
 
@@ -739,6 +759,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Restore pipelined presentation as soon as an interactive live-resize
+        // modal loop exits (no `Resized` event fires on mouse release).
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.sync_live_resize();
+        }
         let completed = crate::drain_async_tasks();
         if completed > 0
             && let Some(window) = self.window.as_ref()
@@ -819,7 +844,9 @@ impl<A: App> Runner<A> {
             width,
             height,
         };
+        self.rendering = true;
         let result = self.app.render(&mut frame);
+        self.rendering = false;
         drop(_frame_span);
 
         pacer.observe_frame_result(&result, now);

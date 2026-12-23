@@ -20,7 +20,7 @@ Versions were checked on 2026-09-21.
 | DRM dumb buffers, PRIME, page flips, master | `drm` 0.15 | none |
 | evdev devices from session fds | `evdev` 0.13 (`Device::from_fd(OwnedFd)`) | none |
 | Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
-| macOS transactional present on live resize | `objc2-app-kit` / `objc2-quartz-core` 0.3 (needs a spike) | none if the spike holds |
+| macOS transactional present on live resize | `crates/lumina-macos-shell` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 2 calls (`ns_view` ref cast + `CALayer::sublayers`) |
 | Native menu bar on macOS | `muda` (`init_for_nsapp`) | none; planned, macOS only |
 | macOS display preferences | `objc2-app-kit` / `objc2-foundation` 0.3 reads, taken every frame | none; a live subscription would own 3 calls (below), not built by decision |
 | Windows display preferences | `windows` 0.62: WinRT `UISettings` and `AccessibilitySettings` reads and change events | none |
@@ -77,23 +77,25 @@ until the copy's measured cost on the target device justifies this crate
 ## macOS: transactional present
 
 `objc2-app-kit` / `objc2-quartz-core` 0.3.2 expose `NSView::layer`,
-`NSView::setLayer`, `NSView::inLiveResize`, `NSWindow::contentView`,
-`NSApplication::windows` and `CAMetalLayer::setPresentsWithTransaction` as
-safe methods. winit (0.30.13 and 0.31.0-beta.3) hands out no typed `NSView`,
-and turning the raw-window-handle pointer into one is `unsafe`, so the safe
-route finds the view by comparing pointers: walk
-`NSApplication::sharedApplication(mtm).windows()` and match
-`contentView()`'s pointer against `AppKitWindowHandle::ns_view`.
+`NSView::setLayer`, `NSView::inLiveResize`, `NSWindow::inLiveResize`, and
+`CAMetalLayer::setPresentsWithTransaction` as safe methods, while
+`CALayer::sublayers` and turning `AppKitWindowHandle::ns_view` into `&NSView`
+are `unsafe`.
 
-wgpu adds its `CAMetalLayer` as a *sublayer* of the view's layer (reading the
-sublayers is `unsafe`), unless the view's layer is already a `CAMetalLayer`,
-in which case it renders into that one. So we install our own
-`CAMetalLayer::new()` with `setLayer` before `create_surface`, keep it, and
-set `presentsWithTransaction` on it; wgpu-hal reads that flag on every
-acquire. Unverified until spiked: whether a replaced layer on a layer-backed
-view keeps its bounds and `contentsScale` in sync, since wgpu moved to the
-sublayer approach (#6107) to fix resize glitches. If the spike fails, the
-fallback is one `unsafe` call in a crate of ours.
+Spiked on macOS 27 (2026-12-23): replacing a layer-backed `NSView`'s backing
+layer with `view.setLayer(Some(&metal_layer))` turns the view layer-hosting —
+`metal_layer.delegate` becomes `nil`, `metal_layer.contentsScale` drops to
+`1.0` on 2× Retina displays, and `NSView::drawRect:` stops firing (`0` calls on
+resize/`setNeedsDisplay`), breaking `winit`'s redraw callbacks and discarding
+`raw-window-metal`'s `ObserverLayer` bounds/scale KVO.
+
+Therefore `wgpu-hal` / `raw-window-metal`'s sublayer stays untouched and
+`crates/lumina-macos-shell` (`unsafe_code = "deny"`, zero exported `unsafe fn`)
+isolates the two narrow `unsafe` calls behind safe functions:
+`AppKitWindowHandle::ns_view` → `&NSView` (main-thread-checked, bounded to the
+borrowed `&impl HasWindowHandle`) and `CALayer::sublayers` (read-only traversal
+to locate `CAMetalLayer` sublayers alongside root `CAMetalLayer` hosts).
+`lumina` itself remains `unsafe_code = "forbid"`.
 
 ## macOS: display preferences
 

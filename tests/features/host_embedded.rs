@@ -125,6 +125,10 @@ fn platform_backend_routes_cursor_ime_resize_origin_and_redraw() {
     );
     assert_eq!(renderer.window_content_origin(), None);
     assert!(!renderer.request_inner_size(640.0, 480.0));
+    assert!(!renderer.is_in_live_resize());
+    assert!(!renderer.is_transactional_present());
+    assert!(!renderer.set_transactional_present(true));
+    assert!(!renderer.sync_live_resize());
     assert!(renderer.platform_backend().is_none());
 
     let state = Arc::new(MockHostState::default());

@@ -362,6 +362,44 @@ impl WindowDriver {
             _ => None,
         }
     }
+
+    /// Reports whether the attached window or host is currently inside an
+    /// interactive OS live-resize drag (macOS `NSWindow.inLiveResize`).
+    pub(crate) fn is_in_live_resize(&self) -> bool {
+        match self {
+            Self::None => false,
+            #[cfg(target_os = "macos")]
+            Self::Winit(driver) => lumina_macos_shell::is_in_live_resize(driver.window.as_ref()),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+            Self::Winit(_) => false,
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(_) => false,
+            Self::Backend(driver) => driver.backend.is_in_live_resize(),
+        }
+    }
+
+    /// Toggles transactional presentation (`CAMetalLayer.presentsWithTransaction`
+    /// on macOS) on the active window's backing Metal layer or host backend.
+    pub(crate) fn set_transactional_present(&mut self, enabled: bool) -> bool {
+        match self {
+            Self::None => false,
+            #[cfg(target_os = "macos")]
+            Self::Winit(driver) => {
+                lumina_macos_shell::set_presents_with_transaction(driver.window.as_ref(), enabled)
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+            Self::Winit(_) => {
+                let _ = enabled;
+                false
+            }
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(_) => {
+                let _ = enabled;
+                false
+            }
+            Self::Backend(driver) => driver.backend.set_transactional_present(enabled),
+        }
+    }
 }
 
 /// Native winit window driver (desktop, Android, iOS).

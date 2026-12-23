@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/lumina-android-insets", "crates/lumina-ios-insets", "crates/lumina-macros"]
+members = [".", "crates/lumina-android-insets", "crates/lumina-ios-insets", "crates/lumina-macos-shell", "crates/lumina-macros"]
 
 [package]
 name = "lumina-engine"
@@ -264,6 +264,7 @@ async-channel = "2.5"
 # bindings. objc2-foundation is already wgpu's Metal dependency; objc2-app-kit
 # is the clipboard's and the tray's.
 [target.'cfg(target_os = "macos")'.dependencies]
+lumina-macos-shell = { version = "0.1", path = "crates/lumina-macos-shell" }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 

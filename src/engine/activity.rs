@@ -125,6 +125,24 @@ impl ActivityState {
         self.frame_requested.set(true);
     }
 
+    /// Clears pending pre-render activity latches (`input_pending`,
+    /// `frame_requested`, and dirty signals) when a caller renders a frame
+    /// synchronously outside the normal `about_to_wait` → `RedrawRequested`
+    /// cycle (for example, inside `WindowEvent::Resized` during live resize).
+    ///
+    /// Call this immediately *before* rendering the synchronous frame so any
+    /// signals or redraws dirtied *during* that frame still wake the next
+    /// cycle, while the already-satisfied resize request does not trigger a
+    /// redundant follow-up redraw.
+    #[inline]
+    pub fn clear_pending(&self) {
+        self.input_pending.set(false);
+        self.frame_requested.set(false);
+        let _ = take_signals_dirty();
+        self.was_idle.set(false);
+        self.idle_frames.set(0);
+    }
+
     /// Returns `true` if a new frame should be rendered.
     ///
     /// This consumes (clears) all pending flags. Call it once per frame cycle,
@@ -303,5 +321,24 @@ mod tests {
         mark_signals_dirty();
         assert!(take_signals_dirty());
         assert!(!take_signals_dirty());
+    }
+
+    #[test]
+    fn clear_pending_consumes_prior_latches_but_preserves_subsequent_writes() {
+        let state = ActivityState::new();
+        state.mark_input();
+        state.request_frame();
+        mark_signals_dirty();
+
+        state.clear_pending();
+        assert!(!state.was_idle());
+        assert_eq!(state.idle_frame_count(), 0);
+        assert!(!state.needs_frame(false, false));
+
+        // Writes made after `clear_pending` (e.g., during the synchronous frame)
+        // must still schedule a follow-up frame.
+        state.clear_pending();
+        mark_signals_dirty();
+        assert!(state.needs_frame(false, false));
     }
 }

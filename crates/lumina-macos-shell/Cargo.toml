@@ -1,0 +1,49 @@
+[package]
+name = "lumina-macos-shell"
+version = "0.1.0"
+edition = "2024"
+description = "Safe macOS AppKit/QuartzCore window hooks for Lumina (CAMetalLayer transactional presentation and live-resize detection)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lumina-rs/lumina"
+rust-version = "1.94"
+
+[dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+    "objc2-quartz-core",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSEnumerator",
+    "NSObject",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CALayer",
+    "CAMetalLayer",
+] }
+
+[lints.rust]
+# Only the narrow `AppKitWindowHandle::ns_view` reference cast and
+# `CALayer::sublayers` read carry local `#[allow(unsafe_code)]`; no `unsafe fn`
+# is exported.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"

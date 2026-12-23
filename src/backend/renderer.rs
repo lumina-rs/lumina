@@ -277,6 +277,10 @@ pub struct Renderer<'window> {
     /// frame begins so rapid OS resize events trigger at most one swapchain
     /// configure and target resize per rendered frame.
     pending_resize: Option<(u32, u32)>,
+    /// Whether transactional presentation (`CAMetalLayer.presentsWithTransaction`
+    /// on macOS) is currently enabled on the active surface. Cached here so
+    /// steady-state per-event sync skips redundant platform calls.
+    transactional_present: bool,
 }
 
 /// One frame's pushed developer-tool overlay: drawn above the app's own
@@ -869,6 +873,7 @@ impl<'window> Renderer<'window> {
             profiler_overlay: None,
             last_fidelity: crate::compositor::FidelityReport::default(),
             pending_resize: None,
+            transactional_present: false,
         })
     }
 
@@ -878,6 +883,7 @@ impl<'window> Renderer<'window> {
     /// [`from_arc_window`](Renderer::from_arc_window). Only needed when using
     /// [`Renderer::new`] directly (e.g., on WASM where you create the window separately).
     pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
+        self.transactional_present = false;
         #[cfg(target_os = "ios")]
         if lumina_ios_insets::attach_to_window_scene(window.as_ref()) {
             let new_size = window.inner_size();
@@ -929,6 +935,7 @@ impl<'window> Renderer<'window> {
     /// For creating the surface from the backend in one step, see
     /// [`with_platform_backend`](Self::with_platform_backend).
     pub fn set_platform_backend(&mut self, backend: Box<dyn crate::backend::PlatformBackend>) {
+        self.transactional_present = false;
         let scale = backend.scale_factor() as f32;
         if scale.is_finite() && scale > 0.0 {
             self.set_scale_factor(scale);
@@ -1177,6 +1184,73 @@ impl<'window> Renderer<'window> {
     /// resize requests, or the requested size is not finite and positive.
     pub fn request_inner_size(&self, width: f32, height: f32) -> bool {
         self.window_driver.request_inner_size(width, height)
+    }
+
+    /// Reports whether the attached window is currently inside an interactive
+    /// OS live-resize drag.
+    ///
+    /// On macOS this queries AppKit's `NSView.inLiveResize` /
+    /// `NSWindow.inLiveResize`. Returns `false` on other platforms, offscreen
+    /// renderers, or when no window is attached.
+    #[inline]
+    pub fn is_in_live_resize(&self) -> bool {
+        self.has_surface() && self.window_driver.is_in_live_resize()
+    }
+
+    /// Enables or disables transactional surface presentation.
+    ///
+    /// On macOS Metal surfaces this toggles `CAMetalLayer.presentsWithTransaction`,
+    /// which `wgpu-hal` 31 reads on every drawable acquire: when enabled,
+    /// presentation commits the command buffer, waits until it is scheduled
+    /// (`waitUntilScheduled`), and presents the drawable inside the active
+    /// CoreAnimation transaction so the window frame and rendered content
+    /// resize on the same display refresh.
+    ///
+    /// # Performance
+    ///
+    /// Waiting until scheduled de-pipelines CPU/GPU submission and reduces
+    /// steady-state throughput. Enable this only while an interactive live
+    /// resize is in progress (see [`sync_live_resize`](Self::sync_live_resize))
+    /// and restore normal pipelined presentation (`false`) as soon as the drag
+    /// ends.
+    ///
+    /// Returns `true` if transactional presentation is active after this call;
+    /// always returns `false` on non-macOS targets, offscreen renderers, or
+    /// detached surfaces.
+    pub fn set_transactional_present(&mut self, enabled: bool) -> bool {
+        if !self.has_surface() {
+            self.transactional_present = false;
+            return false;
+        }
+        if enabled == self.transactional_present {
+            return self.transactional_present;
+        }
+        let applied = self.window_driver.set_transactional_present(enabled);
+        let active = enabled && applied;
+        tracing::debug!(enabled, applied, active, "Transactional present updated");
+        self.transactional_present = active;
+        self.transactional_present
+    }
+
+    /// Returns `true` if transactional presentation is currently active on
+    /// this renderer's surface.
+    #[inline]
+    pub fn is_transactional_present(&self) -> bool {
+        self.transactional_present
+    }
+
+    /// Synchronizes transactional presentation with the window's live-resize
+    /// state and returns whether a live resize is active.
+    ///
+    /// Enables transactional presentation when [`is_in_live_resize`](Self::is_in_live_resize)
+    /// is `true` and disables it as soon as the drag ends. Built-in runners
+    /// ([`AppLoop`](crate::app_loop::AppLoop) and `lumina-ui`) call this
+    /// automatically on `Resized`, `RedrawRequested`, and `about_to_wait`;
+    /// custom winit loops can call it in the same places.
+    pub fn sync_live_resize(&mut self) -> bool {
+        let live = self.is_in_live_resize();
+        self.set_transactional_present(live);
+        live
     }
 
     /// Resizes the rendering surface to a window of `width` × `height`
@@ -1663,6 +1737,7 @@ impl<'window> Renderer<'window> {
         }
         tracing::info!("Renderer releasing surface");
         self.surface = RenderSurface::Detached;
+        self.transactional_present = false;
         self.window_driver.release();
         self.textures.clear_redraw_waker();
         if let Some(source) = self.preference_source.as_mut() {

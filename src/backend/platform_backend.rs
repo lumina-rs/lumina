@@ -288,6 +288,20 @@ pub trait PlatformBackend {
         true
     }
 
+    /// Reports whether the host window is currently inside an interactive
+    /// live-resize drag (for example, macOS `NSWindow.inLiveResize`).
+    fn is_in_live_resize(&self) -> bool {
+        false
+    }
+
+    /// Toggles transactional surface presentation (macOS
+    /// `CAMetalLayer.presentsWithTransaction`) during interactive live resize.
+    ///
+    /// Returns `true` if the host applied the requested mode.
+    fn set_transactional_present(&mut self, _enabled: bool) -> bool {
+        false
+    }
+
     /// Declares which optional window-system capabilities this backend wires.
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities::none()
@@ -322,6 +336,8 @@ mod tests {
         assert!(!backend.set_cursor_visible(false));
         assert!(!backend.set_title("Title"));
         assert!(backend.redraw_waker().is_none());
+        assert!(!backend.is_in_live_resize());
+        assert!(!backend.set_transactional_present(true));
         assert!(backend.is_valid());
         assert_eq!(backend.capabilities(), PlatformCapabilities::none());
     }
