@@ -15,7 +15,7 @@ Lumina is that layer: a GPU-accelerated compositor with deterministic output on 
 
 | Property | What it means |
 |----------|---------------|
-| **`unsafe_code = "forbid"`** | Safe Rust across every target, enforced by the compiler. |
+| **`unsafe_code = "forbid"`** | Enforced by the compiler across `lumina-engine` on every target; unavoidable OS FFI lives in small, zero-`unsafe fn` platform bridge crates. |
 | **Consistent GPU pipeline** | One compositor and shader pipeline across Linux, macOS, Windows, and WebAssembly (system fonts and macOS small-size hinting follow platform conventions). |
 | **Zero-copy GPU pipeline** | Instances go to the GPU as written — a `bytemuck` cast, not serialization. 50K shapes well inside a 120 Hz frame on the instance API; see [Why Lumina Is Fast](#why-lumina-is-fast) for what the styled API costs on top. |
 | **Accessibility built in** | AccessKit on desktop, ARIA on web. Not a checkbox — structural. |
@@ -134,7 +134,7 @@ let status_dot = View::new()
 ```
 
 **What you get:**
-- 100% safe Rust (`unsafe_code = "forbid"` in `Cargo.toml`)
+- Safe Rust in `lumina-engine` (`unsafe_code = "forbid"` in `Cargo.toml`; unavoidable OS FFI isolated in small platform bridge crates)
 - Fluent builder patterns—no macro magic, full IDE support
 - Spring-based animations that feel organic and are interruptible
 - Reactive state management with `Signal`, `Effect`, `Computed`
@@ -512,7 +512,7 @@ Bug reports and feature requests are welcome without a patch — open an [issue]
 
 ### Quick Reference
 
-- `unsafe_code = "forbid"` across the entire crate (every target)
+- `unsafe_code = "forbid"` across `lumina-engine` (every target); unavoidable OS FFI isolated in small, zero-`unsafe fn` platform bridge crates (`crates/lumina-macos-shell`, `crates/lumina-ios-insets`, `crates/lumina-android-insets`)
 - `missing_docs = "warn"` for all public items
 - `unwrap_used` / `expect_used` / `panic` denied in library code via `Cargo.toml` + `clippy.toml` (`cargo lint`)
 - Pure logic in `math/` for GPU-free testing
@@ -523,11 +523,11 @@ Bug reports and feature requests are welcome without a patch — open an [issue]
 
 Lumina's architecture shrinks the UI attack surface by design:
 
-- **`unsafe_code = "forbid"`** enforced crate-wide across every target, with no exceptions
+- **`unsafe_code = "forbid"`** enforced across `lumina-engine` on every target; unavoidable OS FFI is quarantined in small, zero-`unsafe fn` platform bridge crates (inventoried in [docs/analyses/UNSAFE_BOUNDARY.md](https://github.com/lumina-rs/lumina/blob/main/docs/analyses/UNSAFE_BOUNDARY.md))
 - **No panics in production code** — `Result` and `Option` everywhere, enforced by Clippy `unwrap_used` / `expect_used` / `panic = "deny"`
 - **Dependencies scanned** with `cargo-deny` (advisories, licenses, bans) and `cargo-audit` (RustSec CVE database)
 - **Bounded GPU buffers** with compile-time size limits — no unbounded allocations in the render hot path
-- **No C dependencies in core** — no bindgen, no FFI surface area to audit
+- **No C dependencies in core** — no bindgen or bundled C libraries; only a small, audited OS FFI boundary in the platform bridge crates
 - **No browser engine** — XSS, CSRF, clickjacking, prototype pollution, and DOM-based attacks are structurally absent from the UI runtime
 
 For the full security posture and ongoing hardening work, see [docs/analyses/SECURITY_AUDIT.md](https://github.com/lumina-rs/lumina/blob/main/docs/analyses/SECURITY_AUDIT.md).

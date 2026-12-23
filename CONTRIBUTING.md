@@ -93,7 +93,7 @@ AI-generated code is welcome. The bar is the same as for any contribution: clear
    - Run `scripts/review_renders.sh` and look at every scene it reports as moved — pixel-perfect correctness matters for a rendering engine. Say in the PR which moves you intended.
    - Older tests are moving off stored reference images. Until a test has moved, its images compare only on the GPU that rendered them; a maintainer re-renders them.
 
-5. **`#![deny(unsafe_code)]` in public API.** The few places where `unsafe` is necessary (GPU buffer mapping, platform FFI) are carefully isolated. Don't add new `unsafe` without a compelling reason and thorough review.
+5. **`unsafe_code = "forbid"` in `lumina-engine`.** Unavoidable OS FFI goes in a separate platform bridge crate (`unsafe_code = "deny"`, zero exported `unsafe fn`) after checking for a safe crate first — see [Unsafe Code](#unsafe-code).
 
 ### Good AI-Assisted Contributions
 
@@ -152,7 +152,7 @@ This contract is what makes it possible for the project to grow to support many 
 
 ## Code Standards
 
-- `#![deny(unsafe_code)]` in public API
+- `unsafe_code = "forbid"` in `lumina-engine` (unavoidable OS FFI isolated in split bridge crates; see [Unsafe Code](#unsafe-code))
 - `#![warn(missing_docs)]` for all public items
 - Pure logic in `math/` for GPU-free testing
 - All changes must maintain test coverage
