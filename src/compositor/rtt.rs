@@ -279,9 +279,9 @@ impl Compositor {
                 RenderBatch::Quads { start, count } => {
                     let resources = self
                         .resources
-                        .as_ref()
+                        .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let target_view = &resources.view_tree_targets.get(target_index).view;
+                    let target_view = resources.view_tree_targets.get(target_index).view.clone();
                     let load_op = if is_first {
                         wgpu::LoadOp::Clear(wgpu::Color {
                             r: 0.0,
@@ -292,45 +292,34 @@ impl Compositor {
                     } else {
                         wgpu::LoadOp::Load
                     };
-
-                    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("RTT Quads Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: target_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: load_op,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    render_pass.set_bind_group(2, &frame_bind_group, &[]);
-                    render_pass
-                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    // Batch ranges are relative to this call's upload; the
-                    // pass's instances were appended at `rtt_instance_base`.
-                    // Textured quads bind their texture like the main pass
-                    // does, or a raster image flattens to its bare fill.
-                    crate::compositor::texture_batching::draw_appended_textured_instances(
-                        &mut render_pass,
-                        &resources.rtt_buffer,
-                        &render_data.sorted_quads,
-                        rtt_instance_base,
-                        *start,
-                        *count,
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
+                    let ranges = [(*start, *count)];
+                    crate::compositor::blend_draw::draw_blended_quad_ranges(
+                        resources,
+                        device,
+                        encoder,
+                        crate::compositor::blend_draw::BlendDrawParams {
+                            target: &target_view,
+                            target_size: (width, height),
+                            target_opaque: false,
+                            load_op,
+                            scissor: None,
+                            explicit_viewport: None,
+                            stencil: None,
+                            frame_uniforms: &frame_uniforms,
+                            frame_bind_group: &frame_bind_group,
+                            buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Rtt,
+                            instance_base: rtt_instance_base,
+                            instances: &render_data.sorted_quads,
+                            ranges: &ranges,
+                            scale: self.state.scale_factor,
+                            instances_are_physical: false,
+                            textures,
+                            fallback_texture: None,
+                            pass_label: "RTT Quads Pass",
+                            profiler_label: "rtt_quads",
+                            gpu_timestamps: None,
+                        },
+                    )?;
                     is_first = false;
                 }
                 #[cfg(feature = "text")]

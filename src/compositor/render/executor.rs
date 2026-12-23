@@ -57,6 +57,8 @@ pub(crate) struct ExecutionContext<'a> {
     /// Pre-computed text buffer ranges for each batch.
     #[cfg(feature = "text")]
     pub text_ranges: HashMap<usize, TextBatchRange>,
+    /// Per-frame SDF uniforms (used when building shader-blend bind groups).
+    pub frame_uniforms: crate::backend::pipelines::SdfFrameUniforms,
     /// The plan's frame uniforms at group 2, with the dummy scene capture.
     pub frame_bind_group: wgpu::BindGroup,
     /// The same uniforms with the Scene target as the capture, for plans
@@ -646,37 +648,50 @@ impl Compositor {
                         }
                     }
 
+                    let target_opaque = ctx.clear_color.a >= 1.0
+                        && self.state.surface_alpha_mode == wgpu::CompositeAlphaMode::Opaque;
                     if is_feedback_target {
                         // Render to feedback target
                         let resources = self
                             .resources
-                            .as_ref()
+                            .as_mut()
                             .ok_or(CompositorError::NotInitialized)?;
                         feedback::render_quad_batch_to_feedback_target(
                             resources,
+                            device,
                             encoder,
                             target,
                             *start,
                             *count,
+                            target_opaque,
+                            &ctx.frame_uniforms,
                             &ctx.frame_bind_group,
                             ctx.texture,
                             ctx.textures,
                             &ctx.sorted_data.sorted_quads,
+                            super::Viewport {
+                                width,
+                                height,
+                                scale,
+                            },
                             self.gpu_timestamps.as_ref(),
                         )?;
                     } else {
                         // Render to output/scene
                         let resources = self
                             .resources
-                            .as_ref()
+                            .as_mut()
                             .ok_or(CompositorError::NotInitialized)?;
                         simple::render_quad_batch(
                             resources,
+                            device,
                             encoder,
                             target,
                             *start,
                             *count,
                             ctx.clear_color,
+                            target_opaque,
+                            &ctx.frame_uniforms,
                             frame_bind_group,
                             is_first,
                             ctx.texture,

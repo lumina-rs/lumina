@@ -386,6 +386,13 @@ impl View {
         self
     }
 
+    /// Sets the compositing blend mode (CSS `mix-blend-mode`).
+    #[inline]
+    pub fn blend_mode(mut self, mode: crate::api::BlendMode) -> Self {
+        self.style = self.style.blend_mode(mode);
+        self
+    }
+
     /// Sets the layout and text direction for this view subtree.
     ///
     /// Leaving direction unset inherits from the parent (defaulting to

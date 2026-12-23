@@ -16,6 +16,9 @@
 //! masked blur optimization. Use [`SdfPipeline::create_stencil_variant`] to
 //! create a stencil-enabled pipeline variant.
 
+use std::sync::OnceLock;
+
+use crate::api::BlendMode;
 use crate::backend::allocate;
 use bytemuck::{Pod, Zeroable};
 
@@ -411,6 +414,14 @@ pub struct SdfPipeline {
     /// groups (the bind group is rebuilt for the live scene view while the
     /// uniform buffer is reused with zero allocations in steady state).
     scene_frame_uniform_pool: super::UniformBufferPool,
+    /// Lazily compiled SDF pipeline variant for [`BlendMode::Additive`].
+    additive_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Lazily compiled SDF pipeline variant for hardware [`BlendMode::Multiply`].
+    multiply_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Lazily compiled SDF pipeline variant for hardware [`BlendMode::Screen`].
+    screen_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Lazily compiled SDF pipeline variant for shader-composited CSS blend modes.
+    shader_blend_pipeline: OnceLock<wgpu::RenderPipeline>,
 }
 
 /// Sendable handles for building SDF stencil and mask-write variants off-thread.
@@ -874,6 +885,10 @@ impl SdfPipeline {
             queue: queue.clone(),
             frame_uniform_pool: super::UniformSlotPool::default(),
             scene_frame_uniform_pool: super::UniformBufferPool::default(),
+            additive_pipeline: OnceLock::new(),
+            multiply_pipeline: OnceLock::new(),
+            screen_pipeline: OnceLock::new(),
+            shader_blend_pipeline: OnceLock::new(),
         }
     }
 
@@ -881,6 +896,78 @@ impl SdfPipeline {
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    /// Returns a reference to the queue stored for pooled uniform updates.
+    #[inline]
+    pub(crate) fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Returns the render pipeline for a hardware-blendable [`BlendMode`]
+    /// (`Normal`, `Additive`, `Multiply`, `Screen`), lazily compiling non-default
+    /// variants on first use.
+    pub(crate) fn hardware_blend_pipeline(
+        &self,
+        device: &wgpu::Device,
+        mode: BlendMode,
+    ) -> &wgpu::RenderPipeline {
+        match mode {
+            BlendMode::Additive => self.additive_pipeline.get_or_init(|| {
+                build_sdf_blend_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader_module,
+                    self.surface_format,
+                    "SDF Pipeline (Additive)",
+                    "fs_main",
+                    BlendMode::Additive.to_wgpu_blend_state(),
+                    None,
+                )
+            }),
+            BlendMode::Multiply => self.multiply_pipeline.get_or_init(|| {
+                build_sdf_blend_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader_module,
+                    self.surface_format,
+                    "SDF Pipeline (Multiply)",
+                    "fs_main_premultiplied",
+                    BlendMode::Multiply.to_wgpu_blend_state(),
+                    None,
+                )
+            }),
+            BlendMode::Screen => self.screen_pipeline.get_or_init(|| {
+                build_sdf_blend_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader_module,
+                    self.surface_format,
+                    "SDF Pipeline (Screen)",
+                    "fs_main_premultiplied",
+                    BlendMode::Screen.to_wgpu_blend_state(),
+                    None,
+                )
+            }),
+            _ => &self.pipeline,
+        }
+    }
+
+    /// Returns the render pipeline for shader-composited CSS blend modes
+    /// (`fs_main_blend` with `BlendState::REPLACE`), lazily compiled on first use.
+    pub(crate) fn shader_blend_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.shader_blend_pipeline.get_or_init(|| {
+            build_sdf_blend_pipeline(
+                device,
+                &self.pipeline_layout,
+                &self.shader_module,
+                self.surface_format,
+                "SDF Pipeline (CSS Shader Blend)",
+                "fs_main_blend",
+                wgpu::BlendState::REPLACE,
+                None,
+            )
+        })
     }
 
     /// Returns a reference to the vertex buffer.
@@ -1383,6 +1470,13 @@ impl SdfMaskWritePipeline {
 pub struct SdfStencilPipeline {
     pipeline: wgpu::RenderPipeline,
     mode: StencilMode,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader_module: wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
+    additive_pipeline: OnceLock<wgpu::RenderPipeline>,
+    multiply_pipeline: OnceLock<wgpu::RenderPipeline>,
+    screen_pipeline: OnceLock<wgpu::RenderPipeline>,
+    shader_blend_pipeline: OnceLock<wgpu::RenderPipeline>,
 }
 
 impl SdfStencilPipeline {
@@ -1390,6 +1484,72 @@ impl SdfStencilPipeline {
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    /// Returns the stencil-enabled pipeline variant for a hardware-blendable
+    /// [`BlendMode`], lazily compiled on first use.
+    pub(crate) fn hardware_blend_pipeline(
+        &self,
+        device: &wgpu::Device,
+        mode: BlendMode,
+    ) -> &wgpu::RenderPipeline {
+        match mode {
+            BlendMode::Additive => self.additive_pipeline.get_or_init(|| {
+                build_sdf_blend_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader_module,
+                    self.surface_format,
+                    "SDF Pipeline (Stencil Additive)",
+                    "fs_main",
+                    BlendMode::Additive.to_wgpu_blend_state(),
+                    self.mode.to_wgpu_state(),
+                )
+            }),
+            BlendMode::Multiply => self.multiply_pipeline.get_or_init(|| {
+                build_sdf_blend_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader_module,
+                    self.surface_format,
+                    "SDF Pipeline (Stencil Multiply)",
+                    "fs_main_premultiplied",
+                    BlendMode::Multiply.to_wgpu_blend_state(),
+                    self.mode.to_wgpu_state(),
+                )
+            }),
+            BlendMode::Screen => self.screen_pipeline.get_or_init(|| {
+                build_sdf_blend_pipeline(
+                    device,
+                    &self.pipeline_layout,
+                    &self.shader_module,
+                    self.surface_format,
+                    "SDF Pipeline (Stencil Screen)",
+                    "fs_main_premultiplied",
+                    BlendMode::Screen.to_wgpu_blend_state(),
+                    self.mode.to_wgpu_state(),
+                )
+            }),
+            _ => &self.pipeline,
+        }
+    }
+
+    /// Returns the stencil-enabled pipeline variant for shader-composited CSS
+    /// blend modes (`fs_main_blend` with `BlendState::REPLACE`), lazily compiled
+    /// on first use.
+    pub(crate) fn shader_blend_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.shader_blend_pipeline.get_or_init(|| {
+            build_sdf_blend_pipeline(
+                device,
+                &self.pipeline_layout,
+                &self.shader_module,
+                self.surface_format,
+                "SDF Pipeline (Stencil CSS Shader Blend)",
+                "fs_main_blend",
+                wgpu::BlendState::REPLACE,
+                self.mode.to_wgpu_state(),
+            )
+        })
     }
 
     /// Returns the stencil mode this pipeline was created with.
@@ -1403,6 +1563,52 @@ impl SdfStencilPipeline {
     pub fn stencil_reference(&self) -> u32 {
         self.mode.reference()
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_sdf_blend_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
+    label: &str,
+    fragment_entry: &str,
+    blend: wgpu::BlendState,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn build_sdf_stencil_variant(
@@ -1453,7 +1659,17 @@ fn build_sdf_stencil_variant(
         cache: None,
     });
 
-    SdfStencilPipeline { pipeline, mode }
+    SdfStencilPipeline {
+        pipeline,
+        mode,
+        pipeline_layout: pipeline_layout.clone(),
+        shader_module: shader.clone(),
+        surface_format,
+        additive_pipeline: OnceLock::new(),
+        multiply_pipeline: OnceLock::new(),
+        screen_pipeline: OnceLock::new(),
+        shader_blend_pipeline: OnceLock::new(),
+    }
 }
 
 fn build_sdf_mask_write_variant(

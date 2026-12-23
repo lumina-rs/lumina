@@ -176,6 +176,11 @@ impl Style {
             let lerped = lerp_f32(result.outline_offset_val(), oo, t);
             result.effects_mut().outline_offset = lerped;
         }
+        if let Some(mode) = override_style.blend_mode
+            && t >= 0.5
+        {
+            result = result.blend_mode(mode);
+        }
 
         result
     }
@@ -197,7 +202,7 @@ impl Style {
     /// advanced gradients used on opaque backgrounds are themselves opaque.
     #[inline]
     pub fn is_opaque(&self) -> bool {
-        if self.opacity < 1.0 {
+        if self.opacity < 1.0 || self.get_blend_mode() != BlendMode::Normal {
             return false;
         }
         if let Some(fx) = self.effects.as_deref()
@@ -416,6 +421,7 @@ impl Style {
                 fx.alpha_mask_feather.to_bits().hash(hasher);
                 fx.hdr_content.hash(hasher);
                 fx.exposure.to_bits().hash(hasher);
+                fx.blend_mode.hash(hasher);
             }
             _ => 0u8.hash(hasher),
         }

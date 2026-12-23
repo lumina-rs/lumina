@@ -905,6 +905,9 @@ impl Compositor {
                 let end =
                     (start + gr.content_count() as usize).min(self.state.scaled_quad_buffer.len());
                 for inst in &self.state.scaled_quad_buffer[start..end] {
+                    if inst.get_blend_mode() != crate::api::BlendMode::Normal {
+                        return true;
+                    }
                     if let Some(mat) = materials.get(inst.material_id)
                         && (mat.is_cursor_reactive() || mat.is_time_animated())
                     {

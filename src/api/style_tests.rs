@@ -49,10 +49,45 @@ fn blend_mode_default_is_normal() {
 
 #[test]
 fn blend_mode_variants() {
+    assert_eq!(BlendMode::ALL.len(), 17);
     let _normal = BlendMode::Normal;
     let _additive = BlendMode::Additive;
     let _multiply = BlendMode::Multiply;
     let _screen = BlendMode::Screen;
+    let _darken = BlendMode::Darken;
+    let _lighten = BlendMode::Lighten;
+    let _color_dodge = BlendMode::ColorDodge;
+    let _color_burn = BlendMode::ColorBurn;
+    let _hard_light = BlendMode::HardLight;
+    let _overlay = BlendMode::Overlay;
+    let _soft_light = BlendMode::SoftLight;
+    let _difference = BlendMode::Difference;
+    let _exclusion = BlendMode::Exclusion;
+    let _hue = BlendMode::Hue;
+    let _saturation = BlendMode::Saturation;
+    let _color = BlendMode::Color;
+    let _luminosity = BlendMode::Luminosity;
+}
+
+#[test]
+fn blend_mode_hardware_and_shader_classification() {
+    for &mode in BlendMode::ALL {
+        assert_eq!(mode.is_hardware_blend(), !mode.requires_backdrop_read());
+        assert_eq!(
+            mode.is_hardware_blend(),
+            mode.try_to_wgpu_blend_state().is_some()
+        );
+        if mode == BlendMode::Additive {
+            assert_eq!(mode.css_name(), None);
+        } else {
+            assert!(mode.css_name().is_some());
+        }
+    }
+    assert!(BlendMode::Hue.is_non_separable());
+    assert!(BlendMode::Saturation.is_non_separable());
+    assert!(BlendMode::Color.is_non_separable());
+    assert!(BlendMode::Luminosity.is_non_separable());
+    assert!(!BlendMode::Overlay.is_non_separable());
 }
 
 #[test]
@@ -71,12 +106,57 @@ fn blend_mode_to_wgpu_additive() {
 fn blend_mode_to_wgpu_multiply() {
     let state = BlendMode::Multiply.to_wgpu_blend_state();
     assert_eq!(state.color.src_factor, wgpu::BlendFactor::Dst);
+    assert_eq!(state.color.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
 }
 
 #[test]
 fn blend_mode_to_wgpu_screen() {
     let state = BlendMode::Screen.to_wgpu_blend_state();
     assert_eq!(state.color.dst_factor, wgpu::BlendFactor::OneMinusSrc);
+}
+
+#[test]
+fn blend_mode_to_wgpu_shader_modes_replace() {
+    for &mode in BlendMode::ALL {
+        if mode.requires_backdrop_read() {
+            assert_eq!(mode.to_wgpu_blend_state(), wgpu::BlendState::REPLACE);
+        }
+    }
+}
+
+#[test]
+fn style_and_quad_blend_mode_affects_opacity_and_visual_hash() {
+    let normal = Style::new().background(Color::WHITE);
+    let overlay = Style::new()
+        .background(Color::WHITE)
+        .blend_mode(BlendMode::Overlay);
+    assert!(normal.is_opaque());
+    assert!(!overlay.is_opaque());
+    assert_eq!(normal.get_blend_mode(), BlendMode::Normal);
+    assert_eq!(overlay.get_blend_mode(), BlendMode::Overlay);
+    assert_ne!(normal.visual_hash(), overlay.visual_hash());
+    assert_eq!(normal.layout_hash(), overlay.layout_hash());
+
+    let ov = StyleOverride::new().blend_mode(BlendMode::Difference);
+    assert_eq!(
+        normal.apply_override(&ov, 0.25).get_blend_mode(),
+        BlendMode::Normal
+    );
+    assert_eq!(
+        normal.apply_override(&ov, 0.75).get_blend_mode(),
+        BlendMode::Difference
+    );
+
+    let qi_normal = crate::backend::buffers::QuadInstance::new().color(Color::WHITE);
+    let qi_mul = crate::backend::buffers::QuadInstance::new()
+        .color(Color::WHITE)
+        .blend_mode(BlendMode::Multiply);
+    assert!(qi_normal.is_opaque_for_occlusion());
+    assert!(!qi_mul.is_opaque_for_occlusion());
+    for &mode in BlendMode::ALL {
+        let qi = crate::backend::buffers::QuadInstance::new().blend_mode(mode);
+        assert_eq!(qi.get_blend_mode(), mode);
+    }
 }
 
 // === Overflow Tests ===

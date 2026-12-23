@@ -248,8 +248,11 @@ struct VertexOutput {
     // Lengths are in the instance's px space, like radii and local_pos.
     @location(10) @interpolate(flat) outline_color: vec4<f32>,
     @location(11) @interpolate(flat) outline_params: vec4<f32>,
-    // Index into the InstanceStyle storage buffer (used for analytical rounded clip).
-    @location(12) @interpolate(flat) style_id: u32,
+    // Compositing controls:
+    //   x: Index into the InstanceStyle storage buffer for analytical rounded
+    //      clip (0xFFFFFFFFu when unused).
+    //   y: BlendMode flag code (QuadInstance::flags bits 24..=31).
+    @location(12) @interpolate(flat) compositing: vec2<u32>,
     // Cursor position projected onto the quad's normalized [0, 1]^2 surface
     // (clamped radially onto the boundary when outside), used by LIGHTING_CURSOR.
     @location(13) @interpolate(flat) cursor_local: vec2<f32>,
@@ -275,14 +278,14 @@ const FRAME_FLAG_CURSOR_ACTIVE: u32 = 1u;
 @group(2) @binding(0)
 var<uniform> frame: FrameUniforms;
 
-// Backdrop scene capture for caustic shadows (part of the per-frame data
-// group). In backdrop render plans this is the Scene texture — the
-// background content captured before blur. In passes without a scene
-// capture (simple path, RTT, the scene render itself) a 1x1 transparent
-// dummy is bound; caustic shadows weight their tint by sampled alpha, so
-// the dummy degrades them to their solid color automatically.
-// Sampled with textureSampleLevel (no derivatives), so it is safe in
-// non-uniform control flow — WebGPU included.
+// Backdrop scene capture (part of the per-frame data group).
+// - In backdrop render plans, holds the Scene texture for caustic shadow tinting.
+// - In shader-composited CSS blend passes (`fs_main_blend`), holds a snapshot
+//   of the render target pixels drawn before the blended quad.
+// - Otherwise a 1x1 transparent dummy is bound; caustic shadows weight their
+//   tint by sampled alpha, so the dummy degrades them to their solid color.
+// Sampled with textureSampleLevel / textureLoad (no derivatives), so it is
+// safe in non-uniform control flow — WebGPU included.
 @group(2) @binding(1)
 var scene_capture: texture_2d<f32>;
 @group(2) @binding(2)
@@ -396,6 +399,25 @@ const COLORSPACE_SRGB: u32 = 2u;
 
 // QuadInstance::FLAG_OUTLINE_ONLY: the instance paints only its outline band.
 const OUTLINE_ONLY_FLAG: u32 = 0x800u;
+
+// BlendMode flag codes (QuadInstance::flags bits 24..=31; matches Rust BlendMode::flag_code).
+const BLEND_NORMAL: u32 = 0u;
+const BLEND_ADDITIVE: u32 = 1u;
+const BLEND_MULTIPLY: u32 = 2u;
+const BLEND_SCREEN: u32 = 3u;
+const BLEND_DARKEN: u32 = 4u;
+const BLEND_LIGHTEN: u32 = 5u;
+const BLEND_COLOR_DODGE: u32 = 6u;
+const BLEND_COLOR_BURN: u32 = 7u;
+const BLEND_HARD_LIGHT: u32 = 8u;
+const BLEND_OVERLAY: u32 = 9u;
+const BLEND_SOFT_LIGHT: u32 = 10u;
+const BLEND_DIFFERENCE: u32 = 11u;
+const BLEND_EXCLUSION: u32 = 12u;
+const BLEND_HUE: u32 = 13u;
+const BLEND_SATURATION: u32 = 14u;
+const BLEND_COLOR: u32 = 15u;
+const BLEND_LUMINOSITY: u32 = 16u;
 
 // Shape type constants (matches Rust Shape enum / QuadInstance flags bits 0-7)
 const SHAPE_ROUNDED_RECT: u32 = 0u;
@@ -730,7 +752,10 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.exposure_opacity = vec2<f32>((*style).exposure, (*style).opacity);
     let has_rounded_clip = (*style).rounded_clip_w > 0.0 && (*style).rounded_clip_h > 0.0;
-    out.style_id = select(0xFFFFFFFFu, instance.style_id, has_rounded_clip);
+    out.compositing = vec2<u32>(
+        select(0xFFFFFFFFu, instance.style_id, has_rounded_clip),
+        (flags >> 24u) & 0xFFu,
+    );
     out.clip_rect = instance.clip_rect;
 
     out.outline_color = vec4<f32>((*style).outline_r, (*style).outline_g, (*style).outline_b, (*style).outline_a);
@@ -2959,11 +2984,171 @@ fn rounded_clip_coverage(p: vec2<f32>, half_size: vec2<f32>, radii: vec4<f32>) -
     return covered / f32(COVERAGE_CELL_COUNT);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+// =============================================================================
+// W3C Compositing & Blending Level 1 (separable + non-separable HSL)
+// =============================================================================
+
+fn blend_color_dodge_ch(b: f32, s: f32) -> f32 {
+    if b == 0.0 {
+        return 0.0;
+    }
+    if s == 1.0 {
+        return 1.0;
+    }
+    return min(1.0, b / (1.0 - s));
+}
+
+fn blend_color_burn_ch(b: f32, s: f32) -> f32 {
+    if b == 1.0 {
+        return 1.0;
+    }
+    if s == 0.0 {
+        return 0.0;
+    }
+    return 1.0 - min(1.0, (1.0 - b) / s);
+}
+
+fn blend_hard_light_ch(b: f32, s: f32) -> f32 {
+    if s <= 0.5 {
+        return b * (2.0 * s);
+    }
+    let s2 = 2.0 * s - 1.0;
+    return b + s2 - b * s2;
+}
+
+fn blend_overlay_ch(b: f32, s: f32) -> f32 {
+    if b <= 0.5 {
+        return s * (2.0 * b);
+    }
+    let b2 = 2.0 * b - 1.0;
+    return s + b2 - s * b2;
+}
+
+fn blend_soft_light_ch(b: f32, s: f32) -> f32 {
+    if s <= 0.5 {
+        return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+    }
+    let d = select(sqrt(max(b, 0.0)), ((16.0 * b - 12.0) * b + 4.0) * b, b <= 0.25);
+    return b + (2.0 * s - 1.0) * (d - b);
+}
+
+fn blend_lum(c: vec3<f32>) -> f32 {
+    return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+fn blend_sat(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+}
+
+fn blend_clip_color(c: vec3<f32>) -> vec3<f32> {
+    let l = blend_lum(c);
+    let n = min(c.r, min(c.g, c.b));
+    let x = max(c.r, max(c.g, c.b));
+    var out = c;
+    if n < 0.0 {
+        out = vec3<f32>(l) + ((out - vec3<f32>(l)) * l) / max(l - n, 1e-7);
+    }
+    if x > 1.0 {
+        out = vec3<f32>(l) + ((out - vec3<f32>(l)) * (1.0 - l)) / max(x - l, 1e-7);
+    }
+    return clamp(out, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn blend_set_lum(c: vec3<f32>, l: f32) -> vec3<f32> {
+    let d = l - blend_lum(c);
+    return blend_clip_color(c + vec3<f32>(d));
+}
+
+fn blend_set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let mn = min(c.r, min(c.g, c.b));
+    let mx = max(c.r, max(c.g, c.b));
+    let delta = mx - mn;
+    if delta > 0.0 {
+        return ((c - vec3<f32>(mn)) * s) / delta;
+    }
+    return vec3<f32>(0.0);
+}
+
+fn apply_css_blend_mode(cb: vec3<f32>, cs: vec3<f32>, mode: u32) -> vec3<f32> {
+    switch mode {
+        case BLEND_MULTIPLY: {
+            return cb * cs;
+        }
+        case BLEND_SCREEN: {
+            return cb + cs - cb * cs;
+        }
+        case BLEND_DARKEN: {
+            return min(cb, cs);
+        }
+        case BLEND_LIGHTEN: {
+            return max(cb, cs);
+        }
+        case BLEND_COLOR_DODGE: {
+            return vec3<f32>(
+                blend_color_dodge_ch(cb.r, cs.r),
+                blend_color_dodge_ch(cb.g, cs.g),
+                blend_color_dodge_ch(cb.b, cs.b),
+            );
+        }
+        case BLEND_COLOR_BURN: {
+            return vec3<f32>(
+                blend_color_burn_ch(cb.r, cs.r),
+                blend_color_burn_ch(cb.g, cs.g),
+                blend_color_burn_ch(cb.b, cs.b),
+            );
+        }
+        case BLEND_HARD_LIGHT: {
+            return vec3<f32>(
+                blend_hard_light_ch(cb.r, cs.r),
+                blend_hard_light_ch(cb.g, cs.g),
+                blend_hard_light_ch(cb.b, cs.b),
+            );
+        }
+        case BLEND_OVERLAY: {
+            return vec3<f32>(
+                blend_overlay_ch(cb.r, cs.r),
+                blend_overlay_ch(cb.g, cs.g),
+                blend_overlay_ch(cb.b, cs.b),
+            );
+        }
+        case BLEND_SOFT_LIGHT: {
+            return vec3<f32>(
+                blend_soft_light_ch(cb.r, cs.r),
+                blend_soft_light_ch(cb.g, cs.g),
+                blend_soft_light_ch(cb.b, cs.b),
+            );
+        }
+        case BLEND_DIFFERENCE: {
+            return abs(cb - cs);
+        }
+        case BLEND_EXCLUSION: {
+            return cb + cs - 2.0 * cb * cs;
+        }
+        case BLEND_HUE: {
+            return blend_set_lum(blend_set_sat(cs, blend_sat(cb)), blend_lum(cb));
+        }
+        case BLEND_SATURATION: {
+            return blend_set_lum(blend_set_sat(cb, blend_sat(cs)), blend_lum(cb));
+        }
+        case BLEND_COLOR: {
+            return blend_set_lum(cs, blend_lum(cb));
+        }
+        case BLEND_LUMINOSITY: {
+            return blend_set_lum(cb, blend_lum(cs));
+        }
+        default: {
+            return cs;
+        }
+    }
+}
+
+// Evaluates quad shading, applies any analytical rounded clip, and encodes to
+// sRGB on raw UNORM targets (BlendSpace::Srgb). Returns straight-alpha color
+// in the target's active BlendSpace.
+fn shade_and_clip(in: VertexOutput) -> vec4<f32> {
     var color = shade_quad(in);
-    if in.style_id != 0xFFFFFFFFu {
-        let style = &styles[in.style_id];
+    if in.compositing.x != 0xFFFFFFFFu {
+        let style = &styles[in.compositing.x];
         let clip_size = vec2<f32>((*style).rounded_clip_w, (*style).rounded_clip_h);
         let clip_half = clip_size * 0.5;
         let clip_center = vec2<f32>((*style).rounded_clip_x, (*style).rounded_clip_y) + clip_half;
@@ -2990,4 +3175,53 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4<f32>(linear_to_srgb(max(color.rgb, vec3<f32>(0.0))), color.a);
     }
     return color;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return shade_and_clip(in);
+}
+
+// Premultiplied straight-over fragment output for hardware `Multiply` and
+// `Screen` pipelines: premultiplying RGB by alpha keeps SDF edges and
+// fractional opacities exact under fixed-function hardware blending.
+@fragment
+fn fs_main_premultiplied(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = shade_and_clip(in);
+    let a = clamp(color.a, 0.0, 1.0);
+    let rgb_pos = max(color.rgb, vec3<f32>(0.0));
+    let rgb = select(rgb_pos, min(rgb_pos, vec3<f32>(1.0)), in.compositing.y == BLEND_SCREEN);
+    return vec4<f32>(rgb * a, a);
+}
+
+// Shader-composited CSS blend mode entry point. Reads the exact destination
+// pixel from `scene_capture` (a snapshot of the target taken before this pass)
+// via `textureLoad` (no derivatives, WebGPU-uniformity safe), evaluates the
+// W3C Compositing & Blending Level 1 formula, and writes the final
+// premultiplied color with `BlendState::REPLACE`.
+@fragment
+fn fs_main_blend(in: VertexOutput) -> @location(0) vec4<f32> {
+    let src = shade_and_clip(in);
+    let a_s = clamp(src.a, 0.0, 1.0);
+    if a_s <= 0.0 {
+        discard;
+    }
+    let dims = vec2<i32>(textureDimensions(scene_capture));
+    let max_coord = max(dims - vec2<i32>(1), vec2<i32>(0));
+    let coord = clamp(vec2<i32>(in.clip_position.xy), vec2<i32>(0), max_coord);
+    let backdrop = textureLoad(scene_capture, coord, 0);
+
+    let a_b = clamp(backdrop.a, 0.0, 1.0);
+    let c_b_straight = select(
+        vec3<f32>(0.0),
+        clamp(backdrop.rgb / max(a_b, EPSILON), vec3<f32>(0.0), vec3<f32>(1.0)),
+        a_b > 0.0,
+    );
+    let c_s_clamped = clamp(src.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let blended = apply_css_blend_mode(c_b_straight, c_s_clamped, in.compositing.y);
+
+    let c_s = max(src.rgb, vec3<f32>(0.0)) * a_s;
+    let a_o = a_s + a_b * (1.0 - a_s);
+    let c_o = (1.0 - a_b) * c_s + (1.0 - a_s) * backdrop.rgb + a_s * a_b * blended;
+    return vec4<f32>(c_o, a_o);
 }

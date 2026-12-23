@@ -60,6 +60,9 @@ mod backdrop_polygon_clip;
 #[path = "visual/blend_space.rs"]
 mod blend_space;
 
+#[path = "visual/blend_modes.rs"]
+mod blend_modes;
+
 #[path = "visual/raster_image.rs"]
 mod raster_image;
 

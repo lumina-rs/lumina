@@ -1803,6 +1803,9 @@ pub struct CompositorResources {
     /// Scratch textures for alpha-masked sets.
     pub alpha_mask_targets: AlphaMaskTargets,
 
+    /// Reusable backdrop-snapshot texture for shader-composited CSS blend modes.
+    pub(crate) blend_backdrop: crate::compositor::blend_draw::BlendBackdropScratch,
+
     /// Pool of `Rgba16Float`/render-format targets for the layer-filter arm.
     /// Each filtered element needs three exact-size targets (the subtree RTT plus
     /// two blur ping-pongs), so this is a `ViewTreeTargetPool` (which hands out
@@ -2005,6 +2008,7 @@ impl CompositorResources {
             sdf_mask_write: None,
             masked_blit: None,
             alpha_mask_targets: AlphaMaskTargets::new(surface_format),
+            blend_backdrop: crate::compositor::blend_draw::BlendBackdropScratch::new(),
             layer_filter_pool: None,
             isolation_scratch: None,
             isolation_sums: None,

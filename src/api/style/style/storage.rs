@@ -11,7 +11,7 @@ use crate::api::design::{Radius, Space};
 use crate::api::filter::{BlurRamp, FilterChain};
 use crate::api::rotation3d::Rotation3D;
 use crate::api::shape::{DeferredShape, Shape, StrokePattern};
-use crate::api::style::enums::{Dimension, ImageFit, ResolvedDirection, TextureId};
+use crate::api::style::enums::{BlendMode, Dimension, ImageFit, ResolvedDirection, TextureId};
 use crate::api::style::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use crate::api::style::resolved::Resolved;
 use crate::backend::gradients::{ColorSpace, GradientDefinition};
@@ -588,6 +588,8 @@ pub struct StyleEffects {
     pub hdr_content: bool,
     /// Per-view exposure adjustment in EV stops.
     pub exposure: f32,
+    /// CSS `mix-blend-mode` (default [`BlendMode::Normal`]).
+    pub blend_mode: BlendMode,
 }
 
 impl Default for StyleEffects {
@@ -633,6 +635,7 @@ impl Default for StyleEffects {
             alpha_mask_feather: 1.0,
             hdr_content: false,
             exposure: 0.0,
+            blend_mode: BlendMode::Normal,
         }
     }
 }
@@ -681,5 +684,6 @@ impl StyleEffects {
             && self.alpha_mask_feather == 1.0
             && !self.hdr_content
             && self.exposure == 0.0
+            && self.blend_mode == BlendMode::Normal
     }
 }

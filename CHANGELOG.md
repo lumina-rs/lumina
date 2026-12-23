@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Full CSS Compositing & Blending Level 1 blend modes (`BlendMode`, `Style::blend_mode`, `StyleOverride::blend_mode`, `View::blend_mode`, `Quad::blend_mode`, `QuadInstance::blend_mode`, `math::blend`):** added all remaining W3C separable (`Darken`, `Lighten`, `ColorDodge`, `ColorBurn`, `HardLight`, `Overlay`, `SoftLight`, `Difference`, `Exclusion`) and non-separable HSL (`Hue`, `Saturation`, `Color`, `Luminosity`) blend modes alongside `BlendMode::{ALL, is_hardware_blend, requires_backdrop_read, is_non_separable, css_name, try_to_wgpu_blend_state}`. Hardware-blendable modes (`Normal`, `Additive`, `Screen`, and `Multiply` on opaque targets) stay on zero-copy fixed-function pipelines (`fs_main` / `fs_main_premultiplied`), while shader-composited modes (and `Multiply` over transparent offscreen RTTs to preserve `(1 - α_b) · c_s`) automatically batch disjoint elements into a single bounded backdrop snapshot (`BlendBackdropScratch`, idle-reclaimed after `IDLE_AUX_TARGET_FRAMES`) and split overlapping elements across flat, feedback, clipped `ViewTree`, stencil, alpha-mask, filter, isolated, scroll, screen, and transformed-tree RTT render paths, respecting occlusion culling and active `BlendSpace`.
+
 ## [0.3.1] - 2026-12-22
 
 ### Fixed

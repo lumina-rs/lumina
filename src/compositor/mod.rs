@@ -38,6 +38,7 @@
 //! appear at the wrong size on HiDPI displays.
 
 mod backdrop;
+pub(crate) mod blend_draw;
 mod builder;
 mod clip_planning;
 mod clipped;

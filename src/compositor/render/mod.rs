@@ -135,11 +135,19 @@ impl Compositor {
         // or feedback never reuse the persistent offscreen scene target, so
         // render straight into the caller's target and mark the offscreen scene
         // stale for any later small partial-damage frame.
+        let has_shader_blend = instances.iter().any(|q| {
+            crate::compositor::blend_draw::uses_shader_blend(
+                q.get_blend_mode(),
+                clear_color.a >= 1.0
+                    && self.state.surface_alpha_mode == wgpu::CompositeAlphaMode::Opaque,
+            )
+        });
         let direct_to_output = self.active_output_filter_matrix().is_none()
             && self.state.surface_alpha_mode != wgpu::CompositeAlphaMode::PostMultiplied
             && backdrop.is_none()
             && self.state.feedback_config.is_none()
             && damage.is_none()
+            && !has_shader_blend
             && instances.len() > damage_eval::AUTO_DAMAGE_MAX_QUADS;
         if direct_to_output {
             let result = self.render_with_instances_inner(
@@ -888,6 +896,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
+            frame_uniforms,
             frame_bind_group: frame_bind_group.clone(),
             scene_frame_bind_group: None,
             clear_color: request.clear_color,
@@ -944,12 +953,12 @@ impl Compositor {
             ))?;
 
         let PreparedFlatFrame {
+            frame_uniforms,
             frame_bind_group,
             scene_frame_bind_group,
             render_data,
             #[cfg(feature = "text")]
             text_ranges,
-            ..
         } = self.prepare_flat_frame(
             device,
             queue,
@@ -971,6 +980,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
+            frame_uniforms,
             frame_bind_group,
             scene_frame_bind_group,
             clear_color: request.clear_color,
@@ -1251,6 +1261,7 @@ impl Compositor {
                 sorted_data: &render_data,
                 #[cfg(feature = "text")]
                 text_ranges,
+                frame_uniforms,
                 frame_bind_group,
                 scene_frame_bind_group,
                 clear_color: request.clear_color,
@@ -1341,6 +1352,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
+            frame_uniforms,
             frame_bind_group,
             scene_frame_bind_group,
             clear_color: request.clear_color,
@@ -1447,6 +1459,7 @@ impl Compositor {
             sorted_data: &render_data,
             #[cfg(feature = "text")]
             text_ranges,
+            frame_uniforms,
             frame_bind_group,
             scene_frame_bind_group,
             clear_color: request.clear_color,

@@ -5,10 +5,11 @@
 //! and text using the painter's algorithm.
 
 use crate::backend::buffers::QuadInstance;
+use crate::backend::pipelines::SdfFrameUniforms;
 use crate::backend::textures::TextureManager;
+use crate::compositor::blend_draw::{BlendDrawParams, QuadBufferSlot, draw_blended_quad_ranges};
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
-use crate::compositor::texture_batching;
 
 use super::Viewport;
 
@@ -27,12 +28,15 @@ use super::Viewport;
 /// captured and does not render *to* the scene texture.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_quad_batch(
-    resources: &CompositorResources,
+    resources: &mut CompositorResources,
+    device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     output: &wgpu::TextureView,
     start: u32,
     count: u32,
     clear_color: wgpu::Color,
+    target_opaque: bool,
+    frame_uniforms: &SdfFrameUniforms,
     frame_bind_group: &wgpu::BindGroup,
     is_first_batch: bool,
     texture: Option<&wgpu::BindGroup>,
@@ -59,50 +63,34 @@ pub(super) fn render_quad_batch(
         wgpu::LoadOp::Load
     };
 
-    crate::compositor::gpu_timestamps::with_timestamped_pass(
-        gpu_timestamps,
-        "quad_batch",
+    let ranges = [(start, count)];
+    draw_blended_quad_ranges(
+        resources,
+        device,
         encoder,
-        |encoder, timestamp_writes| {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Lumina Quad Batch Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: output,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            if let Some((cx, cy, cw, ch)) = clamped_scissor {
-                render_pass.set_scissor_rect(cx, cy, cw, ch);
-            }
-
-            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-            render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-            render_pass.set_bind_group(2, frame_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-            texture_batching::draw_textured_instances(
-                &mut render_pass,
-                &resources.background_buffer,
-                instances,
-                start,
-                count,
-                &resources.materials,
-                textures,
-                texture,
-                resources.sdf_pipeline.dummy_texture_bind_group(),
-            );
+        BlendDrawParams {
+            target: output,
+            target_size: (viewport.width, viewport.height),
+            target_opaque,
+            load_op,
+            scissor: clamped_scissor,
+            explicit_viewport: None,
+            stencil: None,
+            frame_uniforms,
+            frame_bind_group,
+            buffer_slot: QuadBufferSlot::Background,
+            instance_base: 0,
+            instances,
+            ranges: &ranges,
+            scale: viewport.scale,
+            instances_are_physical: false,
+            textures,
+            fallback_texture: texture,
+            pass_label: "Lumina Quad Batch Pass",
+            profiler_label: "quad_batch",
+            gpu_timestamps,
         },
-    );
+    )?;
 
     Ok(())
 }

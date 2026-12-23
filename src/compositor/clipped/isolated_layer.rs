@@ -220,51 +220,36 @@ impl Compositor {
         {
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
-                self.gpu_timestamps.as_ref(),
-                "isolated_layer_rtt",
+            let ranges = [(gr.content_start(), gr.content_count())];
+            let draws = crate::compositor::blend_draw::draw_blended_quad_ranges(
+                resources,
+                &device,
                 encoder,
-                |encoder, timestamp_writes| {
-                    let mut layer_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Lumina Isolated Layer Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &scratch_view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    layer_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                    layer_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    layer_pass.set_bind_group(2, &layer_frame_bind_group, &[]);
-                    layer_pass
-                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-                    if gr.content_count() > 0 {
-                        crate::compositor::texture_batching::draw_textured_instances(
-                            &mut layer_pass,
-                            &resources.background_buffer,
-                            &self.state.scaled_quad_buffer,
-                            gr.content_start(),
-                            gr.content_count(),
-                            &resources.materials,
-                            textures,
-                            None,
-                            resources.sdf_pipeline.dummy_texture_bind_group(),
-                        )
-                    } else {
-                        0
-                    }
+                crate::compositor::blend_draw::BlendDrawParams {
+                    target: &scratch_view,
+                    target_size: (layer_w, layer_h),
+                    target_opaque: false,
+                    load_op: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    scissor: None,
+                    explicit_viewport: None,
+                    stencil: None,
+                    frame_uniforms: &layer_uniforms,
+                    frame_bind_group: &layer_frame_bind_group,
+                    buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Background,
+                    instance_base: 0,
+                    instances: &self.state.scaled_quad_buffer,
+                    ranges: &ranges,
+                    scale,
+                    instances_are_physical: true,
+                    textures,
+                    fallback_texture: None,
+                    pass_label: "Lumina Isolated Layer Pass",
+                    profiler_label: "isolated_layer_rtt",
+                    gpu_timestamps: self.gpu_timestamps.as_ref(),
                 },
-            );
+            )?;
             self.add_capture_render_target();
             self.record_capture_phase(
                 "isolated_layer_rtt",

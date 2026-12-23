@@ -7,7 +7,7 @@ use crate::api::filter::FilterChain;
 use crate::backend::gradients::GradientDefinition;
 use crate::backend::materials::Shadow;
 
-use super::enums::ResolvedDirection;
+use super::enums::{BlendMode, ResolvedDirection};
 use super::resolved::{Resolved, neutral_radii, px4, steps4};
 
 /// Corner radii stored inside a [`StyleOverride`], tracking whether corners are
@@ -162,6 +162,10 @@ pub struct StyleOverride {
     pub outline_color: Option<Color>,
     /// Gap between element border and outline.
     pub outline_offset: Option<f32>,
+
+    // === Compositing ===
+    /// Blend mode override (swaps discretely at the transition midpoint).
+    pub blend_mode: Option<BlendMode>,
 }
 
 /// Invokes `$cb!` with the single canonical list of all [`StyleOverride`] fields
@@ -193,6 +197,7 @@ macro_rules! with_override_fields {
             outline_width,
             outline_color,
             outline_offset,
+            blend_mode,
         )
     };
 }
@@ -540,6 +545,15 @@ impl StyleOverride {
         self
     }
 
+    /// Sets the blend mode override (CSS `mix-blend-mode`).
+    ///
+    /// Swaps discretely at the transition midpoint (`t >= 0.5`).
+    #[inline]
+    pub const fn blend_mode(mut self, mode: BlendMode) -> Self {
+        self.blend_mode = Some(mode);
+        self
+    }
+
     /// Sets the outline (focus ring) properties.
     ///
     /// Outlines render outside the element bounds, similar to CSS `outline`.
@@ -616,6 +630,7 @@ impl StyleOverride {
             outline_width: Some(style.outline_width_val()),
             outline_color: Some(style.outline_color_val()),
             outline_offset: Some(style.outline_offset_val()),
+            blend_mode: Some(style.get_blend_mode()),
         }
     }
 

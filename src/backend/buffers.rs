@@ -764,6 +764,11 @@ impl QuadInstance {
     /// and skips fill, border, shadows and every material effect. Such an
     /// instance never needs a backdrop composite, whatever its material says.
     pub const FLAG_OUTLINE_ONLY: u32 = 1 << 11;
+
+    /// Bit shift for [`BlendMode`](crate::api::BlendMode) code in `flags` (bits 24-31).
+    pub const FLAG_BLEND_MODE_SHIFT: u32 = 24;
+    /// Bit mask for [`BlendMode`](crate::api::BlendMode) code in `flags` (bits 24-31).
+    pub const FLAG_BLEND_MODE_MASK: u32 = 0xFF << Self::FLAG_BLEND_MODE_SHIFT;
 }
 
 impl QuadInstance {
@@ -1241,6 +1246,24 @@ impl QuadInstance {
         ((self.flags & Self::FLAG_VERTEX_COUNT_MASK) >> Self::FLAG_VERTEX_COUNT_SHIFT) as u8
     }
 
+    /// Sets the compositing blend mode (CSS `mix-blend-mode`).
+    ///
+    /// Stored in `flags` bits 24..=31 (`0` = [`BlendMode::Normal`](crate::api::BlendMode::Normal)).
+    #[inline]
+    pub const fn blend_mode(mut self, mode: crate::api::BlendMode) -> Self {
+        self.flags = (self.flags & !Self::FLAG_BLEND_MODE_MASK)
+            | ((mode.flag_code() as u32) << Self::FLAG_BLEND_MODE_SHIFT);
+        self
+    }
+
+    /// Returns the compositing blend mode for this quad.
+    #[inline]
+    pub const fn get_blend_mode(&self) -> crate::api::BlendMode {
+        crate::api::BlendMode::from_flag_code(
+            ((self.flags & Self::FLAG_BLEND_MODE_MASK) >> Self::FLAG_BLEND_MODE_SHIFT) as u8,
+        )
+    }
+
     // =========================================================================
     // Occlusion Culling
     // =========================================================================
@@ -1263,6 +1286,9 @@ impl QuadInstance {
     ///   hide content that actually shows past the transformed edges. The
     ///   identity-quaternion check also covers packed 2D rotation.
     ///
+    /// - **Normal blend mode** — non-`Normal` blend modes combine with the
+    ///   backdrop behind them, so they never occlude earlier content.
+    ///
     /// This is intentionally conservative: a false negative (missing an
     /// occluder) only costs a missed optimization, while a false positive
     /// (marking a transparent quad as opaque) would cause visible artifacts.
@@ -1275,6 +1301,7 @@ impl QuadInstance {
             && !self.has_backdrop()
             && self.rotation == [0.0, 0.0, 0.0, 1.0]
             && self.perspective_distance == 0.0
+            && matches!(self.get_blend_mode(), crate::api::BlendMode::Normal)
     }
 
     // =========================================================================

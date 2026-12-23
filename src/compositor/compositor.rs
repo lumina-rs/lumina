@@ -458,6 +458,8 @@ impl Compositor {
                 self.clip_stencil_idle_frames = 0;
             }
         }
+
+        resources.blend_backdrop.tick_idle(IDLE_AUX_TARGET_FRAMES);
     }
 
     /// Internal: creates a compositor with specified pre-warming options.

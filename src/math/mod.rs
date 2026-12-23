@@ -14,6 +14,7 @@
 //! - The coverage text blends with on a target that mixes light
 
 pub mod animation_events;
+pub mod blend;
 mod blur;
 pub mod color_difference;
 pub mod corner_radius;

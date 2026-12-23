@@ -398,8 +398,10 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         surface: ClippedSurface<'_>,
         gr: &ClippedGroupRange,
+        frame_uniforms: &SdfFrameUniforms,
         frame_bind_group: &wgpu::BindGroup,
         pending_load: &mut wgpu::LoadOp<wgpu::Color>,
+        target_opaque: bool,
         scale: f32,
         textures: Option<&crate::backend::textures::TextureManager>,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
@@ -410,62 +412,46 @@ impl Compositor {
             "Lumina Scroll RTT Backdrop Stratum Pass"
         };
         let scissor = partial_scene_scissor(surface, backdrop_cache);
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
 
         for stratum in &gr.strata {
             if stratum.count > 0 {
                 let resources = self
                     .resources
-                    .as_ref()
+                    .as_mut()
                     .ok_or(CompositorError::NotInitialized)?;
-                let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
-                    self.gpu_timestamps.as_ref(),
-                    "clipped_backdrop_stratum",
+                let ranges = [(stratum.start, stratum.count)];
+                let draws = crate::compositor::blend_draw::draw_blended_quad_ranges(
+                    resources,
+                    &device,
                     encoder,
-                    |encoder, timestamp_writes| {
-                        let mut render_pass =
-                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some(label),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: surface.view(),
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: *pending_load,
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                    depth_slice: None,
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
-
-                        if let Some((cx, cy, cw, ch)) = scissor {
-                            render_pass.set_scissor_rect(cx, cy, cw, ch);
-                        }
-                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                        render_pass.set_bind_group(
-                            1,
-                            &resources.materials_gradients_bind_group,
-                            &[],
-                        );
-                        render_pass.set_bind_group(2, frame_bind_group, &[]);
-                        render_pass
-                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-                        crate::compositor::texture_batching::draw_textured_instances(
-                            &mut render_pass,
-                            &resources.background_buffer,
-                            &self.state.scaled_quad_buffer,
-                            stratum.start,
-                            stratum.count,
-                            &resources.materials,
-                            textures,
-                            None,
-                            resources.sdf_pipeline.dummy_texture_bind_group(),
-                        )
+                    crate::compositor::blend_draw::BlendDrawParams {
+                        target: surface.view(),
+                        target_size: surface.dims(),
+                        target_opaque,
+                        load_op: *pending_load,
+                        scissor,
+                        explicit_viewport: None,
+                        stencil: None,
+                        frame_uniforms,
+                        frame_bind_group,
+                        buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Background,
+                        instance_base: 0,
+                        instances: &self.state.scaled_quad_buffer,
+                        ranges: &ranges,
+                        scale,
+                        instances_are_physical: true,
+                        textures,
+                        fallback_texture: None,
+                        pass_label: label,
+                        profiler_label: "clipped_backdrop_stratum",
+                        gpu_timestamps: self.gpu_timestamps.as_ref(),
                     },
-                );
+                )?;
                 self.record_capture_phase(
                     "clipped_backdrop_stratum",
                     draws,
@@ -477,11 +463,6 @@ impl Compositor {
 
             if !stratum.backdrop_regions.is_empty() {
                 ensure_surface_cleared(encoder, surface.view(), pending_load);
-                let device = self
-                    .state
-                    .stored_device
-                    .clone()
-                    .ok_or(CompositorError::NotInitialized)?;
                 let queue = self
                     .state
                     .stored_queue
@@ -547,6 +528,8 @@ impl Compositor {
         // --- Unified rendering loop: render groups in their original order ---
         // Preserves the paint order established by view_tree_render.rs,
         // interleaving plain, stencil, alpha-mask, filter, and isolated groups.
+        let scene_target_opaque = matches!(load_op, wgpu::LoadOp::Clear(c) if c.a >= 1.0)
+            && self.state.surface_alpha_mode == wgpu::CompositeAlphaMode::Opaque;
         let mut pending_load = load_op;
         let mut rendered_coalesced: HashSet<usize> = HashSet::new();
         let mut open_sum: Option<OpenSum> = None;
@@ -602,8 +585,10 @@ impl Compositor {
                     encoder,
                     surface,
                     gr,
+                    frame_uniforms,
                     frame_bind_group,
                     None,
+                    scene_target_opaque,
                     scale,
                     textures,
                     backdrop_cache,
@@ -634,8 +619,10 @@ impl Compositor {
                     encoder,
                     surface,
                     gr,
+                    frame_uniforms,
                     frame_bind_group,
                     &mut pending_load,
+                    scene_target_opaque,
                     scale,
                     textures,
                     backdrop_cache,
@@ -674,41 +661,113 @@ impl Compositor {
                 let pass_load_op = pending_load;
                 pending_load = wgpu::LoadOp::Load;
 
-                let is_final_matching_pass = !group_ranges[gi..].iter().any(&filter);
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
+                let mut coalesced_ranges: Vec<(u32, u32)> = Vec::new();
+                let mut total_instances = 0u32;
+                for batch_gr in &group_ranges[run_start..gi] {
+                    if !filter(batch_gr)
+                        || batch_gr.has_stencil
+                        || batch_gr.has_alpha_mask
+                        || batch_gr.filter.is_some()
+                    {
+                        continue;
+                    }
+                    let count = batch_gr.content_count();
+                    if count == 0 {
+                        continue;
+                    }
+                    let start = batch_gr.content_start();
+                    total_instances += count;
+                    match coalesced_ranges.last_mut() {
+                        Some((r_start, r_count)) if *r_start + *r_count == start => {
+                            *r_count += count;
+                        }
+                        _ => coalesced_ranges.push((start, count)),
+                    }
+                }
 
-                #[cfg(feature = "text")]
-                let fused_text = if is_final_matching_pass
-                    && consumed_text_runs == 0
-                    && let Some(band_text) = trailing_text
-                {
+                let has_non_normal = crate::compositor::blend_draw::any_non_normal_blend(
+                    &self.state.scaled_quad_buffer,
+                    &coalesced_ranges,
+                );
+                let is_final_matching_pass = !group_ranges[gi..].iter().any(&filter);
+
+                if has_non_normal {
                     let device = self
                         .state
                         .stored_device
+                        .clone()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let batch_draws = crate::compositor::blend_draw::draw_blended_quad_ranges(
+                        resources,
+                        &device,
+                        encoder,
+                        crate::compositor::blend_draw::BlendDrawParams {
+                            target,
+                            target_size: (width, height),
+                            target_opaque: scene_target_opaque,
+                            load_op: pass_load_op,
+                            scissor: batch_scissor,
+                            explicit_viewport: None,
+                            stencil: None,
+                            frame_uniforms,
+                            frame_bind_group,
+                            buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Background,
+                            instance_base: 0,
+                            instances: &self.state.scaled_quad_buffer,
+                            ranges: &coalesced_ranges,
+                            scale,
+                            instances_are_physical: true,
+                            textures,
+                            fallback_texture: None,
+                            pass_label: "Lumina Clipped Quad Pass",
+                            profiler_label: "clipped_quad_batch",
+                            gpu_timestamps: self.gpu_timestamps.as_ref(),
+                        },
+                    )?;
+                    self.record_capture_phase(
+                        "clipped_quad_batch",
+                        batch_draws,
+                        total_instances,
+                        self.state.physical_size,
+                    );
+                } else {
+                    let resources = self
+                        .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let (prepared, consumed) = self::text::prepare_leading_glyph_runs(
-                        resources,
-                        device,
-                        band_text,
-                        width,
-                        height,
-                        [0.0, 0.0],
-                        text_scissor,
-                    )?;
-                    consumed_text_runs = consumed;
-                    prepared
-                } else {
-                    Vec::new()
-                };
-                #[cfg(not(feature = "text"))]
-                let _ = (is_final_matching_pass, trailing_text, text_scissor);
 
-                let (batch_draws, batch_instances) =
-                    crate::compositor::gpu_timestamps::with_timestamped_pass(
+                    #[cfg(feature = "text")]
+                    let fused_text = if is_final_matching_pass
+                        && consumed_text_runs == 0
+                        && let Some(band_text) = trailing_text
+                    {
+                        let device = self
+                            .state
+                            .stored_device
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        let (prepared, consumed) = self::text::prepare_leading_glyph_runs(
+                            resources,
+                            device,
+                            band_text,
+                            width,
+                            height,
+                            [0.0, 0.0],
+                            text_scissor,
+                        )?;
+                        consumed_text_runs = consumed;
+                        prepared
+                    } else {
+                        Vec::new()
+                    };
+                    #[cfg(not(feature = "text"))]
+                    let _ = (is_final_matching_pass, trailing_text, text_scissor);
+
+                    let batch_draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
                         self.gpu_timestamps.as_ref(),
                         "clipped_quad_batch",
                         encoder,
@@ -748,46 +807,7 @@ impl Compositor {
                             );
 
                             let mut batch_draws = 0u32;
-                            let mut batch_instances = 0u32;
-                            let mut pending_range: Option<(u32, u32)> = None;
-                            for batch_gr in &group_ranges[run_start..gi] {
-                                if !filter(batch_gr)
-                                    || batch_gr.has_stencil
-                                    || batch_gr.has_alpha_mask
-                                    || batch_gr.filter.is_some()
-                                {
-                                    continue;
-                                }
-                                let count = batch_gr.content_count();
-                                if count == 0 {
-                                    continue;
-                                }
-                                let start = batch_gr.content_start();
-                                batch_instances += count;
-                                match pending_range {
-                                    Some((r_start, r_count)) if r_start + r_count == start => {
-                                        pending_range = Some((r_start, r_count + count));
-                                    }
-                                    Some((r_start, r_count)) => {
-                                        batch_draws += crate::compositor::texture_batching::draw_textured_instances(
-                                            &mut render_pass,
-                                            &resources.background_buffer,
-                                            &self.state.scaled_quad_buffer,
-                                            r_start,
-                                            r_count,
-                                            &resources.materials,
-                                            textures,
-                                            None,
-                                            resources.sdf_pipeline.dummy_texture_bind_group(),
-                                        );
-                                        pending_range = Some((start, count));
-                                    }
-                                    None => {
-                                        pending_range = Some((start, count));
-                                    }
-                                }
-                            }
-                            if let Some((r_start, r_count)) = pending_range {
+                            for &(r_start, r_count) in &coalesced_ranges {
                                 batch_draws +=
                                     crate::compositor::texture_batching::draw_textured_instances(
                                         &mut render_pass,
@@ -810,24 +830,25 @@ impl Compositor {
                                     (width, height),
                                 );
                             }
-                            (batch_draws, batch_instances)
+                            batch_draws
                         },
                     );
 
-                self.record_capture_phase(
-                    "clipped_quad_batch",
-                    batch_draws,
-                    batch_instances,
-                    self.state.physical_size,
-                );
-                #[cfg(feature = "text")]
-                for glyph in &fused_text {
                     self.record_capture_phase(
-                        glyph.lane.label(),
-                        1,
-                        glyph.instances.len() as u32,
-                        (width, height),
+                        "clipped_quad_batch",
+                        batch_draws,
+                        total_instances,
+                        self.state.physical_size,
                     );
+                    #[cfg(feature = "text")]
+                    for glyph in &fused_text {
+                        self.record_capture_phase(
+                            glyph.lane.label(),
+                            1,
+                            glyph.instances.len() as u32,
+                            (width, height),
+                        );
+                    }
                 }
             } else {
                 // Stencil group with needs_stencil=false or stencil_count=0: skip
@@ -905,6 +926,9 @@ impl Compositor {
             None
         };
 
+        let rtt_uniforms =
+            frame_uniforms.for_rtt([target.width as f32, target.height as f32], origin);
+
         // The first band into this RTT clears; later bands compose over the
         // earlier ones (and over any text band drawn between them).
         let mut pending_load: wgpu::LoadOp<wgpu::Color> = if clear_rtt {
@@ -958,8 +982,10 @@ impl Compositor {
                     encoder,
                     surface,
                     gr,
+                    &rtt_uniforms,
                     rtt_frame_bind_group,
                     Some(ds),
+                    false,
                     scale,
                     textures,
                     backdrop_cache,
@@ -986,8 +1012,10 @@ impl Compositor {
                     encoder,
                     surface,
                     gr,
+                    &rtt_uniforms,
                     rtt_frame_bind_group,
                     &mut pending_load,
+                    false,
                     scale,
                     textures,
                     backdrop_cache,
@@ -1018,146 +1046,179 @@ impl Compositor {
                 let pass_load_op = pending_load;
                 pending_load = wgpu::LoadOp::Load;
 
-                let is_final_matching_pass = !group_ranges[gi..].iter().any(&matches);
-                let resources = self
-                    .resources
-                    .as_ref()
-                    .ok_or(CompositorError::NotInitialized)?;
+                let mut coalesced_ranges: Vec<(u32, u32)> = Vec::new();
+                let mut total_instances = 0u32;
+                for batch_gr in &group_ranges[run_start..gi] {
+                    if !matches(batch_gr) {
+                        continue;
+                    }
+                    let count = batch_gr.content_count();
+                    if count == 0 {
+                        continue;
+                    }
+                    let start = batch_gr.content_start();
+                    total_instances += count;
+                    match coalesced_ranges.last_mut() {
+                        Some((r_start, r_count)) if *r_start + *r_count == start => {
+                            *r_count += count;
+                        }
+                        _ => coalesced_ranges.push((start, count)),
+                    }
+                }
 
-                #[cfg(feature = "text")]
-                let fused_text = if is_final_matching_pass
-                    && consumed_text_runs == 0
-                    && let Some(band_text) = trailing_text
-                {
-                    let (prepared, consumed) = self::text::prepare_leading_glyph_runs(
+                let has_non_normal = crate::compositor::blend_draw::any_non_normal_blend(
+                    &self.state.scaled_quad_buffer,
+                    &coalesced_ranges,
+                );
+                let is_final_matching_pass = !group_ranges[gi..].iter().any(&matches);
+
+                if has_non_normal {
+                    let resources = self
+                        .resources
+                        .as_mut()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let draws = crate::compositor::blend_draw::draw_blended_quad_ranges(
                         resources,
                         &device,
-                        band_text,
-                        target.width,
-                        target.height,
-                        origin,
-                        layer_scissor,
+                        encoder,
+                        crate::compositor::blend_draw::BlendDrawParams {
+                            target: &target.view,
+                            target_size: (target.width, target.height),
+                            target_opaque: false,
+                            load_op: pass_load_op,
+                            scissor: batch_scissor,
+                            explicit_viewport: None,
+                            stencil: None,
+                            frame_uniforms: &rtt_uniforms,
+                            frame_bind_group: rtt_frame_bind_group,
+                            buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Background,
+                            instance_base: 0,
+                            instances: &self.state.scaled_quad_buffer,
+                            ranges: &coalesced_ranges,
+                            scale,
+                            instances_are_physical: true,
+                            textures,
+                            fallback_texture: None,
+                            pass_label: "Lumina Content Layer RTT Pass",
+                            profiler_label: "content_layer_rtt",
+                            gpu_timestamps: self.gpu_timestamps.as_ref(),
+                        },
                     )?;
-                    consumed_text_runs = consumed;
-                    prepared
-                } else {
-                    Vec::new()
-                };
-                #[cfg(not(feature = "text"))]
-                let _ = (is_final_matching_pass, trailing_text, layer_scissor);
-
-                let (draws, instances) = crate::compositor::gpu_timestamps::with_timestamped_pass(
-                    self.gpu_timestamps.as_ref(),
-                    "content_layer_rtt",
-                    encoder,
-                    |encoder, timestamp_writes| {
-                        let mut render_pass =
-                            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("Lumina Content Layer RTT Pass"),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: &target.view,
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: pass_load_op,
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                    depth_slice: None,
-                                })],
-                                depth_stencil_attachment: None,
-                                timestamp_writes,
-                                occlusion_query_set: None,
-                                multiview_mask: None,
-                            });
-                        if let Some((cx, cy, cw, ch)) = batch_scissor {
-                            render_pass.set_scissor_rect(cx, cy, cw, ch);
-                        }
-                        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                        render_pass.set_bind_group(
-                            1,
-                            &resources.materials_gradients_bind_group,
-                            &[],
-                        );
-                        render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
-                        render_pass
-                            .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-                        let mut batch_draws = 0u32;
-                        let mut batch_instances = 0u32;
-                        let mut pending_range: Option<(u32, u32)> = None;
-                        for batch_gr in &group_ranges[run_start..gi] {
-                            if !matches(batch_gr) {
-                                continue;
-                            }
-                            let count = batch_gr.content_count();
-                            if count == 0 {
-                                continue;
-                            }
-                            let start = batch_gr.content_start();
-                            batch_instances += count;
-                            match pending_range {
-                                Some((r_start, r_count)) if r_start + r_count == start => {
-                                    pending_range = Some((r_start, r_count + count));
-                                }
-                                Some((r_start, r_count)) => {
-                                    batch_draws += crate::compositor::texture_batching::draw_textured_instances(
-                                            &mut render_pass,
-                                            &resources.background_buffer,
-                                            &self.state.scaled_quad_buffer,
-                                            r_start,
-                                            r_count,
-                                            &resources.materials,
-                                            textures,
-                                            None,
-                                            resources.sdf_pipeline.dummy_texture_bind_group(),
-                                        );
-                                    pending_range = Some((start, count));
-                                }
-                                None => {
-                                    pending_range = Some((start, count));
-                                }
-                            }
-                        }
-                        if let Some((r_start, r_count)) = pending_range {
-                            batch_draws +=
-                                crate::compositor::texture_batching::draw_textured_instances(
-                                    &mut render_pass,
-                                    &resources.background_buffer,
-                                    &self.state.scaled_quad_buffer,
-                                    r_start,
-                                    r_count,
-                                    &resources.materials,
-                                    textures,
-                                    None,
-                                    resources.sdf_pipeline.dummy_texture_bind_group(),
-                                );
-                        }
-                        #[cfg(feature = "text")]
-                        for glyph in &fused_text {
-                            crate::compositor::render::glyph_draw::encode_prepared_glyph_draw(
-                                &mut render_pass,
-                                resources,
-                                glyph,
-                                (target.width, target.height),
-                            );
-                        }
-                        (batch_draws, batch_instances)
-                    },
-                );
-                self.add_capture_render_target();
-                self.record_capture_phase(
-                    "content_layer_rtt",
-                    draws,
-                    instances,
-                    (target.width, target.height),
-                );
-                #[cfg(feature = "text")]
-                for glyph in &fused_text {
+                    self.add_capture_render_target();
                     self.record_capture_phase(
-                        glyph.lane.label(),
-                        1,
-                        glyph.instances.len() as u32,
+                        "content_layer_rtt",
+                        draws,
+                        total_instances,
                         (target.width, target.height),
                     );
+                } else {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+
+                    #[cfg(feature = "text")]
+                    let fused_text = if is_final_matching_pass
+                        && consumed_text_runs == 0
+                        && let Some(band_text) = trailing_text
+                    {
+                        let (prepared, consumed) = self::text::prepare_leading_glyph_runs(
+                            resources,
+                            &device,
+                            band_text,
+                            target.width,
+                            target.height,
+                            origin,
+                            layer_scissor,
+                        )?;
+                        consumed_text_runs = consumed;
+                        prepared
+                    } else {
+                        Vec::new()
+                    };
+                    #[cfg(not(feature = "text"))]
+                    let _ = (is_final_matching_pass, trailing_text, layer_scissor);
+
+                    let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
+                        self.gpu_timestamps.as_ref(),
+                        "content_layer_rtt",
+                        encoder,
+                        |encoder, timestamp_writes| {
+                            let mut render_pass =
+                                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("Lumina Content Layer RTT Pass"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: &target.view,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: pass_load_op,
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                        depth_slice: None,
+                                    })],
+                                    depth_stencil_attachment: None,
+                                    timestamp_writes,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                });
+                            if let Some((cx, cy, cw, ch)) = batch_scissor {
+                                render_pass.set_scissor_rect(cx, cy, cw, ch);
+                            }
+                            render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
+                            render_pass.set_bind_group(
+                                1,
+                                &resources.materials_gradients_bind_group,
+                                &[],
+                            );
+                            render_pass.set_bind_group(2, rtt_frame_bind_group, &[]);
+                            render_pass.set_vertex_buffer(
+                                0,
+                                resources.sdf_pipeline.vertex_buffer().slice(..),
+                            );
+
+                            let mut batch_draws = 0u32;
+                            for &(r_start, r_count) in &coalesced_ranges {
+                                batch_draws +=
+                                    crate::compositor::texture_batching::draw_textured_instances(
+                                        &mut render_pass,
+                                        &resources.background_buffer,
+                                        &self.state.scaled_quad_buffer,
+                                        r_start,
+                                        r_count,
+                                        &resources.materials,
+                                        textures,
+                                        None,
+                                        resources.sdf_pipeline.dummy_texture_bind_group(),
+                                    );
+                            }
+                            #[cfg(feature = "text")]
+                            for glyph in &fused_text {
+                                crate::compositor::render::glyph_draw::encode_prepared_glyph_draw(
+                                    &mut render_pass,
+                                    resources,
+                                    glyph,
+                                    (target.width, target.height),
+                                );
+                            }
+                            batch_draws
+                        },
+                    );
+                    self.add_capture_render_target();
+                    self.record_capture_phase(
+                        "content_layer_rtt",
+                        draws,
+                        total_instances,
+                        (target.width, target.height),
+                    );
+                    #[cfg(feature = "text")]
+                    for glyph in &fused_text {
+                        self.record_capture_phase(
+                            glyph.lane.label(),
+                            1,
+                            glyph.instances.len() as u32,
+                            (target.width, target.height),
+                        );
+                    }
                 }
                 continue;
             }

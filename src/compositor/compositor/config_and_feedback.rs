@@ -97,6 +97,7 @@ impl Compositor {
         self.state.physical_size = (width, height);
         if let Some(ref mut resources) = self.resources {
             resources.resize_render_targets_deferred(device, width, height)?;
+            resources.blend_backdrop.clear();
             // Resize the region blur pool for the new scene; a frame with a
             // larger capture scale re-fits it before capturing.
             let mut swapped_blur_pool = false;

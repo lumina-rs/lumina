@@ -248,6 +248,7 @@ impl Compositor {
             // a clear color at all: `None` draws over what the target holds.
             let mut first_batch = true;
             let first_clear = clear_color.is_some();
+            let target_opaque = clear_color.is_some_and(|c| c.alpha() >= 1.0);
 
             #[cfg_attr(not(feature = "text"), allow(unused_variables))]
             for (batch_idx, batch) in render_data.batches.iter().enumerate() {
@@ -256,11 +257,14 @@ impl Compositor {
                 match batch {
                     RenderBatch::Quads { start, count } => {
                         self.render_quad_batch_to_view(
+                            &device,
                             encoder,
                             target,
                             *start,
                             *count,
                             wgpu_clear_color,
+                            target_opaque,
+                            &frame_uniforms,
                             &frame_bind_group,
                             [width as f32, height as f32],
                             first_batch && first_clear,
@@ -466,12 +470,15 @@ impl Compositor {
     /// Renders a range of quads to a view (helper for render_to_view unified batching).
     #[allow(clippy::too_many_arguments)]
     fn render_quad_batch_to_view(
-        &self,
+        &mut self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         start: u32,
         count: u32,
         clear_color: wgpu::Color,
+        target_opaque: bool,
+        frame_uniforms: &crate::backend::pipelines::SdfFrameUniforms,
         frame_bind_group: &wgpu::BindGroup,
         viewport_size: [f32; 2],
         is_first: bool,
@@ -483,7 +490,7 @@ impl Compositor {
 
         let resources = self
             .resources
-            .as_ref()
+            .as_mut()
             .ok_or(CompositorError::NotInitialized)?;
 
         let load_op = if is_first {
@@ -492,42 +499,34 @@ impl Compositor {
             wgpu::LoadOp::Load
         };
 
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Lumina Quad Batch Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        // Set viewport - important for RTT where texture may be larger
-        render_pass.set_viewport(0.0, 0.0, viewport_size[0], viewport_size[1], 0.0, 1.0);
-
-        render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-        render_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-        render_pass.set_bind_group(2, frame_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-        crate::compositor::texture_batching::draw_textured_instances(
-            &mut render_pass,
-            &resources.background_buffer,
-            &self.state.scaled_quad_buffer,
-            start,
-            count,
-            &resources.materials,
-            textures,
-            None,
-            resources.sdf_pipeline.dummy_texture_bind_group(),
-        );
+        let ranges = [(start, count)];
+        crate::compositor::blend_draw::draw_blended_quad_ranges(
+            resources,
+            device,
+            encoder,
+            crate::compositor::blend_draw::BlendDrawParams {
+                target,
+                target_size: (viewport_size[0] as u32, viewport_size[1] as u32),
+                target_opaque,
+                load_op,
+                scissor: None,
+                explicit_viewport: Some(viewport_size),
+                stencil: None,
+                frame_uniforms,
+                frame_bind_group,
+                buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Background,
+                instance_base: 0,
+                instances: &self.state.scaled_quad_buffer,
+                ranges: &ranges,
+                scale: self.state.scale_factor,
+                instances_are_physical: true,
+                textures,
+                fallback_texture: None,
+                pass_label: "Lumina Quad Batch Pass",
+                profiler_label: "quad_batch",
+                gpu_timestamps: None,
+            },
+        )?;
 
         Ok(())
     }

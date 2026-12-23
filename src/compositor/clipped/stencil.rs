@@ -5,8 +5,12 @@
 //! interleaving stencil-tested backdrop blur sub-passes when the group contains
 //! backdrop regions.
 
+use crate::backend::pipelines::SdfFrameUniforms;
 use crate::backend::render_targets::DepthStencilBuffer;
 use crate::compositor::Compositor;
+use crate::compositor::blend_draw::{
+    BlendDrawParams, BlendStencilTarget, QuadBufferSlot, draw_blended_quad_ranges,
+};
 use crate::compositor::clip_planning::ClippedGroupRange;
 use crate::compositor::error::CompositorError;
 use crate::compositor::render::backdrop_subpass::StencilTestParams;
@@ -28,8 +32,10 @@ impl Compositor {
         encoder: &mut wgpu::CommandEncoder,
         surface: ClippedSurface<'_>,
         gr: &ClippedGroupRange,
+        frame_uniforms: &SdfFrameUniforms,
         frame_bind_group: &wgpu::BindGroup,
         stencil_override: Option<&DepthStencilBuffer>,
+        target_opaque: bool,
         scale: f32,
         textures: Option<&crate::backend::textures::TextureManager>,
         backdrop_cache: Option<ClippedBackdropCache<'_>>,
@@ -127,70 +133,54 @@ impl Compositor {
         // Pass 2: Content with stencil test.
         // The stencil buffer persists across all strata — written once above,
         // never cleared between stratum boundaries.
+        let device = self
+            .state
+            .stored_device
+            .clone()
+            .ok_or(CompositorError::NotInitialized)?;
         if gr.has_backdrop() {
             for stratum in &gr.strata {
                 if stratum.count > 0 {
                     let resources = self
                         .resources
-                        .as_ref()
+                        .as_mut()
                         .ok_or(CompositorError::NotInitialized)?;
-                    let stencil_test = resources.sdf_stencil_test.as_ref().ok_or_else(|| {
-                        CompositorError::RenderFailed(
-                            "stencil test pipeline not initialized".into(),
-                        )
-                    })?;
-                    let ds = match stencil_override {
-                        Some(ds) => ds,
-                        None => resources.clip_stencil_buffer.as_ref().ok_or_else(|| {
-                            CompositorError::RenderFailed(
-                                "clip stencil buffer not initialized".into(),
-                            )
-                        })?,
+                    let ranges = [(stratum.start, stratum.count)];
+                    let stencil_target = match stencil_override {
+                        Some(ds) => BlendStencilTarget::Override(ds),
+                        None => BlendStencilTarget::ClipBuffer,
                     };
-
-                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some(if is_scene {
-                            "Lumina Stencil Backdrop Stratum Pass"
-                        } else {
-                            "Lumina Scroll RTT Stencil Content Pass"
-                        }),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: surface.view(),
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
+                    let draws = draw_blended_quad_ranges(
+                        resources,
+                        &device,
+                        encoder,
+                        BlendDrawParams {
+                            target: surface.view(),
+                            target_size: surface.dims(),
+                            target_opaque,
+                            load_op: wgpu::LoadOp::Load,
+                            scissor,
+                            explicit_viewport: None,
+                            stencil: Some(stencil_target),
+                            frame_uniforms,
+                            frame_bind_group,
+                            buffer_slot: QuadBufferSlot::Background,
+                            instance_base: 0,
+                            instances: &self.state.scaled_quad_buffer,
+                            ranges: &ranges,
+                            scale,
+                            instances_are_physical: true,
+                            textures,
+                            fallback_texture: None,
+                            pass_label: if is_scene {
+                                "Lumina Stencil Backdrop Stratum Pass"
+                            } else {
+                                "Lumina Scroll RTT Stencil Content Pass"
                             },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    if let Some((cx, cy, cw, ch)) = scissor {
-                        content_pass.set_scissor_rect(cx, cy, cw, ch);
-                    }
-                    content_pass.set_pipeline(stencil_test.pipeline());
-                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
-                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    content_pass.set_bind_group(2, frame_bind_group, &[]);
-                    content_pass
-                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-                    let draws = crate::compositor::texture_batching::draw_textured_instances(
-                        &mut content_pass,
-                        &resources.background_buffer,
-                        &self.state.scaled_quad_buffer,
-                        stratum.start,
-                        stratum.count,
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    );
-                    drop(content_pass);
+                            profiler_label: "clipped_stencil_backdrop_stratum",
+                            gpu_timestamps: None,
+                        },
+                    )?;
                     self.record_capture_phase(
                         "clipped_stencil_backdrop_stratum",
                         draws,
@@ -200,11 +190,6 @@ impl Compositor {
                 }
 
                 if !stratum.backdrop_regions.is_empty() {
-                    let device = self
-                        .state
-                        .stored_device
-                        .clone()
-                        .ok_or(CompositorError::NotInitialized)?;
                     let queue = self
                         .state
                         .stored_queue
@@ -256,67 +241,44 @@ impl Compositor {
             // Single-shot stencil test pass (no backdrop regions).
             let resources = self
                 .resources
-                .as_ref()
+                .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
-            let stencil_test = resources.sdf_stencil_test.as_ref().ok_or_else(|| {
-                CompositorError::RenderFailed("stencil test pipeline not initialized".into())
-            })?;
-            let ds = match stencil_override {
-                Some(ds) => ds,
-                None => resources.clip_stencil_buffer.as_ref().ok_or_else(|| {
-                    CompositorError::RenderFailed("clip stencil buffer not initialized".into())
-                })?,
+            let ranges = [(gr.content_start(), gr.content_count())];
+            let stencil_target = match stencil_override {
+                Some(ds) => BlendStencilTarget::Override(ds),
+                None => BlendStencilTarget::ClipBuffer,
             };
-
-            let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
-                is_scene.then_some(self.gpu_timestamps.as_ref()).flatten(),
-                "clipped_stencil_test",
+            let draws = draw_blended_quad_ranges(
+                resources,
+                &device,
                 encoder,
-                |encoder, timestamp_writes| {
-                    let mut content_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some(if is_scene {
-                            "Lumina Stencil Test Pass"
-                        } else {
-                            "Lumina Scroll RTT Stencil Content Pass"
-                        }),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: surface.view(),
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: Some(ds.as_stencil_attachment(false)),
-                        timestamp_writes,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-
-                    if let Some((cx, cy, cw, ch)) = scissor {
-                        content_pass.set_scissor_rect(cx, cy, cw, ch);
-                    }
-                    content_pass.set_pipeline(stencil_test.pipeline());
-                    content_pass.set_stencil_reference(stencil_test.stencil_reference());
-                    content_pass.set_bind_group(1, &resources.materials_gradients_bind_group, &[]);
-                    content_pass.set_bind_group(2, frame_bind_group, &[]);
-                    content_pass
-                        .set_vertex_buffer(0, resources.sdf_pipeline.vertex_buffer().slice(..));
-
-                    crate::compositor::texture_batching::draw_textured_instances(
-                        &mut content_pass,
-                        &resources.background_buffer,
-                        &self.state.scaled_quad_buffer,
-                        gr.content_start(),
-                        gr.content_count(),
-                        &resources.materials,
-                        textures,
-                        None,
-                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                    )
+                BlendDrawParams {
+                    target: surface.view(),
+                    target_size: surface.dims(),
+                    target_opaque,
+                    load_op: wgpu::LoadOp::Load,
+                    scissor,
+                    explicit_viewport: None,
+                    stencil: Some(stencil_target),
+                    frame_uniforms,
+                    frame_bind_group,
+                    buffer_slot: QuadBufferSlot::Background,
+                    instance_base: 0,
+                    instances: &self.state.scaled_quad_buffer,
+                    ranges: &ranges,
+                    scale,
+                    instances_are_physical: true,
+                    textures,
+                    fallback_texture: None,
+                    pass_label: if is_scene {
+                        "Lumina Stencil Test Pass"
+                    } else {
+                        "Lumina Scroll RTT Stencil Content Pass"
+                    },
+                    profiler_label: "clipped_stencil_test",
+                    gpu_timestamps: is_scene.then_some(self.gpu_timestamps.as_ref()).flatten(),
                 },
-            );
+            )?;
             self.record_capture_phase(
                 "clipped_stencil_test",
                 draws,

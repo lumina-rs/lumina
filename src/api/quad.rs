@@ -372,6 +372,19 @@ impl Quad {
         self
     }
 
+    /// Sets the compositing blend mode (CSS `mix-blend-mode`).
+    #[inline]
+    pub fn blend_mode(mut self, mode: crate::api::BlendMode) -> Self {
+        self.style = self.style.blend_mode(mode);
+        self
+    }
+
+    /// Returns the configured [`BlendMode`](crate::api::BlendMode).
+    #[inline]
+    pub fn get_blend_mode(&self) -> crate::api::BlendMode {
+        self.style.get_blend_mode()
+    }
+
     /// Sets the z-index via style (alias for `z()`).
     #[inline]
     pub fn z_index(mut self, z: f32) -> Self {
@@ -740,7 +753,8 @@ impl Quad {
                 rounded_clip_rect: [0.0; 4],
                 rounded_clip_radii: [0.0; 4],
             }
-            .layer(self.render_layer),
+            .layer(self.render_layer)
+            .blend_mode(self.style.get_blend_mode()),
         )
     }
 
@@ -919,6 +933,7 @@ impl Quad {
             rounded_clip_radii: [0.0; 4],
         }
         .layer(self.render_layer)
+        .blend_mode(self.style.get_blend_mode())
     }
 
     /// The quad that paints this quad's outline, if it has a visible one.
@@ -937,7 +952,9 @@ impl Quad {
         }
         let mut clone = self.clone();
         clone.position[2] += OUTLINE_Z_LIFT;
-        clone.style.effects_mut().outline_only = true;
+        let clone_fx = clone.style.effects_mut();
+        clone_fx.outline_only = true;
+        clone_fx.blend_mode = crate::api::BlendMode::Normal;
         Some(clone)
     }
 }
@@ -1018,6 +1035,7 @@ impl Quad {
             rounded_clip_radii: [0.0; 4],
         }
         .layer(self.render_layer)
+        .blend_mode(self.style.get_blend_mode())
     }
 }
 

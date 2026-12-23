@@ -7,8 +7,8 @@ use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
-    AlignContent, AlignItems, BoxSizing, Dimension, Direction, Display, FlexDirection, ImageFit,
-    JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
+    AlignContent, AlignItems, BlendMode, BoxSizing, Dimension, Direction, Display, FlexDirection,
+    ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};

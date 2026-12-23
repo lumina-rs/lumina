@@ -983,6 +983,26 @@ impl Style {
         self
     }
 
+    /// Sets the compositing blend mode (CSS `mix-blend-mode`).
+    ///
+    /// Controls how this element's painted pixels combine with whatever was
+    /// drawn behind it. Defaults to [`BlendMode::Normal`].
+    #[inline]
+    pub fn blend_mode(mut self, mode: BlendMode) -> Self {
+        if mode != BlendMode::Normal || self.effects.is_some() {
+            self.effects_mut().blend_mode = mode;
+        }
+        self
+    }
+
+    /// Returns the configured [`BlendMode`] (defaults to [`BlendMode::Normal`]).
+    #[inline]
+    pub fn get_blend_mode(&self) -> BlendMode {
+        self.effects
+            .as_deref()
+            .map_or(BlendMode::Normal, |fx| fx.blend_mode)
+    }
+
     // === Transform Builders ===
 
     /// Sets the z-index for depth ordering.

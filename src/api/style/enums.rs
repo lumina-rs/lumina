@@ -9,58 +9,240 @@ impl TextureId {
     pub const NONE: Self = Self(0);
 }
 
-/// Blend mode for compositing layers.
+/// Blend mode for compositing layers (full W3C Compositing & Blending Level 1
+/// parity plus [`BlendMode::Additive`]).
 ///
-/// Blend modes control how a shape's color combines with the background.
-/// These map to wgpu blend states for hardware-accelerated blending.
+/// Blend modes control how an element's color combines with the pixels already
+/// drawn behind it (its backdrop), matching CSS `mix-blend-mode`.
 ///
-/// # Usage
+/// # Hardware vs. Shader-Composited Modes
 ///
-/// Convert to a `wgpu::BlendState` with [`BlendMode::to_wgpu_blend_state`].
-/// Quads with different blend modes must be rendered in separate batches.
+/// - **Hardware fast paths** ([`Normal`](Self::Normal), [`Additive`](Self::Additive),
+///   [`Multiply`](Self::Multiply) on opaque targets, and [`Screen`](Self::Screen))
+///   run directly on fixed-function GPU blend states with zero backdrop copy.
+/// - **Shader-composited modes** (all remaining CSS separable and non-separable
+///   HSL modes, plus [`Multiply`](Self::Multiply) over transparent/offscreen
+///   targets where `(1 - α_b) · c_s` must be preserved) copy the affected
+///   backdrop region and evaluate the exact W3C Compositing & Blending Level 1
+///   formula in `sdf.wgsl`.
+///
+/// # Color Space
+///
+/// Blend arithmetic runs in the target's active [`BlendSpace`](crate::BlendSpace):
+/// linear light on sRGB-view and HDR targets (Lumina's default), or
+/// gamma-encoded sRGB on raw UNORM targets (`BlendSpace::Srgb` /
+/// `RendererConfig::css_compat_colors()`) for pixel-exact browser parity.
 ///
 /// # Example
 /// ```ignore
+/// use lumina::{BlendMode, Color, Quad, Style, View};
+///
 /// // Additive glow effect
-/// let glow = QuadInstance::new()
-///     .color(1.0, 0.5, 0.0, 0.8)
+/// let glow = Quad::new()
+///     .background(Color::linear(1.0, 0.5, 0.0, 0.8))
 ///     .blend_mode(BlendMode::Additive);
 ///
-/// // Darkening shadow overlay
-/// let shadow = QuadInstance::new()
-///     .color(0.0, 0.0, 0.0, 0.5)
-///     .blend_mode(BlendMode::Multiply);
+/// // CSS `mix-blend-mode: overlay` on a view
+/// let badge = View::new()
+///     .background(Color::rgb(240, 120, 40))
+///     .blend_mode(BlendMode::Overlay);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum BlendMode {
-    /// Standard alpha blending (src over dst).
-    /// Output = src * src_alpha + dst * (1 - src_alpha)
+    /// Standard alpha blending (`source-over`, CSS `normal`).
+    ///
+    /// `B(Cb, Cs) = Cs`
     #[default]
     Normal,
 
-    /// Additive blending for light/glow effects.
-    /// Output = src * src_alpha + dst
-    /// Colors add together, brightening the result.
+    /// Additive blending for light and glow effects (Lumina extension).
+    ///
+    /// Adds premultiplied source light directly onto the backdrop:
+    /// `co = cs + cb`, `αo = αs + αb`.
     Additive,
 
-    /// Multiplicative blending for shadows/tinting.
-    /// Output = src * dst
-    /// Colors multiply, darkening the result.
+    /// Multiplicative blending (CSS `multiply`).
+    ///
+    /// `B(Cb, Cs) = Cb * Cs` — darkens the backdrop by the source color.
     Multiply,
 
-    /// Screen blending for soft highlights.
-    /// Output = 1 - (1 - src) * (1 - dst)
-    /// Inverted multiply - lightens without blowing out.
+    /// Screen blending (CSS `screen`).
+    ///
+    /// `B(Cb, Cs) = Cb + Cs - Cb * Cs` — inverted multiply that lightens
+    /// without clipping harshly.
     Screen,
+
+    /// Darken blending (CSS `darken`).
+    ///
+    /// `B(Cb, Cs) = min(Cb, Cs)` — keeps the darker value per channel.
+    Darken,
+
+    /// Lighten blending (CSS `lighten`).
+    ///
+    /// `B(Cb, Cs) = max(Cb, Cs)` — keeps the lighter value per channel.
+    Lighten,
+
+    /// Color dodge blending (CSS `color-dodge`).
+    ///
+    /// Brightens the backdrop to reflect the source color:
+    /// `0` if `Cb == 0`, `1` if `Cs == 1`, else `min(1, Cb / (1 - Cs))`.
+    ColorDodge,
+
+    /// Color burn blending (CSS `color-burn`).
+    ///
+    /// Darkens the backdrop to reflect the source color:
+    /// `1` if `Cb == 1`, `0` if `Cs == 0`, else `1 - min(1, (1 - Cb) / Cs)`.
+    ColorBurn,
+
+    /// Hard light blending (CSS `hard-light`).
+    ///
+    /// Multiplies when `Cs <= 0.5` and screens when `Cs > 0.5`.
+    HardLight,
+
+    /// Overlay blending (CSS `overlay`).
+    ///
+    /// Equivalent to `HardLight(Cs, Cb)`: multiplies when `Cb <= 0.5` and
+    /// screens when `Cb > 0.5`, preserving backdrop highlights and shadows.
+    Overlay,
+
+    /// Soft light blending (CSS `soft-light`).
+    ///
+    /// W3C Compositing & Blending Level 1 soft-light curve — a gentler
+    /// dodge/burn controlled by the source color.
+    SoftLight,
+
+    /// Difference blending (CSS `difference`).
+    ///
+    /// `B(Cb, Cs) = |Cb - Cs|` — subtracts the darker of the two colors from
+    /// the lighter one.
+    Difference,
+
+    /// Exclusion blending (CSS `exclusion`).
+    ///
+    /// `B(Cb, Cs) = Cb + Cs - 2 * Cb * Cs` — lower-contrast difference.
+    Exclusion,
+
+    /// Non-separable HSL hue blending (CSS `hue`).
+    ///
+    /// Takes the hue of the source color with the saturation and luminosity
+    /// of the backdrop color: `SetLum(SetSat(Cs, Sat(Cb)), Lum(Cb))`.
+    Hue,
+
+    /// Non-separable HSL saturation blending (CSS `saturation`).
+    ///
+    /// Takes the saturation of the source color with the hue and luminosity
+    /// of the backdrop color: `SetLum(SetSat(Cb, Sat(Cs)), Lum(Cb))`.
+    Saturation,
+
+    /// Non-separable HSL color blending (CSS `color`).
+    ///
+    /// Takes the hue and saturation of the source color with the luminosity
+    /// of the backdrop color: `SetLum(Cs, Lum(Cb))`.
+    Color,
+
+    /// Non-separable HSL luminosity blending (CSS `luminosity`).
+    ///
+    /// Takes the luminosity of the source color with the hue and saturation
+    /// of the backdrop color: `SetLum(Cb, Lum(Cs))`.
+    Luminosity,
 }
 
 impl BlendMode {
-    /// Converts to wgpu blend state.
-    pub fn to_wgpu_blend_state(&self) -> wgpu::BlendState {
+    /// Every blend mode variant in canonical order (matching GPU flag codes).
+    pub const ALL: &'static [Self] = &[
+        Self::Normal,
+        Self::Additive,
+        Self::Multiply,
+        Self::Screen,
+        Self::Darken,
+        Self::Lighten,
+        Self::ColorDodge,
+        Self::ColorBurn,
+        Self::HardLight,
+        Self::Overlay,
+        Self::SoftLight,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
+    ];
+
+    /// Returns `true` if this mode has a fixed-function GPU blend fast path
+    /// ([`Normal`](Self::Normal), [`Additive`](Self::Additive),
+    /// [`Multiply`](Self::Multiply), or [`Screen`](Self::Screen)).
+    ///
+    /// Note that [`Multiply`](Self::Multiply) still uses the backdrop-read
+    /// shader path on non-opaque / transparent render targets so the
+    /// `(1 - α_b) · c_s` compositing term is preserved exactly.
+    #[inline]
+    pub const fn is_hardware_blend(self) -> bool {
+        matches!(
+            self,
+            Self::Normal | Self::Additive | Self::Multiply | Self::Screen
+        )
+    }
+
+    /// Returns `true` if this mode requires reading back the backdrop in a
+    /// shader pass (all CSS modes beyond `Normal`, `Multiply`, and `Screen`).
+    #[inline]
+    pub const fn requires_backdrop_read(self) -> bool {
+        !self.is_hardware_blend()
+    }
+
+    /// Returns `true` if this mode is one of the four W3C non-separable HSL
+    /// blend modes ([`Hue`](Self::Hue), [`Saturation`](Self::Saturation),
+    /// [`Color`](Self::Color), [`Luminosity`](Self::Luminosity)).
+    #[inline]
+    pub const fn is_non_separable(self) -> bool {
+        matches!(
+            self,
+            Self::Hue | Self::Saturation | Self::Color | Self::Luminosity
+        )
+    }
+
+    /// Returns the standard CSS `mix-blend-mode` keyword for this mode, or
+    /// `None` for [`BlendMode::Additive`] (which is a Lumina extension).
+    #[inline]
+    pub const fn css_name(self) -> Option<&'static str> {
         match self {
-            BlendMode::Normal => wgpu::BlendState::ALPHA_BLENDING,
-            BlendMode::Additive => wgpu::BlendState {
+            Self::Normal => Some("normal"),
+            Self::Additive => None,
+            Self::Multiply => Some("multiply"),
+            Self::Screen => Some("screen"),
+            Self::Darken => Some("darken"),
+            Self::Lighten => Some("lighten"),
+            Self::ColorDodge => Some("color-dodge"),
+            Self::ColorBurn => Some("color-burn"),
+            Self::HardLight => Some("hard-light"),
+            Self::Overlay => Some("overlay"),
+            Self::SoftLight => Some("soft-light"),
+            Self::Difference => Some("difference"),
+            Self::Exclusion => Some("exclusion"),
+            Self::Hue => Some("hue"),
+            Self::Saturation => Some("saturation"),
+            Self::Color => Some("color"),
+            Self::Luminosity => Some("luminosity"),
+        }
+    }
+
+    /// Converts a hardware-blendable mode to its fixed-function
+    /// `wgpu::BlendState`, returning `None` for shader-composited modes that
+    /// require a backdrop copy.
+    ///
+    /// [`Multiply`](Self::Multiply) and [`Screen`](Self::Screen) expect
+    /// premultiplied RGB fragment outputs `(C_s * α_s, α_s)`, matching
+    /// `sdf.wgsl::fs_main_premultiplied`. [`Normal`](Self::Normal) and
+    /// [`Additive`](Self::Additive) expect straight-alpha fragment outputs
+    /// `(C_s, α_s)`, matching `sdf.wgsl::fs_main`.
+    pub fn try_to_wgpu_blend_state(self) -> Option<wgpu::BlendState> {
+        match self {
+            Self::Normal => Some(wgpu::BlendState::ALPHA_BLENDING),
+            Self::Additive => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::SrcAlpha,
                     dst_factor: wgpu::BlendFactor::One,
@@ -71,20 +253,20 @@ impl BlendMode {
                     dst_factor: wgpu::BlendFactor::One,
                     operation: wgpu::BlendOperation::Add,
                 },
-            },
-            BlendMode::Multiply => wgpu::BlendState {
+            }),
+            Self::Multiply => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::Dst,
-                    dst_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                     operation: wgpu::BlendOperation::Add,
                 },
                 alpha: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::DstAlpha,
-                    dst_factor: wgpu::BlendFactor::Zero,
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                     operation: wgpu::BlendOperation::Add,
                 },
-            },
-            BlendMode::Screen => wgpu::BlendState {
+            }),
+            Self::Screen => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
                     dst_factor: wgpu::BlendFactor::OneMinusSrc,
@@ -95,7 +277,74 @@ impl BlendMode {
                     dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                     operation: wgpu::BlendOperation::Add,
                 },
-            },
+            }),
+            _ => None,
+        }
+    }
+
+    /// Converts to a `wgpu::BlendState`.
+    ///
+    /// Hardware modes ([`Normal`](Self::Normal), [`Additive`](Self::Additive),
+    /// [`Multiply`](Self::Multiply), [`Screen`](Self::Screen)) return their
+    /// fixed-function blend state. Shader-composited modes return
+    /// [`wgpu::BlendState::REPLACE`] because their fragment shader computes the
+    /// full composited premultiplied color from the backdrop copy and
+    /// overwrites the destination pixel. Use [`try_to_wgpu_blend_state`](Self::try_to_wgpu_blend_state)
+    /// to distinguish hardware modes from shader-composited modes.
+    pub fn to_wgpu_blend_state(&self) -> wgpu::BlendState {
+        self.try_to_wgpu_blend_state()
+            .unwrap_or(wgpu::BlendState::REPLACE)
+    }
+
+    /// Compact `u8` code packed into `QuadInstance::flags` bits 24..=31 and
+    /// matched by the `BLEND_*` constants in `sdf.wgsl`.
+    ///
+    /// `Normal` is `0` so zeroed instances default to normal blending.
+    #[inline]
+    pub(crate) const fn flag_code(self) -> u8 {
+        match self {
+            Self::Normal => 0,
+            Self::Additive => 1,
+            Self::Multiply => 2,
+            Self::Screen => 3,
+            Self::Darken => 4,
+            Self::Lighten => 5,
+            Self::ColorDodge => 6,
+            Self::ColorBurn => 7,
+            Self::HardLight => 8,
+            Self::Overlay => 9,
+            Self::SoftLight => 10,
+            Self::Difference => 11,
+            Self::Exclusion => 12,
+            Self::Hue => 13,
+            Self::Saturation => 14,
+            Self::Color => 15,
+            Self::Luminosity => 16,
+        }
+    }
+
+    /// Decodes a `u8` code from `QuadInstance::flags` bits 24..=31. Unknown
+    /// values fall back to [`BlendMode::Normal`].
+    #[inline]
+    pub(crate) const fn from_flag_code(code: u8) -> Self {
+        match code {
+            1 => Self::Additive,
+            2 => Self::Multiply,
+            3 => Self::Screen,
+            4 => Self::Darken,
+            5 => Self::Lighten,
+            6 => Self::ColorDodge,
+            7 => Self::ColorBurn,
+            8 => Self::HardLight,
+            9 => Self::Overlay,
+            10 => Self::SoftLight,
+            11 => Self::Difference,
+            12 => Self::Exclusion,
+            13 => Self::Hue,
+            14 => Self::Saturation,
+            15 => Self::Color,
+            16 => Self::Luminosity,
+            _ => Self::Normal,
         }
     }
 }

@@ -318,8 +318,10 @@ impl Compositor {
                             encoder,
                             rtt_surface,
                             gr,
+                            &rtt_uniforms,
                             &rtt_frame_bind_group,
                             Some(ds),
+                            false,
                             scale,
                             textures,
                             None,
@@ -360,7 +362,7 @@ impl Compositor {
                         if stratum.count > 0 {
                             let resources = self
                                 .resources
-                                .as_ref()
+                                .as_mut()
                                 .ok_or(CompositorError::NotInitialized)?;
                             let load = if rtt_cleared {
                                 wgpu::LoadOp::Load
@@ -368,54 +370,35 @@ impl Compositor {
                                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
                             };
                             rtt_cleared = true;
-                            let draws = crate::compositor::gpu_timestamps::with_timestamped_pass(
-                                self.gpu_timestamps.as_ref(),
-                                "filter_layer_rtt",
+                            let ranges = [(stratum.start, stratum.count)];
+                            let draws = crate::compositor::blend_draw::draw_blended_quad_ranges(
+                                resources,
+                                &device,
                                 encoder,
-                                |encoder, timestamp_writes| {
-                                    let mut rtt_pass =
-                                        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                            label: Some("Layer Filter RTT Pass"),
-                                            color_attachments: &[Some(
-                                                wgpu::RenderPassColorAttachment {
-                                                    view: &rtt_view,
-                                                    resolve_target: None,
-                                                    ops: wgpu::Operations {
-                                                        load,
-                                                        store: wgpu::StoreOp::Store,
-                                                    },
-                                                    depth_slice: None,
-                                                },
-                                            )],
-                                            depth_stencil_attachment: None,
-                                            timestamp_writes,
-                                            occlusion_query_set: None,
-                                            multiview_mask: None,
-                                        });
-                                    rtt_pass.set_pipeline(resources.sdf_pipeline.pipeline());
-                                    rtt_pass.set_bind_group(
-                                        1,
-                                        &resources.materials_gradients_bind_group,
-                                        &[],
-                                    );
-                                    rtt_pass.set_bind_group(2, &rtt_frame_bind_group, &[]);
-                                    rtt_pass.set_vertex_buffer(
-                                        0,
-                                        resources.sdf_pipeline.vertex_buffer().slice(..),
-                                    );
-                                    crate::compositor::texture_batching::draw_textured_instances(
-                                        &mut rtt_pass,
-                                        &resources.background_buffer,
-                                        &self.state.scaled_quad_buffer,
-                                        stratum.start,
-                                        stratum.count,
-                                        &resources.materials,
-                                        textures,
-                                        None,
-                                        resources.sdf_pipeline.dummy_texture_bind_group(),
-                                    )
+                                crate::compositor::blend_draw::BlendDrawParams {
+                                    target: &rtt_view,
+                                    target_size: (rtt_w, rtt_h),
+                                    target_opaque: false,
+                                    load_op: load,
+                                    scissor: None,
+                                    explicit_viewport: None,
+                                    stencil: None,
+                                    frame_uniforms: &rtt_uniforms,
+                                    frame_bind_group: &rtt_frame_bind_group,
+                                    buffer_slot:
+                                        crate::compositor::blend_draw::QuadBufferSlot::Background,
+                                    instance_base: 0,
+                                    instances: &self.state.scaled_quad_buffer,
+                                    ranges: &ranges,
+                                    scale,
+                                    instances_are_physical: true,
+                                    textures,
+                                    fallback_texture: None,
+                                    pass_label: "Layer Filter RTT Pass",
+                                    profiler_label: "filter_layer_rtt",
+                                    gpu_timestamps: self.gpu_timestamps.as_ref(),
                                 },
-                            );
+                            )?;
                             self.add_capture_render_target();
                             self.record_capture_phase(
                                 "filter_layer_rtt",
