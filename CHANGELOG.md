@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
 ### Fixed
 - **Vibrant text midtone contrast collapse & `BlendSpace::Srgb` parity (`VibrantTextConfig`, `VibrantTextPipeline`, `vibrant_text.wgsl`):**
   - Replaced the wide `[0.3, 0.7]` luminance blend in `VibrantTextConfig::default()` (which linearly mixed white and dark ink into invisible mid-gray-on-mid-gray over frosted glass, specular highlights, and midtone gradients) with the WCAG 2.1 equal-contrast linear crossover (`VibrantTextConfig::equal_contrast_threshold`, ~`0.19` for default white / near-black `#101010`) and bounded screen-space derivative anti-aliasing (`fwidth`), eliminating the mid-gray dead zone even on flat midtone backdrops while keeping explicit `with_thresholds(min, max)` ramps working.
