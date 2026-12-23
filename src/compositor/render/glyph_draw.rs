@@ -98,58 +98,74 @@ pub(crate) fn draw_glyph_pass(
                 .text_pipeline
                 .as_ref()
                 .ok_or(CompositorError::TextPipelineNotInitialized)?;
+            let owned_view: Option<wgpu::TextureView>;
             let (atlas_view, raw_buffer, tracked_buffer) = match source {
                 PlainGlyphSource::External { atlas_view, buffer } => {
                     (atlas_view, Some(buffer), None)
                 }
-                PlainGlyphSource::Frame => (
-                    resources
-                        .text
-                        .glyph_atlas
-                        .as_ref()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .texture_view(),
-                    None,
-                    Some(
+                PlainGlyphSource::Frame => {
+                    owned_view = Some(
                         resources
                             .text
-                            .text_instance_buffer
+                            .glyph_atlas
                             .as_ref()
-                            .ok_or(CompositorError::TextNotEnabled)?,
-                    ),
-                ),
-                PlainGlyphSource::TransformedTree => (
-                    resources
-                        .text
-                        .glyph_atlas
-                        .as_ref()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .texture_view(),
-                    None,
-                    Some(
+                            .ok_or(CompositorError::TextNotEnabled)?
+                            .texture_view_cloned(),
+                    );
+                    (
+                        owned_view.as_ref().ok_or(CompositorError::TextNotEnabled)?,
+                        None,
+                        Some(
+                            resources
+                                .text
+                                .text_instance_buffer
+                                .as_ref()
+                                .ok_or(CompositorError::TextNotEnabled)?,
+                        ),
+                    )
+                }
+                PlainGlyphSource::TransformedTree => {
+                    owned_view = Some(
                         resources
                             .text
-                            .rtt_text_instance_buffer
+                            .glyph_atlas
                             .as_ref()
-                            .ok_or(CompositorError::TextNotEnabled)?,
-                    ),
-                ),
-                PlainGlyphSource::Extra => (
-                    resources
-                        .text
-                        .glyph_atlas
-                        .as_ref()
-                        .ok_or(CompositorError::TextNotEnabled)?
-                        .texture_view(),
-                    None,
-                    Some(
+                            .ok_or(CompositorError::TextNotEnabled)?
+                            .texture_view_cloned(),
+                    );
+                    (
+                        owned_view.as_ref().ok_or(CompositorError::TextNotEnabled)?,
+                        None,
+                        Some(
+                            resources
+                                .text
+                                .rtt_text_instance_buffer
+                                .as_ref()
+                                .ok_or(CompositorError::TextNotEnabled)?,
+                        ),
+                    )
+                }
+                PlainGlyphSource::Extra => {
+                    owned_view = Some(
                         resources
                             .text
-                            .extra_text_instance_buffer
+                            .glyph_atlas
                             .as_ref()
-                            .ok_or(CompositorError::TextNotEnabled)?,
-                    ),
-                ),
+                            .ok_or(CompositorError::TextNotEnabled)?
+                            .texture_view_cloned(),
+                    );
+                    (
+                        owned_view.as_ref().ok_or(CompositorError::TextNotEnabled)?,
+                        None,
+                        Some(
+                            resources
+                                .text
+                                .extra_text_instance_buffer
+                                .as_ref()
+                                .ok_or(CompositorError::TextNotEnabled)?,
+                        ),
+                    )
+                }
             };
             let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
                 .with_blend_space(blend_space)
@@ -188,7 +204,7 @@ pub(crate) fn draw_glyph_pass(
                 .color_glyph_atlas
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let Some(atlas_view) = atlas.texture_view() else {
+            let Some(atlas_view) = atlas.texture_view_cloned() else {
                 return Ok(());
             };
             let buffer = match source {
@@ -200,7 +216,7 @@ pub(crate) fn draw_glyph_pass(
             let uniforms =
                 TextUniforms::new(viewport, spec.viewport_offset).with_blend_space(blend_space);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas_view);
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
 
             let mut pass = begin_glyph_pass(
                 encoder,
@@ -249,7 +265,8 @@ pub(crate) fn draw_glyph_pass(
                         .any(|seg| matches!(seg, StyledSegment::BlurredShadow { .. }))
                 });
 
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let atlas_view = atlas.texture_view_cloned();
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
 
             let Some(segments) = segments else {
@@ -453,16 +470,17 @@ pub(crate) fn draw_glyph_pass(
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
 
+            let (atlas_size, atlas_view) = atlas.size_and_view();
             let uniforms = crate::backend::pipelines::SdfTextUniforms::new(
                 viewport,
-                [atlas.size() as f32, atlas.size() as f32],
+                [atlas_size as f32, atlas_size as f32],
                 sdf_generator.range(),
             )
             .with_blend_space(blend_space)
             .with_glyph_contrast(resources.text.glyph_contrast)
             .with_viewport_offset(spec.viewport_offset);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
 
             let mut pass = begin_glyph_pass(
@@ -518,7 +536,8 @@ pub(crate) fn draw_glyph_pass(
                 _padding: [0.0, 0.0],
             };
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let atlas_view = atlas.texture_view_cloned();
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let backdrop_bg = pipeline.backdrop_bind_group(device, backdrop_view);
 
             let mut pass = begin_glyph_pass(
@@ -642,7 +661,8 @@ pub(crate) fn prepare_frame_glyph_run(
                 .with_blend_space(blend_space)
                 .with_glyph_contrast(resources.text.glyph_contrast);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let atlas_view = atlas.texture_view_cloned();
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             Ok(Some(PreparedGlyphDraw {
                 lane: run.lane,
                 instances,
@@ -662,7 +682,7 @@ pub(crate) fn prepare_frame_glyph_run(
                 .color_glyph_atlas
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let Some(atlas_view) = atlas.texture_view() else {
+            let Some(atlas_view) = atlas.texture_view_cloned() else {
                 return Ok(None);
             };
             let _ = resources
@@ -673,7 +693,7 @@ pub(crate) fn prepare_frame_glyph_run(
             let uniforms =
                 TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas_view);
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             Ok(Some(PreparedGlyphDraw {
                 lane: run.lane,
                 instances,
@@ -707,7 +727,8 @@ pub(crate) fn prepare_frame_glyph_run(
                 .with_blend_space(blend_space)
                 .with_glyph_contrast(resources.text.glyph_contrast);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let atlas_view = atlas.texture_view_cloned();
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
             Ok(Some(PreparedGlyphDraw {
                 lane: run.lane,
@@ -745,16 +766,17 @@ pub(crate) fn prepare_frame_glyph_run(
                 .glyph_styles
                 .as_ref()
                 .ok_or(CompositorError::TextNotEnabled)?;
+            let (atlas_size, atlas_view) = atlas.size_and_view();
             let uniforms = crate::backend::pipelines::SdfTextUniforms::new(
                 viewport,
-                [atlas.size() as f32, atlas.size() as f32],
+                [atlas_size as f32, atlas_size as f32],
                 sdf_generator.range(),
             )
             .with_blend_space(blend_space)
             .with_glyph_contrast(resources.text.glyph_contrast)
             .with_viewport_offset(viewport_offset);
             let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
-            let atlas_bg = pipeline.atlas_bind_group(device, atlas.texture_view());
+            let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
             Ok(Some(PreparedGlyphDraw {
                 lane: run.lane,

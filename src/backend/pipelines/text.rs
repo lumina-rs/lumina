@@ -157,6 +157,18 @@ impl TextPipeline {
         }
     }
 
+    /// Shares compiled GPU pipelines and static geometry with an isolated
+    /// per-compositor uniform pool and atlas bind-group cache.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            common: self.common.share(),
+            queue: self.queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
+        }
+    }
+
     /// Creates a bind group for a glyph atlas texture.
     ///
     /// [`atlas_bind_group`](Self::atlas_bind_group) caches one.
@@ -483,6 +495,29 @@ impl StyledTextPipeline {
             style_bind_group_layout,
             common,
             queue: queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
+            #[cfg(feature = "text")]
+            shadow_composite_uniform_pool: super::UniformSlotPool::default(),
+            #[cfg(feature = "text")]
+            shadow_coverage_target: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Shares compiled GPU pipelines and static geometry with isolated
+    /// per-compositor uniform pools and shadow coverage scratch target.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            #[cfg(feature = "text")]
+            shadow_coverage_pipeline: self.shadow_coverage_pipeline.clone(),
+            #[cfg(feature = "text")]
+            shadow_composite_pipeline: self.shadow_composite_pipeline.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            #[cfg(feature = "text")]
+            shadow_composite_uniform_layout: self.shadow_composite_uniform_layout.clone(),
+            style_bind_group_layout: self.style_bind_group_layout.clone(),
+            common: self.common.share(),
+            queue: self.queue.clone(),
             uniform_pool: super::UniformSlotPool::default(),
             #[cfg(feature = "text")]
             shadow_composite_uniform_pool: super::UniformSlotPool::default(),

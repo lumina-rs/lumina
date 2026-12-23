@@ -1358,6 +1358,120 @@ impl<T: bytemuck::Pod> AppendWriter<'_, T> {
     }
 }
 
+/// A glyph atlas held either exclusively by one compositor or shared across
+/// compositors via [`SharedGpuResources`](super::SharedGpuResources).
+#[cfg(feature = "text")]
+pub(crate) enum AtlasSlot<T> {
+    Owned(T),
+    Shared(std::sync::Arc<std::sync::Mutex<T>>),
+}
+
+/// Exclusive mutable guard over an [`AtlasSlot`], zero-cost for owned atlases.
+#[cfg(feature = "text")]
+pub(crate) enum AtlasGuardMut<'a, T> {
+    Owned(&'a mut T),
+    Shared(std::sync::MutexGuard<'a, T>),
+}
+
+#[cfg(feature = "text")]
+impl<T> std::ops::Deref for AtlasGuardMut<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(inner) => inner,
+            Self::Shared(guard) => guard,
+        }
+    }
+}
+
+#[cfg(feature = "text")]
+impl<T> std::ops::DerefMut for AtlasGuardMut<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Owned(inner) => inner,
+            Self::Shared(guard) => guard,
+        }
+    }
+}
+
+#[cfg(feature = "text")]
+impl<T> AtlasSlot<T> {
+    /// Runs `f` on a shared reference to the underlying atlas.
+    #[inline]
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        match self {
+            Self::Owned(atlas) => f(atlas),
+            Self::Shared(mutex) => {
+                let guard = mutex
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                f(&guard)
+            }
+        }
+    }
+
+    /// Acquires mutable access to the underlying atlas.
+    #[inline]
+    pub(crate) fn lock_mut(&mut self) -> AtlasGuardMut<'_, T> {
+        match self {
+            Self::Owned(atlas) => AtlasGuardMut::Owned(atlas),
+            Self::Shared(mutex) => AtlasGuardMut::Shared(
+                mutex
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
+        }
+    }
+
+    /// Returns a reference only when this slot owns the atlas exclusively.
+    #[inline]
+    pub(crate) fn as_owned(&self) -> Option<&T> {
+        match self {
+            Self::Owned(atlas) => Some(atlas),
+            Self::Shared(_) => None,
+        }
+    }
+
+    /// Returns a mutable reference only when this slot owns the atlas exclusively.
+    #[inline]
+    pub(crate) fn as_owned_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Self::Owned(atlas) => Some(atlas),
+            Self::Shared(_) => None,
+        }
+    }
+}
+
+#[cfg(feature = "text")]
+impl AtlasSlot<GlyphAtlas> {
+    /// Clones the current backing [`wgpu::TextureView`] (cheap `Arc` handle bump).
+    #[inline]
+    pub(crate) fn texture_view_cloned(&self) -> wgpu::TextureView {
+        self.with(|a| a.texture_view().clone())
+    }
+}
+
+#[cfg(feature = "text")]
+impl AtlasSlot<ColorGlyphAtlas> {
+    /// Clones the current backing [`wgpu::TextureView`] if lazily allocated.
+    #[inline]
+    pub(crate) fn texture_view_cloned(&self) -> Option<wgpu::TextureView> {
+        self.with(|a| a.texture_view().cloned())
+    }
+}
+
+#[cfg(feature = "text-sdf")]
+impl AtlasSlot<SdfAtlas> {
+    /// Reads the current atlas side length and clones its backing view under one lock.
+    #[inline]
+    pub(crate) fn size_and_view(&self) -> (u32, wgpu::TextureView) {
+        self.with(|a| (a.size(), a.texture_view().clone()))
+    }
+}
+
 /// High-level text rendering resources owned by [`CompositorResources`].
 ///
 /// Collapsed to a zero-sized stub when the `text` feature is disabled so
@@ -1368,15 +1482,22 @@ pub(crate) struct TextResources {
     /// Text renderer for shaping and glyph rasterization (high-level text API)
     pub text_renderer: Option<TextRenderer>,
 
+    /// Shared GPU resources pool when this compositor shares atlases and
+    /// baseline fonts with siblings; `None` for standalone compositors.
+    pub shared_resources: Option<super::SharedGpuResources>,
+
+    /// Last shared font-load epoch replayed into `text_renderer`.
+    pub synced_font_epoch: u64,
+
     /// Platform glyph contrast curve applied by the monochrome glyph shaders.
     pub glyph_contrast: crate::text::GlyphContrast,
 
     /// Glyph atlas for texture caching (high-level text API)
-    pub glyph_atlas: Option<GlyphAtlas>,
+    pub glyph_atlas: Option<AtlasSlot<GlyphAtlas>>,
 
     /// RGBA color glyph atlas (emoji, COLR, CBDT/sbix); allocates its GPU
     /// texture lazily on first color glyph insert.
-    pub color_glyph_atlas: Option<ColorGlyphAtlas>,
+    pub color_glyph_atlas: Option<AtlasSlot<ColorGlyphAtlas>>,
 
     /// What vibrant text adapts to: a copy of the target it is about to draw
     /// into, since a texture can't be sampled while it is drawn into. Each
@@ -1439,7 +1560,7 @@ pub(crate) struct TextResources {
 
     /// SDF glyph atlas for size-independent caching
     #[cfg(feature = "text-sdf")]
-    pub sdf_atlas: Option<SdfAtlas>,
+    pub sdf_atlas: Option<AtlasSlot<SdfAtlas>>,
 
     /// SDF glyph generator for creating MTSDF glyphs
     #[cfg(feature = "text-sdf")]
@@ -1474,6 +1595,8 @@ impl TextResources {
     pub(crate) fn from_state(state: &super::state::TextState) -> Self {
         Self {
             text_renderer: None,
+            shared_resources: None,
+            synced_font_epoch: 0,
             glyph_contrast: state.glyph_contrast,
             glyph_atlas: None,
             color_glyph_atlas: None,
@@ -1544,6 +1667,17 @@ impl TextResources {
         }
     }
 
+    /// Replays any custom fonts loaded into `shared_resources` (or sibling
+    /// compositors) since this compositor's last sync, keeping `fontdb::ID`
+    /// assignments identical across all compositors sharing an atlas.
+    pub(crate) fn sync_shared_fonts(&mut self) -> bool {
+        if let (Some(shared), Some(tr)) = (&self.shared_resources, &mut self.text_renderer) {
+            shared.sync_fonts_for(tr, &mut self.synced_font_epoch)
+        } else {
+            false
+        }
+    }
+
     /// Ends a render call for text atlases, shaper cache, and glyph styles.
     pub(crate) fn end_render_call(&mut self, fidelity: &mut super::FidelityReport) {
         if let Some(glyph_styles) = self.glyph_styles.as_mut() {
@@ -1552,18 +1686,22 @@ impl TextResources {
                 glyph_styles.take_dropped(),
             );
         }
-        if let Some(atlas) = self.glyph_atlas.as_mut() {
-            atlas.end_frame();
-        }
-        if let Some(atlas) = self.color_glyph_atlas.as_mut() {
-            atlas.end_frame();
+        if let Some(shared) = &self.shared_resources {
+            shared.end_compositor_frame();
+        } else {
+            if let Some(AtlasSlot::Owned(atlas)) = self.glyph_atlas.as_mut() {
+                atlas.end_frame();
+            }
+            if let Some(AtlasSlot::Owned(atlas)) = self.color_glyph_atlas.as_mut() {
+                atlas.end_frame();
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(AtlasSlot::Owned(atlas)) = self.sdf_atlas.as_mut() {
+                atlas.end_frame();
+            }
         }
         if let Some(text_renderer) = self.text_renderer.as_mut() {
             text_renderer.end_frame();
-        }
-        #[cfg(feature = "text-sdf")]
-        if let Some(atlas) = self.sdf_atlas.as_mut() {
-            atlas.end_frame();
         }
     }
 

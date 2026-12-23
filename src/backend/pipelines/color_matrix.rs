@@ -226,6 +226,19 @@ impl ColorMatrixPipeline {
         }
     }
 
+    /// Shares compiled GPU pipeline, layouts, and sampler with an isolated
+    /// per-compositor uniform pool.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            target_format: self.target_format,
+            pipeline: self.pipeline.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            texture_bind_group_layout: self.texture_bind_group_layout.clone(),
+            sampler: self.sampler.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
+        }
+    }
+
     /// Rewinds the per-frame uniform slot pool at the start of a new frame.
     pub(crate) fn reset_uniform_pool(&self) {
         self.uniform_pool.reset();

@@ -91,6 +91,9 @@ pub enum RenderError {
     /// Failed to create window
     #[error("failed to create window: {0}")]
     WindowCreation(#[from] winit::error::OsError),
+    /// Host platform backend error
+    #[error("platform backend error: {0}")]
+    Platform(#[from] crate::backend::PlatformError),
 }
 
 /// Presentation mode for frame display.

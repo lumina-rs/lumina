@@ -212,6 +212,21 @@ impl VibrantTextPipeline {
         }
     }
 
+    /// Shares compiled GPU pipelines and static geometry with isolated
+    /// per-compositor uniform pool and bind-group caches.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            simple_pipeline: self.simple_pipeline.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            backdrop_bind_group_layout: self.backdrop_bind_group_layout.clone(),
+            common: self.common.share(),
+            backdrop_bind_group: ViewBindGroup::default(),
+            queue: self.queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
+        }
+    }
+
     /// Rewinds the per-frame uniform slot pool at the start of a new frame.
     pub(crate) fn reset_uniform_pool(&self) {
         self.uniform_pool.reset();

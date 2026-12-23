@@ -485,8 +485,18 @@ impl Compositor {
         color_glyph_atlas_max_size: u32,
         sdf_atlas_max_size: u32,
         enable_feedback: bool,
+        shared: Option<super::SharedGpuResources>,
         #[cfg(feature = "text")] prebuilt_text_renderer: Option<TextRenderer>,
     ) -> Result<Self, CompositorError> {
+        if let Some(ref shared) = shared
+            && shared.surface_format() != surface_format
+        {
+            return Err(CompositorError::IncompatibleSharedFormat {
+                shared: shared.surface_format(),
+                requested: surface_format,
+            });
+        }
+
         let mut state =
             CompositorState::with_capacity(width, height, scale_factor, buffer_capacity);
         state.surface_format = Some(surface_format);
@@ -497,8 +507,128 @@ impl Compositor {
             state.set_max_backdrop_regions(regions);
         }
 
-        // Build resources if prewarm set is provided
-        let resources = if let Some(set) = prewarm_set {
+        // Build resources if shared resources or a prewarm set is provided
+        let resources = if let Some(shared) = shared {
+            let set = prewarm_set.unwrap_or_else(PipelineSet::minimal);
+            let sliced = shared.share_pipelines(&device, &queue, Some(set.clone()), enable_text);
+            let regions = max_backdrop_regions.unwrap_or(DEFAULT_MAX_REGIONS);
+
+            let mut resources = CompositorResources::new_core_with_pipelines(
+                &device,
+                sliced.sdf,
+                sliced.blit,
+                width,
+                height,
+                surface_format,
+                buffer_capacity,
+                state.solid_region_capacity,
+                TextResources::from_state(&state.text),
+            )?;
+            resources.blur_pipeline = sliced.blur;
+            resources.kawase_pipeline = sliced.kawase;
+            resources.dual_filter_pipeline = sliced.dual_filter;
+            resources.material_pipeline = set
+                .contains(Pipeline::Material)
+                .then(|| MaterialPipeline::new(&device, &queue, surface_format, regions));
+            resources.text_pipeline = sliced.text;
+            resources.color_text_pipeline = sliced.color_text;
+            resources.styled_text_pipeline = sliced.styled_text;
+            resources.vibrant_text_pipeline = sliced.vibrant_text;
+            resources.color_matrix_pipeline = sliced.color_matrix;
+
+            #[cfg(feature = "text")]
+            if enable_text {
+                let text_slice = shared.share_text(scale_factor, bundled_fonts_only, text_locale);
+                resources.text.text_renderer = Some(text_slice.text_renderer);
+                resources.text.shared_resources = Some(shared.clone());
+                resources.text.synced_font_epoch = text_slice.synced_font_epoch;
+                resources.text.glyph_atlas =
+                    Some(super::resources::AtlasSlot::Shared(text_slice.glyph_atlas));
+                resources.text.color_glyph_atlas = Some(super::resources::AtlasSlot::Shared(
+                    text_slice.color_glyph_atlas,
+                ));
+                resources.text.text_instance_buffer = Some(InstanceBuffer::<TextInstance>::new(
+                    &device,
+                    buffer_capacity,
+                    "Lumina Text Instance Buffer",
+                ));
+                resources.text.color_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Color Text Instance Buffer",
+                    ));
+                resources.text.styled_text_instance_buffer =
+                    Some(InstanceBuffer::<StyledTextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Styled Text Instance Buffer",
+                    ));
+                resources.text.glyph_styles = Some(crate::backend::GlyphStyleBuffer::new(&device)?);
+                resources.text.vibrant_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Vibrant Text Instance Buffer",
+                    ));
+                resources.text.extra_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina Extra Text Instance Buffer",
+                    ));
+                resources.text.rtt_text_instance_buffer =
+                    Some(InstanceBuffer::<TextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina RTT Text Instance Buffer",
+                    ));
+                resources.text.rtt_styled_text_instance_buffer =
+                    Some(InstanceBuffer::<StyledTextInstance>::new(
+                        &device,
+                        buffer_capacity,
+                        "Lumina RTT Styled Text Instance Buffer",
+                    ));
+                #[cfg(feature = "text-sdf")]
+                {
+                    resources.text.sdf_text_pipeline = sliced.sdf_text;
+                    resources.text.sdf_atlas =
+                        Some(super::resources::AtlasSlot::Shared(text_slice.sdf_atlas));
+                    resources.text.sdf_generator = Some(SdfGenerator::new());
+                    resources.text.sdf_text_instance_buffer =
+                        Some(InstanceBuffer::<SdfTextInstance>::new(
+                            &device,
+                            buffer_capacity,
+                            "Lumina SDF Text Instance Buffer",
+                        ));
+                    resources.text.rtt_sdf_text_instance_buffer =
+                        Some(InstanceBuffer::<SdfTextInstance>::new(
+                            &device,
+                            buffer_capacity,
+                            "Lumina RTT SDF Text Instance Buffer",
+                        ));
+                }
+            }
+
+            if enable_feedback || set.contains(Pipeline::Feedback) {
+                let [(texture_a, view_a, raw_a), (texture_b, view_b, raw_b)] =
+                    crate::compositor::resources::feedback_textures(
+                        &device,
+                        width,
+                        height,
+                        surface_format,
+                    )?;
+                resources.feedback_pipeline = Some(FeedbackPipeline::new(&device, surface_format));
+                resources.feedback_texture_a = Some(texture_a);
+                resources.feedback_texture_b = Some(texture_b);
+                resources.feedback_view_a = Some(view_a);
+                resources.feedback_view_b = Some(view_b);
+                resources.feedback_raw_view_a = raw_a;
+                resources.feedback_raw_view_b = raw_b;
+            }
+
+            Some(resources)
+        } else if let Some(set) = prewarm_set {
             let need_text_pipeline =
                 (cfg!(feature = "text") && enable_text) || set.contains(Pipeline::Text);
             let need_styled_text =
@@ -663,16 +793,15 @@ impl Compositor {
                 tr.set_scale_factor(scale_factor);
 
                 resources.text.text_renderer = Some(tr);
-                resources.text.glyph_atlas = Some(GlyphAtlas::new(
-                    &device,
-                    glyph_atlas_size,
-                    glyph_atlas_max_size,
+                resources.text.glyph_atlas = Some(super::resources::AtlasSlot::Owned(
+                    GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size),
                 ));
-                resources.text.color_glyph_atlas = Some(ColorGlyphAtlas::new(
-                    &device,
-                    color_glyph_atlas_size,
-                    color_glyph_atlas_max_size,
-                ));
+                resources.text.color_glyph_atlas =
+                    Some(super::resources::AtlasSlot::Owned(ColorGlyphAtlas::new(
+                        &device,
+                        color_glyph_atlas_size,
+                        color_glyph_atlas_max_size,
+                    )));
 
                 // Text buffers start at the quad buffers' capacity and grow
                 // within the frame that outgrows them.
@@ -725,11 +854,11 @@ impl Compositor {
             if enable_text {
                 resources.text.sdf_text_pipeline =
                     Some(SdfTextPipeline::new(&device, &queue, surface_format));
-                resources.text.sdf_atlas = Some(SdfAtlas::new(
+                resources.text.sdf_atlas = Some(super::resources::AtlasSlot::Owned(SdfAtlas::new(
                     &device,
                     SdfAtlas::DEFAULT_SIZE,
                     sdf_atlas_max_size,
-                ));
+                )));
                 resources.text.sdf_generator = Some(SdfGenerator::new());
                 resources.text.sdf_text_instance_buffer =
                     Some(InstanceBuffer::<SdfTextInstance>::new(

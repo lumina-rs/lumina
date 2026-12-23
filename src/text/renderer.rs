@@ -891,6 +891,30 @@ impl TextRenderer {
         let known_families = Self::collect_known_families(&font_system);
         Self::configure_generic_families(&mut font_system, &known_families);
 
+        Self::finish_construction(font_system, known_families)
+    }
+
+    /// Builds a renderer from an already-configured [`fontdb::Database`]
+    /// cloned from [`SharedGpuResources`](crate::compositor::SharedGpuResources),
+    /// skipping both system font scanning and bundled WOFF2 decompression so
+    /// every compositor sharing the database preserves identical `fontdb::ID`s.
+    pub(crate) fn from_prebuilt_database(
+        locale: String,
+        db: cosmic_text::fontdb::Database,
+    ) -> Self {
+        #[cfg(target_os = "android")]
+        let font_system =
+            FontSystem::new_with_locale_and_db_and_fallback(locale, db, AndroidFallback);
+        #[cfg(target_os = "ios")]
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(locale, db, IosFallback);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let font_system = FontSystem::new_with_locale_and_db(locale, db);
+
+        let known_families = Self::collect_known_families(&font_system);
+        Self::finish_construction(font_system, known_families)
+    }
+
+    fn finish_construction(font_system: FontSystem, known_families: HashSet<String>) -> Self {
         Self {
             font_system,
             rasterizer: GlyphRasterizer::new(),

@@ -137,3 +137,6 @@ mod gpu_memory;
 
 #[path = "features/transparent_window.rs"]
 mod transparent_window;
+
+#[path = "features/host_embedded.rs"]
+mod host_embedded;

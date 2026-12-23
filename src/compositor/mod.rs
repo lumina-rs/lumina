@@ -68,6 +68,7 @@ mod rtt;
 pub(crate) mod screen_snapshot;
 #[cfg(all(test, feature = "text", feature = "a11y", not(target_arch = "wasm32")))]
 mod served_text_tests;
+mod shared;
 mod state;
 #[cfg(feature = "text")]
 mod text_builder;
@@ -108,6 +109,9 @@ pub use region_blur_pool::{
 pub use request::{
     AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
     RenderRequest, ScreenComposite,
+};
+pub use shared::{
+    SharedFrameBatch, SharedGpuResources, SharedGpuResourcesBuilder, SharedGpuResourcesStats,
 };
 pub use state::DeltaUploadStats;
 #[cfg(feature = "text")]

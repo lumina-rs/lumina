@@ -16,7 +16,7 @@
 //! masked blur optimization. Use [`SdfPipeline::create_stencil_variant`] to
 //! create a stencil-enabled pipeline variant.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::api::BlendMode;
 use crate::backend::allocate;
@@ -357,6 +357,16 @@ impl StencilCompare {
     }
 }
 
+/// Lazily compiled SDF blend-mode pipeline variants shared across compositors
+/// created from the same [`SharedGpuResources`](crate::SharedGpuResources).
+#[derive(Default)]
+struct SdfBlendPipelines {
+    additive: OnceLock<wgpu::RenderPipeline>,
+    multiply: OnceLock<wgpu::RenderPipeline>,
+    screen: OnceLock<wgpu::RenderPipeline>,
+    shader_blend: OnceLock<wgpu::RenderPipeline>,
+}
+
 /// Pipeline for rendering SDF-based shapes.
 ///
 /// Uses instance batching to render many shapes in a single draw call.
@@ -414,14 +424,8 @@ pub struct SdfPipeline {
     /// groups (the bind group is rebuilt for the live scene view while the
     /// uniform buffer is reused with zero allocations in steady state).
     scene_frame_uniform_pool: super::UniformBufferPool,
-    /// Lazily compiled SDF pipeline variant for [`BlendMode::Additive`].
-    additive_pipeline: OnceLock<wgpu::RenderPipeline>,
-    /// Lazily compiled SDF pipeline variant for hardware [`BlendMode::Multiply`].
-    multiply_pipeline: OnceLock<wgpu::RenderPipeline>,
-    /// Lazily compiled SDF pipeline variant for hardware [`BlendMode::Screen`].
-    screen_pipeline: OnceLock<wgpu::RenderPipeline>,
-    /// Lazily compiled SDF pipeline variant for shader-composited CSS blend modes.
-    shader_blend_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Lazily compiled SDF pipeline variants for non-default blend modes.
+    blend_pipelines: Arc<SdfBlendPipelines>,
 }
 
 /// Sendable handles for building SDF stencil and mask-write variants off-thread.
@@ -885,10 +889,41 @@ impl SdfPipeline {
             queue: queue.clone(),
             frame_uniform_pool: super::UniformSlotPool::default(),
             scene_frame_uniform_pool: super::UniformBufferPool::default(),
-            additive_pipeline: OnceLock::new(),
-            multiply_pipeline: OnceLock::new(),
-            screen_pipeline: OnceLock::new(),
-            shader_blend_pipeline: OnceLock::new(),
+            blend_pipelines: Arc::new(SdfBlendPipelines::default()),
+        }
+    }
+
+    /// Creates a lightweight compositor-local handle that shares the compiled
+    /// render pipelines, shader module, layouts, vertex buffer, and default
+    /// GPU resources while owning isolated per-frame uniform pools.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            vertex_buffer: self.vertex_buffer.clone(),
+            texture_bind_group_layout: self.texture_bind_group_layout.clone(),
+            dummy_texture_bind_group: self.dummy_texture_bind_group.clone(),
+            materials_gradients_bind_group_layout: self
+                .materials_gradients_bind_group_layout
+                .clone(),
+            default_gradients_buffer: self.default_gradients_buffer.clone(),
+            default_gradient_stops_buffer: self.default_gradient_stops_buffer.clone(),
+            default_polygons_buffer: self.default_polygons_buffer.clone(),
+            default_polygon_vertices_buffer: self.default_polygon_vertices_buffer.clone(),
+            default_styles_buffer: self.default_styles_buffer.clone(),
+            default_shadows_buffer: self.default_shadows_buffer.clone(),
+            default_materials_gradients_bind_group: self
+                .default_materials_gradients_bind_group
+                .clone(),
+            frame_data_bind_group_layout: self.frame_data_bind_group_layout.clone(),
+            dummy_scene_view: self.dummy_scene_view.clone(),
+            scene_capture_sampler: self.scene_capture_sampler.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader_module: self.shader_module.clone(),
+            surface_format: self.surface_format,
+            queue: self.queue.clone(),
+            frame_uniform_pool: super::UniformSlotPool::default(),
+            scene_frame_uniform_pool: super::UniformBufferPool::default(),
+            blend_pipelines: Arc::clone(&self.blend_pipelines),
         }
     }
 
@@ -913,7 +948,7 @@ impl SdfPipeline {
         mode: BlendMode,
     ) -> &wgpu::RenderPipeline {
         match mode {
-            BlendMode::Additive => self.additive_pipeline.get_or_init(|| {
+            BlendMode::Additive => self.blend_pipelines.additive.get_or_init(|| {
                 build_sdf_blend_pipeline(
                     device,
                     &self.pipeline_layout,
@@ -925,7 +960,7 @@ impl SdfPipeline {
                     None,
                 )
             }),
-            BlendMode::Multiply => self.multiply_pipeline.get_or_init(|| {
+            BlendMode::Multiply => self.blend_pipelines.multiply.get_or_init(|| {
                 build_sdf_blend_pipeline(
                     device,
                     &self.pipeline_layout,
@@ -937,7 +972,7 @@ impl SdfPipeline {
                     None,
                 )
             }),
-            BlendMode::Screen => self.screen_pipeline.get_or_init(|| {
+            BlendMode::Screen => self.blend_pipelines.screen.get_or_init(|| {
                 build_sdf_blend_pipeline(
                     device,
                     &self.pipeline_layout,
@@ -956,7 +991,7 @@ impl SdfPipeline {
     /// Returns the render pipeline for shader-composited CSS blend modes
     /// (`fs_main_blend` with `BlendState::REPLACE`), lazily compiled on first use.
     pub(crate) fn shader_blend_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
-        self.shader_blend_pipeline.get_or_init(|| {
+        self.blend_pipelines.shader_blend.get_or_init(|| {
             build_sdf_blend_pipeline(
                 device,
                 &self.pipeline_layout,

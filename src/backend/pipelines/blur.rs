@@ -143,6 +143,20 @@ impl BlurPipeline {
         }
     }
 
+    /// Shares compiled GPU pipelines, layouts, and sampler with an isolated
+    /// per-compositor uniform pool.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            pipeline_raw: self.pipeline_raw.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            texture_bind_group_layout: self.texture_bind_group_layout.clone(),
+            sampler: self.sampler.clone(),
+            target_format: self.target_format,
+            uniform_pool: super::UniformSlotPool::default(),
+        }
+    }
+
     /// Rewinds the per-frame uniform slot pool at the start of a new frame.
     pub(crate) fn reset_uniform_pool(&self) {
         self.uniform_pool.reset();

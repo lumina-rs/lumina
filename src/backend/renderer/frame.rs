@@ -323,54 +323,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         allow(unused_variables, clippy::unused_self)
     )]
     fn sync_accessibility(&mut self, tree: &mut crate::layout::ViewTree) {
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let Some(bridge) = &mut self.renderer.a11y_bridge {
-            let actions = bridge.drain_actions(tree);
-            if !actions.is_empty() {
-                crate::api::batch(|| {
-                    for action in actions {
-                        tree.perform_accessibility_action(
-                            &mut self.renderer.interaction_state,
-                            action,
-                        );
-                    }
-                });
-                bridge.mark_dirty();
-            }
-            let focused = tree.accessibility_focus(&self.renderer.interaction_state);
-            bridge.stage(tree, focused);
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(bridge) = &mut self.renderer.web_a11y {
-            let actions = bridge.drain_actions(tree);
-            if !actions.is_empty() {
-                crate::api::batch(|| {
-                    for action in actions {
-                        tree.perform_accessibility_action(
-                            &mut self.renderer.interaction_state,
-                            action,
-                        );
-                    }
-                });
-                bridge.mark_dirty();
-            }
-            let focused = tree.accessibility_focus(&self.renderer.interaction_state);
-            // While a text field is focused the hidden input holds DOM focus
-            // for typing and composition; taking it would close the keyboard.
-            let focus_owner = if self
-                .renderer
-                .web_ime
-                .as_ref()
-                .is_some_and(|ime| ime.is_enabled())
-            {
-                crate::a11y::DomFocusOwner::TextInput
-            } else {
-                crate::a11y::DomFocusOwner::Bridge
-            };
-            if let Err(error) = bridge.update(tree, focused, focus_owner) {
-                tracing::warn!(%error, "web accessibility tree not published");
-            }
-        }
+        self.renderer
+            .window_driver
+            .sync_accessibility(tree, &mut self.renderer.interaction_state);
     }
 
     /// Adds pre-rendered text instances to the frame.
@@ -517,10 +472,8 @@ impl<'r, 'window> Frame<'r, 'window> {
         // one loading only now missed whatever layout this frame did, so the
         // next frame lays out again with it.
         #[cfg(all(target_arch = "wasm32", feature = "text"))]
-        if self.renderer.apply_arrived_fallback_fonts()
-            && let Some(window) = &self.renderer.window
-        {
-            window.request_redraw();
+        if self.renderer.apply_arrived_fallback_fonts() {
+            self.renderer.window_driver.request_redraw();
         }
 
         // Begin profiler frame unless an outer runner (such as lumina-ui)
@@ -634,12 +587,9 @@ impl<'r, 'window> Frame<'r, 'window> {
         // The tree staged before the scene goes out now that the frame's text
         // is shaped: its fields' runs and carets are what this frame drew.
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let Some(bridge) = &mut self.renderer.a11y_bridge {
-            match &drawn {
-                Ok(()) => bridge.publish(&self.renderer.compositor),
-                Err(_) => bridge.discard_staged(),
-            }
-        }
+        self.renderer
+            .window_driver
+            .finish_accessibility(&self.renderer.compositor, drawn.is_ok());
         if let Err(error) = drawn {
             #[cfg(feature = "profiler")]
             self.renderer.compositor.profiler.cancel_frame();

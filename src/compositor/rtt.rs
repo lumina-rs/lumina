@@ -429,17 +429,24 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
+            resources.text.sync_shared_fonts();
             let text_renderer = resources
                 .text
                 .text_renderer
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let glyph_atlas = resources
+            let mut glyph_atlas = resources
                 .text
                 .glyph_atlas
                 .as_mut()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let color_atlas = resources.text.color_glyph_atlas.as_mut();
+                .ok_or(CompositorError::TextNotEnabled)?
+                .lock_mut();
+            let mut color_atlas_guard = resources
+                .text
+                .color_glyph_atlas
+                .as_mut()
+                .map(|slot| slot.lock_mut());
+            let color_atlas = color_atlas_guard.as_deref_mut();
 
             let buffer =
                 crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
@@ -449,7 +456,7 @@ impl Compositor {
 
             let prepared = text_renderer.prepare_buffer_rich(
                 &buffer,
-                glyph_atlas,
+                &mut glyph_atlas,
                 color_atlas,
                 queue,
                 text.position,
@@ -547,30 +554,39 @@ impl Compositor {
                 .resources
                 .as_mut()
                 .ok_or(CompositorError::NotInitialized)?;
+            resources.text.sync_shared_fonts();
             let text_renderer = resources
                 .text
                 .text_renderer
                 .as_mut()
                 .ok_or(CompositorError::TextNotEnabled)?;
-            let glyph_atlas = resources
+            let mut glyph_atlas = resources
                 .text
                 .glyph_atlas
                 .as_mut()
-                .ok_or(CompositorError::TextNotEnabled)?;
-            let color_atlas = resources.text.color_glyph_atlas.as_mut();
+                .ok_or(CompositorError::TextNotEnabled)?
+                .lock_mut();
+            let mut color_atlas_guard = resources
+                .text
+                .color_glyph_atlas
+                .as_mut()
+                .map(|slot| slot.lock_mut());
+            let color_atlas = color_atlas_guard.as_deref_mut();
 
             let buffer =
                 crate::compositor::render::text_helpers::create_text_buffer(text_renderer, text);
             let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
             let prepared = text_renderer.prepare_buffer_rich_styled(
                 &buffer,
-                glyph_atlas,
+                &mut glyph_atlas,
                 color_atlas,
                 queue,
                 text.position,
                 style,
                 &resolved,
             );
+            drop(color_atlas_guard);
+            drop(glyph_atlas);
 
             let ts = text.text_scale;
             let has_ts = (ts - 1.0).abs() >= 0.001;

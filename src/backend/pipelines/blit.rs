@@ -371,6 +371,40 @@ impl BlitPipeline {
         }
     }
 
+    /// Creates a compositor-local handle that shares the compiled blit
+    /// pipelines, layouts, and sampler while owning isolated per-compositor
+    /// uniform buffers and bind-group caches.
+    pub(crate) fn share(&self, device: &wgpu::Device) -> Self {
+        let uniform_buffer = allocate::buffer_for::<BlitUniforms>(
+            device,
+            "Blit Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Blit Uniform Bind Group"),
+            layout: &self.uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            copy_pipeline: self.copy_pipeline.clone(),
+            opaque_copy_pipeline: self.opaque_copy_pipeline.clone(),
+            copy_pipeline_raw: self.copy_pipeline_raw.clone(),
+            opaque_copy_pipeline_raw: self.opaque_copy_pipeline_raw.clone(),
+            solid_clear_pipeline: self.solid_clear_pipeline.clone(),
+            uniform_buffer,
+            last_uniform_bytes: std::cell::RefCell::new(Vec::new()),
+            uniform_bind_group,
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            texture_bind_group_layout: self.texture_bind_group_layout.clone(),
+            sampler: self.sampler.clone(),
+            isolated_uniform_pool: super::UniformSlotPool::default(),
+            cached_bind_groups: ViewBindGroupPool::new(32),
+        }
+    }
+
     /// Rewinds the per-frame isolated uniform slot pool at the start of a new submission epoch.
     pub(crate) fn reset_uniform_pool(&self) {
         self.isolated_uniform_pool.reset();

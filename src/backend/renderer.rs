@@ -218,9 +218,10 @@ pub struct Renderer<'window> {
     #[cfg(all(target_arch = "wasm32", feature = "text"))]
     dilation_follows_page: bool,
 
-    // Window reference for automatic platform output (cursor, IME).
-    // Set by `from_arc_window`; None for raw surface targets.
-    window: Option<Arc<winit::window::Window>>,
+    // Active window integration driver (winit on native, browser canvas on
+    // wasm32, host-supplied PlatformBackend for embedded rendering, or None
+    // for headless/raw surfaces).
+    window_driver: super::window_driver::WindowDriver,
 
     // A screenshot was requested and the next presented frame should copy
     // itself out of the swapchain (see `request_screenshot`).
@@ -236,54 +237,11 @@ pub struct Renderer<'window> {
     screenshot_async_result:
         std::rc::Rc<std::cell::RefCell<Option<Result<Screenshot, ScreenshotError>>>>,
 
-    // Edge detection for platform output application (cursor, IME state,
-    // IME cursor area) so unchanged state doesn't spam window-system calls.
-    platform_state: crate::platform::winit::WinitState,
-
-    // Web text-input driver (hidden input beside the canvas). Created in
-    // `set_window`; drained and edge-driven from `dispatch_event`.
-    #[cfg(target_arch = "wasm32")]
-    web_ime: Option<crate::web::WebIme>,
-
-    // Last IME-allowed state applied to the web driver, for edge detection.
-    #[cfg(target_arch = "wasm32")]
-    web_ime_allowed: bool,
-
-    // Android activity handle (for WindowInsets) and soft-keyboard IME driver
-    // built on `android-text-input`. Attached in `create_window_with_config`,
-    // `resume_window`, and `from_arc_window`.
-    #[cfg(target_os = "android")]
-    android_app: Option<winit::platform::android::activity::AndroidApp>,
-    #[cfg(target_os = "android")]
-    android_ime: Option<crate::platform::android::ime::AndroidIme>,
-
-    // iOS soft-keyboard IME driver built on `ios-text-input` (also tracks
-    // UIKit keyboard frame occlusion for `safe_area_insets()`).
-    #[cfg(target_os = "ios")]
-    ios_ime: Option<crate::platform::ios::ime::IosIme>,
-
-    // Web accessibility bridge (ARIA elements laid over the canvas). Created
-    // in `set_window`; drained and published from `sync_accessibility`, as
-    // the desktop bridge is.
-    #[cfg(target_arch = "wasm32")]
-    web_a11y: Option<crate::a11y::WebAccessibilityBridge>,
-
-    // Keyboard-occlusion tracking via visualViewport (None where the API is
-    // unsupported; insets read as zero).
-    #[cfg(target_arch = "wasm32")]
-    web_viewport: Option<crate::web::VisualViewportWatcher>,
-
     // On-demand font fallback (opt-in via `enable_font_fallback_with`).
     // Fetches font slices for codepoints that shape to `.notdef`; arrivals
     // are applied at frame start, missing coverage reported at frame end.
     #[cfg(all(target_arch = "wasm32", feature = "text"))]
     font_fallback: Option<crate::web::WebFontFallback>,
-
-    // Accessibility bridge for delivering the view tree to the OS (desktop only;
-    // `web_a11y` is its counterpart in the browser).
-    // Created automatically when using `from_arc_window` with an invisible window.
-    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-    a11y_bridge: Option<crate::a11y::AccessibilityBridge>,
 
     /// HDR intermediate render target (Rgba16Float).
     /// All compositor rendering goes here, then tone mapping writes to the swapchain.
@@ -893,30 +851,13 @@ impl<'window> Renderer<'window> {
             preference_source,
             #[cfg(all(target_arch = "wasm32", feature = "text"))]
             dilation_follows_page,
-            window: None,
+            window_driver: super::window_driver::WindowDriver::none(),
             screenshot_pending: false,
             screenshot_result: None,
             #[cfg(target_arch = "wasm32")]
             screenshot_async_result: std::rc::Rc::new(std::cell::RefCell::new(None)),
-            platform_state: crate::platform::winit::WinitState::new(),
-            #[cfg(target_arch = "wasm32")]
-            web_ime: None,
             #[cfg(all(target_arch = "wasm32", feature = "text"))]
             font_fallback: None,
-            #[cfg(target_arch = "wasm32")]
-            web_ime_allowed: false,
-            #[cfg(target_os = "android")]
-            android_app: None,
-            #[cfg(target_os = "android")]
-            android_ime: None,
-            #[cfg(target_os = "ios")]
-            ios_ime: None,
-            #[cfg(target_arch = "wasm32")]
-            web_a11y: None,
-            #[cfg(target_arch = "wasm32")]
-            web_viewport: None,
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            a11y_bridge: None,
             #[cfg(feature = "hdr")]
             hdr_intermediate,
             #[cfg(feature = "hdr")]
@@ -937,42 +878,33 @@ impl<'window> Renderer<'window> {
     /// [`from_arc_window`](Renderer::from_arc_window). Only needed when using
     /// [`Renderer::new`] directly (e.g., on WASM where you create the window separately).
     pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
-        // A landed image decode has to ask for the frame that shows it.
-        // Web has no worker threads to decode on and no `Send` window to
-        // wake from one, so there it stays inline.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let wake = Arc::clone(&window);
-            self.textures
-                .set_redraw_waker(Arc::new(move || wake.request_redraw()));
-        }
-        #[cfg(target_os = "android")]
-        if let Some(ime) = &mut self.android_ime {
-            let wake = Arc::clone(&window);
-            ime.set_wake(move || wake.request_redraw());
-        }
         #[cfg(target_os = "ios")]
-        {
-            if lumina_ios_insets::attach_to_window_scene(window.as_ref()) {
-                let new_size = window.inner_size();
-                if new_size.width > 0 && new_size.height > 0 {
-                    self.resize(new_size.width, new_size.height);
-                }
+        if lumina_ios_insets::attach_to_window_scene(window.as_ref()) {
+            let new_size = window.inner_size();
+            if new_size.width > 0 && new_size.height > 0 {
+                self.resize(new_size.width, new_size.height);
             }
-            let ime = self
-                .ios_ime
-                .get_or_insert_with(crate::platform::ios::ime::IosIme::new);
-            let wake = Arc::clone(&window);
-            ime.set_wake(move || wake.request_redraw());
         }
         if let Some(source) = self.preference_source.as_mut() {
             source.watch(&window);
         }
-        self.window = Some(window);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.window_driver = super::window_driver::WindowDriver::Winit(Box::new(
+                super::window_driver::WinitDriver::new(window),
+            ));
+        }
         #[cfg(target_arch = "wasm32")]
         {
-            self.init_web_ime();
-            self.init_web_a11y();
+            self.window_driver = super::window_driver::WindowDriver::Web(Box::new(
+                super::window_driver::WebDriver::new(window),
+            ));
+        }
+        // A landed image decode has to ask for the frame that shows it.
+        if let Some(waker) = self.window_driver.redraw_waker() {
+            self.textures.set_redraw_waker(waker);
+        } else {
+            self.textures.clear_redraw_waker();
         }
         // Font fallback may have been enabled before the window existed
         // (setup callbacks often run first) — its wake-on-arrival hook
@@ -982,6 +914,61 @@ impl<'window> Renderer<'window> {
             self.install_font_fallback_redraw_hook();
             self.follow_page_font_smoothing();
         }
+    }
+
+    /// Attaches a host-supplied [`PlatformBackend`](crate::backend::PlatformBackend)
+    /// to this renderer.
+    ///
+    /// Use this when you constructed the renderer from a foreign
+    /// `raw-window-handle` surface via [`Renderer::new`] or
+    /// [`Renderer::with_config`] and want cursor updates, IME activation and
+    /// caret positioning, resize negotiation ([`request_inner_size`](Self::request_inner_size)),
+    /// screen origin queries ([`window_content_origin`](Self::window_content_origin)),
+    /// and redraw wakeups routed to the host window.
+    ///
+    /// For creating the surface from the backend in one step, see
+    /// [`with_platform_backend`](Self::with_platform_backend).
+    pub fn set_platform_backend(&mut self, backend: Box<dyn crate::backend::PlatformBackend>) {
+        let scale = backend.scale_factor() as f32;
+        if scale.is_finite() && scale > 0.0 {
+            self.set_scale_factor(scale);
+        }
+        if let Some(source) = self.preference_source.as_mut() {
+            source.unwatch();
+        }
+        self.window_driver = super::window_driver::WindowDriver::Backend(
+            super::window_driver::BackendDriver::new(backend),
+        );
+        if let Some(waker) = self.window_driver.redraw_waker() {
+            self.textures.set_redraw_waker(waker);
+        } else {
+            self.textures.clear_redraw_waker();
+        }
+    }
+
+    /// Returns the window-system capabilities supported by the currently
+    /// attached window or [`PlatformBackend`](crate::backend::PlatformBackend).
+    ///
+    /// For headless renderers or raw surfaces with no attached driver, all
+    /// capabilities are `false`.
+    pub fn platform_capabilities(&self) -> crate::backend::PlatformCapabilities {
+        self.window_driver.capabilities()
+    }
+
+    /// Returns a shared reference to the attached
+    /// [`PlatformBackend`](crate::backend::PlatformBackend), if one was
+    /// installed via [`set_platform_backend`](Self::set_platform_backend) or
+    /// [`with_platform_backend`](Self::with_platform_backend).
+    pub fn platform_backend(&self) -> Option<&dyn crate::backend::PlatformBackend> {
+        self.window_driver.backend()
+    }
+
+    /// Returns a mutable reference to the attached
+    /// [`PlatformBackend`](crate::backend::PlatformBackend), if one was
+    /// installed via [`set_platform_backend`](Self::set_platform_backend) or
+    /// [`with_platform_backend`](Self::with_platform_backend).
+    pub fn platform_backend_mut(&mut self) -> Option<&mut dyn crate::backend::PlatformBackend> {
+        self.window_driver.backend_mut()
     }
 
     /// Draws text as the page around the window's canvas draws its own
@@ -994,81 +981,16 @@ impl<'window> Renderer<'window> {
         if !self.dilation_follows_page {
             return;
         }
-        let Some(canvas) = self.window.as_ref().and_then(|window| window.canvas()) else {
+        let Some(canvas) = self
+            .window_driver
+            .winit_window()
+            .and_then(|window| window.canvas())
+        else {
             return;
         };
         let [webkit, moz] = crate::web::font_smoothing::of(&canvas);
         self.compositor
             .set_glyph_dilation(crate::text::GlyphDilation::platform().on_a_page(&webkit, &moz));
-    }
-
-    /// Creates the web accessibility bridge for the window's canvas.
-    ///
-    /// Idempotent; skips silently when the window has no canvas. Failures
-    /// are logged rather than propagated — an app a screen reader cannot
-    /// read should still render.
-    #[cfg(target_arch = "wasm32")]
-    fn init_web_a11y(&mut self) {
-        use winit::platform::web::WindowExtWebSys;
-
-        if self.web_a11y.is_some() {
-            return;
-        }
-        let Some(window) = &self.window else {
-            return;
-        };
-        let Some(canvas) = window.canvas() else {
-            tracing::warn!("window has no canvas; web accessibility unavailable");
-            return;
-        };
-        match crate::a11y::WebAccessibilityBridge::for_canvas(&canvas) {
-            Ok(bridge) => {
-                // A screen reader's request arrives outside winit's event
-                // stream; waking the loop gets it performed by the next frame.
-                let wake = Arc::clone(window);
-                bridge.set_redraw_hook(move || wake.request_redraw());
-                self.web_a11y = Some(bridge);
-            }
-            Err(error) => {
-                tracing::warn!(%error, "web accessibility bridge failed to initialize");
-            }
-        }
-    }
-
-    /// Creates the web text-input driver for the window's canvas.
-    ///
-    /// Idempotent; skips silently when the window has no canvas (offscreen
-    /// targets). Failures are logged rather than propagated — an app without
-    /// text input should still render.
-    #[cfg(target_arch = "wasm32")]
-    fn init_web_ime(&mut self) {
-        use winit::platform::web::WindowExtWebSys;
-
-        if self.web_ime.is_some() {
-            return;
-        }
-        let Some(window) = &self.window else {
-            return;
-        };
-        let Some(canvas) = window.canvas() else {
-            tracing::warn!("window has no canvas; web text input unavailable");
-            return;
-        };
-        match crate::web::WebIme::new(&canvas) {
-            Ok(ime) => {
-                // Composition events arrive outside winit's event stream;
-                // waking the loop gets them drained by `dispatch_event`.
-                let wake = Arc::clone(window);
-                ime.set_redraw_hook(move || wake.request_redraw());
-                self.web_ime = Some(ime);
-            }
-            Err(error) => {
-                tracing::warn!(%error, "web text-input driver failed to initialize");
-            }
-        }
-
-        let wake = Arc::clone(window);
-        self.web_viewport = crate::web::VisualViewportWatcher::new(move || wake.request_redraw());
     }
 
     /// Window regions obscured by platform UI, in logical pixels.
@@ -1081,83 +1003,17 @@ impl<'window> Renderer<'window> {
     /// status/gesture bars and scroll focused fields out of keyboard occlusion.
     /// Zero on desktop targets — nothing overlays the window there.
     pub fn safe_area_insets(&self) -> crate::api::SafeAreaInsets {
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.web_viewport
-                .as_ref()
-                .map(|w| w.insets())
-                .unwrap_or(crate::api::SafeAreaInsets::ZERO)
-        }
-        #[cfg(target_os = "android")]
-        {
-            let scale = self
-                .window
-                .as_ref()
-                .map(|w| w.scale_factor() as f32)
-                .unwrap_or(self.scale_factor);
-            if let Some(app) = &self.android_app
-                && let Some(insets) = lumina_android_insets::window_insets(app)
-                && scale.is_finite()
-                && scale > 0.0
-            {
-                return crate::api::SafeAreaInsets {
-                    top: insets.top.max(0) as f32 / scale,
-                    right: insets.right.max(0) as f32 / scale,
-                    bottom: insets.bottom.max(0) as f32 / scale,
-                    left: insets.left.max(0) as f32 / scale,
-                };
-            }
-            use winit::platform::android::WindowExtAndroid;
-            let Some(window) = self.window.as_ref() else {
-                return crate::api::SafeAreaInsets::ZERO;
-            };
-            let size = window.inner_size();
-            let rect = window.content_rect();
-            android_content_rect_insets(
-                size.width,
-                size.height,
-                scale,
-                rect.left,
-                rect.top,
-                rect.right,
-                rect.bottom,
-            )
-        }
-        #[cfg(target_os = "ios")]
-        {
-            let mut insets = self
-                .window
-                .as_deref()
-                .and_then(lumina_ios_insets::safe_area_insets)
-                .map(|i| crate::api::SafeAreaInsets {
-                    top: i.top,
-                    right: i.right,
-                    bottom: i.bottom,
-                    left: i.left,
-                })
-                .unwrap_or(crate::api::SafeAreaInsets::ZERO);
-            if let Some(ime) = &self.ios_ime {
-                insets.bottom = insets.bottom.max(ime.keyboard_bottom_inset());
-            }
-            insets
-        }
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        {
-            crate::api::SafeAreaInsets::ZERO
-        }
+        self.window_driver.safe_area_insets(self.scale_factor)
     }
 
     /// Returns the window's content origin in screen coordinates plus size and scale.
     ///
     /// Returns `(content_x, content_y, width, height, scale_factor)` where the
     /// position is the top-left of the content area (below the title bar) in
-    /// physical screen coordinates. Returns `None` if no window is set.
+    /// physical screen coordinates. Returns `None` if no window/backend is set
+    /// or the host does not report screen positioning.
     pub fn window_content_origin(&self) -> Option<(i32, i32, u32, u32, f64)> {
-        let window = self.window.as_ref()?;
-        let pos = window.inner_position().ok()?;
-        let size = window.inner_size();
-        let scale = window.scale_factor();
-        Some((pos.x, pos.y, size.width, size.height, scale))
+        self.window_driver.content_origin()
     }
 
     /// Asks the next presented frame to leave a CPU copy of itself.
@@ -1171,9 +1027,7 @@ impl<'window> Renderer<'window> {
     /// an idle app produces the frame promptly.
     pub fn request_screenshot(&mut self) {
         self.screenshot_pending = true;
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
+        self.window_driver.request_redraw();
     }
 
     /// Returns the screenshot produced since the last call, if any.
@@ -1284,7 +1138,8 @@ impl<'window> Renderer<'window> {
         let blend_space = crate::backend::BlendSpace::of_format(self.render_format);
         let (width, height) = readback.dimensions();
         let slot = std::rc::Rc::clone(&self.screenshot_async_result);
-        let window = self.window.clone();
+        let window = self.window_driver.winit_window().cloned();
+        let waker = self.window_driver.redraw_waker();
         wasm_bindgen_futures::spawn_local(async move {
             let result = readback
                 .read_pixels_async()
@@ -1303,30 +1158,25 @@ impl<'window> Renderer<'window> {
             *slot.borrow_mut() = Some(result);
             if let Some(w) = window {
                 w.request_redraw();
+            } else if let Some(waker) = waker {
+                waker();
             }
         });
     }
 
     /// Requests a new window content size in logical pixels.
     ///
-    /// This is a request to the windowing system, not a guarantee: the
-    /// window manager may clamp the size (minimum size, display bounds)
-    /// or apply it asynchronously. When the size actually changes, the
-    /// resulting `WindowEvent::Resized` flows through the app's normal
-    /// resize path. Query [`window_content_origin`](Self::window_content_origin)
-    /// afterwards for the size that actually took effect.
+    /// This is a request to the windowing system or host, not a guarantee: the
+    /// window manager or plugin host may clamp the size (minimum size, display
+    /// bounds) or apply it asynchronously. When the size actually changes, the
+    /// resulting resize event flows through the app's normal resize path. Query
+    /// [`window_content_origin`](Self::window_content_origin) afterwards for
+    /// the size that actually took effect.
     ///
-    /// Returns `false` if no window is set or the requested size is not
-    /// finite and positive.
+    /// Returns `false` if no window/backend is set, the host does not support
+    /// resize requests, or the requested size is not finite and positive.
     pub fn request_inner_size(&self, width: f32, height: f32) -> bool {
-        let Some(window) = self.window.as_ref() else {
-            return false;
-        };
-        if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
-            return false;
-        }
-        let _ = window.request_inner_size(winit::dpi::LogicalSize::new(width, height));
-        true
+        self.window_driver.request_inner_size(width, height)
     }
 
     /// Resizes the rendering surface to a window of `width` × `height`
@@ -1813,35 +1663,15 @@ impl<'window> Renderer<'window> {
         }
         tracing::info!("Renderer releasing surface");
         self.surface = RenderSurface::Detached;
-        self.window = None;
+        self.window_driver.release();
         self.textures.clear_redraw_waker();
         if let Some(source) = self.preference_source.as_mut() {
             source.unwatch();
         }
-        self.platform_state = crate::platform::winit::WinitState::new();
         self.screenshot_pending = false;
         #[cfg(target_arch = "wasm32")]
         {
             self.screenshot_async_result.borrow_mut().take();
-        }
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        {
-            self.a11y_bridge = None;
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.web_ime = None;
-            self.web_ime_allowed = false;
-            self.web_a11y = None;
-            self.web_viewport = None;
-        }
-        #[cfg(target_os = "android")]
-        if let Some(ime) = &mut self.android_ime {
-            ime.end_session();
-        }
-        #[cfg(target_os = "ios")]
-        if let Some(ime) = &mut self.ios_ime {
-            ime.end_session();
         }
     }
 
@@ -2147,10 +1977,7 @@ impl<'window> Renderer<'window> {
     /// ```
     pub fn handle_window_event(&mut self, event: &winit::event::WindowEvent) -> bool {
         // AccessKit must see every window event before the app handles it.
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let (Some(bridge), Some(window)) = (&mut self.a11y_bridge, &self.window) {
-            bridge.process_event(window, event);
-        }
+        self.window_driver.process_winit_event(event);
 
         match event {
             winit::event::WindowEvent::Resized(size) => {
@@ -2262,14 +2089,9 @@ impl<'window> Renderer<'window> {
         tree: &mut crate::layout::ViewTree,
         event: &winit::event::WindowEvent,
     ) -> bool {
-        // Deliver text input queued by the web or Android driver before this
-        // event, so ordering between committed text and subsequent input holds.
-        #[cfg(target_arch = "wasm32")]
-        self.pump_web_input(tree);
-        #[cfg(target_os = "android")]
-        self.pump_android_input(tree);
-        #[cfg(target_os = "ios")]
-        self.pump_ios_input(tree);
+        // Deliver text input queued by the web, Android, or iOS driver before
+        // this event, so ordering between committed text and subsequent input holds.
+        self.pump_driver_text_input(tree);
 
         let response = tree.handle_window_event(&mut self.interaction_state, event);
         if let Some(mut output) = response.output {
@@ -2290,15 +2112,7 @@ impl<'window> Renderer<'window> {
         // keyboard owed by a press, at the release inside the tap's user
         // activation), otherwise the focused view's element.
         #[cfg(target_arch = "wasm32")]
-        {
-            let ime_enabled = self.web_ime.as_ref().is_some_and(|ime| ime.is_enabled());
-            if let Some(ime) = &self.web_ime {
-                ime.settle_focus();
-            }
-            if !ime_enabled && let Some(bridge) = &self.web_a11y {
-                bridge.keep_dom_focus();
-            }
-        }
+        self.window_driver.settle_dom_focus();
 
         // Mark accessibility tree dirty on events that can change the tree.
         // Skip passive RedrawRequested and unconsumed CursorMoved: rebuilds
@@ -2311,14 +2125,7 @@ impl<'window> Renderer<'window> {
                 | winit::event::WindowEvent::CursorMoved { .. }
         ) || response.consumed;
         if can_affect_a11y {
-            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-            if let Some(bridge) = &mut self.a11y_bridge {
-                bridge.mark_dirty();
-            }
-            #[cfg(target_arch = "wasm32")]
-            if let Some(bridge) = &mut self.web_a11y {
-                bridge.mark_dirty();
-            }
+            self.window_driver.mark_a11y_dirty();
         }
 
         response.consumed
@@ -2339,11 +2146,11 @@ impl<'window> Renderer<'window> {
     /// Dispatches a key or IME event that did not come through winit.
     ///
     /// This is the entry point for text input from sources winit cannot
-    /// carry: the web hidden-input driver, and tooling that replays input
-    /// into a running app (winit's own `KeyEvent` cannot be constructed
-    /// outside winit). The event takes the same path as a real keystroke —
-    /// tree dispatch, then platform output (cursor, IME state) applied to
-    /// the window — and returns whether the tree consumed it.
+    /// carry: the web hidden-input driver, host-embedded backends, and tooling
+    /// that replays input into a running app (winit's own `KeyEvent` cannot be
+    /// constructed outside winit). The event takes the same path as a real
+    /// keystroke — tree dispatch, then platform output (cursor, IME state)
+    /// applied to the window — and returns whether the tree consumed it.
     pub fn dispatch_text_input(
         &mut self,
         tree: &mut crate::layout::ViewTree,
@@ -2363,41 +2170,31 @@ impl<'window> Renderer<'window> {
         let mut output = tree.platform_output(&self.interaction_state);
         self.attach_ime_caret(&mut output);
         self.apply_platform_output(&output);
-
-        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        if let Some(bridge) = &mut self.a11y_bridge {
-            bridge.mark_dirty();
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(bridge) = &mut self.web_a11y {
-            bridge.mark_dirty();
-        }
+        self.window_driver.mark_a11y_dirty();
 
         consumed
     }
 
-    /// Applies cursor and IME state from `output` to the window and, on web,
-    /// mirrors them to the hidden text-input driver and the accessibility
-    /// overlay container sitting above the canvas.
+    /// Applies cursor and IME state from `output` to the active window driver
+    /// (winit window, web canvas driver, or host [`PlatformBackend`](crate::backend::PlatformBackend)).
     ///
-    /// On web this runs synchronously inside DOM event dispatch (winit invokes
-    /// us from its listeners), which keeps `focus()` inside the user-gesture
-    /// stack so iOS can summon the soft keyboard.
-    fn apply_platform_output(&mut self, output: &crate::api::PlatformOutput) {
-        if let Some(window) = &self.window {
-            self.platform_state.apply(window, output);
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.apply_web_ime(output);
-            if let Some(bridge) = &mut self.web_a11y {
-                bridge.set_cursor(output.cursor.unwrap_or_default());
-            }
-        }
-        #[cfg(target_os = "android")]
-        self.apply_android_ime(output);
-        #[cfg(target_os = "ios")]
-        self.apply_ios_ime(output);
+    /// Non-winit hosts that feed pointer/key events directly to a
+    /// [`ViewTree`](crate::layout::ViewTree) can pass the resulting
+    /// [`PlatformOutput`](crate::api::PlatformOutput) here (or call
+    /// [`sync_platform_output`](Self::sync_platform_output)) to forward cursor
+    /// and IME changes with automatic edge detection.
+    pub fn apply_platform_output(&mut self, output: &crate::api::PlatformOutput) {
+        self.window_driver
+            .apply_platform_output(output, self.scale_factor);
+    }
+
+    /// Computes [`PlatformOutput`](crate::api::PlatformOutput) from `tree`,
+    /// attaches the compositor's latest IME caret and selection geometry, and
+    /// applies it to the active window driver.
+    pub fn sync_platform_output(&mut self, tree: &crate::layout::ViewTree) {
+        let mut output = tree.platform_output(&self.interaction_state);
+        self.attach_ime_caret(&mut output);
+        self.apply_platform_output(&output);
     }
 
     /// Moves the Android activity's task to the background (`moveTaskToBack(true)`).
@@ -2409,116 +2206,29 @@ impl<'window> Renderer<'window> {
     /// `EVENT_LOOP_CREATED` guard on relaunch.
     #[cfg(target_os = "android")]
     pub fn move_android_task_to_back(&self) -> bool {
-        self.android_app
-            .as_ref()
-            .is_some_and(lumina_android_insets::move_task_to_back)
+        match &self.window_driver {
+            super::window_driver::WindowDriver::Winit(driver) => driver
+                .android_app
+                .as_ref()
+                .is_some_and(lumina_android_insets::move_task_to_back),
+            _ => false,
+        }
     }
 
     /// Captures the Android `AndroidApp` handle from the active event loop and
-    /// initializes the `AndroidIme` driver if not yet created.
+    /// initializes the `AndroidIme` driver on the active `WinitDriver`.
     #[cfg(target_os = "android")]
     fn attach_android_app(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
         use winit::platform::android::ActiveEventLoopExtAndroid;
-        let app = event_loop.android_app().clone();
-        if self.android_ime.is_none() {
-            self.android_ime = Some(crate::platform::android::ime::AndroidIme::new(app.clone()));
+        if let super::window_driver::WindowDriver::Winit(driver) = &mut self.window_driver {
+            driver.attach_android_app(event_loop.android_app().clone());
         }
-        self.android_app = Some(app);
     }
 
-    /// Drains the Android soft-keyboard driver's queue into the tree.
-    #[cfg(target_os = "android")]
-    fn pump_android_input(&mut self, tree: &mut crate::layout::ViewTree) {
-        let events = match &mut self.android_ime {
-            Some(ime) => ime.drain_events(),
-            None => return,
-        };
-        for event in events {
+    /// Drains queued text input from the active platform driver into `tree`.
+    fn pump_driver_text_input(&mut self, tree: &mut crate::layout::ViewTree) {
+        for event in self.window_driver.drain_text_input() {
             self.dispatch_text_input(tree, event);
-        }
-    }
-
-    /// Applies IME-related platform output to the Android soft-keyboard driver.
-    #[cfg(target_os = "android")]
-    fn apply_android_ime(&mut self, output: &crate::api::PlatformOutput) {
-        let scale = self
-            .window
-            .as_ref()
-            .map(|w| w.scale_factor() as f32)
-            .unwrap_or(self.scale_factor);
-        if let Some(ime) = &mut self.android_ime {
-            ime.apply(output, scale);
-        }
-    }
-
-    /// Drains the iOS soft-keyboard driver's queue into the tree.
-    #[cfg(target_os = "ios")]
-    fn pump_ios_input(&mut self, tree: &mut crate::layout::ViewTree) {
-        let events = match &mut self.ios_ime {
-            Some(ime) => ime.drain_events(),
-            None => return,
-        };
-        for event in events {
-            self.dispatch_text_input(tree, event);
-        }
-    }
-
-    /// Applies IME-related platform output to the iOS soft-keyboard driver.
-    #[cfg(target_os = "ios")]
-    fn apply_ios_ime(&mut self, output: &crate::api::PlatformOutput) {
-        if let (Some(ime), Some(window)) = (&mut self.ios_ime, &self.window) {
-            ime.apply(window, output);
-        }
-    }
-
-    /// Drains the web text-input driver's queue into the tree.
-    ///
-    /// Runs at the top of [`dispatch_event`](Self::dispatch_event): the
-    /// driver wakes the loop after queueing, so a `RedrawRequested` dispatch
-    /// is guaranteed to follow promptly even without further input.
-    #[cfg(target_arch = "wasm32")]
-    fn pump_web_input(&mut self, tree: &mut crate::layout::ViewTree) {
-        let events = match &self.web_ime {
-            Some(ime) => ime.drain_events(),
-            None => return,
-        };
-        for event in events {
-            self.dispatch_text_input(tree, event);
-        }
-    }
-
-    /// Applies IME-related platform output to the web text-input driver.
-    ///
-    /// Enable/disable are edge-triggered on `ime_allowed`, mirroring the
-    /// `set_ime_allowed` edge detection `WinitState::apply` does on native.
-    /// Content type is applied before the enable edge — mobile browsers may
-    /// only honor keyboard-selecting attributes at focus time.
-    #[cfg(target_arch = "wasm32")]
-    fn apply_web_ime(&mut self, output: &crate::api::PlatformOutput) {
-        let Some(ime) = &self.web_ime else {
-            return;
-        };
-        if output.ime_allowed {
-            ime.set_content_type(output.ime_content_type.unwrap_or_default());
-            ime.set_field_identity(output.ime_field_identity.as_ref());
-        }
-        if output.ime_allowed != self.web_ime_allowed {
-            self.web_ime_allowed = output.ime_allowed;
-            if output.ime_allowed {
-                ime.enable();
-            } else {
-                ime.disable();
-            }
-        } else if output.ime_summon {
-            ime.summon_keyboard();
-        }
-        if output.ime_allowed {
-            if let Some(rect) = &output.ime_cursor_rect {
-                ime.set_caret_rect(rect);
-            }
-            if let Some(surrounding) = &output.ime_surrounding_text {
-                ime.sync_surrounding_text(surrounding);
-            }
         }
     }
 
@@ -2611,10 +2321,8 @@ impl<'window> Renderer<'window> {
     #[cfg(feature = "text")]
     pub fn load_fonts(&mut self, fonts: &[&[u8]]) -> Result<usize, crate::CompositorError> {
         let loaded = self.compositor.load_fonts(fonts)?;
-        if loaded > 0
-            && let Some(window) = &self.window
-        {
-            window.request_redraw();
+        if loaded > 0 {
+            self.window_driver.request_redraw();
         }
         Ok(loaded)
     }
@@ -2632,9 +2340,7 @@ impl<'window> Renderer<'window> {
     ) -> Result<(), crate::CompositorError> {
         self.compositor
             .set_family_default_features(family, features)?;
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
+        self.window_driver.request_redraw();
         Ok(())
     }
 
@@ -2714,7 +2420,9 @@ impl<'window> Renderer<'window> {
     /// before `set_window` (setup callbacks) or after.
     #[cfg(all(target_arch = "wasm32", feature = "text"))]
     fn install_font_fallback_redraw_hook(&mut self) {
-        if let (Some(fallback), Some(window)) = (&self.font_fallback, &self.window) {
+        if let (Some(fallback), Some(window)) =
+            (&self.font_fallback, self.window_driver.winit_window())
+        {
             let wake = Arc::clone(window);
             fallback.set_redraw_hook(move || wake.request_redraw());
         }
@@ -3708,13 +3416,7 @@ impl Renderer<'static> {
         renderer.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        {
-            renderer.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(
-                event_loop,
-                &window,
-                window_title,
-            ));
-        }
+        let a11y_bridge = crate::a11y::AccessibilityBridge::new(event_loop, &window, window_title);
 
         if visible {
             window.set_visible(true);
@@ -3731,9 +3433,11 @@ impl Renderer<'static> {
                 renderer.resize(visible_size.width, visible_size.height);
             }
         }
+        renderer.set_window(Arc::clone(&window));
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        renderer.attach_a11y_bridge(a11y_bridge);
         #[cfg(target_os = "android")]
         renderer.attach_android_app(event_loop);
-        renderer.set_window(Arc::clone(&window));
         Ok((renderer, window))
     }
 
@@ -3772,13 +3476,7 @@ impl Renderer<'static> {
         self.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        {
-            self.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(
-                event_loop,
-                &window,
-                window_title,
-            ));
-        }
+        let a11y_bridge = crate::a11y::AccessibilityBridge::new(event_loop, &window, window_title);
 
         if visible {
             window.set_visible(true);
@@ -3791,10 +3489,80 @@ impl Renderer<'static> {
                 self.resize(visible_size.width, visible_size.height);
             }
         }
+        self.set_window(Arc::clone(&window));
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        self.attach_a11y_bridge(a11y_bridge);
         #[cfg(target_os = "android")]
         self.attach_android_app(event_loop);
-        self.set_window(Arc::clone(&window));
         Ok(window)
+    }
+
+    /// Creates a new renderer backed by a host-supplied
+    /// [`PlatformBackend`](crate::backend::PlatformBackend) using default
+    /// [`RendererConfig`].
+    ///
+    /// Calls [`PlatformBackend::create_surface`](crate::backend::PlatformBackend::create_surface)
+    /// to obtain the [`wgpu::Surface`], configures the renderer to the
+    /// backend's reported size and scale factor, and installs the backend as
+    /// the active window driver for cursor, IME, resize, origin, and redraw
+    /// requests.
+    ///
+    /// # Errors
+    /// Returns an error if GPU initialization or surface creation fails.
+    pub async fn with_platform_backend(
+        backend: Box<dyn crate::backend::PlatformBackend>,
+    ) -> Result<Self, RenderError> {
+        Self::with_platform_backend_and_config(backend, RendererConfig::default()).await
+    }
+
+    /// Creates a new renderer backed by a host-supplied
+    /// [`PlatformBackend`](crate::backend::PlatformBackend) with custom
+    /// [`RendererConfig`].
+    ///
+    /// # Errors
+    /// Returns an error if GPU initialization or surface creation fails.
+    pub async fn with_platform_backend_and_config(
+        backend: Box<dyn crate::backend::PlatformBackend>,
+        config: RendererConfig,
+    ) -> Result<Self, RenderError> {
+        let (width, height) = backend.size();
+        let width = width.max(1);
+        let height = height.max(1);
+        let preference_source = crate::platform::preferences::PreferenceSource::start();
+        let (instance, mut adapter) = Self::acquire_instance_and_adapter(None).await?;
+
+        let surface = backend.create_surface(&instance)?;
+        if !adapter.is_surface_supported(&surface) {
+            adapter = instance
+                .request_adapter(&Self::high_perf_adapter_options(Some(&surface)))
+                .await
+                .map_err(|_| RenderError::AdapterRequest)?;
+        }
+
+        let (device, queue) = Self::request_device(&adapter).await?;
+        let mut renderer = Self::configure_and_assemble(
+            instance,
+            adapter,
+            device,
+            queue,
+            surface,
+            width,
+            height,
+            config,
+            Some(preference_source),
+            #[cfg(feature = "text")]
+            None,
+        )?;
+        renderer.set_platform_backend(backend);
+        Ok(renderer)
+    }
+
+    /// Attaches a constructed desktop AccessKit bridge to the active `WinitDriver`.
+    #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+    fn attach_a11y_bridge(&mut self, bridge: crate::a11y::AccessibilityBridge) {
+        if let super::window_driver::WindowDriver::Winit(driver) = &mut self.window_driver {
+            driver.a11y_bridge = Some(bridge);
+        }
     }
 
     /// Creates a new renderer from an existing `Arc<Window>`.
@@ -3824,26 +3592,28 @@ impl Renderer<'static> {
         renderer.set_scale_factor(scale_factor);
 
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
-        {
-            if window.is_visible() != Some(true) {
-                // A caller who built the window itself keeps its title; every
-                // platform that can report one reports it here.
-                let title = window.title();
-                renderer.a11y_bridge = Some(crate::a11y::AccessibilityBridge::new(
-                    event_loop, &window, title,
-                ));
-                window.set_visible(true);
-            } else {
-                tracing::warn!(
-                    "Window is already visible — AccessKit adapter not created. \
-                     Create the window with .with_visible(false) to enable accessibility."
-                );
-            }
-        }
+        let a11y_bridge = if window.is_visible() != Some(true) {
+            // A caller who built the window itself keeps its title; every
+            // platform that can report one reports it here.
+            let title = window.title();
+            let bridge = crate::a11y::AccessibilityBridge::new(event_loop, &window, title);
+            window.set_visible(true);
+            Some(bridge)
+        } else {
+            tracing::warn!(
+                "Window is already visible — AccessKit adapter not created. \
+                 Create the window with .with_visible(false) to enable accessibility."
+            );
+            None
+        };
 
+        renderer.set_window(window);
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        if let Some(bridge) = a11y_bridge {
+            renderer.attach_a11y_bridge(bridge);
+        }
         #[cfg(target_os = "android")]
         renderer.attach_android_app(event_loop);
-        renderer.set_window(window);
         Ok(renderer)
     }
 }
@@ -3851,7 +3621,7 @@ impl Renderer<'static> {
 /// Converts Android's physical `content_rect` (the unobstructed region of the
 /// activity window) into logical [`SafeAreaInsets`](crate::api::SafeAreaInsets).
 #[cfg(any(target_os = "android", test))]
-fn android_content_rect_insets(
+pub(crate) fn android_content_rect_insets(
     width: u32,
     height: u32,
     scale: f32,

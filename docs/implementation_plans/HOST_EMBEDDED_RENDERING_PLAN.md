@@ -1,7 +1,11 @@
 # Host-Embedded Rendering Plan
 
-> **Status:** NOT STARTED — audit complete, no code written. The findings below are
-> verified against the tree at `63eda97`.
+> **Status:** Parts A & B **COMPLETE** (2026-12-23); Part C (GPU scanout & packed 16-bit output) remains **DEFERRED** pending `wgpu`/Vulkan external-memory interop feasibility and physical hardware profiling.
+>
+> - **Part A shipped:** `PlatformBackend`, `PlatformCapabilities`, `PlatformOutputReport`, `PlatformError` (`src/backend/platform_backend.rs`); internal `WindowDriver` enum collapsing `WinitDriver`, `WebDriver`, and `BackendDriver` (`src/backend/window_driver.rs`); `Renderer::{set_platform_backend, with_platform_backend, with_platform_backend_and_config, platform_capabilities, platform_backend, platform_backend_mut, apply_platform_output, sync_platform_output}`; explicit non-support warnings for unwired cursor/IME/accessibility.
+> - **Part B shipped:** `SharedGpuResources`, `SharedGpuResourcesBuilder`, `SharedGpuResourcesStats`, `SharedFrameBatch` (`src/compositor/shared.rs`); shallow pipeline `.share()` with isolated per-compositor uniform slot pools and bind-group caches; `AtlasSlot<T>` sharing monochrome/color/MTSDF atlases; single pre-scanned baseline `fontdb::Database` with synchronized dynamic `load_font`; `CompositorBuilder::shared` + `CompositorError::IncompatibleSharedFormat`.
+> - **Tests:** unit tests in `platform_backend`, `window_driver`, and `compositor::shared`, plus GPU integration tests in `tests/features/host_embedded.rs` (including the 16-compositor single-atlas acceptance test, single-encoder multi-scale batching test, and synchronized font loading).
+> - **CLAUDE.md / AGENTS.md:** Implementation Status table updated so DRM/KMS is accurately described as CPU-copied presentation pending GPU scanout and on-device verification.
 >
 > **Problem:** Lumina's layering promises that the `Compositor` is a "universal
 > foundation" usable by game engines, OS shells, and advanced users who own their own

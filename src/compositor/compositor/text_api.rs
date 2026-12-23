@@ -291,13 +291,28 @@ impl Compositor {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn load_fonts(&mut self, fonts: &[&[u8]]) -> Result<usize, CompositorError> {
-        let text_renderer = self
-            .text_renderer_mut()
+        let resources = self
+            .resources
+            .as_mut()
             .ok_or(CompositorError::TextNotEnabled)?;
-        let loaded = fonts
-            .iter()
-            .filter(|data| text_renderer.load_font_data(data.to_vec()))
-            .count();
+        let shared = resources.text.shared_resources.clone();
+        let text_renderer = resources
+            .text
+            .text_renderer
+            .as_mut()
+            .ok_or(CompositorError::TextNotEnabled)?;
+        let loaded = if let Some(shared) = shared {
+            let synced_epoch = &mut resources.text.synced_font_epoch;
+            fonts
+                .iter()
+                .filter(|data| shared.append_shared_font(data, text_renderer, synced_epoch))
+                .count()
+        } else {
+            fonts
+                .iter()
+                .filter(|data| text_renderer.load_font_data(data.to_vec()))
+                .count()
+        };
         if loaded > 0 {
             // The TextRenderer invalidated shaped state (buffer cache, font
             // generation). Rendered-pixel caches still hold frames drawn with
@@ -351,9 +366,9 @@ impl Compositor {
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn text_renderer_mut(&mut self) -> Option<&mut crate::text::TextRenderer> {
-        self.resources
-            .as_mut()
-            .and_then(|r| r.text.text_renderer.as_mut())
+        let resources = self.resources.as_mut()?;
+        resources.text.sync_shared_fonts();
+        resources.text.text_renderer.as_mut()
     }
 
     /// Returns an immutable reference to the internal TextRenderer.
@@ -367,10 +382,13 @@ impl Compositor {
             .and_then(|r| r.text.text_renderer.as_ref())
     }
 
-    /// Returns a mutable reference to the internal GlyphAtlas.
+    /// Returns a mutable reference to the internal [`GlyphAtlas`](crate::text::GlyphAtlas)
+    /// when this compositor owns its atlas exclusively.
     ///
-    /// This is only available when high-level text support is enabled.
-    /// Use this for advanced operations like checking atlas usage or clearing the cache.
+    /// Returns `None` when text is disabled or when this compositor shares an
+    /// atlas through [`SharedGpuResources`](crate::compositor::SharedGpuResources)
+    /// (in which case use
+    /// [`SharedGpuResources::with_glyph_atlas`](crate::compositor::SharedGpuResources::with_glyph_atlas)).
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
@@ -378,9 +396,14 @@ impl Compositor {
         self.resources
             .as_mut()
             .and_then(|r| r.text.glyph_atlas.as_mut())
+            .and_then(|slot| slot.as_owned_mut())
     }
 
-    /// Returns a mutable reference to the internal RGBA color glyph atlas.
+    /// Returns a mutable reference to the internal RGBA color glyph atlas when
+    /// this compositor owns it exclusively.
+    ///
+    /// Returns `None` when text is disabled or shared via
+    /// [`SharedGpuResources`](crate::compositor::SharedGpuResources).
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
@@ -388,9 +411,14 @@ impl Compositor {
         self.resources
             .as_mut()
             .and_then(|r| r.text.color_glyph_atlas.as_mut())
+            .and_then(|slot| slot.as_owned_mut())
     }
 
-    /// Returns a reference to the internal RGBA color glyph atlas.
+    /// Returns a reference to the internal RGBA color glyph atlas when this
+    /// compositor owns it exclusively.
+    ///
+    /// Returns `None` when text is disabled or shared via
+    /// [`SharedGpuResources`](crate::compositor::SharedGpuResources).
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
@@ -398,24 +426,32 @@ impl Compositor {
         self.resources
             .as_ref()
             .and_then(|r| r.text.color_glyph_atlas.as_ref())
+            .and_then(|slot| slot.as_owned())
     }
 
-    /// Returns mutable references to both the TextRenderer and GlyphAtlas.
+    /// Returns mutable references to both the TextRenderer and owned GlyphAtlas.
     ///
-    /// This is useful when you need to call methods like `prepare_buffer`
-    /// that require both resources simultaneously.
+    /// Returns `None` when text is disabled or when the glyph atlas is shared
+    /// via [`SharedGpuResources`](crate::compositor::SharedGpuResources).
     ///
     /// Requires the `text` feature.
     #[cfg(feature = "text")]
     pub fn text_resources_mut(
         &mut self,
     ) -> Option<(&mut crate::text::TextRenderer, &mut crate::text::GlyphAtlas)> {
-        self.resources.as_mut().and_then(|r| {
-            match (r.text.text_renderer.as_mut(), r.text.glyph_atlas.as_mut()) {
-                (Some(tr), Some(ga)) => Some((tr, ga)),
-                _ => None,
-            }
-        })
+        let resources = self.resources.as_mut()?;
+        resources.text.sync_shared_fonts();
+        match (
+            resources.text.text_renderer.as_mut(),
+            resources
+                .text
+                .glyph_atlas
+                .as_mut()
+                .and_then(|slot| slot.as_owned_mut()),
+        ) {
+            (Some(tr), Some(ga)) => Some((tr, ga)),
+            _ => None,
+        }
     }
 
     /// Renders text on top of existing content.

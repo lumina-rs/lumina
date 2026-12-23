@@ -166,6 +166,19 @@ impl SdfTextPipeline {
         }
     }
 
+    /// Shares compiled GPU pipeline and static geometry with an isolated
+    /// per-compositor uniform pool and atlas bind-group cache.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            style_bind_group_layout: self.style_bind_group_layout.clone(),
+            common: self.common.share(),
+            queue: self.queue.clone(),
+            uniform_pool: super::UniformSlotPool::default(),
+        }
+    }
+
     /// Rewinds the per-frame uniform slot pool at the start of a new frame.
     pub(crate) fn reset_uniform_pool(&self) {
         self.uniform_pool.reset();

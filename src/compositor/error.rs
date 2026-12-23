@@ -86,6 +86,19 @@ pub enum CompositorError {
     /// Call [`ViewTree::compute_layout`](crate::ViewTree::compute_layout) before rendering.
     #[error("Layout not computed - call compute_layout() on the ViewTree first")]
     LayoutNotComputed,
+
+    /// Shared GPU resources were compiled for a different texture format than
+    /// the compositor requested.
+    #[error(
+        "SharedGpuResources format mismatch: shared resources target {shared:?}, \
+         but compositor requested {requested:?}"
+    )]
+    IncompatibleSharedFormat {
+        /// Surface format the [`SharedGpuResources`](super::SharedGpuResources) were built for.
+        shared: wgpu::TextureFormat,
+        /// Surface format requested for the compositor.
+        requested: wgpu::TextureFormat,
+    },
 }
 
 #[cfg(test)]

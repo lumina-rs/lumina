@@ -440,7 +440,8 @@ Run `cargo run --release --example benchmark` to measure on your hardware.
 - Text & Layout (cosmic-text, Taffy flexbox/grid)
 - Developer API (View, Style, Signal/Effect/Computed, springs)
 - High-Refresh Engine (240Hz physics, interpolation, damage tracking)
-- Platform Integration (DRM/KMS, evdev, desktop features)
+- Host-Embedded Rendering (`PlatformBackend` + `WindowDriver` for non-winit hosts; `SharedGpuResources` for device-shared pipelines, glyph atlases, and font DBs)
+- Platform Integration (desktop features, evdev; DRM/KMS builds and presents via CPU-copied framebuffers — GPU scanout and on-device verification pending)
 - WASM/Web support
 - Accessibility (AccessKit, ARIA)
 

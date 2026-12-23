@@ -125,12 +125,19 @@ pub(crate) fn accumulate_text_instances(
         &[0]
     };
 
-    let glyph_atlas = resources
+    resources.text.sync_shared_fonts();
+    let mut glyph_atlas = resources
         .text
         .glyph_atlas
         .as_mut()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.text.color_glyph_atlas.as_mut();
+        .ok_or(CompositorError::TextNotEnabled)?
+        .lock_mut();
+    let mut color_atlas_guard = resources
+        .text
+        .color_glyph_atlas
+        .as_mut()
+        .map(|slot| slot.lock_mut());
+    let color_atlas = color_atlas_guard.as_deref_mut();
 
     let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
     if let Some(run) = state.text.text_instance_cache.get(
@@ -192,6 +199,9 @@ pub(crate) fn accumulate_text_instances(
         return Ok(());
     }
 
+    drop(color_atlas_guard);
+    drop(glyph_atlas);
+
     // Cache miss — generate instances via prepare_buffer
     tracing::trace!(
         content = %truncate_for_log(&text.content),
@@ -205,12 +215,18 @@ pub(crate) fn accumulate_text_instances(
         .text_renderer
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let glyph_atlas = resources
+    let mut glyph_atlas = resources
         .text
         .glyph_atlas
         .as_mut()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.text.color_glyph_atlas.as_mut();
+        .ok_or(CompositorError::TextNotEnabled)?
+        .lock_mut();
+    let mut color_atlas_guard = resources
+        .text
+        .color_glyph_atlas
+        .as_mut()
+        .map(|slot| slot.lock_mut());
+    let color_atlas = color_atlas_guard.as_deref_mut();
 
     let buffer = create_text_buffer(text_renderer, text);
 
@@ -225,7 +241,7 @@ pub(crate) fn accumulate_text_instances(
         let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
         let prepared = text_renderer.prepare_buffer_rich_styled(
             &buffer,
-            glyph_atlas,
+            &mut glyph_atlas,
             color_atlas,
             queue,
             cache_origin,
@@ -276,7 +292,7 @@ pub(crate) fn accumulate_text_instances(
         let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
         let prepared = text_renderer.prepare_buffer_rich(
             &buffer,
-            glyph_atlas,
+            &mut glyph_atlas,
             color_atlas,
             queue,
             cache_origin,
@@ -337,17 +353,24 @@ pub(crate) fn accumulate_vibrant_text_instances(
     text: &QueuedText,
     scale: f32,
 ) -> Result<(), CompositorError> {
+    resources.text.sync_shared_fonts();
     let text_renderer = resources
         .text
         .text_renderer
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let glyph_atlas = resources
+    let mut glyph_atlas = resources
         .text
         .glyph_atlas
         .as_mut()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.text.color_glyph_atlas.as_mut();
+        .ok_or(CompositorError::TextNotEnabled)?
+        .lock_mut();
+    let mut color_atlas_guard = resources
+        .text
+        .color_glyph_atlas
+        .as_mut()
+        .map(|slot| slot.lock_mut());
+    let color_atlas = color_atlas_guard.as_deref_mut();
 
     let scale_factor = text_renderer.scale_factor();
     let font_gen = text_renderer.font_generation();
@@ -465,7 +488,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
     let prepared = text_renderer.prepare_buffer_rich(
         &buffer,
-        glyph_atlas,
+        &mut glyph_atlas,
         color_atlas,
         queue,
         cache_origin,
@@ -1023,17 +1046,24 @@ pub(crate) fn sdf_text_instances(
     scale: f32,
     text_blend: crate::backend::BlendSpace,
 ) -> Result<ScaledSdfText, CompositorError> {
+    resources.text.sync_shared_fonts();
     let text_renderer = resources
         .text
         .text_renderer
         .as_mut()
         .ok_or(CompositorError::TextNotEnabled)?;
-    let sdf_atlas = resources
+    let mut sdf_atlas = resources
         .text
         .sdf_atlas
         .as_mut()
-        .ok_or(CompositorError::TextNotEnabled)?;
-    let color_atlas = resources.text.color_glyph_atlas.as_mut();
+        .ok_or(CompositorError::TextNotEnabled)?
+        .lock_mut();
+    let mut color_atlas_guard = resources
+        .text
+        .color_glyph_atlas
+        .as_mut()
+        .map(|slot| slot.lock_mut());
+    let color_atlas = color_atlas_guard.as_deref_mut();
     let sdf_generator = resources
         .text
         .sdf_generator
@@ -1054,7 +1084,7 @@ pub(crate) fn sdf_text_instances(
             style.letter_spacing = 0.0;
             text_renderer.prepare_buffer_sdf_styled_with_color(
                 &buffer,
-                sdf_atlas,
+                &mut sdf_atlas,
                 color_atlas,
                 sdf_generator,
                 queue,
@@ -1065,7 +1095,7 @@ pub(crate) fn sdf_text_instances(
         }
         None => text_renderer.prepare_buffer_sdf_with_color(
             &buffer,
-            sdf_atlas,
+            &mut sdf_atlas,
             color_atlas,
             sdf_generator,
             queue,
@@ -1075,6 +1105,8 @@ pub(crate) fn sdf_text_instances(
             text.color.alpha(),
         ),
     };
+    drop(color_atlas_guard);
+    drop(sdf_atlas);
 
     // Clip bounds live in logical content space; the fragment shader
     // compares against physical pixel positions, so scale them up front.

@@ -287,8 +287,9 @@ pub use backend::image_dimensions;
 pub use backend::rasterize_svg_to_straight_alpha;
 pub use backend::{
     Frame, HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame, Mipmaps,
-    PresentationMode, RedrawWaker, Renderer, RendererConfig, Screenshot, ScreenshotError,
-    TextureError, TextureInfo, TextureManager, TextureOptions,
+    PlatformBackend, PlatformCapabilities, PlatformError, PlatformOutputReport, PresentationMode,
+    RedrawWaker, Renderer, RendererConfig, Screenshot, ScreenshotError, TextureError, TextureInfo,
+    TextureManager, TextureOptions,
 };
 // Backend re-exports - advanced texture types
 pub use backend::{CompressedFormat, StreamingTexture, TextureArray, TextureStagingBuffer};
@@ -331,7 +332,8 @@ pub use compositor::{
     BlurAlgorithm, CapturePhase, ClipShape, Compositor, CompositorBuilder, CompositorError,
     Degraded, Dropped, FeedbackConfig, FidelityReport, FrameCapture, FrameCaptureCallback,
     FrameCaptureTracker, OverlayCompositor, OverlayConfig, QuadUploadSummary, RenderRequest,
-    RenderStats, TextUploadSummary, VibrancyBlendMode, WarpMode,
+    RenderStats, SharedFrameBatch, SharedGpuResources, SharedGpuResourcesBuilder,
+    SharedGpuResourcesStats, TextUploadSummary, VibrancyBlendMode, WarpMode,
 };
 pub use compositor::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,

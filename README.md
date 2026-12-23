@@ -54,6 +54,7 @@ Build on it and rendering stops being your problem. You build your application.
 - **Arbitrary-vertex GPU polygons & analytical polylines** (`Shape::polygon`, `Shape::Polyline`) evaluated directly in the fragment shader with zero vertex-count cap
 - **Full CSS `mix-blend-mode` parity + `Additive`** (`BlendMode`): all 16 W3C Compositing & Blending Level 1 separable and non-separable HSL modes plus `Additive`, with zero-copy hardware fast paths and bounded backdrop-copy batching across every render path
 - **Transparent window compositing** (`RendererConfig::transparent`, `AppLoop::transparent`) with premultiplied alpha negotiation across Metal, Wayland, X11, and WebGPU
+- **Host-embedded rendering & shared GPU resources** (`PlatformBackend`, `Renderer::with_platform_backend`, `SharedGpuResources`, `CompositorBuilder::shared`): embed Lumina inside game engines, DAW plugins (VST3/CLAP), or custom `raw-window-handle` hosts with cursor, IME, resize negotiation, and redraw wakeups, and share compiled pipelines, glyph atlases, and baseline font databases across N compositors on one `wgpu::Device`
 - **HDR support** for OLED and wide-gamut displays
 - **120fps+ rendering** with proper frame pacing
 

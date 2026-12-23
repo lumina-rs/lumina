@@ -1495,18 +1495,18 @@ impl Compositor {
             .text
             .glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         let color_atlas_gen = resources
             .text
             .color_glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources
             .text
             .sdf_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 
@@ -1611,18 +1611,18 @@ impl Compositor {
             .text
             .glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         let color_atlas_gen = resources
             .text
             .color_glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources
             .text
             .sdf_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 
@@ -1750,18 +1750,18 @@ impl Compositor {
             .text
             .glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         let color_atlas_gen = resources
             .text
             .color_glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources
             .text
             .sdf_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 

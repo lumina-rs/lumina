@@ -263,6 +263,26 @@ impl DualFilterPipeline {
         }
     }
 
+    /// Shares compiled GPU pipelines, layouts, and sampler with isolated
+    /// per-compositor pyramids, uniform pool, and bind-group cache.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            downsample_pipeline: self.downsample_pipeline.clone(),
+            downsample_pipeline_gamma: self.downsample_pipeline_gamma.clone(),
+            downsample_pipeline_raw: self.downsample_pipeline_raw.clone(),
+            upsample_pipeline: self.upsample_pipeline.clone(),
+            upsample_pipeline_gamma: self.upsample_pipeline_gamma.clone(),
+            upsample_pipeline_raw: self.upsample_pipeline_raw.clone(),
+            uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
+            texture_bind_group_layout: self.texture_bind_group_layout.clone(),
+            sampler: self.sampler.clone(),
+            target_format: self.target_format,
+            pyramids: RefCell::new(Vec::new()),
+            uniform_pool: super::UniformSlotPool::default(),
+            source_bind_groups: ViewBindGroupPool::new(32),
+        }
+    }
+
     /// Rewinds the per-frame uniform slot pool at the start of a new submission epoch.
     pub(crate) fn reset_uniform_pool(&self) {
         self.uniform_pool.reset();

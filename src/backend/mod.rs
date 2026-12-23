@@ -178,6 +178,7 @@ mod image_resolve;
 pub mod material_config;
 pub mod materials;
 pub mod pipelines;
+pub mod platform_backend;
 pub mod polygon_buffer;
 #[cfg(feature = "raster-images")]
 mod raster_decode;
@@ -191,6 +192,7 @@ pub(crate) mod staging;
 pub mod style_buffer;
 mod table_rows;
 pub mod textures;
+pub(crate) mod window_driver;
 
 mod renderer;
 
@@ -215,6 +217,9 @@ pub use material_config::{MaterialBorder, MaterialConfig, MaterialGradient, Mate
 pub use materials::{
     DisplacementShape, GlassVariant, LightingMode, Material, MaterialCache, MaterialError,
     QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,
+};
+pub use platform_backend::{
+    PlatformBackend, PlatformCapabilities, PlatformError, PlatformOutputReport,
 };
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 #[cfg(feature = "raster-images")]

@@ -519,19 +519,19 @@ impl Compositor {
             .text
             .glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         #[cfg(feature = "text")]
         let color_atlas_gen = resources
             .text
             .color_glyph_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
         #[cfg(feature = "text-sdf")]
         let sdf_atlas_gen = resources
             .text
             .sdf_atlas
             .as_ref()
-            .map_or(0, |a| a.generation());
+            .map_or(0, |a| a.with(|atlas| atlas.generation()));
 
         for batch_ref in &batches {
             #[cfg(feature = "text")]

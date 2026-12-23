@@ -93,6 +93,8 @@ pub struct CompositorBuilder {
     sdf_atlas_max_size: u32,
     /// Whether to enable feedback effects (trails, tunnels, warp).
     enable_feedback: bool,
+    /// Optional device-shared pipelines and glyph atlases.
+    shared: Option<crate::compositor::SharedGpuResources>,
 }
 
 /// Default buffer capacity for quad instances (1024 quads)
@@ -157,6 +159,7 @@ impl CompositorBuilder {
             },
             sdf_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
             enable_feedback: false,
+            shared: None,
         }
     }
 
@@ -523,6 +526,19 @@ impl CompositorBuilder {
         self.enable_feedback
     }
 
+    /// Attaches a [`SharedGpuResources`](crate::compositor::SharedGpuResources)
+    /// pool so this compositor reuses compiled pipelines, glyph atlases, and
+    /// the baseline font database instead of allocating its own.
+    ///
+    /// Sharing is opt-in and explicit: `resources.surface_format()` must match
+    /// the `surface_format` passed to [`build`](Self::build), or `build`
+    /// returns [`CompositorError::IncompatibleSharedFormat`].
+    #[must_use]
+    pub fn shared(mut self, resources: &crate::compositor::SharedGpuResources) -> Self {
+        self.shared = Some(resources.clone());
+        self
+    }
+
     /// Builds the compositor with the configured settings.
     ///
     /// This compiles the specified pipelines (unless [`skip_prewarm()`](Self::skip_prewarm)
@@ -583,6 +599,7 @@ impl CompositorBuilder {
             self.color_glyph_atlas_max_size,
             self.sdf_atlas_max_size,
             self.enable_feedback,
+            self.shared,
             #[cfg(feature = "text")]
             prebuilt_text_renderer,
         )?;

@@ -699,6 +699,18 @@ impl GlyphPipelineCommon {
     pub(crate) fn cached_count(&self) -> usize {
         self.atlas_bind_group.len()
     }
+
+    /// Clones immutable GPU handles (`vertex_buffer`, layout, sampler) while
+    /// giving the returned instance a fresh bind-group cache slot.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            vertex_buffer: self.vertex_buffer.clone(),
+            atlas_bind_group_layout: self.atlas_bind_group_layout.clone(),
+            sampler: self.sampler.clone(),
+            atlas_bind_group: view_bind_group::ViewBindGroup::default(),
+            atlas_bind_group_label: self.atlas_bind_group_label,
+        }
+    }
 }
 
 /// Instanced unit-quad render pipeline for glyph shaders (`vs_main` + `fs_entry`).
