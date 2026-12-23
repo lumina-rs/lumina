@@ -62,6 +62,8 @@ struct BufferCacheKey {
     font_size_bits: u32,
     /// Line height as bits.
     line_height_bits: u32,
+    /// Letter spacing as bits (normalized so -0.0 and +0.0 share a slot).
+    letter_spacing_bits: u32,
     /// Scale factor as bits (cache is invalidated on scale change).
     scale_bits: u32,
     /// Hash of font family name (0 = default font).
@@ -139,6 +141,7 @@ impl BufferCacheKey {
             content,
             font_size,
             line_height,
+            0.0,
             scale,
             None,
             None,
@@ -150,10 +153,12 @@ impl BufferCacheKey {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_family(
         content: &str,
         font_size: f32,
         line_height: f32,
+        letter_spacing: f32,
         scale: f32,
         font_family: Option<&str>,
         font_weight: Option<u16>,
@@ -192,10 +197,17 @@ impl BufferCacheKey {
             sh.finish()
         };
 
+        let letter_spacing_bits = if letter_spacing == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            letter_spacing.to_bits()
+        };
+
         Self {
             content_hash: hasher.finish(),
             font_size_bits: font_size.to_bits(),
             line_height_bits: line_height.to_bits(),
+            letter_spacing_bits,
             scale_bits: scale.to_bits(),
             font_family_hash,
             font_weight: font_weight.unwrap_or(0),
@@ -396,6 +408,7 @@ pub struct TextRun<'a> {
     text: &'a str,
     font_size: f32,
     line_height: f32,
+    letter_spacing: f32,
     max_width: Option<f32>,
     font_family: Option<&'a str>,
     font_weight: Option<u16>,
@@ -416,6 +429,7 @@ impl<'a> TextRun<'a> {
             text,
             font_size,
             line_height,
+            letter_spacing: 0.0,
             max_width: None,
             font_family: None,
             font_weight: None,
@@ -426,6 +440,16 @@ impl<'a> TextRun<'a> {
             direction: None,
             align: None,
         }
+    }
+
+    /// Sets run-level letter spacing (tracking) in logical pixels.
+    ///
+    /// Applied during shaping so line wrapping, alignment, truncation, cursor
+    /// positions, and selection rectangles match rendered glyphs.
+    #[inline]
+    pub const fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
+        self
     }
 
     /// Constrains layout to a maximum width in logical pixels (enables wrapping
@@ -556,6 +580,7 @@ struct RunSpec<'a> {
     spans: &'a [crate::api::StyledSpan],
     font_size: f32,
     line_height: f32,
+    letter_spacing: f32,
     font_family: Option<&'a str>,
     font_weight: Option<u16>,
     font_style: Option<crate::api::FontStyle>,
@@ -570,6 +595,7 @@ impl RunSpec<'_> {
             self.text,
             self.font_size,
             self.line_height,
+            self.letter_spacing,
             scale,
             self.font_family,
             self.font_weight,
@@ -1286,6 +1312,7 @@ impl TextRenderer {
         spans: &[crate::api::StyledSpan],
         font_size: f32,
         line_height: f32,
+        letter_spacing: f32,
         max_width: Option<f32>,
         font_family: Option<&str>,
         font_weight: Option<u16>,
@@ -1300,6 +1327,7 @@ impl TextRenderer {
             spans,
             font_size,
             line_height,
+            letter_spacing,
             font_family,
             font_weight,
             font_style,
@@ -1385,6 +1413,10 @@ impl TextRenderer {
             });
         }
 
+        if run.letter_spacing != 0.0 && run.font_size > 0.0 {
+            attrs = attrs.letter_spacing(run.letter_spacing / run.font_size);
+        }
+
         let family = self.effective_family(run.font_family);
         if let Some(features) = self.resolve_font_features(family, run.font_features) {
             attrs = attrs.font_features(features);
@@ -1432,18 +1464,26 @@ impl TextRenderer {
                             self.scale_factor,
                         ));
                     }
-                    if let Some(ls) = span_style.letter_spacing
+                    if let Some(ls) = span_style.letter_spacing {
+                        if effective_size > 0.0 {
+                            span_attrs = span_attrs.letter_spacing(ls / effective_size);
+                        }
+                    } else if run.letter_spacing != 0.0
+                        && span_style.font_size.is_some()
                         && effective_size > 0.0
                     {
-                        span_attrs = span_attrs.letter_spacing(ls / effective_size);
+                        span_attrs = span_attrs.letter_spacing(run.letter_spacing / effective_size);
                     }
                     if span_style.font_features.is_some() || span_style.font_family.is_some() {
                         let eff_fam = self.effective_family(
                             span_style.font_family.as_deref().or(run.font_family),
                         );
-                        let feats = span_style.font_features.as_ref().or(run.font_features);
+                        let merged = crate::api::text_content::merge_font_features(
+                            run.font_features,
+                            span_style.font_features.as_ref(),
+                        );
                         let resolved_feats = self
-                            .resolve_font_features(eff_fam, feats)
+                            .resolve_font_features(eff_fam, merged.as_deref())
                             .unwrap_or_default();
                         span_attrs = span_attrs.font_features(resolved_feats);
                     }
@@ -1581,6 +1621,7 @@ impl TextRenderer {
             run.spans,
             run.font_size,
             run.line_height,
+            run.letter_spacing,
             run.max_width,
             run.font_family,
             run.font_weight,
@@ -1696,6 +1737,7 @@ impl TextRenderer {
             spans,
             font_size,
             line_height,
+            0.0,
             max_width,
             None,
             None,
@@ -1826,11 +1868,39 @@ impl TextMeasurer for TextRenderer {
         font_style: Option<crate::api::FontStyle>,
         font_features: Option<&crate::api::FontFeatures>,
     ) -> (f32, f32) {
+        self.measure_text_styled(
+            text,
+            spans,
+            font_size,
+            line_height,
+            max_width,
+            font_weight,
+            font_family,
+            font_style,
+            font_features,
+            0.0,
+        )
+    }
+
+    fn measure_text_styled(
+        &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
+        font_size: f32,
+        line_height: f32,
+        max_width: Option<f32>,
+        font_weight: Option<u16>,
+        font_family: Option<&str>,
+        font_style: Option<crate::api::FontStyle>,
+        font_features: Option<&crate::api::FontFeatures>,
+        letter_spacing: f32,
+    ) -> (f32, f32) {
         let run = RunSpec {
             text,
             spans,
             font_size,
             line_height,
+            letter_spacing,
             font_family,
             font_weight,
             font_style,

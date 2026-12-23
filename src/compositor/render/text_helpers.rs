@@ -221,7 +221,7 @@ pub(crate) fn accumulate_text_instances(
     let skipped_before = text_renderer.skipped_glyphs();
     let degraded_before = text_renderer.degraded_glyphs();
     if let Some(mut style) = text.style {
-        style.letter_spacing = text.letter_spacing;
+        style.letter_spacing = 0.0;
         let color_gen = color_atlas.as_deref().map_or(0, |a| a.generation());
         let prepared = text_renderer.prepare_buffer_rich_styled(
             &buffer,
@@ -281,7 +281,7 @@ pub(crate) fn accumulate_text_instances(
             queue,
             cache_origin,
             cache_color,
-            crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
+            crate::text::TextPrepareOptions::new(),
             &resolved,
         );
 
@@ -470,7 +470,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         queue,
         cache_origin,
         cache_color,
-        crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
+        crate::text::TextPrepareOptions::new(),
         &resolved,
     );
 
@@ -906,6 +906,7 @@ pub(crate) fn create_buffer_for_overflow(
     spans: &[crate::api::StyledSpan],
     font_size: f32,
     line_height: f32,
+    letter_spacing: f32,
     max_width: Option<f32>,
     overflow: crate::api::TextOverflow,
     font_family: Option<&str>,
@@ -943,6 +944,7 @@ pub(crate) fn create_buffer_for_overflow(
         spans,
         font_size,
         line_height,
+        letter_spacing,
         width,
         font_family,
         font_weight,
@@ -991,6 +993,7 @@ pub(crate) fn create_sdf_text_buffer(
         &scaled_spans,
         base_size,
         text.line_height * layout_scale,
+        text.letter_spacing * layout_scale,
         text.max_width.map(|w| w * layout_scale),
         text.overflow,
         text.font_family.as_deref(),
@@ -1048,7 +1051,7 @@ pub(crate) fn sdf_text_instances(
     let buffer = create_sdf_text_buffer(text_renderer, text, font_size);
     let prepared = match text.style {
         Some(mut style) => {
-            style.letter_spacing = text.letter_spacing;
+            style.letter_spacing = 0.0;
             text_renderer.prepare_buffer_sdf_styled_with_color(
                 &buffer,
                 sdf_atlas,
@@ -1068,7 +1071,7 @@ pub(crate) fn sdf_text_instances(
             queue,
             text.position,
             font_size,
-            text.letter_spacing,
+            0.0,
             text.color.alpha(),
         ),
     };
@@ -1176,6 +1179,7 @@ pub(crate) fn create_text_buffer(
         &text.spans,
         text.font_size,
         text.line_height,
+        text.letter_spacing,
         text.max_width,
         text.overflow,
         text.font_family.as_deref(),
@@ -1930,6 +1934,100 @@ mod sdf_placement_tests {
                     after.position
                 );
             }
+        }
+    }
+
+    #[test]
+    fn queued_tracked_text_matches_between_sdf_raster_and_hit_rows() {
+        let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(16, 16).software()))
+            .expect("software GPU for the SDF atlas");
+        let mut renderer = TextRenderer::new();
+        let mut atlas = SdfAtlas::new(ctx.device(), 512, 2048);
+        let generator = SdfGenerator::new();
+        let spacing = 2.0;
+
+        let mut compositor = Compositor::create_empty(400, 200, 1.0);
+        compositor
+            .text("Sharp ness")
+            .at(24.25, 40.5)
+            .size(28.0)
+            .line_height(33.6)
+            .letter_spacing(spacing)
+            .scalable()
+            .queue();
+        let tracked = compositor.state.text.queued_text[0].clone();
+
+        let mut compositor0 = Compositor::create_empty(400, 200, 1.0);
+        compositor0
+            .text("Sharp ness")
+            .at(24.25, 40.5)
+            .size(28.0)
+            .line_height(33.6)
+            .scalable()
+            .queue();
+        let untracked = compositor0.state.text.queued_text[0].clone();
+
+        // Hit-test stops move in lockstep with shaped tracking (byte 6 = 'n' moves +12 px).
+        let buf0 = create_text_buffer(&mut renderer, &untracked);
+        let buf2 = create_text_buffer(&mut renderer, &tracked);
+        let rows0 = super::hit_rows_with_bounds(&buf0, 1.0);
+        let rows2 = super::hit_rows_with_bounds(&buf2, 1.0);
+        let x_for = |rows: &super::HitRowsWithBounds, byte: usize| {
+            rows.rows[0]
+                .iter()
+                .find(|(_, b)| *b == byte)
+                .map(|(x, _)| *x)
+                .expect("stop")
+        };
+        assert!(
+            ((x_for(&rows2, 6) - x_for(&rows0, 6)) - 12.0).abs() < 0.05,
+            "hit stop at byte 6 should shift +12 px, got {}",
+            x_for(&rows2, 6) - x_for(&rows0, 6)
+        );
+
+        // SDF buffer shaped with tracked spacing matches raster buffer glyph positions
+        // when prepared with post-shaping spacing = 0.0 (no double tracking).
+        let sdf_buf = create_sdf_text_buffer(&mut renderer, &tracked, tracked.font_size);
+        let sdf_glyphs = renderer.prepare_buffer_sdf(
+            &sdf_buf,
+            &mut atlas,
+            &generator,
+            ctx.queue(),
+            tracked.position,
+            tracked.font_size,
+            0.0,
+        );
+        let raster_pens: Vec<_> = buf2
+            .layout_runs()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .filter_map(|glyph| {
+                        let key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
+                        atlas.get(&key)?;
+                        let pen = [
+                            glyph.x + glyph.font_size * glyph.x_offset,
+                            run.line_y + glyph.y - glyph.font_size * glyph.y_offset,
+                        ];
+                        Some((key, pen))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(sdf_glyphs.len(), 9, "nine letters draw, space does not");
+        assert_eq!(sdf_glyphs.len(), raster_pens.len());
+        for (glyph, (key, pen)) in sdf_glyphs.iter().zip(&raster_pens) {
+            let bounds = atlas.get(key).expect("generated").metrics.plane_bounds;
+            let want = [
+                tracked.position[0] + pen[0] + bounds.left * tracked.font_size,
+                tracked.position[1] + pen[1] - bounds.top * tracked.font_size,
+            ];
+            assert!(
+                (glyph.position[0] - want[0]).abs() < 0.05
+                    && (glyph.position[1] - want[1]).abs() < 0.05,
+                "tracked SDF glyph corner {:?} diverged from tracked raster pen {want:?}",
+                glyph.position
+            );
         }
     }
 }

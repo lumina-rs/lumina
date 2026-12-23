@@ -242,6 +242,14 @@ impl Style {
             .map_or_else(crate::api::TextMetricOverrides::default, |i| i.typography)
     }
 
+    /// Returns the inheritable OpenType font features set directly on this style.
+    #[inline]
+    pub fn inherited_font_features(&self) -> Option<&crate::api::FontFeatures> {
+        self.insets
+            .as_deref()
+            .and_then(|i| i.font_features.as_deref())
+    }
+
     #[inline]
     pub(super) fn typography_mut(&mut self) -> &mut crate::api::TextMetricOverrides {
         &mut self.insets_mut().typography

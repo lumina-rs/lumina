@@ -143,6 +143,7 @@ pub(super) fn hash_traversal_context(
     inherited_text_color: Option<crate::api::Color>,
     inherited_font_family: Option<&str>,
     inherited_typography: crate::api::TextMetricOverrides,
+    inherited_font_features: Option<&crate::api::FontFeatures>,
 ) -> u64 {
     use std::mem::discriminant;
 
@@ -251,6 +252,7 @@ pub(super) fn hash_traversal_context(
     // changing any of them must invalidate the fragment.
     inherited_font_family.hash(&mut hasher);
     inherited_typography.hash_fields(&mut hasher);
+    inherited_font_features.hash(&mut hasher);
 
     hasher.finish()
 }
@@ -825,6 +827,7 @@ mod tests {
             None,
             None,
             TextMetricOverrides::default(),
+            None,
         );
         let cam_a = hash_traversal_context(
             None,
@@ -845,6 +848,7 @@ mod tests {
             None,
             None,
             TextMetricOverrides::default(),
+            None,
         );
         let cam_b = hash_traversal_context(
             None,
@@ -865,6 +869,7 @@ mod tests {
             None,
             None,
             TextMetricOverrides::default(),
+            None,
         );
         // A cached fragment bakes the camera its quads were emitted under;
         // declaring, moving, or removing an ancestor camera must miss.
@@ -896,6 +901,7 @@ mod tests {
             None,
             None,
             crate::api::TextMetricOverrides::default(),
+            None,
         );
         let with_a = hash_traversal_context(
             None,
@@ -913,6 +919,7 @@ mod tests {
             None,
             None,
             crate::api::TextMetricOverrides::default(),
+            None,
         );
         let with_b = hash_traversal_context(
             None,
@@ -930,6 +937,7 @@ mod tests {
             None,
             None,
             crate::api::TextMetricOverrides::default(),
+            None,
         );
 
         // Gaining a filter, and changing its chain, both shift the hash — so a
@@ -955,6 +963,7 @@ mod tests {
                 None,
                 None,
                 crate::api::TextMetricOverrides::default(),
+                None,
             ),
             "stable for an unchanged region"
         );
@@ -983,6 +992,7 @@ mod tests {
             None,
             None,
             crate::api::TextMetricOverrides::default(),
+            None,
         );
         let inline = hash_traversal_context(
             None,
@@ -1000,6 +1010,7 @@ mod tests {
             None,
             None,
             crate::api::TextMetricOverrides::default(),
+            None,
         );
         assert_ne!(layered, inline);
     }
@@ -1026,6 +1037,7 @@ mod tests {
                 None,
                 None,
                 crate::api::TextMetricOverrides::default(),
+                None,
             )
         };
         assert_ne!(on(None), on(Some([1.0; 3])));
@@ -1056,6 +1068,7 @@ mod tests {
                 color,
                 None,
                 crate::api::TextMetricOverrides::default(),
+                None,
             )
         };
         assert_ne!(with_color(None), with_color(Some(Color::WHITE)));
@@ -1091,6 +1104,7 @@ mod tests {
                 None,
                 family,
                 crate::api::TextMetricOverrides::default(),
+                None,
             )
         };
         assert_ne!(with_family(None), with_family(Some("Inter")));
@@ -1099,6 +1113,41 @@ mod tests {
             with_family(Some("JetBrains Mono"))
         );
         assert_eq!(with_family(Some("Inter")), with_family(Some("Inter")));
+    }
+
+    /// A keyed view's cached text bakes in inherited OpenType font features.
+    #[test]
+    fn context_hash_tracks_inherited_font_features() {
+        use crate::api::FontFeatures;
+        use crate::layout::types::ScrollContent::Layered;
+
+        let with_feats = |feats: Option<&FontFeatures>| {
+            hash_traversal_context(
+                None,
+                None,
+                &[],
+                None,
+                None,
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                Layered,
+                None,
+                None,
+                None,
+                crate::api::TextMetricOverrides::default(),
+                feats,
+            )
+        };
+        let empty = FontFeatures::new();
+        let tnum = FontFeatures::new().tabular_figures();
+        let smcp = FontFeatures::new().small_caps();
+        assert_ne!(with_feats(None), with_feats(Some(&tnum)));
+        assert_ne!(with_feats(None), with_feats(Some(&empty)));
+        assert_ne!(with_feats(Some(&tnum)), with_feats(Some(&smcp)));
+        assert_eq!(with_feats(Some(&tnum)), with_feats(Some(&tnum)));
     }
 
     /// A keyed view's cached text bakes in the typography inherited from its ancestors.
@@ -1124,6 +1173,7 @@ mod tests {
                 None,
                 None,
                 typo,
+                None,
             )
         };
         let empty = TextMetricOverrides::default();
@@ -1164,6 +1214,7 @@ mod tests {
                 None,
                 None,
                 crate::api::TextMetricOverrides::default(),
+                None,
             )
         };
         assert_ne!(at(0.0), at(0.5));
@@ -1192,6 +1243,7 @@ mod tests {
                 None,
                 None,
                 crate::api::TextMetricOverrides::default(),
+                None,
             )
         };
         assert_ne!(with_vp(None), with_vp(Some([0.0, 0.0, 200.0, 100.0])));
@@ -1228,6 +1280,7 @@ mod tests {
                 None,
                 None,
                 crate::api::TextMetricOverrides::default(),
+                None,
             )
         };
         assert_ne!(at_z(20.0), at_z(40.0));

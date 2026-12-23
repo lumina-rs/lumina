@@ -192,6 +192,155 @@ impl FontFeatures {
     pub fn is_empty(&self) -> bool {
         self.features.is_empty()
     }
+
+    /// Merges `overrides` on top of `self` tag-by-tag.
+    ///
+    /// Tags present in `self` are preserved unless `overrides` sets the same
+    /// tag, in which case `overrides`'s value wins. Duplicate tags within
+    /// either list resolve last-writer-wins.
+    pub fn merged_with(&self, overrides: &FontFeatures) -> FontFeatures {
+        let mut merged: Vec<FontFeature> =
+            Vec::with_capacity(self.features.len() + overrides.features.len());
+        for &feat in self.features.iter().chain(overrides.features.iter()) {
+            if let Some(existing) = merged.iter_mut().find(|f| f.tag == feat.tag) {
+                existing.value = feat.value;
+            } else {
+                merged.push(feat);
+            }
+        }
+        FontFeatures { features: merged }
+    }
+}
+
+/// Resolves an inherited + local pair of optional [`FontFeatures`] without
+/// allocating unless both sides specify non-empty features.
+pub(crate) fn merge_font_features<'a>(
+    base: Option<&'a FontFeatures>,
+    overrides: Option<&'a FontFeatures>,
+) -> Option<std::borrow::Cow<'a, FontFeatures>> {
+    let base = base.filter(|f| !f.is_empty());
+    let overrides = overrides.filter(|f| !f.is_empty());
+    match (base, overrides) {
+        (None, None) => None,
+        (Some(b), None) => Some(std::borrow::Cow::Borrowed(b)),
+        (None, Some(o)) => Some(std::borrow::Cow::Borrowed(o)),
+        (Some(b), Some(o)) => Some(std::borrow::Cow::Owned(b.merged_with(o))),
+    }
+}
+
+#[cfg(feature = "serde")]
+mod font_features_serde {
+    use std::collections::BTreeMap;
+    use std::fmt;
+
+    use serde::de::{self, MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{FeatureTag, FontFeature, FontFeatures};
+
+    enum FeatureVal {
+        Bool(bool),
+        Int(u32),
+    }
+
+    impl<'de> Deserialize<'de> for FeatureVal {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ValVisitor;
+
+            impl Visitor<'_> for ValVisitor {
+                type Value = FeatureVal;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a boolean or non-negative integer OpenType feature value")
+                }
+
+                fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                    Ok(FeatureVal::Bool(v))
+                }
+
+                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                    u32::try_from(v).map(FeatureVal::Int).map_err(|_| {
+                        E::custom(format!("OpenType feature value out of u32 range: {v}"))
+                    })
+                }
+
+                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                    u32::try_from(v).map(FeatureVal::Int).map_err(|_| {
+                        E::custom(format!("OpenType feature value must be non-negative: {v}"))
+                    })
+                }
+            }
+
+            deserializer.deserialize_any(ValVisitor)
+        }
+    }
+
+    fn parse_tag<E: de::Error>(s: &str) -> Result<FeatureTag, E> {
+        let bytes = s.as_bytes();
+        if bytes.len() != 4 || !bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+            return Err(E::custom(format!(
+                "invalid OpenType feature tag {s:?}: expected 4 printable ASCII bytes"
+            )));
+        }
+        Ok([bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
+    impl Serialize for FontFeatures {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut sorted: BTreeMap<String, u32> = BTreeMap::new();
+            for feat in &self.features {
+                let tag = String::from_utf8_lossy(&feat.tag).into_owned();
+                sorted.insert(tag, feat.value);
+            }
+            let mut map = serializer.serialize_map(Some(sorted.len()))?;
+            for (tag, val) in sorted {
+                match val {
+                    0 => map.serialize_entry(&tag, &false)?,
+                    1 => map.serialize_entry(&tag, &true)?,
+                    n => map.serialize_entry(&tag, &n)?,
+                }
+            }
+            map.end()
+        }
+    }
+
+    impl<'de> Deserialize<'de> for FontFeatures {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct FeaturesVisitor;
+
+            impl<'de> Visitor<'de> for FeaturesVisitor {
+                type Value = FontFeatures;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str(
+                        "a map of 4-character OpenType feature tags to booleans or integers",
+                    )
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut sorted: BTreeMap<FeatureTag, u32> = BTreeMap::new();
+                    while let Some((key, val)) = map.next_entry::<String, FeatureVal>()? {
+                        let tag = parse_tag(&key)?;
+                        let value = match val {
+                            FeatureVal::Bool(false) => 0,
+                            FeatureVal::Bool(true) => 1,
+                            FeatureVal::Int(n) => n,
+                        };
+                        sorted.insert(tag, value);
+                    }
+                    Ok(FontFeatures {
+                        features: sorted
+                            .into_iter()
+                            .map(|(tag, value)| FontFeature { tag, value })
+                            .collect(),
+                    })
+                }
+            }
+
+            deserializer.deserialize_map(FeaturesVisitor)
+        }
+    }
 }
 
 /// Text shadow configuration.
@@ -2637,6 +2786,57 @@ mod tests {
         let features = FontFeatures::new().tabular_figures();
         let tc = TextContent::new("123").font_features(features.clone());
         assert_eq!(tc.font_features, Some(features));
+    }
+
+    #[test]
+    fn font_features_merged_with_overrides_tag_by_tag() {
+        let base = FontFeatures::new()
+            .slashed_zero()
+            .enable(b"cv05")
+            .tabular_figures();
+        let over = FontFeatures::new().disable(b"cv05").set(b"ss01", 2);
+        let merged = base.merged_with(&over);
+        let find = |tag: &[u8; 4]| {
+            merged
+                .as_slice()
+                .iter()
+                .find(|f| &f.tag == tag)
+                .map(|f| f.value)
+        };
+        assert_eq!(find(b"zero"), Some(1));
+        assert_eq!(find(b"cv05"), Some(0));
+        assert_eq!(find(b"tnum"), Some(1));
+        assert_eq!(find(b"ss01"), Some(2));
+        assert_eq!(merged.as_slice().len(), 4);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn font_features_serde_roundtrip_and_validation() {
+        let features = FontFeatures::new()
+            .tabular_figures()
+            .disable_ligatures()
+            .set(b"salt", 2);
+        let json = serde_json::to_string(&features).expect("serialize");
+        // Deterministic sorted keys with bool for 0/1 and integer for >1.
+        assert_eq!(json, r#"{"liga":false,"salt":2,"tnum":true}"#);
+
+        let parsed: FontFeatures =
+            serde_json::from_str(r#"{"tnum":1,"liga":0,"cv11":true,"salt":2}"#)
+                .expect("deserialize mixed bool/int");
+        assert_eq!(
+            serde_json::to_string(&parsed).expect("re-serialize"),
+            r#"{"cv11":true,"liga":false,"salt":2,"tnum":true}"#
+        );
+
+        assert!(
+            serde_json::from_str::<FontFeatures>(r#"{"too_long":true}"#).is_err(),
+            "non-4-byte tag must fail"
+        );
+        assert!(
+            serde_json::from_str::<FontFeatures>(r#"{"tnum":-1}"#).is_err(),
+            "negative feature value must fail"
+        );
     }
 
     #[test]

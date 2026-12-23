@@ -10,32 +10,26 @@ use crate::api::text_content::{TextContent, TextOverflow};
 /// The width a run is shaped against.
 ///
 /// Layout decided whether the run fits its box; shaping follows that
-/// decision rather than re-deciding it by a rounding hair. cosmic-text
-/// shapes without tracking (the renderer spaces glyphs after), so the
-/// run's letter spacing comes out of every width handed to it. A run whose
-/// single-line width fits the content box — within the pixel layout
-/// rounding can take off a box — is shaped a pixel wider than it needs, so
-/// it neither wraps nor ellipsizes. One that does not is shaped at the
-/// content width with half a pixel of slack — a line that fills the box
-/// exactly must not break by rounding — so the modes that break or
-/// truncate do so at the box. Clip shapes at the text's own width — nothing
-/// breaks, the overflow is clipped at render time.
-pub(super) fn shaping_width(
-    tc: &TextContent,
-    intrinsic_width: f32,
-    content_width: f32,
-    letter_spacing: f32,
-) -> f32 {
+/// decision rather than re-deciding it by a rounding hair. Run-level letter
+/// spacing is applied during shaping, so `intrinsic_width` and `content_width`
+/// are already in the same tracked coordinate space. A run whose single-line
+/// width fits the content box — within the pixel layout rounding can take off
+/// a box — is shaped a pixel wider than it needs, so it neither wraps nor
+/// ellipsizes. One that does not is shaped at the content width with half a
+/// pixel of slack — a line that fills the box exactly must not break by
+/// rounding — so the modes that break or truncate do so at the box. Clip
+/// shapes at the text's own width — nothing breaks, the overflow is clipped at
+/// render time.
+pub(super) fn shaping_width(tc: &TextContent, intrinsic_width: f32, content_width: f32) -> f32 {
     match tc.overflow {
         TextOverflow::Clip => intrinsic_width,
         TextOverflow::Wrap { .. } | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis => {
-            let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, letter_spacing);
-            match breaking_width(tc, intrinsic_width, content_width, letter_spacing) {
+            match breaking_width(tc, intrinsic_width, content_width) {
                 Some(width) => width,
                 None if intrinsic_width + 1.0 > content_width => {
-                    intrinsic_width.max(content_width) - spacing + 1.0
+                    intrinsic_width.max(content_width) + 1.0
                 }
-                None => (content_width - spacing).max(0.0),
+                None => content_width.max(0.0),
             }
         }
     }
@@ -54,13 +48,11 @@ pub(super) fn aligned_width(
     measured_width: f32,
     intrinsic_width: f32,
     content_width: f32,
-    letter_spacing: f32,
 ) -> f32 {
     let ellipsized = matches!(
         tc.overflow,
         TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
-    ) && breaking_width(tc, intrinsic_width, content_width, letter_spacing)
-        .is_some();
+    ) && breaking_width(tc, intrinsic_width, content_width).is_some();
     if ellipsized {
         content_width
     } else {
@@ -68,22 +60,20 @@ pub(super) fn aligned_width(
     }
 }
 
-/// The width a run that overflows its content box breaks or truncates at,
-/// letter spacing taken out; `None` for a run that fits on one line within
-/// the pixel layout rounding can take off a box. The one fit decision the
-/// shaping width and the wrapped re-measurement both follow, so a run is
-/// never measured as wrapped and drawn as one line, or the reverse.
+/// The width a run that overflows its content box breaks or truncates at;
+/// `None` for a run that fits on one line within the pixel layout rounding can
+/// take off a box. The one fit decision the shaping width and the wrapped
+/// re-measurement both follow, so a run is never measured as wrapped and drawn
+/// as one line, or the reverse.
 pub(super) fn breaking_width(
-    tc: &TextContent,
+    _tc: &TextContent,
     intrinsic_width: f32,
     content_width: f32,
-    letter_spacing: f32,
 ) -> Option<f32> {
     if intrinsic_width <= content_width + 1.0 {
         return None;
     }
-    let spacing = super::tree_helpers::letter_spacing_extra(&tc.text, letter_spacing);
-    Some((content_width - spacing + 0.5).max(0.0))
+    Some((content_width + 0.5).max(0.0))
 }
 
 #[cfg(test)]
@@ -1761,5 +1751,97 @@ mod tests {
         assert!((heading.font_size - 16.0).abs() < 1e-4);
         assert_eq!(heading.font_weight, Some(FontWeight::SemiBold.to_value()));
         assert!((heading.letter_spacing - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn style_font_features_cascade_reset_and_merge_with_leaf() {
+        use crate::api::FontFeatures;
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .column()
+                    .font_features(FontFeatures::new().enable(b"cv11").enable(b"ss01")),
+            )
+            .child(View::new().key("plain").text("Inherited"))
+            .child(
+                View::new()
+                    .key("leaf-merge")
+                    .text("12345")
+                    .font_features(FontFeatures::new().tabular_figures().disable(b"ss01")),
+            )
+            .child(
+                View::new()
+                    .style(Style::new().font_features(FontFeatures::new()))
+                    .child(View::new().key("reset").text("Reset")),
+            );
+
+        let tree = make_tree_with_text(root, 400.0, 200.0);
+        let items = flat_text(&tree, None, true);
+        let find = |text: &str| {
+            items
+                .iter()
+                .find(|t| t.text == text)
+                .unwrap_or_else(|| panic!("missing text item {text:?}"))
+        };
+
+        assert_eq!(
+            find("Inherited").font_features,
+            Some(FontFeatures::new().enable(b"cv11").enable(b"ss01")),
+            "leaf inherits ancestor Style::font_features"
+        );
+        let merged = find("12345")
+            .font_features
+            .as_ref()
+            .expect("merged features");
+        let val = |tag: &[u8; 4]| {
+            merged
+                .as_slice()
+                .iter()
+                .find(|f| &f.tag == tag)
+                .map(|f| f.value)
+        };
+        assert_eq!(val(b"cv11"), Some(1), "ancestor tag preserved");
+        assert_eq!(val(b"ss01"), Some(0), "leaf disables ancestor tag");
+        assert_eq!(val(b"tnum"), Some(1), "leaf adds tabular figures");
+
+        assert_eq!(
+            find("Reset").font_features,
+            None,
+            "empty Style::font_features resets subtree back to family defaults"
+        );
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn wrapped_tracked_paragraph_wraps_per_line_not_per_paragraph() {
+        let mut renderer = crate::text::TextRenderer::new();
+        let paragraph =
+            "The quick brown fox jumps over the lazy dog and keeps running along the ridge";
+        let root = View::new().style(Style::new().column().width(220.0)).child(
+            View::new()
+                .key("tracked")
+                .text(paragraph)
+                .font_size(14.0)
+                .line_height(20.0)
+                .letter_spacing(1.5)
+                .text_overflow(TextOverflow::Wrap { max_lines: None }),
+        );
+
+        let mut tree = ViewTree::new(root).expect("tree");
+        tree.compute_layout_with_text(220.0, 600.0, &mut renderer)
+            .expect("layout");
+
+        let id = tree.find_view_by_key("tracked").expect("id");
+        let bounds = tree.get_bounds(id).expect("bounds");
+        let lines = (bounds.height / 20.0).round() as usize;
+        // 75 chars × 1.5 px tracking = 112.5 px of total tracking across the paragraph.
+        // Previously subtracting total tracking from one line's 220 px width forced
+        // tiny ~107 px lines (7+ lines); per-line shaped tracking fits in 3–5 lines.
+        assert!(
+            (3..=5).contains(&lines),
+            "tracked paragraph in 220px box should wrap cleanly in 3..=5 lines, got {lines} (height={})",
+            bounds.height
+        );
     }
 }

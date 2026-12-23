@@ -1184,6 +1184,22 @@ impl Style {
         self
     }
 
+    /// Sets inheritable OpenType font features for this view's text and its
+    /// descendants.
+    ///
+    /// Like CSS `font-feature-settings` and [`font_family`](Self::font_family),
+    /// a descendant's `Style::font_features` replaces its parent's inherited
+    /// set (passing an empty [`FontFeatures`](crate::FontFeatures) resets the
+    /// subtree back to font-family defaults). Leaf
+    /// [`View::font_features`](crate::View::font_features) and
+    /// [`SpanStyle::font_features`](crate::SpanStyle::font_features) merge
+    /// tag-by-tag on top of the inherited set.
+    #[inline]
+    pub fn font_features(mut self, features: crate::api::FontFeatures) -> Self {
+        self.insets_mut().font_features = Some(std::sync::Arc::new(features));
+        self
+    }
+
     /// Sets an inheritable font size in logical pixels for this view's
     /// [`TextTier::Body`](crate::TextTier::Body) text and its descendants.
     ///

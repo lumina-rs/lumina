@@ -46,6 +46,8 @@ pub enum NodeContext {
         font_style: Option<crate::api::FontStyle>,
         /// OpenType font features, or `None` for font defaults.
         font_features: Option<crate::api::FontFeatures>,
+        /// Run-level letter spacing (tracking) in logical pixels.
+        letter_spacing: f32,
     },
 }
 
@@ -269,6 +271,7 @@ impl Layout {
                             font_family,
                             font_style,
                             font_features,
+                            letter_spacing,
                         }) = node_context
                         else {
                             // No context or non-text node - return zero size
@@ -296,11 +299,12 @@ impl Layout {
                         let ff = font_family.as_deref();
                         let fs = *font_style;
                         let feats = font_features.as_ref();
+                        let ls = *letter_spacing;
                         let mut do_measure = |w_opt| {
-                            if spans.is_empty() && fs.is_none() && feats.is_none() {
+                            if spans.is_empty() && fs.is_none() && feats.is_none() && ls == 0.0 {
                                 measurer.measure_text(text, *font_size, *line_height, w_opt, fw, ff)
                             } else {
-                                measurer.measure_rich_text(
+                                measurer.measure_text_styled(
                                     text,
                                     spans,
                                     *font_size,
@@ -310,6 +314,7 @@ impl Layout {
                                     ff,
                                     fs,
                                     feats,
+                                    ls,
                                 )
                             }
                         };

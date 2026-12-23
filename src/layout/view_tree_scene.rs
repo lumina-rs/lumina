@@ -272,6 +272,7 @@ fn walk(
             inherited_text_color: None,
             inherited_font_family: None,
             inherited_typography: crate::api::TextMetricOverrides::default(),
+            inherited_font_features: None,
             paper: None,
             scroll_key: None,
             apply_transform,
@@ -563,6 +564,7 @@ pub(super) fn generate_scoped_fragment(
             inherited_text_color: None,
             inherited_font_family: None,
             inherited_typography: crate::api::TextMetricOverrides::default(),
+            inherited_font_features: None,
             paper: None,
             scroll_key: None,
             apply_transform,
@@ -913,6 +915,10 @@ fn generate_clipped_scene_recursive<'a>(
     let child_typography = ctx
         .inherited_typography
         .merge(view.style.inherited_text_metrics());
+    let child_font_features = view
+        .style
+        .inherited_font_features()
+        .or(ctx.inherited_font_features);
     if skipped_self {
         let child_font_family = view
             .style
@@ -939,6 +945,7 @@ fn generate_clipped_scene_recursive<'a>(
                     inherited_text_color: entered.child_text_color,
                     inherited_font_family: child_font_family,
                     inherited_typography: child_typography,
+                    inherited_font_features: child_font_features,
                     paper: entered.paper,
                     scroll_key: None,
                     apply_transform: ctx.apply_transform,
@@ -996,6 +1003,7 @@ fn generate_clipped_scene_recursive<'a>(
                     .as_deref()
                     .or(ctx.inherited_font_family),
                 inherited_typography: child_typography,
+                inherited_font_features: child_font_features,
                 paper: entered.paper,
                 scroll_key: entered.child_scroll_key.as_ref().or(ctx.scroll_key),
                 apply_transform: ctx.apply_transform,
@@ -1098,6 +1106,10 @@ fn enter_scene_node<'a>(
     let effective_typography = ctx
         .inherited_typography
         .merge(view.style.inherited_text_metrics());
+    let effective_font_features = view
+        .style
+        .inherited_font_features()
+        .or(ctx.inherited_font_features);
     let paper_beneath = ctx.paper;
     let current_scroll_key = ctx.scroll_key;
     let apply_transform = ctx.apply_transform;
@@ -1596,6 +1608,7 @@ fn enter_scene_node<'a>(
             inherited_text_color,
             effective_font_family,
             effective_typography,
+            effective_font_features,
             paper,
             current_clip,
             current_scroll_key,
@@ -1790,6 +1803,7 @@ fn try_replay_scene_fragment(
         ctx.inherited_text_color,
         ctx.inherited_font_family,
         ctx.inherited_typography,
+        ctx.inherited_font_features,
     );
 
     if (x, y) != cached.position
@@ -1889,6 +1903,7 @@ fn emit_node_text(
     inherited_text_color: Option<Color>,
     effective_font_family: Option<&str>,
     effective_typography: crate::api::TextMetricOverrides,
+    effective_font_features: Option<&crate::api::FontFeatures>,
     paper: Option<[f32; 3]>,
     current_clip: Option<[f32; 4]>,
     current_scroll_key: Option<&std::sync::Arc<str>>,
@@ -1922,19 +1937,14 @@ fn emit_node_text(
         text_width_base,
         intrinsic_width_base,
         content_width_base,
-        metrics.letter_spacing,
     ) * geom.accumulated_scale;
     let text_height = text_height_base * geom.accumulated_scale;
 
     let resolved_dir = tree.resolved_direction(view.id());
     let resolved_align = tc.resolved_align(&view.style);
-    let breaks_box = super::view_tree_text::breaking_width(
-        tc,
-        intrinsic_width_base,
-        content_width_base,
-        metrics.letter_spacing,
-    )
-    .is_some();
+    let breaks_box =
+        super::view_tree_text::breaking_width(tc, intrinsic_width_base, content_width_base)
+            .is_some();
     let is_multi_line_wrap = matches!(tc.overflow, TextOverflow::Wrap { .. })
         && (breaks_box || tc.text.contains(['\n', '\r']));
     let is_ellipsized = matches!(
@@ -2060,12 +2070,8 @@ fn emit_node_text(
         None => current_clip,
     };
 
-    let effective_width_base = super::view_tree_text::shaping_width(
-        tc,
-        intrinsic_width_base,
-        content_width_base,
-        metrics.letter_spacing,
-    );
+    let effective_width_base =
+        super::view_tree_text::shaping_width(tc, intrinsic_width_base, content_width_base);
 
     let resolved_color = effective_text_color
         .or(inherited_text_color)
@@ -2111,10 +2117,14 @@ fn emit_node_text(
             .font_family
             .clone()
             .or_else(|| effective_font_family.map(str::to_owned)),
-        letter_spacing: metrics.letter_spacing,
+        letter_spacing: metrics.letter_spacing * geom.scale,
         font_weight: metrics.weight.map(|w| w.to_value()),
         font_style: tc.style,
-        font_features: tc.font_features.clone(),
+        font_features: crate::api::text_content::merge_font_features(
+            effective_font_features,
+            tc.font_features.as_ref(),
+        )
+        .map(std::borrow::Cow::into_owned),
         render_layer: Default::default(),
         text_scale: geom.accumulated_scale,
         rotation: geom.total_rot,
@@ -2464,6 +2474,7 @@ fn exit_scene_node(
             ctx.inherited_text_color,
             ctx.inherited_font_family,
             ctx.inherited_typography,
+            ctx.inherited_font_features,
         );
 
         cache.insert(
@@ -2757,6 +2768,10 @@ fn walk_skipped_cached_scroll_subtree(
     let child_typography = ctx
         .inherited_typography
         .merge(view.style.inherited_text_metrics());
+    let child_font_features = view
+        .style
+        .inherited_font_features()
+        .or(ctx.inherited_font_features);
     let paper = super::paper::paper_over(&effective_style, ctx.paper);
 
     let child_scale = accumulated_scale * view.style.subtree_scale;
@@ -2806,6 +2821,7 @@ fn walk_skipped_cached_scroll_subtree(
                 inherited_text_color: child_text_color,
                 inherited_font_family: child_font_family,
                 inherited_typography: child_typography,
+                inherited_font_features: child_font_features,
                 paper,
                 scroll_key: None,
                 apply_transform: ctx.apply_transform,

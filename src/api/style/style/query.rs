@@ -322,6 +322,7 @@ impl Style {
         }
         self.font_family.as_deref().hash(hasher);
         self.inherited_text_metrics().hash_fields(hasher);
+        self.inherited_font_features().hash(hasher);
 
         // Materials
         self.material_id.hash(hasher);
@@ -563,6 +564,7 @@ impl Style {
         // view and its descendants.
         self.font_family.as_deref().hash(hasher);
         self.inherited_text_metrics().hash_fields(hasher);
+        self.inherited_font_features().hash(hasher);
     }
 }
 

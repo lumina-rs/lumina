@@ -454,7 +454,7 @@ impl Compositor {
                 queue,
                 text.position,
                 text.color.into(),
-                crate::text::TextPrepareOptions::new().letter_spacing(text.letter_spacing),
+                crate::text::TextPrepareOptions::new(),
                 &resolved,
             );
 
@@ -542,7 +542,7 @@ impl Compositor {
             let Some(mut style) = text.style else {
                 continue;
             };
-            style.letter_spacing = text.letter_spacing;
+            style.letter_spacing = 0.0;
             let resources = self
                 .resources
                 .as_mut()

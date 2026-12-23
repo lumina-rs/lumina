@@ -1450,6 +1450,7 @@ fn buffer_cache_key_differs_with_font_family() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         Some("Inter"),
         None,
@@ -1463,6 +1464,7 @@ fn buffer_cache_key_differs_with_font_family() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         Some("SF Pro"),
         None,
@@ -1482,6 +1484,7 @@ fn buffer_cache_key_none_family_matches_default() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1500,6 +1503,7 @@ fn buffer_cache_key_differs_with_font_weight() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1513,6 +1517,7 @@ fn buffer_cache_key_differs_with_font_weight() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         Some(700),
@@ -1532,6 +1537,7 @@ fn buffer_cache_key_differs_with_font_style() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1545,6 +1551,7 @@ fn buffer_cache_key_differs_with_font_style() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1564,6 +1571,7 @@ fn buffer_cache_key_italic_differs_from_oblique() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1577,6 +1585,7 @@ fn buffer_cache_key_italic_differs_from_oblique() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1596,6 +1605,7 @@ fn buffer_cache_key_none_style_matches_normal() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1609,6 +1619,7 @@ fn buffer_cache_key_none_style_matches_normal() {
         "Hello",
         16.0,
         20.0,
+        0.0,
         1.0,
         None,
         None,
@@ -1938,6 +1949,88 @@ fn set_family_default_features_invalidates_shaped_state() {
     assert!(
         renderer.family_default_features("Inter").is_none(),
         "an empty set removes the entry"
+    );
+}
+
+#[test]
+fn shaped_letter_spacing_aligns_glyphs_cursor_and_selection() {
+    let mut renderer = renderer_with_inter_only();
+    let text = "Hello world";
+    let unspaced = renderer.shape_buffer(&TextRun::new(text, 16.0, 20.0));
+    let spaced = renderer.shape_buffer(&TextRun::new(text, 16.0, 20.0).letter_spacing(2.0));
+
+    // Glyph k shifts right by k * 2.0 px during shaping itself.
+    let xs = |buf: &Buffer| -> Vec<f32> {
+        buf.layout_runs()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.x))
+            .collect()
+    };
+    let xs0 = xs(&unspaced);
+    let xs2 = xs(&spaced);
+    assert_eq!(xs0.len(), xs2.len());
+    for (idx, (&a, &b)) in xs0.iter().zip(&xs2).enumerate() {
+        assert!(
+            ((b - a) - idx as f32 * 2.0).abs() < 1e-2,
+            "glyph {idx} shifted by {}, expected {}",
+            b - a,
+            idx as f32 * 2.0
+        );
+    }
+
+    // Cursor position at byte 6 ('w') shifts by 6 * 2.0 = 12.0 px.
+    let (cx0, _, _) = renderer.get_cursor_pos(&unspaced, 6).expect("cursor 0");
+    let (cx2, _, _) = renderer.get_cursor_pos(&spaced, 6).expect("cursor 2");
+    assert!(
+        ((cx2 - cx0) - 12.0).abs() < 1e-2,
+        "cursor at byte 6 shifted by {}, expected 12.0",
+        cx2 - cx0
+    );
+
+    // Selection rect over "world" (bytes 6..11, 5 glyphs) widens by 5 * 2.0 = 10.0 px.
+    let r0 = renderer.get_selection_rects(&unspaced, 6, 11);
+    let r2 = renderer.get_selection_rects(&spaced, 6, 11);
+    assert_eq!(r0.len(), 1);
+    assert_eq!(r2.len(), 1);
+    assert!(
+        ((r2[0].0 - r0[0].0) - 12.0).abs() < 1e-2,
+        "selection start shifted by {}, expected 12.0",
+        r2[0].0 - r0[0].0
+    );
+    assert!(
+        ((r2[0].2 - r0[0].2) - 10.0).abs() < 1e-2,
+        "selection width grew by {}, expected 10.0",
+        r2[0].2 - r0[0].2
+    );
+}
+
+#[test]
+fn span_font_features_merge_with_run_features() {
+    let mut renderer = renderer_with_inter_only();
+    let run_feats = crate::api::FontFeatures::new().slashed_zero();
+    let span_feats = crate::api::FontFeatures::new().tabular_figures();
+    let spans = vec![crate::api::StyledSpan::new(
+        0..2,
+        crate::api::SpanStyle::new().font_features(span_feats),
+    )];
+    let merged_buf = renderer.shape_buffer(
+        &TextRun::new("01", 16.0, 20.0)
+            .font_features(&run_feats)
+            .spans(&spans),
+    );
+    let both = crate::api::FontFeatures::new()
+        .slashed_zero()
+        .tabular_figures();
+    let direct_buf = renderer.shape_buffer(&TextRun::new("01", 16.0, 20.0).font_features(&both));
+
+    let ids = |b: &Buffer| -> Vec<u16> {
+        b.layout_runs()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.glyph_id))
+            .collect()
+    };
+    assert_eq!(
+        ids(&merged_buf),
+        ids(&direct_buf),
+        "span font_features should merge onto run font_features rather than discarding slashed_zero"
     );
 }
 

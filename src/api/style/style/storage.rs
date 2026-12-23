@@ -354,6 +354,7 @@ pub(crate) struct StyleInsets {
     pub(crate) row_gap: Option<Resolved<Space>>,
     pub(crate) column_gap: Option<Resolved<Space>>,
     pub(crate) typography: crate::api::TextMetricOverrides,
+    pub(crate) font_features: Option<std::sync::Arc<crate::api::FontFeatures>>,
 }
 
 impl Default for StyleInsets {
@@ -370,6 +371,7 @@ impl Default for StyleInsets {
             row_gap: None,
             column_gap: None,
             typography: crate::api::TextMetricOverrides::default(),
+            font_features: None,
         }
     }
 }
