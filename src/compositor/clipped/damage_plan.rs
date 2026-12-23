@@ -1267,6 +1267,22 @@ impl Compositor {
             // group's quads, inner clips/masks, text, and backdrop_hash.
             backdrop_hash.hash(&mut h);
             filter_layer.region.chain.hash_params(&mut h);
+            if let Some(mask) = filter_layer.region.texture_mask() {
+                1_u8.hash(&mut h);
+                mask.hash_params(&mut h);
+                hash_f32_slice(&mut h, &filter_layer.region.element);
+                match textures.map(|tm| tm.texture_stamp(mask.texture)) {
+                    Some(crate::backend::textures::TextureStamp::None) => 0_u8.hash(&mut h),
+                    Some(crate::backend::textures::TextureStamp::Versioned { id, generation }) => {
+                        (1_u8, id, generation).hash(&mut h);
+                    }
+                    Some(crate::backend::textures::TextureStamp::Dynamic) | None => {
+                        (2_u8, self.frame_number).hash(&mut h);
+                    }
+                }
+            } else {
+                0_u8.hash(&mut h);
+            }
             span_indices.len().hash(&mut h);
             for &gi in span_indices {
                 let gr = &group_ranges[gi];

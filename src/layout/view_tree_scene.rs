@@ -1393,16 +1393,23 @@ fn enter_scene_node<'a>(
     // carry the same `FilterRegion` — this element's if it sets one, otherwise the
     // inherited one — which is what groups them into a single isolation layer.
     // Read here, before `effective_style` is moved into the main quad below.
-    let effective_filter_owned: Option<Box<FilterRegion>> =
-        (!ctx.flat && !effective_style.filter_chain().is_empty()).then(|| {
-            Box::new(
-                FilterRegion::new(
-                    effective_style.filter_chain().clone(),
-                    [x, y, width, height],
-                )
-                .with_ancestor_clip(ctx.clip, ctx.alpha_mask.cloned()),
-            )
-        });
+    let active_texture_mask = effective_style
+        .texture_mask_ref()
+        .copied()
+        .filter(|m| m.texture != crate::api::TextureId::NONE);
+    let effective_filter_owned: Option<Box<FilterRegion>> = (!ctx.flat
+        && (!effective_style.filter_chain().is_empty() || active_texture_mask.is_some()))
+    .then(|| {
+        let mut region = FilterRegion::new(
+            effective_style.filter_chain().clone(),
+            [x, y, width, height],
+        )
+        .with_ancestor_clip(ctx.clip, ctx.alpha_mask.cloned());
+        if let Some(mask) = active_texture_mask {
+            region = region.with_texture_mask(mask);
+        }
+        Box::new(region)
+    });
     if effective_filter_owned.is_some() && current_filter.is_some() {
         // An element's own filter replaces the inherited tag, so this subtree
         // becomes its own isolation layer beside the ancestor's — the ancestor's
@@ -2156,7 +2163,13 @@ fn hoistable_scroll_rounded_clip(
     padding_box: [f32; 4],
     padding_corner_radii: [f32; 4],
 ) -> Option<Option<([f32; 4], [f32; 4])>> {
-    if !ctx.clip_shapes.is_empty() || view.style.clip_shape_ref().is_some() {
+    if !ctx.clip_shapes.is_empty()
+        || view.style.clip_shape_ref().is_some()
+        || view
+            .style
+            .texture_mask_ref()
+            .is_some_and(|m| m.texture != crate::api::TextureId::NONE)
+    {
         return None;
     }
     let own_mask: Option<([f32; 4], [f32; 4])> = if let Some(mask_shape) =

@@ -953,6 +953,30 @@ impl Style {
         self
     }
 
+    /// Sets a texture-based alpha mask with default settings ([`MaskFit::Fill`](crate::api::MaskFit::Fill),
+    /// [`MaskMode::Alpha`](crate::api::MaskMode::Alpha), sharp edges).
+    ///
+    /// Masks this element and its entire subtree (backgrounds, images,
+    /// gradients, backdrop blur, text, and child views) using the mask
+    /// texture's alpha channel.
+    ///
+    /// For full control over fit mode, offset, inversion, luminance mode, or
+    /// blur softness, see [`texture_mask_config`](Self::texture_mask_config).
+    #[inline]
+    pub fn texture_mask(mut self, texture: TextureId) -> Self {
+        self.effects_mut().texture_mask = Some(crate::api::TextureMaskConfig::new(texture));
+        self
+    }
+
+    /// Sets a texture-based alpha or luminance mask with full configuration.
+    ///
+    /// Masks this element and its entire subtree using [`TextureMaskConfig`](crate::api::TextureMaskConfig).
+    #[inline]
+    pub fn texture_mask_config(mut self, config: crate::api::TextureMaskConfig) -> Self {
+        self.effects_mut().texture_mask = Some(config);
+        self
+    }
+
     /// Enables backdrop blur effect with the specified blur amount.
     ///
     /// This applies a blur to content behind this element, similar to

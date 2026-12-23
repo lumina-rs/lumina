@@ -140,3 +140,6 @@ mod transparent_window;
 
 #[path = "features/host_embedded.rs"]
 mod host_embedded;
+
+#[path = "features/texture_mask.rs"]
+mod texture_mask;

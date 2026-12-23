@@ -31,6 +31,7 @@ mod gpu_canvas;
 pub mod ime;
 #[doc(hidden)]
 pub mod ime_driver;
+mod mask;
 mod perspective;
 mod platform_keys;
 mod platform_output;
@@ -88,6 +89,7 @@ pub use ime::{
     ImeSurroundingText, PreeditStyle,
 };
 pub use ime_driver::{TextEditOp, TextInputEvent};
+pub use mask::{MAX_MASK_BLUR_RADIUS, MaskFit, MaskMode, TextureMaskConfig};
 pub use perspective::PerspectiveCamera;
 pub use platform_output::PlatformOutput;
 pub use preferences::{

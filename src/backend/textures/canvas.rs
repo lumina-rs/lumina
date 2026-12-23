@@ -238,6 +238,12 @@ impl TextureManager {
         let canvas_id = self.canvas_by_texture.get(&id.0)?;
         self.canvases.get(canvas_id).map(|c| (c.width, c.height))
     }
+
+    /// The GPU [`wgpu::TextureView`] of a layout-managed [`GpuCanvas`] texture.
+    pub(super) fn canvas_texture_view(&self, id: TextureId) -> Option<&wgpu::TextureView> {
+        let canvas_id = self.canvas_by_texture.get(&id.0)?;
+        self.canvases.get(canvas_id).map(|c| &c.view)
+    }
 }
 
 fn create_canvas_target(

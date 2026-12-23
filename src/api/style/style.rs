@@ -640,6 +640,14 @@ impl Style {
             .map_or(1.0, |e| e.alpha_mask_feather)
     }
 
+    /// Texture-based alpha/luminance mask configuration, if any.
+    #[inline]
+    pub fn texture_mask_ref(&self) -> Option<&crate::api::TextureMaskConfig> {
+        self.effects
+            .as_deref()
+            .and_then(|e| e.texture_mask.as_ref())
+    }
+
     /// Whether this view carries HDR content (> 1.0).
     #[inline]
     pub fn is_hdr_content(&self) -> bool {

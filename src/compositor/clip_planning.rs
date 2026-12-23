@@ -496,11 +496,28 @@ pub(super) fn layer_filter_span_cache_key(
     target.target_dims.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
     filter.chain.hash_params(&mut hasher);
+    let (ox, oy) = (target.origin.0 / scale, target.origin.1 / scale);
+    if let Some(mask) = filter.texture_mask() {
+        1u8.hash(&mut hasher);
+        match texture_stamp(mask.texture) {
+            TextureStamp::Dynamic => return None,
+            TextureStamp::Versioned { id, generation } => {
+                (id, generation).hash(&mut hasher);
+            }
+            TextureStamp::None => 0u8.hash(&mut hasher),
+        }
+        mask.hash_params(&mut hasher);
+        (filter.element[0] - ox).to_bits().hash(&mut hasher);
+        (filter.element[1] - oy).to_bits().hash(&mut hasher);
+        filter.element[2].to_bits().hash(&mut hasher);
+        filter.element[3].to_bits().hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
 
     // Subtree content: appearance + size of every quad, plus inner clips,
     // all relative to the target's origin so a whole-pixel translation keeps
     // the same key.
-    let (ox, oy) = (target.origin.0 / scale, target.origin.1 / scale);
     span.len().hash(&mut hasher);
     for group in span {
         if group.clip_rect != ancestor_clip

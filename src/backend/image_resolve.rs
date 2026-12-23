@@ -64,6 +64,30 @@ pub(crate) fn resolve_images(
                 resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
             }
         }
+        #[cfg(feature = "raster-images")]
+        let mut resolved_masks = HashMap::new();
+        #[cfg(feature = "raster-images")]
+        for request in requests.raster_masks {
+            if let Some(id) = textures.request_raster(
+                device,
+                queue,
+                layout,
+                &request.source.data,
+                request.source.hash,
+                (request.width, request.height),
+                request.fit,
+            ) {
+                let id = textures.resolve_cached_animated_view(
+                    device,
+                    queue,
+                    layout,
+                    id,
+                    request.playing,
+                    request.loop_mode,
+                );
+                resolved_masks.insert(request.view_id, id);
+            }
+        }
         #[cfg(feature = "svg")]
         for request in requests.svg {
             match textures.load_svg_cached_atlas(
@@ -94,6 +118,8 @@ pub(crate) fn resolve_images(
         }
         textures.mark_canvas_resolve_ran();
         tree.apply_resolved_image_textures(&resolved);
+        #[cfg(feature = "raster-images")]
+        tree.apply_resolved_texture_masks(&resolved_masks);
         if auto_advance_animations {
             textures.tick_animated_textures(queue, reduce_motion);
         } else {

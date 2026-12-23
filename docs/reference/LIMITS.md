@@ -1009,6 +1009,20 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   directly built one skips the clamp, its padding grows 3σ a side, and its blur stops at the top level.
 - **Tested by:** `progressive_blur_sigma_is_clamped`
 
+### `MAX_MASK_BLUR_RADIUS`
+
+`src/api/mask.rs`
+
+- **Value:** `64.0`
+- **Unit:** logical px (Gaussian blur radius, σ = radius / 2)
+- **Bounds:** blur radius of `TextureMaskConfig::blur` applied to a texture mask before compositing
+- **Derived from:** bounds the separable Gaussian blur kernel (`3 * σ * scale`) on mask scratch targets
+  so a single large mask blur cannot stall the GPU pass while covering soft UI vignettes and glow
+  falloffs
+- **Past it:** `TextureMaskConfig::blur` and `TextureMaskConfig::effective_blur_radius` clamp radii
+  above `64.0` to `64.0` (and negative or non-finite radii to `0.0`) silently
+- **Tested by:** `texture_mask_blur_radius_clamps_to_max_mask_blur_radius`
+
 ### `POLYLINE_MITER_LIMIT`
 
 `src/api/shape.rs`

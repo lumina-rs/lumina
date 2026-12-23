@@ -1816,6 +1816,16 @@ impl TextureManager {
             .or_else(|| self.canvas_dimensions(id))
     }
 
+    /// Returns the GPU [`wgpu::TextureView`] backing `id` (covering managed
+    /// textures, foreign textures, and [`GpuCanvas`](crate::GpuCanvas) targets).
+    pub(crate) fn texture_view(&self, id: TextureId) -> Option<&wgpu::TextureView> {
+        self.textures
+            .get(&id.0)
+            .map(|t| &t.view)
+            .or_else(|| self.foreign.get(&id.0).map(Arc::as_ref))
+            .or_else(|| self.canvas_texture_view(id))
+    }
+
     /// Returns the number of loaded textures.
     pub fn len(&self) -> usize {
         self.textures.len()

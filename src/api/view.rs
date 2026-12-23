@@ -195,6 +195,10 @@ pub struct View {
     /// Optional repeat override for an animated [`raster_image`](Self::raster_image).
     #[cfg(feature = "raster-images")]
     pub(crate) raster_image_loop_mode: Option<crate::backend::textures::LoopMode>,
+    /// Encoded raster mask image decoded by the post-layout resolve pass and
+    /// written into `style.effects.texture_mask` (None for most views).
+    #[cfg(feature = "raster-images")]
+    pub(crate) raster_mask_image: Option<RasterImageSource>,
 
     /// Presence/layout animation configuration (boxed; `None` for the vast
     /// majority of views). Set by [`animate_children`](Self::animate_children)
@@ -308,6 +312,8 @@ impl View {
             raster_image_playing: true,
             #[cfg(feature = "raster-images")]
             raster_image_loop_mode: None,
+            #[cfg(feature = "raster-images")]
+            raster_mask_image: None,
             presence: None,
             hit_testable: false,
             interaction_group: false,
@@ -389,6 +395,10 @@ impl View {
         self.animation = None;
         self.foreign_texture_id = None;
         self.clear_media_sources();
+        #[cfg(feature = "raster-images")]
+        {
+            self.raster_mask_image = None;
+        }
         self.presence = None;
         self.scroll_timeline = None;
         self.scroll_keyframes = None;
@@ -1019,6 +1029,73 @@ impl View {
     #[inline]
     pub fn alpha_mask_feather(mut self, pixels: f32) -> Self {
         self.style.effects_mut().alpha_mask_feather = pixels;
+        self
+    }
+
+    /// Sets a texture-based alpha mask with default settings
+    /// ([`MaskFit::Fill`](crate::api::MaskFit::Fill),
+    /// [`MaskMode::Alpha`](crate::api::MaskMode::Alpha), sharp edges).
+    ///
+    /// Masks this view and its entire subtree (backgrounds, images, gradients,
+    /// backdrop blur, text, and child views) using `texture`'s alpha channel.
+    /// For full control over fit, offset, inversion, luminance mode, or blur,
+    /// see [`texture_mask_config`](Self::texture_mask_config).
+    #[inline]
+    pub fn texture_mask(mut self, texture: TextureId) -> Self {
+        #[cfg(feature = "raster-images")]
+        {
+            self.raster_mask_image = None;
+        }
+        self.style.effects_mut().texture_mask = Some(crate::api::TextureMaskConfig::new(texture));
+        self
+    }
+
+    /// Sets a texture-based alpha or luminance mask with full configuration.
+    #[inline]
+    pub fn texture_mask_config(mut self, config: crate::api::TextureMaskConfig) -> Self {
+        #[cfg(feature = "raster-images")]
+        {
+            self.raster_mask_image = None;
+        }
+        self.style.effects_mut().texture_mask = Some(config);
+        self
+    }
+
+    /// Masks this view and its entire subtree with an encoded raster image
+    /// (PNG, WebP, GIF, JPEG, etc.) decoded and cached automatically by the
+    /// engine's post-layout image resolve pass.
+    ///
+    /// Uses default mask settings ([`MaskFit::Fill`](crate::api::MaskFit::Fill),
+    /// [`MaskMode::Alpha`](crate::api::MaskMode::Alpha)). For luminance mode,
+    /// inversion, offset, fit mode, or soft blur, use
+    /// [`texture_mask_image_config`](Self::texture_mask_image_config).
+    #[cfg(feature = "raster-images")]
+    #[inline]
+    pub fn texture_mask_image(self, data: impl Into<std::sync::Arc<[u8]>>) -> Self {
+        self.texture_mask_image_config(data, crate::api::TextureMaskConfig::default())
+    }
+
+    /// Masks this view and its entire subtree with an encoded raster image
+    /// (PNG, WebP, GIF, JPEG, etc.) using `config`'s fit, mode, offset, invert,
+    /// and blur settings.
+    ///
+    /// `config.texture` is populated automatically by the post-layout image
+    /// resolve pass; any pre-existing `config.texture` value is replaced once
+    /// the image finishes decoding.
+    #[cfg(feature = "raster-images")]
+    #[inline]
+    pub fn texture_mask_image_config(
+        mut self,
+        data: impl Into<std::sync::Arc<[u8]>>,
+        mut config: crate::api::TextureMaskConfig,
+    ) -> Self {
+        let data: std::sync::Arc<[u8]> = data.into();
+        self.raster_mask_image = Some(RasterImageSource {
+            hash: content_hash(&data),
+            data,
+        });
+        config.texture = TextureId::NONE;
+        self.style.effects_mut().texture_mask = Some(config);
         self
     }
 

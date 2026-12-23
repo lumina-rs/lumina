@@ -1980,6 +1980,11 @@ pub struct CompositorResources {
     /// render format, beside `layer_filter_shadow`.
     pub layer_filter_pyramid: Option<MipPyramidPipeline>,
 
+    /// Texture-based alpha/luminance mask evaluation and premultiplied
+    /// application pass for layer-masked subtrees. Lazily built at the
+    /// compositor render format on first `texture_mask` use.
+    pub layer_filter_texture_mask: Option<crate::backend::pipelines::TextureMaskPipeline>,
+
     /// Mip-pyramid passes for a ramped backdrop region, at the region blur
     /// pool's format (which can differ from the layer-filter render format).
     /// Built by the `MipPyramid` pre-warm or on first ramped region.
@@ -2155,6 +2160,7 @@ impl CompositorResources {
             layer_filter_color: None,
             layer_filter_shadow: None,
             layer_filter_pyramid: None,
+            layer_filter_texture_mask: None,
             backdrop_pyramid: None,
             blur_pipeline: None,
             kawase_pipeline: None,
@@ -2462,6 +2468,9 @@ impl CompositorResources {
             p.reset_uniform_pool();
         }
         if let Some(ref p) = self.layer_filter_pyramid {
+            p.reset_uniform_pool();
+        }
+        if let Some(ref p) = self.layer_filter_texture_mask {
             p.reset_uniform_pool();
         }
         if let Some(ref p) = self.backdrop_pyramid {

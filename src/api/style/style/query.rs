@@ -420,6 +420,10 @@ impl Style {
                     hash_shape(s, hasher);
                 }
                 fx.alpha_mask_feather.to_bits().hash(hasher);
+                fx.texture_mask.is_some().hash(hasher);
+                if let Some(ref m) = fx.texture_mask {
+                    m.hash_params(hasher);
+                }
                 fx.hdr_content.hash(hasher);
                 fx.exposure.to_bits().hash(hasher);
                 fx.blend_mode.hash(hasher);

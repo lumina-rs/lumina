@@ -412,6 +412,8 @@ impl ViewTree {
         let mut out = CollectedImageRequests {
             #[cfg(feature = "raster-images")]
             raster: Vec::new(),
+            #[cfg(feature = "raster-images")]
+            raster_masks: Vec::new(),
             #[cfg(feature = "svg")]
             svg: Vec::new(),
             canvases: Vec::new(),
@@ -427,7 +429,8 @@ impl ViewTree {
                 scale,
                 &mut |tree, view, eff_scale| {
                     #[cfg(feature = "raster-images")]
-                    let has_raster = view.raster_image.is_some();
+                    let has_raster =
+                        view.raster_image.is_some() || view.raster_mask_image.is_some();
                     #[cfg(not(feature = "raster-images"))]
                     let has_raster = false;
                     #[cfg(feature = "svg")]
@@ -457,6 +460,33 @@ impl ViewTree {
                             fit: view.style.image_fit_val(),
                             playing: view.raster_image_playing,
                             loop_mode: view.raster_image_loop_mode,
+                        });
+                    }
+                    #[cfg(feature = "raster-images")]
+                    if let Some(source) = view.raster_mask_image.as_ref() {
+                        let (width, height) = layout.map_or((0, 0), |l| {
+                            (
+                                (l.size.width * eff_scale).round() as u32,
+                                (l.size.height * eff_scale).round() as u32,
+                            )
+                        });
+                        let fit = match view
+                            .style
+                            .texture_mask_ref()
+                            .map_or(crate::api::MaskFit::Fill, |m| m.fit)
+                        {
+                            crate::api::MaskFit::Cover => ImageFit::Cover,
+                            crate::api::MaskFit::Contain => ImageFit::Contain,
+                            crate::api::MaskFit::Fill | crate::api::MaskFit::None => ImageFit::Fill,
+                        };
+                        out.raster_masks.push(RasterImageRequest {
+                            view_id: view.id(),
+                            source: source.clone(),
+                            width,
+                            height,
+                            fit,
+                            playing: true,
+                            loop_mode: None,
                         });
                     }
                     #[cfg(feature = "svg")]
@@ -527,6 +557,50 @@ impl ViewTree {
         self.apply_image_textures_with(&|id| resolved.get(&id).copied())
     }
 
+    /// Applies resolved byte-backed texture masks into `style.effects.texture_mask`.
+    #[cfg(feature = "raster-images")]
+    pub(crate) fn apply_resolved_texture_masks(
+        &mut self,
+        resolved: &std::collections::HashMap<ViewId, crate::api::TextureId>,
+    ) -> bool {
+        if resolved.is_empty() {
+            return false;
+        }
+        self.apply_texture_masks_with(&|id| resolved.get(&id).copied())
+    }
+
+    #[cfg(feature = "raster-images")]
+    fn apply_texture_masks_with<F>(&mut self, lookup: &F) -> bool
+    where
+        F: Fn(ViewId) -> Option<crate::api::TextureId>,
+    {
+        let mut dirtied = Vec::new();
+        let mut changed =
+            apply_texture_masks_recursive(self.root_mut(), lookup, None, &mut dirtied);
+        for layer in self.overlays_mut() {
+            changed |= layer.tree.apply_texture_masks_with(lookup);
+        }
+        let screens_changed = match self.screen_transition.as_deref_mut() {
+            Some(screens) => {
+                let changed = screens.outgoing.apply_texture_masks_with(lookup)
+                    | screens.incoming.apply_texture_masks_with(lookup);
+                if changed {
+                    screens.mark_content_changed();
+                }
+                changed
+            }
+            None => false,
+        };
+        if screens_changed {
+            self.rebind_screen_morph_fragments();
+        }
+        let changed = changed | screens_changed;
+        if changed {
+            self.record_content_change_after_rebuild(dirtied.iter().map(|k| k.as_ref()));
+        }
+        changed
+    }
+
     fn apply_image_textures_with<F>(&mut self, lookup: &F) -> bool
     where
         F: Fn(ViewId) -> Option<(crate::api::TextureId, [f32; 4])>,
@@ -576,6 +650,8 @@ impl ViewTree {
 pub(crate) struct CollectedImageRequests {
     #[cfg(feature = "raster-images")]
     pub(crate) raster: Vec<RasterImageRequest>,
+    #[cfg(feature = "raster-images")]
+    pub(crate) raster_masks: Vec<RasterImageRequest>,
     #[cfg(feature = "svg")]
     pub(crate) svg: Vec<SvgImageRequest>,
     pub(crate) canvases: Vec<GpuCanvasRequest>,
@@ -661,6 +737,36 @@ where
     }
     for child in &mut view.children {
         changed |= apply_image_textures_recursive(child, lookup, key, dirtied);
+    }
+    changed
+}
+
+#[cfg(feature = "raster-images")]
+fn apply_texture_masks_recursive<F>(
+    view: &mut View,
+    lookup: &F,
+    nearest_key: Option<&std::borrow::Cow<'static, str>>,
+    dirtied: &mut Vec<std::borrow::Cow<'static, str>>,
+) -> bool
+where
+    F: Fn(ViewId) -> Option<crate::api::TextureId>,
+{
+    let mut changed = false;
+    if let Some(texture) = lookup(view.id()) {
+        let fx = view.style.effects_mut();
+        let cfg = fx
+            .texture_mask
+            .get_or_insert_with(|| crate::api::TextureMaskConfig::new(texture));
+        changed = cfg.texture != texture;
+        cfg.texture = texture;
+    }
+    let own_key = view.key.clone();
+    let key = own_key.as_ref().or(nearest_key);
+    if changed && let Some(key) = key {
+        dirtied.push(key.clone());
+    }
+    for child in &mut view.children {
+        changed |= apply_texture_masks_recursive(child, lookup, key, dirtied);
     }
     changed
 }

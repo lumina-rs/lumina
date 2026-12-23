@@ -594,6 +594,8 @@ pub struct StyleEffects {
     pub alpha_mask: Option<Shape>,
     /// Alpha-mask edge feather width in logical pixels.
     pub alpha_mask_feather: f32,
+    /// Texture-based alpha/luminance mask for this view and its subtree.
+    pub texture_mask: Option<crate::api::TextureMaskConfig>,
     /// Whether this view carries HDR values > 1.0.
     pub hdr_content: bool,
     /// Per-view exposure adjustment in EV stops.
@@ -643,6 +645,7 @@ impl Default for StyleEffects {
             clip_shape: None,
             alpha_mask: None,
             alpha_mask_feather: 1.0,
+            texture_mask: None,
             hdr_content: false,
             exposure: 0.0,
             blend_mode: BlendMode::Normal,
@@ -692,6 +695,7 @@ impl StyleEffects {
             && self.clip_shape.is_none()
             && self.alpha_mask.is_none()
             && self.alpha_mask_feather == 1.0
+            && self.texture_mask.is_none()
             && !self.hdr_content
             && self.exposure == 0.0
             && self.blend_mode == BlendMode::Normal

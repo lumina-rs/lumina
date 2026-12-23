@@ -1,8 +1,10 @@
 # Masks Implementation Plan
 
-**Status:** Phase 1 (shape-based alpha masking) COMPLETE. Phase 2 (texture masks) NOT STARTED. Phase 3 (nested stencil masks) NOT STARTED. Phase 4 (view-masking-view) NOT STARTED.
+**Status:** Phase 1 (shape-based alpha masking) COMPLETE. Phase 2 (texture masks) COMPLETE. Phase 3 (nested stencil masks) NOT STARTED. Phase 4 (view-masking-view) NOT STARTED.
 
-**What's done:** Shape-based alpha masking with feathering via `alpha_mask: Option<Shape>` on Style + RTT compositing, inherited by children, golden tests in `tests/visual/alpha_masks.rs`, demos in `examples/effects/alpha_mask_demo.rs` and `examples/effects/clip_shape_demo.rs`.
+**What's done:**
+- Phase 1: Shape-based alpha masking with feathering via `alpha_mask: Option<Shape>` on Style + RTT compositing, inherited by children, golden tests in `tests/visual/alpha_masks.rs`, demos in `examples/effects/alpha_mask_demo.rs` and `examples/effects/clip_shape_demo.rs`.
+- Phase 2: Texture-based alpha/luminance masking (`src/api/mask.rs`, `src/backend/shaders/texture_mask.wgsl`, `src/backend/pipelines/texture_mask.rs`, `src/compositor/clipped/filter_layer.rs`) via `Style`/`View::{texture_mask, texture_mask_config}` and declarative `View::{texture_mask_image, texture_mask_image_config}`, masking entire subtrees (backgrounds, images, gradients, backdrop blur, children, and text), supporting `MaskFit::{Fill, Cover, Contain, None}`, `MaskMode::{Alpha, Luminance}`, `offset`, `invert`, soft `blur(0..=64)` via `BlurPipeline`, `Filter::DropShadow` silhouette following, `LayerFilterCache` + `DamageTracker` invalidation via `TextureStamp`, and 8 Metal GPU tests in `tests/features/texture_mask.rs`.
 
 ## Overview
 
@@ -299,7 +301,12 @@ Style::new().texture_mask(grunge_texture_id)
 
 ## Implementation Phases
 
-### Phase 2: Texture-Based Masks
+### Phase 2: Texture-Based Masks — ✅ IMPLEMENTED
+
+> **Shipped via `FilterRegion` + dedicated `TextureMaskPipeline` (`texture_mask.wgsl`) rather than `QuadMaterial` in `sdf.wgsl`:** Because `sdf.wgsl` binds one texture per draw call (no global `texture_atlas`) and cannot mask child views or text, routing `texture_mask` through `FilterRegion`'s unified subtree RTT + `TextureMaskPipeline` masks the element **and all descendants** (images, gradients, backdrop blur, child views, and text), adds **0 bytes** to `QuadMaterial` and **0 extra samples** to unmasked quads, uses exact `TextureManager::dimensions` for `MaskFit`, applies masks before `Filter::DropShadow` so shadows follow the masked silhouette, blurs soft masks cleanly in linear alpha via `BlurPipeline`, and caches static masked subtrees in `LayerFilterCache` with automatic `TextureStamp` invalidation.
+
+<details>
+<summary>Original pre-implementation sketch</summary>
 
 **Goal:** Image-driven masking via MaterialBuffer + SDF shader sampling.
 
@@ -456,6 +463,8 @@ if let Some(ref mask_config) = style.texture_mask_config {
 - `texture_mask_with_shadow` — shadow follows masked shape
 - `texture_mask_with_backdrop_blur` — blur clips to masked region
 - `texture_mask_offset` — offset shifts mask position
+
+</details>
 
 ### Phase 3: Nested Stencil Masks
 

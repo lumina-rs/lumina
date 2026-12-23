@@ -8,9 +8,10 @@
 //! ("filter first, ancestor clip second").
 
 use crate::backend::pipelines::{
-    BlitCopyParams, BlurPassParams, BlurPipeline, ColorMatrixParams, ColorMatrixPipeline,
-    DropShadowParams, DropShadowPipeline, MipPyramidPipeline, PYRAMID_VARIANCE_SCALE,
-    PremultCompositeParams, PyramidResolveParams, PyramidTarget, SdfFrameUniforms, pyramid_levels,
+    ApplyMaskParams, BlitCopyParams, BlurPassParams, BlurPipeline, ColorMatrixParams,
+    ColorMatrixPipeline, DropShadowParams, DropShadowPipeline, EvalMaskParams, MipPyramidPipeline,
+    PYRAMID_VARIANCE_SCALE, PremultCompositeParams, PyramidResolveParams, PyramidTarget,
+    SdfFrameUniforms, TextureMaskPipeline, TextureMaskUniforms, pyramid_levels,
 };
 use crate::backend::render_targets::{DepthStencilBuffer, DepthStencilMode};
 use crate::compositor::Compositor;
@@ -149,6 +150,10 @@ impl Compositor {
 
         let chain = &filter_region.chain;
         let segments = chain.segments();
+        let active_texture_mask = filter_region
+            .texture_mask()
+            .copied()
+            .filter(|m| m.texture != crate::api::TextureId::NONE);
 
         // The pool, blur, and composite all work at the compositor render
         // format — the format the SDF pipeline renders to, so the subtree pass
@@ -193,6 +198,10 @@ impl Compositor {
                 resources.layer_filter_pyramid =
                     Some(MipPyramidPipeline::new(&device, render_format));
             }
+            if active_texture_mask.is_some() && resources.layer_filter_texture_mask.is_none() {
+                resources.layer_filter_texture_mask =
+                    Some(TextureMaskPipeline::new(&device, render_format));
+            }
         }
 
         // A progressive blur resolves from a mip pyramid, so its layer's
@@ -221,8 +230,12 @@ impl Compositor {
             // its RTT is its result. Exact sizing means the RTT viewport
             // matches its texture, so the composite samples the whole texture
             // (source_rect = full).
-            let target_count = if segments.is_empty() {
+            let target_count = if segments.is_empty() && active_texture_mask.is_none() {
                 1
+            } else if segments.is_empty()
+                && active_texture_mask.is_some_and(|m| m.effective_blur_radius() <= 0.0)
+            {
+                2
             } else {
                 TARGETS_PER_FILTER
             };
@@ -503,9 +516,156 @@ impl Compositor {
                 clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
             }
 
-            // --- Pass 2: run the chain over three fungible scratch targets ---
+            // --- Pass 2: run the chain over fungible scratch targets ---
+            // When a `texture_mask` is attached, apply it right before the first
+            // `DropShadow` segment (so drop shadows follow the masked silhouette)
+            // or after all segments when there is no `DropShadow` (so inner blur
+            // stays crisp against the mask edge).
             let mut cur = 0usize;
+            let mut mask_applied = false;
+            let apply_texture_mask =
+                |cur: &mut usize,
+                 encoder: &mut wgpu::CommandEncoder,
+                 resources: &crate::compositor::resources::CompositorResources|
+                 -> Result<(), CompositorError> {
+                    let Some(mask_cfg) = active_texture_mask else {
+                        return Ok(());
+                    };
+                    let Some(tm) = textures else {
+                        tracing::warn!(
+                            texture = ?mask_cfg.texture,
+                            "texture_mask ignored because no TextureManager was provided"
+                        );
+                        return Ok(());
+                    };
+                    let (Some(mask_view), Some((mw, mh))) = (
+                        tm.texture_view(mask_cfg.texture),
+                        tm.dimensions(mask_cfg.texture),
+                    ) else {
+                        tracing::warn!(
+                            texture = ?mask_cfg.texture,
+                            "texture_mask references an unknown or removed TextureId"
+                        );
+                        return Ok(());
+                    };
+                    let mask_pipeline =
+                        resources
+                            .layer_filter_texture_mask
+                            .as_ref()
+                            .ok_or_else(|| {
+                                CompositorError::RenderFailed(
+                                    "texture mask pipeline not initialized".into(),
+                                )
+                            })?;
+                    let [ex, ey, ew, eh] = filter_region.element;
+                    let base_uniforms = TextureMaskUniforms {
+                        element_rect: [
+                            ex * scale - origin_x,
+                            ey * scale - origin_y,
+                            ew * scale,
+                            eh * scale,
+                        ],
+                        mask_size: [mw as f32 * scale, mh as f32 * scale],
+                        offset: [mask_cfg.offset.0 * scale, mask_cfg.offset.1 * scale],
+                        fit: mask_cfg.fit.to_u32(),
+                        mode: mask_cfg.mode.to_u32(),
+                        invert: u32::from(mask_cfg.invert),
+                        pre_evaluated: 0,
+                    };
+                    let blur_sigma_px = (mask_cfg.effective_blur_radius() / 2.0) * scale;
+                    if blur_sigma_px > 0.0 && bufs.len() >= 3 {
+                        let mid = (*cur + 1) % bufs.len();
+                        let out = (*cur + 2) % bufs.len();
+                        let eval_uniforms = TextureMaskUniforms {
+                            invert: 0,
+                            pre_evaluated: 0,
+                            ..base_uniforms
+                        };
+                        mask_pipeline.encode_eval_mask_pooled(
+                            encoder,
+                            &device,
+                            &queue,
+                            &EvalMaskParams {
+                                mask: mask_view,
+                                target: &bufs[mid].base,
+                                uniforms: eval_uniforms,
+                            },
+                        );
+                        let blur = resources.blur_pipeline.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed("blur pipeline not initialized".into())
+                        })?;
+                        blur.encode_horizontal_pass_pooled(
+                            encoder,
+                            &device,
+                            Some(&queue),
+                            &BlurPassParams {
+                                source: &bufs[mid].base,
+                                target: &bufs[out].base,
+                                width: rtt_w,
+                                height: rtt_h,
+                                sigma: blur_sigma_px,
+                                filter_space: crate::backend::BlendSpace::Linear,
+                            },
+                        );
+                        blur.encode_vertical_pass_pooled(
+                            encoder,
+                            &device,
+                            Some(&queue),
+                            &BlurPassParams {
+                                source: &bufs[out].base,
+                                target: &bufs[mid].base,
+                                width: rtt_w,
+                                height: rtt_h,
+                                sigma: blur_sigma_px,
+                                filter_space: crate::backend::BlendSpace::Linear,
+                            },
+                        );
+                        let apply_uniforms = TextureMaskUniforms {
+                            pre_evaluated: 1,
+                            ..base_uniforms
+                        };
+                        mask_pipeline.encode_apply_mask_pooled(
+                            encoder,
+                            &device,
+                            &queue,
+                            &ApplyMaskParams {
+                                source: &bufs[*cur].base,
+                                mask: &bufs[mid].base,
+                                target: &bufs[out].base,
+                                uniforms: apply_uniforms,
+                            },
+                        );
+                        *cur = out;
+                    } else {
+                        let out = (*cur + 1) % bufs.len();
+                        mask_pipeline.encode_apply_mask_pooled(
+                            encoder,
+                            &device,
+                            &queue,
+                            &ApplyMaskParams {
+                                source: &bufs[*cur].base,
+                                mask: mask_view,
+                                target: &bufs[out].base,
+                                uniforms: base_uniforms,
+                            },
+                        );
+                        *cur = out;
+                    }
+                    Ok(())
+                };
+
             for segment in &segments {
+                if !mask_applied
+                    && matches!(segment, crate::api::FilterSegment::DropShadow { .. })
+                    && active_texture_mask.is_some()
+                {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    apply_texture_mask(&mut cur, encoder, resources)?;
+                    mask_applied = true;
+                }
                 match segment {
                     crate::api::FilterSegment::Blur(sigma) => {
                         let mid = (cur + 1) % bufs.len();
@@ -687,6 +847,13 @@ impl Compositor {
                         cur = next;
                     }
                 }
+            }
+            if !mask_applied && active_texture_mask.is_some() {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                apply_texture_mask(&mut cur, encoder, resources)?;
             }
             let current = bufs[cur].base.clone();
 

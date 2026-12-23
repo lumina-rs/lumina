@@ -103,6 +103,9 @@ pub struct FilterRegion {
     pub opacity: f32,
     /// Ancestor clip applied at composite time, outside the filter chain.
     pub ancestor_clip: FilterAncestorClip,
+    /// Optional texture-based alpha/luminance mask applied to this layer's
+    /// rendered content.
+    pub(crate) texture_mask: Option<crate::api::TextureMaskConfig>,
     /// Routing identity, fixed at construction; see [`identity`](Self::identity).
     id: u64,
 }
@@ -112,7 +115,14 @@ impl FilterRegion {
     /// opaque. The layer starts as the box; the scene walk grows it to
     /// everything the element paints (the grown box).
     pub fn new(chain: FilterChain, element: [f32; 4]) -> Self {
-        Self::build(chain, element, element, 1.0, FilterAncestorClip::FromGroup)
+        Self::build(
+            chain,
+            element,
+            element,
+            1.0,
+            FilterAncestorClip::FromGroup,
+            None,
+        )
     }
 
     /// A fade region: a layer with no chain, composited at `opacity`, so the
@@ -125,6 +135,7 @@ impl FilterRegion {
             bounds,
             opacity,
             FilterAncestorClip::FromGroup,
+            None,
         )
     }
 
@@ -145,7 +156,26 @@ impl FilterRegion {
                 clip_rect,
                 alpha_mask,
             },
+            self.texture_mask,
         )
+    }
+
+    /// Attaches a texture-based alpha/luminance mask to this layer.
+    pub fn with_texture_mask(self, config: crate::api::TextureMaskConfig) -> Self {
+        Self::build(
+            self.chain,
+            self.bounds,
+            self.element,
+            self.opacity,
+            self.ancestor_clip,
+            Some(config),
+        )
+    }
+
+    /// Returns the layer's texture mask configuration, if any.
+    #[inline]
+    pub fn texture_mask(&self) -> Option<&crate::api::TextureMaskConfig> {
+        self.texture_mask.as_ref()
     }
 
     /// This layer, holding `bounds` — the same element and chain, under a
@@ -157,6 +187,7 @@ impl FilterRegion {
             self.element,
             self.opacity,
             self.ancestor_clip.clone(),
+            self.texture_mask,
         )
     }
 
@@ -166,6 +197,7 @@ impl FilterRegion {
         element: [f32; 4],
         opacity: f32,
         ancestor_clip: FilterAncestorClip,
+        texture_mask: Option<crate::api::TextureMaskConfig>,
     ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
@@ -204,12 +236,19 @@ impl FilterRegion {
                 }
             }
         }
+        if let Some(ref tm) = texture_mask {
+            1u8.hash(&mut hasher);
+            tm.hash_params(&mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
         Self {
             chain,
             bounds,
             element,
             opacity,
             ancestor_clip,
+            texture_mask,
             id: hasher.finish(),
         }
     }
@@ -217,7 +256,7 @@ impl FilterRegion {
     /// True for a [fade region](Self::fade): the layer only composites, so it
     /// needs one target and no filter pass.
     pub fn is_fade(&self) -> bool {
-        self.chain.is_empty()
+        self.chain.is_empty() && self.texture_mask.is_none()
     }
 
     /// The identity that routes a glyph to its layer: the same `u64` for every

@@ -320,6 +320,13 @@ impl LayerTransform {
                 rect[0] += self.offset[0];
                 rect[1] += self.offset[1];
             }
+            if has_scale && let Some(ref mut mask) = filter.texture_mask {
+                mask.offset.0 *= self.scale[0];
+                mask.offset.1 *= self.scale[1];
+                let avg_scale = (self.scale[0].abs() + self.scale[1].abs()) * 0.5;
+                mask.blur_radius =
+                    (mask.blur_radius * avg_scale).clamp(0.0, crate::api::MAX_MASK_BLUR_RADIUS);
+            }
         }
     }
 }

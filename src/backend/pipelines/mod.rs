@@ -51,6 +51,7 @@ mod region_index;
 mod registry;
 mod sdf;
 mod text;
+mod texture_mask;
 mod vibrant_text;
 mod view_bind_group;
 
@@ -98,6 +99,7 @@ pub use sdf::{
 #[cfg(feature = "text")]
 pub(crate) use text::ShadowCompositeUniforms;
 pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
+pub use texture_mask::{ApplyMaskParams, EvalMaskParams, TextureMaskPipeline, TextureMaskUniforms};
 pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
 
 #[cfg(feature = "hdr")]
