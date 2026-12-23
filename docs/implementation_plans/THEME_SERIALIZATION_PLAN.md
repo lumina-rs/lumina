@@ -1,6 +1,6 @@
 # Theme Serialization & the Plaintext-Glass Gap
 
-**Status:** Design of record — problem framing + options. Not started.
+**Status:** Partially superseded — `lumina-ui` shipped `ThemeConfig` TOML/JSON serialization with `[materials.*]` and `"$material"` references in `lumina-ui/src/theme/config.rs` (covering Scope B for widget themes + `lumina-builder`'s Theme Editor). `lumina/src/tools/style_format.rs` (`MaterialDef` for raw engine `Style` TOML) remains unbuilt.
 **Date:** 2026-06-03
 **Repos:** `lumina` (the TOML `style_format` + `Style`/`Material`), `lumina-ui` (the `Theme` trait)
 

@@ -1,9 +1,6 @@
 # Reactive Feature Ladder Plan
 
-**Status: IMPLEMENTING (branch `reactive-ladder`, target: next release).** All
-five rungs plus the zero-clone ergonomics pass are scheduled together as one
-cohesive, SemVer-additive upgrade on top of the glitch-free push-pull core
-(`docs/completed/GLITCH_FREE_REACTIVE_CORE_PLAN.md`).
+**Status: COMPLETE (merged to `main`).** All five rungs (`untrack`, `Owner`/`on_cleanup`, `Store<T>` + `#[derive(Store)]`, `Resource<T, E>`, `LinkedSignal<T>`) plus the zero-clone ergonomics pass shipped on top of the glitch-free push-pull core (`GLITCH_FREE_REACTIVE_CORE_PLAN.md`).
 
 ## Architectural position (settled)
 

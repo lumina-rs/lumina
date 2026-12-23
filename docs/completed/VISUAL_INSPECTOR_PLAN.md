@@ -1,6 +1,6 @@
 # Visual Inspector Redesign
 
-> **Status:** NOT STARTED
+> **Status:** COMPLETE — Tier 1 (`lumina::tools::Inspector` in `src/tools/inspector.rs`) and Tier 2 (`lumina_ui::tools::InspectorPanel` in `lumina-ui/src/tools/inspector_panel.rs`) landed on `main`.
 >
 > **Scope:** Two-tier inspector — a genuinely useful core inspector in `lumina` for compositor users, extended by a rich panel in `lumina-ui` for framework users.
 >

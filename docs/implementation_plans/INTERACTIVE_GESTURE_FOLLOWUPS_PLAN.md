@@ -278,7 +278,7 @@ in that plan's driver work; recorded here so it isn't lost.
 ## 6. RTL edge resolution
 
 Already tracked: `PanEdge::Leading` resolves LTR until the engine exposes
-`resolved_direction()` — [`RTL_SUPPORT.md`](RTL_SUPPORT.md) Layer 4 covers
+`resolved_direction()` — [`RTL_SUPPORT.md`](../completed/RTL_SUPPORT.md) Layer 4 covers
 the wire-through, and the gesture plan's design anticipates it (one mapping
 flip beside `trailing_sign`).
 

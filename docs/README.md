@@ -6,7 +6,7 @@ root holds only this index — when adding a doc, file it at creation:
 | Folder | What lives here | Examples |
 |---|---|---|
 | `reference/` | Evergreen descriptions of **shipped** systems and standing conventions — written in present tense, amended as the system evolves | `FONT_FALLBACK.md`, `SVG_IMAGE_AT_SIZE.md`, `API_DESIGN_STANDARDS.md` |
-| `implementation_plans/` | Designs and plans for work **not yet done** (or still in progress) | `RTL_SUPPORT.md`, `TIDEPOOL_DEMO_PLAN.md` |
+| `implementation_plans/` | Designs and plans for work **not yet done** (or still in progress) | `SMOOTH_LIVE_RESIZE_PLAN.md`, `HOST_EMBEDDED_RENDERING_PLAN.md` |
 | `completed/` | Plans whose work has fully landed — moved here from `implementation_plans/` when the work lands, and kept accurate as a record of what was decided and why | `SCROLL_CONTENT_LAYER_CACHE_PLAN.md`, `HDR_BLOOM_PLAN.md` |
 | `investigations/` | Diagnosis write-ups for specific bugs or suspect subsystems — kept after resolution for the narrative | `SCROLL_RTT_CACHE_BUGS.md`, `STENCIL_BLUR_VARIANTS.md` |
 | `analyses/` | Point-in-time studies and audits — dated, not maintained | `HEALTH_ANALYSIS_2026-07-20.md`, `SECURITY_AUDIT.md` |

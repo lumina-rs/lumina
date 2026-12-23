@@ -1,6 +1,6 @@
 # Test Harness & Hardening Plan
 
-**Status:** PLANNED (created 2026-12-20; prerequisites landed: `lumina/.github/workflows/{extended,gpu}.yml` and `lumina-ui/.github/workflows/extended.yml` restored to per-push and PR triggers).
+**Status:** COMPLETE (all three phases landed on `main` across `lumina`, `lumina-ui`, `lumina-devtools`, and `lumina-builder`: `lumina_ui::testing` CPU + GPU harness, CI `motion_continuity` + `alloc_budgets` + `complexity_budgets`, stateful `proptest` suites, `cargo-fuzz` targets + stable corpus replay, and `miri` in `extended.yml`).
 
 **Scope:** Cross-repo plan spanning `lumina` (`lumina-engine`), `lumina-ui`, `lumina-devtools`, and `lumina-builder`.
 

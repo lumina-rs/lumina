@@ -1,5 +1,7 @@
 # Performance Profiler Implementation Plan
 
+> **Status:** COMPLETE — Stage 1 (`lumina` `profiler` feature, `FrameProfile`, direct `QuerySet` GPU timestamps) and Stage 2 (`lumina-ui` `profiler_panel` + `trace_scope_panel` + `lumina-devtools` flight recorder) are shipped on `main`.
+
 ## Overview
 
 A two-stage performance profiler for Lumina applications, following the same pattern as the inspector: a base data-collection layer in lumina (Stage 1) and a rich UI in lumina-ui (Stage 2).

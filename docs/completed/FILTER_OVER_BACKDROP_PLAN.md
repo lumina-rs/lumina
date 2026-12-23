@@ -1,8 +1,8 @@
 # Filter Over Backdrop
 
-> **Status:** Slices 1–4 landed — a filtered layer over a backdrop renders correctly in the main
-> tree, overlays, and screens, and is pinned by goldens. **Slice 5 is stopped at its decision
-> gate** (evidence below); the branch is ready to merge as-is or to continue once decided.
+> **Status:** COMPLETE — Slices 1–4 landed (`4dc6960`: filtered layers over backdrops in main
+> tree, overlays, and screens), and cached scroll/transition RTT layer filters later landed in
+> `458e8b9d` (retiring `LayerTargetFilter`). Plan closed.
 > **Worktree:** `<workspace>/lumina-filter-over-backdrop` (branch `filter-over-backdrop`)
 > **Created:** 2026-07-21
 > **Repos touched:** `lumina` only

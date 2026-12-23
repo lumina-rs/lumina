@@ -2,7 +2,7 @@
 
 This document specifies how Lumina will support right-to-left languages (Arabic, Hebrew, Persian, Urdu, etc.) across layout, text, editing, scrolling, rendering, accessibility, and widgets. RTL is a compositor-level primitive — it affects how pixels get to the screen, not what the user interacts with.
 
-**Status:** Deferred post-0.1. Pre-0.1 API hygiene is complete (`Style`'s physical `margin`, `inset_*`, and `border_*` fields are encapsulated behind `margin_px()`, `insets()`, and `border_edges()`, matching `padding_px()` and `corner_radii_px()`), so RTL can land additively after `0.1.0`.
+**Status:** COMPLETE (Phases 1–4 landed across `lumina` `beb0686e`/`0a0000ce`/`479a75c4` and `lumina-ui`: direction inheritance, logical `Style` edges, bidi editing/alignment, RTL horizontal scrolling, accessibility, and RTL-aware widgets). *Remaining dependency note:* explicit paragraph base-direction override on neutral-only strings awaits `0.4.0`'s `parley` migration (`cosmic-text 0.19` hardcodes auto-detection).
 
 ---
 

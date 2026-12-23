@@ -1,18 +1,6 @@
 # Layer Filter Pipeline & Stacked Box-Shadows
 
-**Status:** Phase A (stacked box-shadows) **merged to `lumina` main** (2026-06-03).
-**Phase B in progress** on branch `filter-pipeline` (worktree `../lumina-filter-pipeline`):
-committed so far — the CPU foundation (B0), the blur-correctness proof, the **premult composite
-primitive**, the **CPU isolation tag**, the **GPU dispatch arm** — `filter: blur()` renders
-end to end (subtree → isolated RTT → blur → premult composite, with the ancestor clip applied at the
-composite), proven by an integration golden of the gel gloss — **cross-frame caching** (a static
-filtered element renders + blurs once, then composites from a cached texture), and **text-in-filter**
-(a filtered subtree's text renders into the layer RTT and blurs *with* it, cache-folded), and the
-**colour `filter()` family** (grayscale/saturate/invert/sepia/hue-rotate/brightness/contrast as
-premult-aware chain stages, alone or interleaved with blur), and **Phase C — `drop-shadow`**
-(blurred-coverage shadow, offset, tinted, composited under the content). **§5 is feature-complete**;
-everything still open — deferrals, unvalidated design claims, capstone, merge — is consolidated
-in **§7.3, the single outstanding ledger**.
+**Status:** COMPLETE — Phase A (stacked box-shadows, 2026-06-03) and Phases B & C (layer filter pipeline, blur, color-matrix chains, text-in-filter, cross-frame caching, `drop-shadow`) **merged to `lumina` main** (`8f9577a`). Remaining §7.3 follow-ups were promoted into their own plans (e.g., `FILTER_OVER_BACKDROP_PLAN.md`, `PER_OPERATION_COLOR_SPACE_PLAN.md`, `PROGRESSIVE_BLUR_PLAN.md`).
 **Date:** 2026-06-01 (design); 2026-06-03 (Phase A landed); 2026-06-04 (Phase B started);
 2026-06-05 (premult composite + CPU isolation tag; clipped-traversal consolidation landed on `main`;
 GPU dispatch arm — `filter: blur()` renders); 2026-06-06 (text-in-filter); 2026-07-02 (Phase C —

@@ -1,6 +1,6 @@
 # Text Edit Rendering Plan
 
-> **Status:** NOT STARTED
+> **Status:** COMPLETE (`TextEditInfo`, `CaretInfo`, `SelectionInfo`, compositor caret/selection quad emission, and text hit-test caching landed in `lumina` and are consumed by `lumina-ui`).
 
 ## Context
 

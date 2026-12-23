@@ -1,10 +1,6 @@
 # Post-Processing Filters Implementation Plan
 
-> **Status**: **Phase 1 implemented & merged** to `lumina` (2026-06-03, commit
-> `57c2b25`) — see "Phase 1 — As-Built" below. **Phase 2 is superseded** by
-> `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §5 (per-element filters ride the
-> layer-filter pipeline, not a separate `filter_cache.rs`). **Phase 3** (blend
-> modes + convolution) not started.
+> **Status**: **COMPLETE for shipped scope** — **Phase 1** (compositor-level color matrix filters) merged (`57c2b25`); **Phase 2** superseded by `LAYER_FILTER_BLUR_AND_STACKED_SHADOWS_PLAN.md` §5; **Phase 3 blend modes** shipped (`8c88c734`, all 16 W3C Compositing & Blending Level 1 modes + `Additive`). Custom convolution kernels remain deferred/unbuilt.
 > **Created**: December 2025
 > **Estimated effort**: ~1400 lines total across 3 phases
 

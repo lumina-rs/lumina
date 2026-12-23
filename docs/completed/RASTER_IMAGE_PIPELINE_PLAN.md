@@ -1,6 +1,6 @@
 # Raster Image Pipeline Plan
 
-> **Status:** PROPOSED
+> **Status:** COMPLETE (sized decode, EXIF orientation, pure-Rust `downsample_rgba8_half` mip generation, and off-thread decode with redraw waker landed on `main`).
 >
 > **Problem:** `View::raster_image` decodes every bitmap at its native resolution, builds its mip chain with CPU Lanczos3, and uploads the result — all synchronously inside the frame that first sees it. One 12 MP photo costs 65 MB of VRAM and 150 ms of main-thread work; a 50 MP export costs 268 MB and 670 ms. Applications that show many photos at once — a gallery grid, a contact sheet, a media browser — cannot be built on this path, and camera photos render sideways.
 >
