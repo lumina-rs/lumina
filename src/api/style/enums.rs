@@ -679,6 +679,85 @@ impl ImageFit {
     }
 }
 
+/// How a container scales and centers each child inside its content box in the
+/// same layout pass that sizes the container.
+///
+/// Unlike [`ImageFit`], which maps a single image texture inside one quad,
+/// `ContentFit` applies to arbitrary child view subtrees (canvases, artboards,
+/// live previews, diagrams). Each child lays out at its own natural size at
+/// the container's origin without affecting the container's size; immediately
+/// after layout, the engine computes a uniform scale and centering offset for
+/// each child from the container's content box (inside borders and padding) and
+/// the child's laid-out box.
+///
+/// The resulting transform composes with any per-node [`NodeTransform`](crate::layout::NodeTransform)
+/// (fit outer, app transform inner), so panning, presence fades, hit testing,
+/// rendered bounds, clip culling, and [`PointerEvent::scale`](crate::PointerEvent::scale)
+/// stay in lockstep on every frame — including while the container's size
+/// animates via [`View::animate_size`](crate::View::animate_size).
+///
+/// Pair with [`Overflow::Hidden`] when children may extend past the container
+/// (for example under [`Cover`](Self::Cover) or large [`Scale`](Self::Scale)
+/// values).
+///
+/// # Example
+/// ```ignore
+/// use lumina::{ContentFit, Overflow, Space, Style, View};
+///
+/// let viewport = View::new()
+///     .style(
+///         Style::new()
+///             .fill()
+///             .padding(Space::Px(24.0))
+///             .overflow(Overflow::Hidden)
+///             .content_fit(ContentFit::Contain)
+///             .content_fit_scale_bounds(0.25, 4.0),
+///     )
+///     .child(View::new().style(Style::new().size(400.0, 300.0)));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ContentFit {
+    /// Scale uniformly to the largest factor that fits the child completely
+    /// inside the container's content box, centered.
+    Contain,
+
+    /// Scale uniformly to the smallest factor that covers the container's
+    /// content box, centered.
+    Cover,
+
+    /// Like [`Contain`](Self::Contain), but never scales above `1.0`.
+    ScaleDown,
+
+    /// Paint at a fixed uniform scale factor, centered inside the container's
+    /// content box. Non-finite values fall back to `1.0`; negative values clamp
+    /// to `0.0`.
+    Scale(f32),
+}
+
+impl ContentFit {
+    /// Feeds this mode into a layout hash.
+    pub(crate) fn layout_hash(self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+
+        match self {
+            Self::Contain => 1u8.hash(hasher),
+            Self::Cover => 2u8.hash(hasher),
+            Self::ScaleDown => 3u8.hash(hasher),
+            Self::Scale(s) => {
+                4u8.hash(hasher);
+                // Canonicalize -0.0 and NaN so equal visual fits hash equally.
+                let canonical = if s.is_finite() {
+                    if s == 0.0 { 0.0_f32 } else { s }
+                } else {
+                    1.0
+                };
+                canonical.to_bits().hash(hasher);
+            }
+        }
+    }
+}
+
 /// Position mode for layout.
 ///
 /// Controls how an element is positioned within its parent container.

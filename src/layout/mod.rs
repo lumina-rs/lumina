@@ -32,6 +32,8 @@
 //! ```
 
 mod animation;
+#[cfg(test)]
+mod content_fit_tests;
 mod drag;
 mod focus;
 mod interaction_group;

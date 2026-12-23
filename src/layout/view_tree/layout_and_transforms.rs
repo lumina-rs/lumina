@@ -46,6 +46,7 @@ impl ViewTree {
         }
         self.layout_computed_at = None;
         self.update_cached_bounds();
+        self.compute_content_fits();
         #[cfg(debug_assertions)]
         self.lint_layout_without_text_measurer();
 
@@ -372,6 +373,7 @@ impl ViewTree {
         &mut self,
         text_measurer: &mut dyn TextMeasurer,
     ) {
+        self.compute_content_fits();
         // An armed rebuild's shared-element matches resolve here — the first
         // point the new tree's bounds exist.
         self.resolve_shared_pending();
@@ -380,6 +382,160 @@ impl ViewTree {
         // `compute_layout` tail cannot, and leaves them on the cross-fade
         // substrate).
         self.reflow_shared_morphs(text_measurer);
+    }
+
+    /// Computes post-layout fit transforms for direct children of every
+    /// [`Style::content_fit`](crate::api::Style::content_fit) container.
+    ///
+    /// Runs in the same layout step that sizes each container (after any size
+    /// transitions, before shared-element resolution and overlays), so fitted
+    /// children never trail a pane resize by a frame. Any transform that
+    /// changed without a rebuild marks its key dirty for scene-cache and
+    /// scroll-cache invalidation.
+    pub(in crate::layout) fn compute_content_fits(&mut self) {
+        if self.content_fit_views.is_empty() && self.content_fit_transforms.is_empty() {
+            return;
+        }
+
+        let mut next: HashMap<ViewId, NodeTransform> = HashMap::new();
+        for &container_id in &self.content_fit_views {
+            let Some(container) = view_at_in(&self.root, &self.view_paths, container_id) else {
+                continue;
+            };
+            let Some(fit) = container.style.content_fit_val() else {
+                continue;
+            };
+            let Some(&container_node) = self.view_to_node.get(&container_id) else {
+                continue;
+            };
+            let Ok(cl) = self.layout.get_layout(container_node) else {
+                continue;
+            };
+
+            let content_x = cl.border.left + cl.padding.left;
+            let content_y = cl.border.top + cl.padding.top;
+            let content_w = (cl.size.width
+                - cl.border.left
+                - cl.border.right
+                - cl.padding.left
+                - cl.padding.right)
+                .max(0.0);
+            let content_h = (cl.size.height
+                - cl.border.top
+                - cl.border.bottom
+                - cl.padding.top
+                - cl.padding.bottom)
+                .max(0.0);
+            let bounds = container.style.content_fit_scale_bounds_val();
+
+            for child in &container.children {
+                let Some(&child_node) = self.view_to_node.get(&child.id()) else {
+                    continue;
+                };
+                let Ok(child_layout) = self.layout.get_layout(child_node) else {
+                    continue;
+                };
+                let cw = child_layout.size.width;
+                let ch = child_layout.size.height;
+
+                let raw_scale = match fit {
+                    crate::api::ContentFit::Contain => {
+                        if cw > 0.0 && ch > 0.0 {
+                            (content_w / cw).min(content_h / ch)
+                        } else {
+                            1.0
+                        }
+                    }
+                    crate::api::ContentFit::Cover => {
+                        if cw > 0.0 && ch > 0.0 {
+                            (content_w / cw).max(content_h / ch)
+                        } else {
+                            1.0
+                        }
+                    }
+                    crate::api::ContentFit::ScaleDown => {
+                        if cw > 0.0 && ch > 0.0 {
+                            (content_w / cw).min(content_h / ch).min(1.0)
+                        } else {
+                            1.0
+                        }
+                    }
+                    crate::api::ContentFit::Scale(z) => {
+                        if z.is_finite() {
+                            z.max(0.0)
+                        } else {
+                            1.0
+                        }
+                    }
+                };
+                let scale = match bounds {
+                    Some((min_s, max_s)) => {
+                        let upper = if matches!(fit, crate::api::ContentFit::ScaleDown) {
+                            max_s.min(1.0)
+                        } else {
+                            max_s
+                        };
+                        raw_scale.clamp(min_s.min(upper), upper)
+                    }
+                    None => raw_scale,
+                };
+
+                let target_x = content_x + (content_w - cw * scale) * 0.5;
+                let target_y = content_y + (content_h - ch * scale) * 0.5;
+                let offset = (
+                    target_x - child_layout.location.x,
+                    target_y - child_layout.location.y,
+                );
+                next.insert(
+                    child.id(),
+                    NodeTransform {
+                        offset,
+                        scale,
+                        opacity: 1.0,
+                    },
+                );
+            }
+        }
+
+        if next == self.content_fit_transforms {
+            return;
+        }
+
+        // Collect every ViewId whose fit transform was added, removed, or changed
+        // so scene/scroll caches invalidate when a container resizes without a rebuild.
+        let mut changed: Vec<(String, bool)> = Vec::new();
+        for (&id, &new_nt) in &next {
+            let prev = self.content_fit_transforms.get(&id).copied();
+            if prev != Some(new_nt)
+                && let Some(key) = self.key_for_view_id(id)
+            {
+                let prev_scale = prev.map_or(1.0, |nt| nt.scale);
+                let scale_changed = (prev_scale - new_nt.scale).abs() > f32::EPSILON;
+                changed.push((key.to_owned(), scale_changed));
+            }
+        }
+        for (&id, &old_nt) in &self.content_fit_transforms {
+            if !next.contains_key(&id)
+                && let Some(key) = self.key_for_view_id(id)
+            {
+                let scale_changed = (old_nt.scale - 1.0).abs() > f32::EPSILON;
+                changed.push((key.to_owned(), scale_changed));
+            }
+        }
+
+        self.content_fit_transforms = next;
+
+        for (key, scale_changed) in changed {
+            let had_non_offset_dirty = self.content_changed_keys.contains(&key)
+                && !self.offset_only_transform_keys.contains(&key);
+            if scale_changed {
+                self.scale_changed_keys.insert(key.clone());
+            }
+            self.record_content_change_after_rebuild([key.as_str()]);
+            if !scale_changed && !had_non_offset_dirty {
+                self.offset_only_transform_keys.insert(key);
+            }
+        }
     }
 
     /// Re-lays every [`Relayout`](crate::api::TransitionContent::Relayout)
@@ -555,6 +711,7 @@ impl ViewTree {
             &mut stats,
             Overflow::Visible,
             ResolvedDirection::Ltr,
+            false,
         )?;
         self.root_node = Some(root_node);
         self.persistent_nodes = new_persistent;
@@ -994,23 +1151,39 @@ impl ViewTree {
         self.node_transforms.get(&id)
     }
 
-    /// The transform a walk renders `view` with: its own
-    /// [`NodeTransform`], at opacity 0 while an in-flight shared-element
+    /// The transform a walk renders `view` with: any parent
+    /// [`Style::content_fit`](crate::api::Style::content_fit) fit transform
+    /// composed outside `view`'s own [`NodeTransform`] (`fit.offset + own.offset * fit.scale`,
+    /// `fit.scale * own.scale`), at opacity 0 while an in-flight shared-element
     /// morph hides the view's live copy. The app's transform is never
-    /// replaced by the hide, so a pan driver that rewrites it every frame
-    /// cannot un-hide the destination.
+    /// replaced by the fit or hide, so a pan driver that rewrites it every frame
+    /// composes cleanly and cannot un-hide the destination.
     pub fn render_node_transform(&self, view: &View) -> Option<NodeTransform> {
+        let fit = self.content_fit_transforms.get(&view.id()).copied();
         let own = self.node_transforms.get(&view.id()).copied();
+        let composed = match (fit, own) {
+            (Some(f), Some(o)) => Some(NodeTransform {
+                offset: (
+                    f.offset.0 + o.offset.0 * f.scale,
+                    f.offset.1 + o.offset.1 * f.scale,
+                ),
+                scale: f.scale * o.scale,
+                opacity: f.opacity * o.opacity,
+            }),
+            (Some(f), None) => Some(f),
+            (None, Some(o)) => Some(o),
+            (None, None) => None,
+        };
         if view
             .get_key()
             .is_some_and(|key| self.morph_hidden.contains(key))
         {
             return Some(NodeTransform {
                 opacity: 0.0,
-                ..own.unwrap_or_default()
+                ..composed.unwrap_or_default()
             });
         }
-        own
+        composed
     }
 
     /// Hides `key`'s live copy for the duration of a shared-element morph.

@@ -548,6 +548,20 @@ impl Style {
         // Overflow (affects Taffy layout behavior)
         discriminant(&self.overflow).hash(hasher);
 
+        // Content fit (affects child layout and post-layout fit transforms)
+        match self.content_fit_val() {
+            Some(fit) => fit.layout_hash(hasher),
+            None => 0u8.hash(hasher),
+        }
+        match self.content_fit_scale_bounds_val() {
+            Some((min_s, max_s)) => {
+                1u8.hash(hasher);
+                min_s.to_bits().hash(hasher);
+                max_s.to_bits().hash(hasher);
+            }
+            None => 0u8.hash(hasher),
+        }
+
         // Deferred shape — callout adds implicit padding
         match self.deferred_shape_ref() {
             Some(DeferredShape::Callout(config)) => {

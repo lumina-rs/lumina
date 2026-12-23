@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`ContentFit` layout primitive (`ContentFit::{Contain, Cover, ScaleDown, Scale}`, `Style::{content_fit, content_fit_scale_bounds, content_fit_val, content_fit_scale_bounds_val}`, `PointerEvent::{scale, with_scale}`, `ViewTree::get_rendered_scale`):**
+  - Scales and centers each direct child of a `Style::content_fit(...)` container inside its content box (inside borders and padding) in the same layout pass that sizes the container — eliminating 1-frame-late `after_layout` measurement loops for canvases, artboards, and live previews, including while the container animates via `View::animate_size()`.
+  - Composes the computed fit transform outside per-node `NodeTransform`s inside `ViewTree::render_node_transform` (keeping `get_node_transform` isolated for app pan/presence drivers), and routes `place()` through `render_node_transform` so hit testing, `get_rendered_bounds`, `painted_regions`, DevTools bounds, clip culling, and `PointerEvent::scale` (window logical px per local unit, default `1.0`) stay in lockstep.
 - **Parallel & bug-fixed SDF glyph generation (`parallel` feature, `benches/sdf_glyph.rs`, `SdfGenerator`, `TextRenderer`, `Compositor`):**
   - Fixed a silent CJK TrueType Collection (`.ttc`) bug where SDF glyph generation hardcoded face index `0` instead of `FaceInfo::index`, and added a per-face `sdf_face_cache` on `TextRenderer` (zero-copy `Arc::clone` for `Source::Binary`/`Source::SharedFile`, single disk read per face for `Source::File`, invalidated on `font_generation`).
   - Lifted MTSDF generation out of the per-glyph instance loop into a chunked, deduplicating Collect → Generate → Insert pipeline (`ensure_sdf_buffers_in_atlas`, plus frame-level pre-shaping batching across multiple scalable text items in `prepare_batch_text` and clipped text bands), preserving exact layout-order atlas packing and byte-identical UVs.

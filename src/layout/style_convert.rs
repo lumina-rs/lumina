@@ -163,6 +163,22 @@ pub fn convert_style_to_taffy_with_direction(
     }
 }
 
+/// Positions a direct child of a [`Style::content_fit`](crate::api::Style::content_fit)
+/// container at its own natural size at the container's origin, detached from
+/// the container's intrinsic sizing. The post-layout fit pass computes the
+/// centering offset and uniform scale from the container's content box and
+/// this child's laid-out box.
+#[inline]
+pub(super) fn apply_content_fit_child_layout(taffy_style: &mut Style) {
+    taffy_style.position = taffy::Position::Absolute;
+    taffy_style.inset = taffy::Rect {
+        top: LengthPercentageAuto::length(0.0),
+        left: LengthPercentageAuto::length(0.0),
+        right: LengthPercentageAuto::auto(),
+        bottom: LengthPercentageAuto::auto(),
+    };
+}
+
 /// Converts a Lumina [`ResolvedDirection`] to a Taffy [`taffy::Direction`].
 pub fn convert_direction(dir: ResolvedDirection) -> taffy::Direction {
     match dir {

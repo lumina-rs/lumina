@@ -399,6 +399,7 @@ fn overlay_pointer_event_hits_overlay_content() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
 
     // Should be handled by overlay (returns true)
@@ -447,6 +448,7 @@ fn overlay_blocking_prevents_main_tree_events() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
 
     // Should be blocked (returns true, but main tree doesn't see it)
@@ -495,6 +497,7 @@ fn overlay_non_blocking_allows_passthrough() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
 
     // Should pass through to main tree (which has no handler, so returns false)

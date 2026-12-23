@@ -1,7 +1,9 @@
 # Continuous Layout Plan
 
-> **Status:** IN PROGRESS. Step 1, size transitions, is built (2026-09-26);
-> `split_view` is on it. Steps 2–5 are open.
+> **Status:** IN PROGRESS. Step 1 (size transitions, 2026-09-26) and Step 2
+> (`ContentFit` + `PointerEvent::scale`, 2026-12-23) are built; `split_view`
+> uses size transitions and `glass_workshop` canvas uses `ContentFit`. Steps 3–5
+> are open.
 >
 > **Problem:** a change that resizes a pane cannot move as one thing. The
 > engine animates positions (FLIP), entrances and exits (presence), and
@@ -384,9 +386,11 @@ via `claim_scoped_key`.
    frame; a FLIP'd child is not chased by the reflow; reduced motion is
    instant; a window resize tracks the edge; opting out lands; the progress
    fill and `split_view`'s collapse move on a spring.
-2. Content fit. Tests: contain, cover and scale against the painted-region
-   walk and `get_rendered_bounds`; a hit on fitted content lands on the
-   painted child; the fit is current in the frame its container resizes.
+2. **Built.** Content fit (`ContentFit::{Contain, Cover, ScaleDown, Scale}`,
+   `Style::content_fit`, `Style::content_fit_scale_bounds`, `PointerEvent::scale`,
+   `ViewTree::get_rendered_scale`, `place()` routed through
+   `render_node_transform`). Verified with unit, walk-parity, GPU visual
+   equivalence, and `glass_workshop` canvas tests.
 3. `split_view` and the workshop (section 3), each checked with
    `check_continuity` against the acceptance above, and a golden of the
    workshop mid-collapse.

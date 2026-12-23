@@ -842,6 +842,7 @@ fn overlay_hover_sets_hovered_state() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
 
     let handled = tree.handle_pointer_event(&mut state, move_event, PointerEventKind::Move);

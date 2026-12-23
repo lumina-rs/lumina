@@ -81,6 +81,7 @@ fn pointer_event_at(x: f32, y: f32, buttons_down: u8) -> PointerEvent {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     }
 }
 

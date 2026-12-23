@@ -5,7 +5,7 @@
 //! filter, and their quads in order must be the flat walk's quads.
 
 use crate::api::design::{Radius, Space};
-use crate::api::{Color, ContinuousAnimation, Quad, Style, StyleOverride, View};
+use crate::api::{Color, ContentFit, ContinuousAnimation, Quad, Style, StyleOverride, View};
 use crate::layout::{InteractionContext, NodeTransform, PositionedText, TextMeasurer, ViewTree};
 
 /// Monospace text, `font_size * 0.6` per character, on one line.
@@ -89,6 +89,13 @@ fn fixture(animated: bool) -> View {
                 .style(Style::new().subtree_scale(1.5))
                 .child(View::new().style(boxed(20.0, 20.0).background(red)))
                 .child(label("Scaled")),
+            View::new()
+                .style(boxed(80.0, 40.0).content_fit(ContentFit::Contain))
+                .child(
+                    View::new()
+                        .style(boxed(40.0, 20.0).background(blue))
+                        .child(label("Fit")),
+                ),
             View::new()
                 .style(Style::new().subtree_opacity(0.5))
                 .child(View::new().style(boxed(30.0, 20.0).background(blue)))

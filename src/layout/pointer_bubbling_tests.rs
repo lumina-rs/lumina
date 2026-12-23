@@ -47,6 +47,7 @@ fn event(x: f32, y: f32, button: u8) -> PointerEvent {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     }
 }
 

@@ -7,8 +7,8 @@ use crate::api::shape::{DeferredShape, Shape, StrokePattern};
 use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
-    AlignContent, AlignItems, BlendMode, BoxSizing, Dimension, Direction, Display, FlexDirection,
-    ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
+    AlignContent, AlignItems, BlendMode, BoxSizing, ContentFit, Dimension, Direction, Display,
+    FlexDirection, ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};
@@ -560,6 +560,20 @@ impl Style {
         self.effects
             .as_deref()
             .map_or(ImageFit::Cover, |e| e.image_fit)
+    }
+
+    /// Content-fit mode for this container's direct children, if configured.
+    #[inline]
+    pub fn content_fit_val(&self) -> Option<ContentFit> {
+        self.insets.as_deref().and_then(|i| i.content_fit)
+    }
+
+    /// Optional `(min, max)` uniform scale bounds applied to [`Self::content_fit`].
+    #[inline]
+    pub fn content_fit_scale_bounds_val(&self) -> Option<(f32, f32)> {
+        self.insets
+            .as_deref()
+            .and_then(|i| i.content_fit_scale_bounds)
     }
 
     /// SDF edge distortion strength.
@@ -1396,6 +1410,40 @@ impl Style {
     #[inline]
     pub fn inset_block_end_percent(mut self, percent: f32) -> Self {
         self.insets_mut().bottom = Dimension::Percent(percent);
+        self
+    }
+
+    /// Sets how this container scales and centers each direct child inside its
+    /// content box during layout.
+    ///
+    /// Each child lays out at its own size at the container's origin (without
+    /// driving the container's size), and receives a computed scale and
+    /// centering offset in the same layout pass. See [`ContentFit`].
+    #[inline]
+    pub fn content_fit(mut self, fit: ContentFit) -> Self {
+        self.insets_mut().content_fit = Some(fit);
+        self
+    }
+
+    /// Clamps the uniform scale factor produced by [`Self::content_fit`] to
+    /// `[min, max]`.
+    ///
+    /// Useful for zoomable canvases or material previews that should neither
+    /// shrink into an unreadable thumbnail nor blow up past a maximum zoom.
+    /// Non-finite or negative values sanitize to `0.0` (for `min`) / `f32::MAX`
+    /// (for `max`), and inverted ranges clamp cleanly without panicking.
+    ///
+    /// Under [`ContentFit::ScaleDown`], the effective upper bound is
+    /// `max.min(1.0)`.
+    #[inline]
+    pub fn content_fit_scale_bounds(mut self, min: f32, max: f32) -> Self {
+        let min_s = if min.is_finite() { min.max(0.0) } else { 0.0 };
+        let max_s = if max.is_finite() {
+            max.max(min_s)
+        } else {
+            f32::MAX
+        };
+        self.insets_mut().content_fit_scale_bounds = Some((min_s, max_s));
         self
     }
 

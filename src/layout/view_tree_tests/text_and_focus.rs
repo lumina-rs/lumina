@@ -1198,6 +1198,7 @@ fn captured_view_survives_set_root() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(tree.captured_view.is_some());
@@ -1250,6 +1251,7 @@ fn press_owner_survives_set_root() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(tree.press_owner.is_some());
@@ -1415,6 +1417,7 @@ fn removed_view_state_cleaned_up_on_set_root() {
         view_height: 0.0,
         parent_width: 0.0,
         parent_height: 0.0,
+        scale: 1.0,
     };
     tree.handle_pointer_event(&mut state, event, PointerEventKind::Down);
     assert!(tree.captured_view.is_some());

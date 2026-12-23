@@ -207,6 +207,15 @@ pub fn get_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
 /// canvas or a mid-slide toast. For layout-space bounds (what FLIP/presence
 /// detection diffs), use [`get_bounds`].
 pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
+    get_rendered_bounds_and_scale(tree, view_id).map(|(bounds, _)| bounds)
+}
+
+/// Tree-local rendered bounds and uniform painted scale (`Placement::scale`)
+/// of `view_id`, in a single root-to-view placement walk.
+pub(super) fn get_rendered_bounds_and_scale(
+    tree: &ViewTree,
+    view_id: ViewId,
+) -> Option<(Rect, f32)> {
     let path = tree.view_paths.get(&view_id)?;
     let mut view = tree.root();
     let mut frame = PaintFrame::ROOT;
@@ -219,9 +228,12 @@ pub fn get_rendered_bounds(tree: &ViewTree, view_id: ViewId) -> Option<Rect> {
     }
 
     let Placement {
-        bounds, rotation, ..
+        bounds,
+        scale,
+        rotation,
+        ..
     } = place(tree, view, &view.style, frame, ScrollPose::Current)?;
-    Some(painted_aabb(bounds, rotation))
+    Some((painted_aabb(bounds, rotation), scale))
 }
 
 /// Unrotated painted bounds of `view_id` in tree-local space at scroll
@@ -342,7 +354,7 @@ pub(super) fn place(
     let node = tree.get_node_for_view(view.id())?;
     let layout = tree.get_layout(node).ok()?;
 
-    let (nt_ox, nt_oy, scale) = match tree.get_node_transform(view.id()) {
+    let (nt_ox, nt_oy, scale) = match tree.render_node_transform(view) {
         Some(nt) => (nt.offset.0, nt.offset.1, parent.scale * nt.scale),
         None => (0.0, 0.0, parent.scale),
     };

@@ -333,6 +333,12 @@ pub struct ViewTree {
     /// layout-animation primitive writes each frame from its springs; it is also
     /// directly useful for pan/zoom and drag positioning.
     pub(super) node_transforms: HashMap<ViewId, NodeTransform>,
+    /// Per-child render transforms computed after layout for containers with
+    /// [`Style::content_fit`](crate::api::Style::content_fit). Kept apart from
+    /// `node_transforms` so app/presence transforms and container fits never
+    /// overwrite each other; [`render_node_transform`](Self::render_node_transform)
+    /// composes them with fit outer and `node_transforms` inner.
+    pub(super) content_fit_transforms: HashMap<ViewId, NodeTransform>,
     /// Keys whose live copy an in-flight shared-element morph hides. Kept
     /// apart from `node_transforms` so the app's own transform on the key —
     /// a pan, a spring — stays intact and keeps composing; the walks read
@@ -476,6 +482,10 @@ pub struct ViewTree {
     /// `query_user_data_views` touch only views that carry user data instead
     /// of scanning the entire tree on every frame.
     pub(super) user_data_views: Vec<ViewId>,
+    /// Views whose style declares [`Style::content_fit`](crate::api::Style::content_fit),
+    /// in depth-first pre-order, so the post-layout fit pass skips trees
+    /// without `content_fit` and visits only fit containers otherwise.
+    pub(super) content_fit_views: Vec<ViewId>,
 
     /// How many views draw pixels that change without a rebuild.
     ///
@@ -678,6 +688,7 @@ impl ViewTree {
             // Scroll transform
             scroll_offsets: HashMap::new(),
             node_transforms: HashMap::new(),
+            content_fit_transforms: HashMap::new(),
             morph_hidden: HashSet::new(),
             // Double-click tracking
             last_click_time: now,
@@ -716,6 +727,7 @@ impl ViewTree {
             scene_cache: super::scene_cache::SceneCache::new(),
             scroll_timeline_views: Vec::new(),
             user_data_views: Vec::new(),
+            content_fit_views: Vec::new(),
             live_content: initial_live_content,
             scroll_offsets_changed: false,
             content_changed_after_rebuild: false,
@@ -767,6 +779,7 @@ impl ViewTree {
         self.key_to_id.clear();
         self.view_paths.clear();
         self.user_data_views.clear();
+        self.content_fit_views.clear();
         self.resolved_directions.clear();
 
         // Phase 2: Auto-key assignment
@@ -797,6 +810,7 @@ impl ViewTree {
             &mut stats,
             Overflow::Visible,
             ResolvedDirection::Ltr,
+            false,
         )?;
         self.root_node = Some(root_node);
         self.persistent_nodes = new_persistent;
@@ -825,17 +839,16 @@ impl ViewTree {
         }
         self.reindex_scroll_timelines();
 
-        // Phase 5b: Populate view_paths and user_data_views in one DFS pass.
-        // view_paths maps every ViewId in the tree to its path from self.root;
-        // user_data_views records the views carrying user_data in depth-first
-        // pre-order so user-data queries skip the rest of the tree.
+        // Phase 5b: Populate view_paths, user_data_views, and content_fit_views
+        // in one DFS pass.
         {
             let mut path = Vec::new();
-            populate_view_paths_and_user_data(
+            populate_view_indices(
                 &self.root,
                 &mut path,
                 &mut self.view_paths,
                 &mut self.user_data_views,
+                &mut self.content_fit_views,
             );
         }
 
@@ -1120,6 +1133,7 @@ impl ViewTree {
         self.press_owner = None;
         self.scroll_offsets.clear();
         self.node_transforms.clear();
+        self.content_fit_transforms.clear();
 
         // Swap in the new root, keeping the old one alive for exit capture
         let mut root = root;
@@ -1232,6 +1246,7 @@ impl ViewTree {
         let old_key = old_view.key.clone();
         let old_subtree_live_content = LiveContent::of(old_view);
         let old_subtree_has_user_data = subtree_has_user_data(old_view);
+        let old_subtree_has_content_fit = subtree_has_content_fit(old_view);
         let mut old_presence_candidates = super::presence::collect_presence_children(old_view);
         let mut old_subtree_keys_vec = Vec::new();
         Self::collect_keys_recursive(old_view, &mut old_subtree_keys_vec);
@@ -1265,6 +1280,8 @@ impl ViewTree {
         let parent_overflow = parent_view
             .map(|v| v.style.overflow)
             .unwrap_or(Overflow::Visible);
+        let parent_has_content_fit =
+            parent_view.is_some_and(|v| v.style.content_fit_val().is_some());
         let parent_direction = parent_id
             .map(|pid| self.resolved_direction(pid))
             .unwrap_or(ResolvedDirection::Ltr);
@@ -1342,6 +1359,7 @@ impl ViewTree {
         //    point forward.
         let mut stale_text_leaves = Vec::new();
         let mut old_node_transforms = Vec::new();
+        let mut old_content_fit_transforms = Vec::new();
         let mut old_scroll_offsets = Vec::new();
         for (k, id) in &old_subtree_keys_vec {
             self.key_to_id.remove(k);
@@ -1351,6 +1369,9 @@ impl ViewTree {
             stale_text_leaves.extend(self.view_to_text_node.remove(id));
             if let Some(nt) = self.node_transforms.remove(id) {
                 old_node_transforms.push((k.clone(), nt));
+            }
+            if let Some(fit) = self.content_fit_transforms.remove(id) {
+                old_content_fit_transforms.push((k.clone(), fit));
             }
             if let Some(offset) = self.scroll_offsets.remove(id) {
                 old_scroll_offsets.push((k.clone(), offset));
@@ -1413,6 +1434,7 @@ impl ViewTree {
                 &mut stats,
                 parent_overflow,
                 parent_direction,
+                parent_has_content_fit,
             )?;
 
             (layout_changed, root_style_layout_unchanged, new_root_node)
@@ -1478,6 +1500,12 @@ impl ViewTree {
             self.user_data_views.clear();
             collect_user_data_views(&self.root, &mut self.user_data_views);
         }
+        let new_subtree_has_content_fit = view_at_in(&self.root, &self.view_paths, target_id)
+            .is_some_and(subtree_has_content_fit);
+        if old_subtree_has_content_fit || new_subtree_has_content_fit {
+            self.content_fit_views.clear();
+            collect_content_fit_views(&self.root, &mut self.content_fit_views);
+        }
 
         // 11b. Heal transient pointer state. Step 6 invalidated every ViewId
         //      in the replaced subtree; captured_view / press_owner / an
@@ -1522,6 +1550,11 @@ impl ViewTree {
         for (k, nt) in &old_node_transforms {
             if let Some(&new_id) = self.key_to_id.get(k) {
                 self.node_transforms.insert(new_id, *nt);
+            }
+        }
+        for (k, fit) in &old_content_fit_transforms {
+            if let Some(&new_id) = self.key_to_id.get(k) {
+                self.content_fit_transforms.insert(new_id, *fit);
             }
         }
 
@@ -1674,12 +1707,14 @@ impl ViewTree {
     fn debug_verify_view_paths(&self) {
         let mut expected: HashMap<ViewId, Vec<usize>> = HashMap::new();
         let mut expected_user_data: Vec<ViewId> = Vec::new();
+        let mut expected_content_fit: Vec<ViewId> = Vec::new();
         let mut path = Vec::new();
-        populate_view_paths_and_user_data(
+        populate_view_indices(
             &self.root,
             &mut path,
             &mut expected,
             &mut expected_user_data,
+            &mut expected_content_fit,
         );
         debug_assert_eq!(
             self.view_paths, expected,
@@ -1688,6 +1723,10 @@ impl ViewTree {
         debug_assert_eq!(
             self.user_data_views, expected_user_data,
             "user_data_views out of sync with tree structure",
+        );
+        debug_assert_eq!(
+            self.content_fit_views, expected_content_fit,
+            "content_fit_views out of sync with tree structure",
         );
     }
 
@@ -1975,20 +2014,25 @@ pub(super) fn populate_view_paths(
 }
 
 /// Walks `view` in depth-first pre-order, recording every view's path in
-/// `paths` and every view carrying `user_data` in `user_data_views`.
-fn populate_view_paths_and_user_data(
+/// `paths`, every view carrying `user_data` in `user_data_views`, and every
+/// `Style::content_fit` container in `content_fit_views`.
+fn populate_view_indices(
     view: &View,
     path: &mut Vec<usize>,
     paths: &mut HashMap<ViewId, Vec<usize>>,
     user_data_views: &mut Vec<ViewId>,
+    content_fit_views: &mut Vec<ViewId>,
 ) {
     paths.insert(view.id(), path.clone());
     if view.user_data.is_some() {
         user_data_views.push(view.id());
     }
+    if view.style.content_fit_val().is_some() {
+        content_fit_views.push(view.id());
+    }
     for (i, child) in view.children.iter().enumerate() {
         path.push(i);
-        populate_view_paths_and_user_data(child, path, paths, user_data_views);
+        populate_view_indices(child, path, paths, user_data_views, content_fit_views);
         path.pop();
     }
 }
@@ -2008,6 +2052,24 @@ fn collect_user_data_views(view: &View, out: &mut Vec<ViewId>) {
     }
     for child in &view.children {
         collect_user_data_views(child, out);
+    }
+}
+
+/// Returns whether `view` or any descendant declares `Style::content_fit`.
+fn subtree_has_content_fit(view: &View) -> bool {
+    if view.style.content_fit_val().is_some() {
+        return true;
+    }
+    view.children.iter().any(subtree_has_content_fit)
+}
+
+/// Collects every `Style::content_fit` container under `view` in depth-first pre-order.
+fn collect_content_fit_views(view: &View, out: &mut Vec<ViewId>) {
+    if view.style.content_fit_val().is_some() {
+        out.push(view.id());
+    }
+    for child in &view.children {
+        collect_content_fit_views(child, out);
     }
 }
 

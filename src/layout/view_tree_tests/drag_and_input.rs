@@ -28,6 +28,7 @@ mod drag_drop_tests {
             view_height: 0.0,
             parent_width: 0.0,
             parent_height: 0.0,
+            scale: 1.0,
         }
     }
 
@@ -935,6 +936,7 @@ mod pointer_cancel_tests {
             view_height: 0.0,
             parent_width: 0.0,
             parent_height: 0.0,
+            scale: 1.0,
         }
     }
 

@@ -100,6 +100,7 @@ pub use api::{
     ColorMatrix,
     CommandHandler,
     Computed,
+    ContentFit,
     ContinuousAnimation,
     CursorStyle,
     DEFAULT_DRAG_THRESHOLD,

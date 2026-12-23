@@ -458,6 +458,31 @@ impl ViewTree {
         view_tree_hit_test::get_rendered_bounds(self, view_id)
     }
 
+    /// Gets the tree-local uniform painted scale factor of `view_id`, folding
+    /// ancestor [`Style::content_fit`](crate::api::Style::content_fit),
+    /// [`Style::subtree_scale`](crate::api::Style::subtree_scale), and
+    /// per-node [`NodeTransform`](super::NodeTransform) scales.
+    ///
+    /// Returns `1.0` for an unscaled view, or `None` if the view has no layout
+    /// node yet.
+    pub fn get_rendered_scale(&self, view_id: ViewId) -> Option<f32> {
+        view_tree_hit_test::get_rendered_bounds_and_scale(self, view_id).map(|(_, scale)| scale)
+    }
+
+    /// Internal combined helper returning `(rendered_bounds, window_scale)`
+    /// for pointer-event dispatch (`window_scale` also folds the tree's
+    /// [`RenderTransform`](super::RenderTransform) scale so window-space
+    /// deltas divide cleanly into the view's layout units).
+    pub(in crate::layout) fn get_rendered_bounds_and_window_scale(
+        &self,
+        view_id: ViewId,
+    ) -> Option<(Rect, f32)> {
+        let (bounds, tree_scale) =
+            view_tree_hit_test::get_rendered_bounds_and_scale(self, view_id)?;
+        let render_scale = self.effective_render_transform().map_or(1.0, |rt| rt.scale);
+        Some((bounds, tree_scale * render_scale))
+    }
+
     /// Returns the innermost rounded clip `(padding_box, corner_radii)` in
     /// logical coordinates imposed on `view_id` by its clipping ancestors (or
     /// `view_id` itself), if any have non-zero inner corner radii.

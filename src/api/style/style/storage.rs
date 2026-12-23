@@ -11,7 +11,9 @@ use crate::api::design::{Radius, Space};
 use crate::api::filter::{BlurRamp, FilterChain};
 use crate::api::rotation3d::Rotation3D;
 use crate::api::shape::{DeferredShape, Shape, StrokePattern};
-use crate::api::style::enums::{BlendMode, Dimension, ImageFit, ResolvedDirection, TextureId};
+use crate::api::style::enums::{
+    BlendMode, ContentFit, Dimension, ImageFit, ResolvedDirection, TextureId,
+};
 use crate::api::style::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use crate::api::style::resolved::Resolved;
 use crate::backend::gradients::{ColorSpace, GradientDefinition};
@@ -340,8 +342,8 @@ pub(super) static DEFAULT_SHAPE: Shape = Shape::RoundedRect;
 /// Default empty filter chain returned when [`Style::effects`] is `None`.
 pub(super) static EMPTY_FILTER_CHAIN: FilterChain = FilterChain::empty();
 
-/// Cold layout fields: absolute position insets, per-axis gap overrides, and
-/// inheritable typography overrides.
+/// Cold layout fields: absolute position insets, per-axis gap overrides,
+/// content-fit settings, and inheritable typography overrides.
 #[derive(Debug, Clone)]
 pub(crate) struct StyleInsets {
     pub(crate) top: Dimension,
@@ -353,6 +355,8 @@ pub(crate) struct StyleInsets {
     pub(crate) seq: InlineEdgeOrder,
     pub(crate) row_gap: Option<Resolved<Space>>,
     pub(crate) column_gap: Option<Resolved<Space>>,
+    pub(crate) content_fit: Option<ContentFit>,
+    pub(crate) content_fit_scale_bounds: Option<(f32, f32)>,
     pub(crate) typography: crate::api::TextMetricOverrides,
     pub(crate) font_features: Option<std::sync::Arc<crate::api::FontFeatures>>,
 }
@@ -370,6 +374,8 @@ impl Default for StyleInsets {
             seq: InlineEdgeOrder::default(),
             row_gap: None,
             column_gap: None,
+            content_fit: None,
+            content_fit_scale_bounds: None,
             typography: crate::api::TextMetricOverrides::default(),
             font_features: None,
         }

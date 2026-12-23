@@ -87,6 +87,18 @@ pub struct PointerEvent {
     ///
     /// Zero if the receiving view is the root or parent bounds are unavailable.
     pub parent_height: f32,
+    /// Uniform painted scale factor of the receiving view (window logical
+    /// pixels per view layout unit).
+    ///
+    /// Set by `ViewTree` when dispatching events, folding ancestor
+    /// [`Style::content_fit`](crate::Style::content_fit),
+    /// [`Style::subtree_scale`](crate::Style::subtree_scale), per-node
+    /// [`NodeTransform`](crate::layout::NodeTransform)s, and tree render
+    /// transforms. Useful for converting window-space pointer deltas
+    /// (`e.x - start_x`) into the view's own layout coordinate units (`dx / e.scale`).
+    ///
+    /// Defaults to `1.0`.
+    pub scale: f32,
 }
 
 impl Default for PointerEvent {
@@ -105,6 +117,7 @@ impl Default for PointerEvent {
             view_height: 0.0,
             parent_width: 0.0,
             parent_height: 0.0,
+            scale: 1.0,
         }
     }
 }
@@ -140,6 +153,12 @@ impl PointerEvent {
     /// Sets the modifiers for this event.
     pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
         self.modifiers = modifiers;
+        self
+    }
+
+    /// Sets the painted scale factor for this event.
+    pub fn with_scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
         self
     }
 }

@@ -189,12 +189,12 @@ impl ViewTree {
         crate::api::batch(|| {
             // Get view position for the event coordinates (rendered bounds, so
             // the synthesized window position matches where the view is painted)
-            let (x, y) = self
-                .get_rendered_bounds(view_id)
-                .map(|r| self.tree_to_window(r.x, r.y))
+            let rendered = self.get_rendered_bounds_and_window_scale(view_id);
+            let (x, y) = rendered
+                .map(|(r, _)| self.tree_to_window(r.x, r.y))
                 .unwrap_or((0.0, 0.0));
-
-            let bounds = self.get_rendered_bounds(view_id);
+            let bounds = rendered.map(|(r, _)| r);
+            let scale = rendered.map_or(1.0, |(_, s)| s);
             let parent_bounds = self
                 .find_parent(view_id)
                 .and_then(|pid| self.get_rendered_bounds(pid));
@@ -212,6 +212,7 @@ impl ViewTree {
                 view_height: bounds.map(|b| b.height).unwrap_or(0.0),
                 parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
                 parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
+                scale,
             };
 
             self.bubble_pointer_handler(
@@ -444,27 +445,29 @@ impl ViewTree {
         // window-space, so the point first sheds the tree transform — the
         // offset an overlay layer (a popover) paints at — or every control
         // inside that layer would read the press as far outside itself.
-        let event = if let Some(bounds) = self.get_rendered_bounds(view_id) {
-            let (tree_x, tree_y) = self
-                .window_to_tree(event.x, event.y)
-                .unwrap_or((event.x, event.y));
-            let (pw, ph) = self
-                .find_parent(view_id)
-                .and_then(|pid| self.get_rendered_bounds(pid))
-                .map(|pb| (pb.width, pb.height))
-                .unwrap_or((0.0, 0.0));
-            PointerEvent {
-                local_x: tree_x - bounds.x,
-                local_y: tree_y - bounds.y,
-                view_width: bounds.width,
-                view_height: bounds.height,
-                parent_width: pw,
-                parent_height: ph,
-                ..*event
-            }
-        } else {
-            *event
-        };
+        let event =
+            if let Some((bounds, scale)) = self.get_rendered_bounds_and_window_scale(view_id) {
+                let (tree_x, tree_y) = self
+                    .window_to_tree(event.x, event.y)
+                    .unwrap_or((event.x, event.y));
+                let (pw, ph) = self
+                    .find_parent(view_id)
+                    .and_then(|pid| self.get_rendered_bounds(pid))
+                    .map(|pb| (pb.width, pb.height))
+                    .unwrap_or((0.0, 0.0));
+                PointerEvent {
+                    local_x: tree_x - bounds.x,
+                    local_y: tree_y - bounds.y,
+                    view_width: bounds.width,
+                    view_height: bounds.height,
+                    parent_width: pw,
+                    parent_height: ph,
+                    scale,
+                    ..*event
+                }
+            } else {
+                *event
+            };
 
         // Check event filter before handler
         if let Some(filter) = filter
@@ -1948,7 +1951,7 @@ impl ViewTree {
             key: Key::Space | Key::Enter,
             modifiers,
         } = &event
-            && let Some(bounds) = self.get_rendered_bounds(focused_id)
+            && let Some((bounds, scale)) = self.get_rendered_bounds_and_window_scale(focused_id)
         {
             let parent_bounds = self
                 .find_parent(focused_id)
@@ -1971,6 +1974,7 @@ impl ViewTree {
                 view_height: bounds.height,
                 parent_width: parent_bounds.map(|b| b.width).unwrap_or(0.0),
                 parent_height: parent_bounds.map(|b| b.height).unwrap_or(0.0),
+                scale,
             };
             return self
                 .bubble_pointer_handler(
@@ -2766,6 +2770,7 @@ impl ViewTree {
                 view_height: 0.0,
                 parent_width: 0.0,
                 parent_height: 0.0,
+                scale: 1.0,
             };
             return self.handle_pointer_up(state, event);
         }

@@ -245,6 +245,9 @@ mod antialiasing;
 #[path = "visual/rtl.rs"]
 mod rtl;
 
+#[path = "visual/content_fit.rs"]
+mod content_fit;
+
 /// Records the GPU this run renders on beside the renders a review collects,
 /// so a review reuses earlier renders only when the same renderer drew them.
 #[test]

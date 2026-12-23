@@ -13,7 +13,9 @@ use crate::api::text_content::TextOverflow;
 use crate::api::{Dimension, Overflow, View, ViewId};
 
 use super::LayoutError;
-use super::style_convert::{convert_direction, convert_style_to_taffy_with_direction};
+use super::style_convert::{
+    apply_content_fit_child_layout, convert_direction, convert_style_to_taffy_with_direction,
+};
 use super::taffy_layout::{Layout, NodeContext};
 use super::text_measurer::TextMeasurer;
 use super::view_tree::{CachedTextMeasurement, TextRunSize};
@@ -381,20 +383,24 @@ pub(super) fn resolve_view_direction(
     }
 }
 
-/// Folds `resolved_dir` into a style's layout hash so flipping an ancestor's
-/// direction invalidates every inheriting descendant's cached Taffy style.
+/// Folds `resolved_dir` and `parent_has_content_fit` into a style's layout
+/// hash so flipping an ancestor's direction or `content_fit` invalidates
+/// every affected child's cached Taffy style.
 #[inline]
-fn directed_layout_hash(layout_hash: u64, resolved_dir: crate::api::ResolvedDirection) -> u64 {
-    match resolved_dir {
-        crate::api::ResolvedDirection::Ltr => layout_hash,
-        crate::api::ResolvedDirection::Rtl => {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = crate::hash::FastHasher::default();
-            layout_hash.hash(&mut hasher);
-            1u8.hash(&mut hasher);
-            hasher.finish()
-        }
+fn contextual_layout_hash(
+    layout_hash: u64,
+    resolved_dir: crate::api::ResolvedDirection,
+    parent_has_content_fit: bool,
+) -> u64 {
+    if matches!(resolved_dir, crate::api::ResolvedDirection::Ltr) && !parent_has_content_fit {
+        return layout_hash;
     }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = crate::hash::FastHasher::default();
+    layout_hash.hash(&mut hasher);
+    (matches!(resolved_dir, crate::api::ResolvedDirection::Rtl) as u8).hash(&mut hasher);
+    (parent_has_content_fit as u8).hash(&mut hasher);
+    hasher.finish()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -409,10 +415,12 @@ pub fn build_node_recursive_with_reuse(
     stats: &mut DiffStats,
     root_parent_overflow: Overflow,
     root_parent_direction: crate::api::ResolvedDirection,
+    root_parent_has_content_fit: bool,
 ) -> Result<NodeId, LayoutError> {
     struct Frame<'a> {
         view: &'a View,
         parent_overflow: Overflow,
+        parent_has_content_fit: bool,
         resolved_dir: crate::api::ResolvedDirection,
         next_child: usize,
         child_nodes: Vec<NodeId>,
@@ -424,6 +432,7 @@ pub fn build_node_recursive_with_reuse(
     let mut current = Frame {
         view: root,
         parent_overflow: root_parent_overflow,
+        parent_has_content_fit: root_parent_has_content_fit,
         resolved_dir: root_dir,
         next_child: 0,
         child_nodes: Vec::with_capacity(root.children.len()),
@@ -434,12 +443,14 @@ pub fn build_node_recursive_with_reuse(
         if current.next_child < current.view.children.len() {
             let child = &current.view.children[current.next_child];
             let child_overflow = current.view.style.overflow;
+            let child_has_content_fit_parent = current.view.style.content_fit_val().is_some();
             let child_dir = resolve_view_direction(current.resolved_dir, child);
             resolved_directions.insert(child.id(), child_dir);
             current.next_child += 1;
             let next = Frame {
                 view: child,
                 parent_overflow: child_overflow,
+                parent_has_content_fit: child_has_content_fit_parent,
                 resolved_dir: child_dir,
                 next_child: 0,
                 child_nodes: Vec::with_capacity(child.children.len()),
@@ -458,6 +469,7 @@ pub fn build_node_recursive_with_reuse(
             new_persistent,
             stats,
             current.parent_overflow,
+            current.parent_has_content_fit,
             current.resolved_dir,
         )?;
         if let Some(mut parent) = parents.pop() {
@@ -481,9 +493,22 @@ fn finish_node_with_reuse(
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
     stats: &mut DiffStats,
     parent_overflow: Overflow,
+    parent_has_content_fit: bool,
     resolved_dir: crate::api::ResolvedDirection,
 ) -> Result<NodeId, LayoutError> {
-    let style_hash = directed_layout_hash(view.style.layout_hash(), resolved_dir);
+    let style_hash = contextual_layout_hash(
+        view.style.layout_hash(),
+        resolved_dir,
+        parent_has_content_fit,
+    );
+    let build_taffy_style = || {
+        let mut s =
+            convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
+        if parent_has_content_fit {
+            apply_content_fit_child_layout(&mut s);
+        }
+        s
+    };
 
     // Check for reusable node
     if let Some(ref key) = view.key
@@ -495,11 +520,7 @@ fn finish_node_with_reuse(
         // Check style via hash (avoids taffy::Style conversion when unchanged)
         if let Some(old_pn) = old_persistent.get(key) {
             if style_hash != old_pn.style_hash {
-                let taffy_style = convert_style_to_taffy_with_direction(
-                    &view.style,
-                    parent_overflow,
-                    resolved_dir,
-                );
+                let taffy_style = build_taffy_style();
                 layout.set_style(old_node, taffy_style)?;
                 style_changed = true;
             }
@@ -509,8 +530,7 @@ fn finish_node_with_reuse(
             }
         } else {
             // No persistent state — fall back to always updating
-            let taffy_style =
-                convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
+            let taffy_style = build_taffy_style();
             let old_style = layout.style(old_node)?;
             if taffy_style != *old_style {
                 layout.set_style(old_node, taffy_style)?;
@@ -546,8 +566,7 @@ fn finish_node_with_reuse(
     }
 
     // Create path: no reusable node found
-    let taffy_style =
-        convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
+    let taffy_style = build_taffy_style();
     let node = if child_nodes.is_empty() {
         layout.create_node(taffy_style)?
     } else {
@@ -595,10 +614,12 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     stats: &mut DiffStats,
     root_parent_overflow: Overflow,
     root_parent_direction: crate::api::ResolvedDirection,
+    root_parent_has_content_fit: bool,
 ) -> Result<NodeId, LayoutError> {
     struct Frame<'a> {
         view: &'a View,
         parent_overflow: Overflow,
+        parent_has_content_fit: bool,
         resolved_dir: crate::api::ResolvedDirection,
         inherited_font_family: Option<&'a str>,
         inherited_typography: crate::api::TextMetricOverrides,
@@ -613,6 +634,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
     let mut current = Frame {
         view: root,
         parent_overflow: root_parent_overflow,
+        parent_has_content_fit: root_parent_has_content_fit,
         resolved_dir: root_dir,
         inherited_font_family: None,
         inherited_typography: crate::api::TextMetricOverrides::default(),
@@ -640,12 +662,14 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
         if current.next_child < current.view.children.len() {
             let child = &current.view.children[current.next_child];
             let child_overflow = current.view.style.overflow;
+            let child_has_content_fit_parent = current.view.style.content_fit_val().is_some();
             let child_dir = resolve_view_direction(current.resolved_dir, child);
             resolved_directions.insert(child.id(), child_dir);
             current.next_child += 1;
             let next = Frame {
                 view: child,
                 parent_overflow: child_overflow,
+                parent_has_content_fit: child_has_content_fit_parent,
                 resolved_dir: child_dir,
                 inherited_font_family: effective_font_family,
                 inherited_typography: effective_typography,
@@ -669,6 +693,7 @@ pub(super) fn build_node_with_text_recursive_with_reuse(
             new_persistent,
             stats,
             current.parent_overflow,
+            current.parent_has_content_fit,
             current.resolved_dir,
             effective_font_family,
             effective_typography,
@@ -697,6 +722,7 @@ fn finish_node_with_text_with_reuse(
     new_persistent: &mut HashMap<Cow<'static, str>, PersistentNode>,
     stats: &mut DiffStats,
     parent_overflow: Overflow,
+    parent_has_content_fit: bool,
     resolved_dir: crate::api::ResolvedDirection,
     effective_font_family: Option<&str>,
     effective_typography: crate::api::TextMetricOverrides,
@@ -741,9 +767,13 @@ fn finish_node_with_text_with_reuse(
     // The style hash covers everything `text_taffy_style` reads beyond the
     // view's style: whether the text truncates, and the height it pins.
     // For views without text content or measurement context, use the exact
-    // `directed_layout_hash` directly so hashes agree with `build_tree_with_reuse`
+    // `contextual_layout_hash` directly so hashes agree with `build_tree_with_reuse`
     // and unchanged keyed nodes don't redundantly dirty Taffy.
-    let base_layout_hash = directed_layout_hash(view.style.layout_hash(), resolved_dir);
+    let base_layout_hash = contextual_layout_hash(
+        view.style.layout_hash(),
+        resolved_dir,
+        parent_has_content_fit,
+    );
     let style_hash = if view.text_content.is_none() && context.is_none() {
         base_layout_hash
     } else {
@@ -772,8 +802,13 @@ fn finish_node_with_text_with_reuse(
 
         if let Some(old_pn) = old_persistent.get(key) {
             if style_hash != old_pn.style_hash {
-                let taffy_style =
-                    text_taffy_style(view, parent_overflow, resolved_dir, text_measurements);
+                let taffy_style = text_taffy_style(
+                    view,
+                    parent_overflow,
+                    parent_has_content_fit,
+                    resolved_dir,
+                    text_measurements,
+                );
                 layout.set_style(old_node, taffy_style)?;
                 style_changed = true;
             }
@@ -783,8 +818,13 @@ fn finish_node_with_text_with_reuse(
             }
         } else {
             // No persistent state — fall back to always updating
-            let taffy_style =
-                text_taffy_style(view, parent_overflow, resolved_dir, text_measurements);
+            let taffy_style = text_taffy_style(
+                view,
+                parent_overflow,
+                parent_has_content_fit,
+                resolved_dir,
+                text_measurements,
+            );
             let old_style = layout.style(old_node)?;
             if taffy_style != *old_style {
                 layout.set_style(old_node, taffy_style)?;
@@ -827,7 +867,13 @@ fn finish_node_with_text_with_reuse(
     }
 
     // Create path
-    let taffy_style = text_taffy_style(view, parent_overflow, resolved_dir, text_measurements);
+    let taffy_style = text_taffy_style(
+        view,
+        parent_overflow,
+        parent_has_content_fit,
+        resolved_dir,
+        text_measurements,
+    );
     let node = match (child_nodes.is_empty(), context) {
         (true, Some(context)) => layout.create_node_with_context(taffy_style, context)?,
         (true, None) => layout.create_node(taffy_style)?,
@@ -928,11 +974,15 @@ fn text_node_context(
 fn text_taffy_style(
     view: &View,
     parent_overflow: Overflow,
+    parent_has_content_fit: bool,
     resolved_dir: crate::api::ResolvedDirection,
     text_measurements: &HashMap<ViewId, TextRunSize>,
 ) -> taffy::Style {
     let mut taffy_style =
         convert_style_to_taffy_with_direction(&view.style, parent_overflow, resolved_dir);
+    if parent_has_content_fit {
+        apply_content_fit_child_layout(&mut taffy_style);
+    }
     if let Some(tc) = &view.text_content
         && truncates(tc.overflow)
         && taffy_style.overflow.x == taffy::Overflow::Visible

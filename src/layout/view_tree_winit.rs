@@ -1171,6 +1171,7 @@ impl ViewTree {
             view_height: 0.0,
             parent_width: 0.0,
             parent_height: 0.0,
+            scale: 1.0,
         }
     }
 
@@ -1192,6 +1193,7 @@ impl ViewTree {
             view_height: 0.0,
             parent_width: 0.0,
             parent_height: 0.0,
+            scale: 1.0,
         }
     }
 
