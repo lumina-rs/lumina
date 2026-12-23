@@ -1,8 +1,12 @@
 # Foreign Texture Compositing Plan
 
-> **Status:** PHASE 1 COMPLETE (lumina). A foreign texture is the image of
-> the view or quad that shows it, on every render path. Phase 2's lumina-ui
-> `viewport()` widget and input forwarding are not started.
+> **Status:** COMPLETE (Phase 1 in `lumina`, Phase 2 in `lumina-ui` `b4982c5`).
+> A foreign texture is the image of the view or quad that shows it, on every render path.
+> `lumina-ui` ships `foreign_viewport(ForeignTextureId)` (`ForeignViewport`) and interactive
+> `canvas(&GpuCanvas).on_input(...)` sharing `ViewportEvent`, plus `SetupContext` /
+> `ForeignTextureUpdater` handles for same-frame texture resize and `on_pre_render` hooks.
+> (`foreign_viewport` was chosen over `viewport()` because `lumina_ui::viewport()` already
+> exists for responsive window sizing.)
 >
 > **Goal:** Let applications embed non-Lumina-rendered content (web engines, PDF viewers, terminals, game viewports) into a Lumina UI by compositing externally-rendered GPU textures.
 
@@ -88,13 +92,14 @@ viewport(content_texture)
 | `on_pre_render` frame sync hook | `backend/renderer.rs` |
 | Content caches refuse foreign content | `ViewTree::has_foreign_textures`, `layer_filter_cache_key` |
 
-### What's Missing
+### Phase 2 As Built (`lumina-ui` `b4982c5`)
 
-| Piece | Scope | Phase |
-|-------|-------|-------|
-| `viewport()` widget in lumina-ui | New widget | 2 |
-| Input forwarding from viewport to foreign renderer | Event plumbing | 2 |
-| Resize coordination | Texture recreation on layout change | 2 |
+| Piece | Where |
+|-------|-------|
+| `ForeignViewport`, `foreign_viewport()`, `ViewportEvent` (`#[non_exhaustive]`), `ViewportScrollEvent`, `ViewportMagnifyEvent`, `ViewportResizeEvent`, `ViewportConfig` | `lumina-ui/src/widgets/viewport.rs` |
+| Interactive `Canvas` (`canvas(&GpuCanvas).on_input(...)`, `.role()`, `.cursor()`, `.focusable()`, `.accepts_ime()`) | `lumina-ui/src/widgets/canvas.rs` |
+| `ForeignTextureUpdater`, `SetupContext::{device_arc, queue_arc, register_foreign_texture, update_foreign_texture, unregister_foreign_texture, on_pre_render, foreign_textures}`, `AppContext::foreign_textures()` | `lumina-ui/src/app.rs`, `src/app/headless/runner.rs` |
+| CPU & Metal GPU harness tests + interactive demo | `tests/test_harness_suite/interactive_viewport.rs`, `tests/test_harness_gpu_suite/interactive_viewport_gpu.rs`, `examples/interactive_viewport_demo.rs` |
 
 ---
 
@@ -272,8 +277,8 @@ fn main() {
 |-------|------|-------|--------|
 | 1.1–1.4 | Foreign texture binding, registration, quad sampling, frame sync | lumina | Done |
 | 2.3 | `View::foreign_texture()` | lumina | Done |
-| 2.1 | `viewport()` widget | lumina-ui | Not started |
-| 2.2 | Input forwarding + `ViewportEvent` | lumina-ui | Not started |
+| 2.1 | `foreign_viewport()` widget & interactive `canvas()` | lumina-ui | Done (`b4982c5`) |
+| 2.2 | Input forwarding, `ViewportEvent`, `ForeignTextureUpdater` & `SetupContext` hooks | lumina-ui | Done (`b4982c5`) |
 
 ---
 
