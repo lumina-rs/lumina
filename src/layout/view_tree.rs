@@ -311,6 +311,10 @@ pub struct ViewTree {
     // === Render Transform ===
     /// Transform applied during render data generation (for overlays, modals, etc.)
     pub(super) render_transform: Option<RenderTransform>,
+    /// Optional scope prefix for unanchored auto-keys (e.g. overlay trees),
+    /// ensuring unkeyed views inside an overlay never alias main-tree auto-keys
+    /// in the shared [`InteractionContext`](super::InteractionContext).
+    auto_key_scope: Option<String>,
     /// Cached bounds of the root view (computed during layout)
     pub(super) cached_root_bounds: Option<Rect>,
 
@@ -613,6 +617,25 @@ impl ViewTree {
     /// Returns [`LayoutError`] if the layout tree cannot be built (e.g., node
     /// creation fails due to capacity limits).
     pub fn new(root: View) -> Result<Self, LayoutError> {
+        Self::new_inner(root, None)
+    }
+
+    /// Creates a new [`ViewTree`] whose unanchored auto-keys are scoped under
+    /// `scope` (for example, `"overlay:<layer-key>"`).
+    ///
+    /// Overlay trees share a single [`InteractionContext`](super::InteractionContext)
+    /// with the main tree; scoping prevents unkeyed views inside an overlay
+    /// from aliasing unkeyed views at the same structural position in the main
+    /// tree or in sibling overlays.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError`] if the layout tree cannot be built.
+    pub fn new_in_scope(root: View, scope: impl Into<String>) -> Result<Self, LayoutError> {
+        Self::new_inner(root, Some(scope.into()))
+    }
+
+    fn new_inner(root: View, auto_key_scope: Option<String>) -> Result<Self, LayoutError> {
         let _span = tracing::debug_span!("ViewTree::new").entered();
         let now = Instant::now();
         let initial_live_content = LiveContent::of(&root);
@@ -650,6 +673,7 @@ impl ViewTree {
             active_touch: None,
             // Render transform
             render_transform: None,
+            auto_key_scope,
             cached_root_bounds: None,
             // Scroll transform
             scroll_offsets: HashMap::new(),
@@ -746,7 +770,11 @@ impl ViewTree {
         self.resolved_directions.clear();
 
         // Phase 2: Auto-key assignment
-        Self::assign_auto_keys(&mut self.root, &mut String::new());
+        let mut initial_path = match &self.auto_key_scope {
+            Some(scope) => format!("@{scope}"),
+            None => String::new(),
+        };
+        Self::assign_auto_keys(&mut self.root, &mut initial_path);
         #[cfg(feature = "devtools")]
         if refresh_live_overrides {
             self.reapply_live_overrides();
@@ -908,15 +936,45 @@ impl ViewTree {
         }
     }
 
-    /// Assigns path-based keys to interactive views that don't already have one.
+    /// Returns `true` if `key` should anchor a fresh structural auto-key path
+    /// for its descendants: any explicit user key (`!starts_with("__")`) or
+    /// named internal key (`"__split_first_..."`) that is not itself a
+    /// positional auto-key (`"__"`, `"__0/1"`, `"__@..."`).
+    fn is_anchor_key(key: &str) -> bool {
+        match key.strip_prefix("__") {
+            None => !key.is_empty(),
+            Some("") => false,
+            Some(rest) => {
+                !rest.starts_with('@') && !rest.bytes().all(|b| b.is_ascii_digit() || b == b'/')
+            }
+        }
+    }
+
+    /// Assigns structural path-based keys to views that don't already have one.
     ///
-    /// This ensures hover, cursor, pressed, and animation state works automatically
-    /// without requiring widget authors to manually call `.key()`. Keys are derived
-    /// from tree position (e.g., `"__0/2/1"`) so they're stable across rebuilds
-    /// as long as the tree structure doesn't change.
+    /// This ensures hover, cursor, pressed, and animation state works
+    /// automatically without requiring widget authors to manually call `.key()`.
+    /// Paths restart at every declared (or named internal) key
+    /// (`"__@card/0/1"`), so adding wrappers or conditional siblings outside a
+    /// keyed subtree never renames views inside it, and full `set_root` agrees
+    /// with partial `patch_subtree`. Views with no keyed ancestor receive
+    /// root-relative paths (`"__0/2/1"`), or `"__@<scope>/0/1"` when the tree
+    /// was constructed with [`Self::new_in_scope`].
     fn assign_auto_keys(view: &mut View, path: &mut String) {
-        if view.key.is_none() {
-            view.key = Some(Cow::Owned(format!("__{}", path)));
+        if let Some(ref existing) = view.key {
+            if Self::is_anchor_key(existing) {
+                let mut anchored = format!("@{existing}");
+                let base_len = anchored.len();
+                for (i, child) in view.children.iter_mut().enumerate() {
+                    anchored.push('/');
+                    let _ = std::fmt::Write::write_fmt(&mut anchored, format_args!("{i}"));
+                    Self::assign_auto_keys(child, &mut anchored);
+                    anchored.truncate(base_len);
+                }
+                return;
+            }
+        } else {
+            view.key = Some(Cow::Owned(format!("__{path}")));
         }
 
         let path_len = path.len();
@@ -924,8 +982,7 @@ impl ViewTree {
             if !path.is_empty() {
                 path.push('/');
             }
-            // Use itoa-style formatting for speed, but format! is fine for correctness
-            path.push_str(&i.to_string());
+            let _ = std::fmt::Write::write_fmt(path, format_args!("{i}"));
             Self::assign_auto_keys(child, path);
             path.truncate(path_len);
         }
@@ -1236,20 +1293,23 @@ impl ViewTree {
             }
         }
 
-        // Auto-key children of the replacement subtree
+        // Auto-key children of the replacement subtree using the same
+        // anchoring rule as `assign_auto_keys` so `patch_subtree` and
+        // `set_root` produce identical keys.
         {
-            let child_path_prefix = if let Some(ref k) = replacement.key {
-                k.strip_prefix("__").unwrap_or(k.as_ref()).to_owned()
-            } else {
-                String::new()
+            let mut path = match replacement.key.as_deref() {
+                Some(k) if Self::is_anchor_key(k) => format!("@{k}"),
+                Some(k) => k.strip_prefix("__").unwrap_or(k).to_owned(),
+                None => String::new(),
             };
+            let base_len = path.len();
             for (i, child) in replacement.children.iter_mut().enumerate() {
-                let mut path = child_path_prefix.clone();
                 if !path.is_empty() {
                     path.push('/');
                 }
-                path.push_str(&i.to_string());
+                let _ = std::fmt::Write::write_fmt(&mut path, format_args!("{i}"));
                 Self::assign_auto_keys(child, &mut path);
+                path.truncate(base_len);
             }
         }
         #[cfg(feature = "devtools")]

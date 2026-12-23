@@ -1534,6 +1534,120 @@ fn auto_key_cleanup_with_changing_child_count() {
     }
 }
 
+#[test]
+fn auto_keys_anchor_at_nearest_declared_key_and_survive_outer_wrappers() {
+    let build_card = || {
+        View::new()
+            .key("card")
+            .child(View::new().child(View::new()))
+            .child(View::new().key("inner").child(View::new()))
+    };
+
+    // Initially card is child 0 of root.
+    let mut tree = ViewTree::new(View::new().child(build_card())).unwrap();
+    let card_child_key = tree.root().child_views()[0].child_views()[0]
+        .get_key()
+        .unwrap()
+        .to_owned();
+    let card_grandchild_key = tree.root().child_views()[0].child_views()[0].child_views()[0]
+        .get_key()
+        .unwrap()
+        .to_owned();
+    let inner_child_key = tree.root().child_views()[0].child_views()[1].child_views()[0]
+        .get_key()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(card_child_key, "__@card/0");
+    assert_eq!(card_grandchild_key, "__@card/0/0");
+    assert_eq!(inner_child_key, "__@inner/0");
+    assert!(card_child_key.starts_with("__"));
+
+    let child_taffy_before = tree.view_to_node[&tree.root().child_views()[0].child_views()[0].id()];
+
+    // Wrap card inside a new container preceded by conditional siblings.
+    let wrapped = View::new()
+        .child(View::new())
+        .child(View::new().child(View::new()).child(build_card()));
+    tree.set_root(wrapped).unwrap();
+
+    let moved_card = &tree.root().child_views()[1].child_views()[1];
+    assert_eq!(moved_card.child_views()[0].get_key(), Some("__@card/0"));
+    assert_eq!(
+        moved_card.child_views()[0].child_views()[0].get_key(),
+        Some("__@card/0/0")
+    );
+    assert_eq!(
+        moved_card.child_views()[1].child_views()[0].get_key(),
+        Some("__@inner/0")
+    );
+    assert_eq!(
+        tree.view_to_node[&moved_card.child_views()[0].id()],
+        child_taffy_before,
+        "anchored auto-keyed child must reuse its Taffy node when outer wrappers change"
+    );
+}
+
+#[test]
+fn numeric_declared_key_does_not_collide_with_root_auto_key() {
+    let root = View::new()
+        .child(View::new().child(View::new()))
+        .child(View::new().key("0").child(View::new()));
+    let tree = ViewTree::new(root).unwrap();
+
+    let root_grandchild = tree.root().child_views()[0].child_views()[0]
+        .get_key()
+        .unwrap();
+    let keyed_child = tree.root().child_views()[1].child_views()[0]
+        .get_key()
+        .unwrap();
+
+    assert_eq!(root_grandchild, "__0/0");
+    assert_eq!(keyed_child, "__@0/0");
+    assert_ne!(root_grandchild, keyed_child);
+}
+
+#[test]
+fn patch_subtree_auto_keys_match_full_set_root() {
+    let build_card = || {
+        View::new()
+            .key("card")
+            .child(View::new().child(View::new()))
+    };
+    let mut tree = ViewTree::new(View::new().child(View::new()).child(build_card())).unwrap();
+
+    let before_child = tree.find_view_by_key("__@card/0").unwrap();
+    let before_grandchild = tree.find_view_by_key("__@card/0/0").unwrap();
+    assert_ne!(before_child, before_grandchild);
+
+    tree.patch_subtree("card", build_card()).unwrap();
+    assert!(
+        tree.find_view_by_key("__@card/0").is_some(),
+        "patch_subtree must assign the exact same anchored auto-key as set_root"
+    );
+    assert!(tree.find_view_by_key("__@card/0/0").is_some());
+}
+
+#[test]
+fn new_in_scope_isolates_overlay_auto_keys_from_main_tree() {
+    let main = ViewTree::new(View::new().child(View::new())).unwrap();
+    let mut overlay =
+        ViewTree::new_in_scope(View::new().child(View::new()), "overlay:__0").unwrap();
+
+    let main_child_key = main.root().child_views()[0].get_key().unwrap();
+    let overlay_child_key = overlay.root().child_views()[0].get_key().unwrap();
+    assert_eq!(main_child_key, "__0");
+    assert_eq!(overlay_child_key, "__@overlay:__0/0");
+    assert_ne!(main_child_key, overlay_child_key);
+
+    // Scope persists across `set_root`.
+    overlay.set_root(View::new().child(View::new())).unwrap();
+    assert_eq!(
+        overlay.root().child_views()[0].get_key(),
+        Some("__@overlay:__0/0")
+    );
+}
+
 // =============================================================================
 // Incremental Layout Tests
 // =============================================================================

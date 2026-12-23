@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Anchored structural auto-keys & scoped overlay trees (`ViewTree::new_in_scope`, `ViewTree::assign_auto_keys`, `ViewTree::patch_subtree`):**
+  - `ViewTree::assign_auto_keys` now restarts auto-key paths at every declared or named internal anchor key (`"__@{anchor}/{i}"`) while keeping root-relative unanchored paths (`"__"`, `"__0/1"`) unchanged, so wrapping or inserting siblings outside a keyed subtree never renames unkeyed views inside it; unified `ViewTree::patch_subtree` to follow the exact same anchor rule as full `set_root`.
+  - Added `ViewTree::new_in_scope(root, scope)` so overlay trees (modals, popovers, dropdowns) isolate their unkeyed descendants (`"__@{scope}/..."`) from main-tree keys and sibling overlays in shared `InteractionContext` state.
 - **Smooth live window resize (`crates/lumina-macos-shell`, `Renderer::{set_transactional_present, is_transactional_present, is_in_live_resize, sync_live_resize}`, `PlatformBackend::{is_in_live_resize, set_transactional_present}`, `ActivityState::clear_pending`, `AppLoop`):**
   - Added the narrow macOS split crate `lumina-macos-shell` (`unsafe_code = "deny"`, zero exported `unsafe fn`) to query `NSView`/`NSWindow::inLiveResize` and toggle `CAMetalLayer.presentsWithTransaction` on `wgpu-hal`'s Metal layer (root or sublayer) while keeping `lumina` `unsafe_code = "forbid"`.
   - Enabled transactional presentation exclusively during macOS interactive live resize (turning it back off immediately in `about_to_wait` once the drag ends so steady-state pipelining is unaffected) and switched `AppLoop` to render synchronously inside `WindowEvent::Resized` with a re-entrancy guard and pre-render `ActivityState::clear_pending()`, eliminating macOS corner-drag wobble (`98.9%` → `0.0%` stale frames measured on `resize_ruler`) and keeping Wayland `configure`/`ack_configure` commits synchronized.

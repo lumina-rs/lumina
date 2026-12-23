@@ -355,14 +355,24 @@ every change outside that key's subtree. Widget-generated keys stop being
 declared keys: a widget that needs identity asks for the view's structural
 key after the rebuild instead of numbering itself during it.
 
-*To resolve before building, and the reason this section is a direction and
-not a design:* overlay registrations are matched across frames by the key
-the widget generates during the build, before the tree it will sit in
-exists (`overlay/registration.rs`). Moving them to structural keys means
-registration either happens after `set_root` assigns keys, or registers
-against a placeholder the tree resolves. Which one fits the resolver is
-decided from the resolver's code, in its own plan, before any of this is
-changed.
+*Resolved & built (2026-12-23):* `StandardResolver` already reads
+`view.get_key()` during layout *after* `ViewTree::new` / `set_root` /
+`patch_subtree` has run `assign_auto_keys`, so no placeholder mechanism was
+needed. `ViewTree::assign_auto_keys` and `patch_subtree` now both restart
+auto-key paths at every anchor key (`"__@{anchor}/{i}"`, leaving root-relative
+unanchored paths `"__"`, `"__0/1"` unchanged), and `ViewTree::new_in_scope`
+isolates overlay trees (`"overlay:{overlay_key}"`) so unkeyed nested views and
+overlays never alias the main tree. In `lumina-ui`, all built-in overlays
+(`Modal`, `Tooltip`, `Dropdown`, `Popover`, `Presented`, `PresentExt`,
+`Floating`, `ToastLayerExt`, `MenuBar`, `ContextMenu`) and stateless widgets
+(`Toolbar`, `Collapsible`, `Chip`, unlabelled `InteractiveSurface`) omit
+build-counter keys and preserve existing trigger keys, while stateful widgets
+(`Slider`, `XyPad`, `ColorPicker`, `TextInput`, `TextArea`, `NumberInput`,
+`Tabs`, `SegmentedControl`, `ListView`, `VirtualList`, `Combobox`,
+`MultiCombobox`, `DatePicker`, `Calendar`, `ForeignViewport`, `Canvas`,
+`MenuBar`/`ContextMenu`/`Select`/`MenuButton`, `captioned`, `PageContainer`,
+`Markdown`) anchor on their persistent `SignalId`, GPU resource ID, or label
+via `claim_scoped_key`.
 
 ---
 
@@ -381,4 +391,6 @@ changed.
    `check_continuity` against the acceptance above, and a golden of the
    workshop mid-collapse.
 4. The image viewer (section 4), checked the same way.
-5. Generated keys (section 5): its own plan, from the resolver question.
+5. **Built.** Generated keys (section 5): anchored auto-keys + scoped overlay
+   `ViewTree` in `lumina`, structural/signal-anchored widget and overlay keys
+   in `lumina-ui`.

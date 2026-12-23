@@ -822,7 +822,11 @@ mod tests {
         let (wrapped_key, wrapped) =
             identities(View::new().child(View::new().child(View::new().child(canvas()))));
         let (bare_key, bare) = identities(View::new().child(canvas()));
-        assert_ne!(wrapped_key, bare_key, "the auto-key moved");
+        assert_eq!(wrapped_key, "__@canvas/0/0");
+        assert_eq!(
+            wrapped_key, bare_key,
+            "the anchored auto-key also survives outer wrappers"
+        );
         assert_eq!(wrapped, "canvas/0/0");
         assert_eq!(bare, wrapped, "the identity did not");
     }
