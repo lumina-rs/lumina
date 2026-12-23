@@ -68,6 +68,7 @@ use crate::api::{GpuCanvasId, TextureId};
 #[cfg(any(feature = "svg", feature = "raster-images"))]
 use crate::cache_budget::{Stamped, evict_unused};
 
+mod animated;
 mod array;
 mod canvas;
 mod compressed;
@@ -79,6 +80,9 @@ mod streaming;
 #[cfg(test)]
 mod tests;
 
+pub use animated::{AnimatedFrame, AnimatedImageData, AnimatedTextureInfo, LoopMode};
+#[cfg(feature = "raster-images")]
+pub use animated::{decode_animated_image, is_animated_image};
 pub use array::TextureArray;
 pub use compressed::{CompressedFormat, TextureStagingBuffer};
 pub use streaming::StreamingTexture;
@@ -304,6 +308,12 @@ pub struct TextureManager {
     /// because the device's textures stop short, since the last
     /// [`take_shrunk_images`](Self::take_shrunk_images).
     shrunk_images: usize,
+    /// Active animated textures (GIF, APNG, animated WebP, or procedural frame
+    /// sequences), keyed by raw [`TextureId`] value.
+    animated: HashMap<u32, animated::AnimatedTextureState>,
+    /// Wall-clock timestamp of the last automatic animation tick in
+    /// [`tick_animated_textures`](Self::tick_animated_textures).
+    last_animated_tick: Option<web_time::Instant>,
 }
 
 /// A cached image texture with LRU bookkeeping.
@@ -529,6 +539,8 @@ impl TextureManager {
             frame_targets_bound: 0,
             failed_images: 0,
             shrunk_images: 0,
+            animated: HashMap::new(),
+            last_animated_tick: None,
         }
     }
 
@@ -1241,7 +1253,22 @@ impl TextureManager {
             let needed = demanded_longest_edge(intrinsic, box_size, fit);
             let step = ladder_step(intrinsic, box_size, fit, max_side);
             let mipmaps = mip_policy(step, needed);
-            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step, mipmaps)) {
+            let cache_key = if self
+                .raster_cache
+                .contains_key(&(content_hash, step, mipmaps))
+            {
+                Some((content_hash, step, mipmaps))
+            } else if self
+                .raster_cache
+                .contains_key(&(content_hash, step, Mipmaps::None))
+            {
+                Some((content_hash, step, Mipmaps::None))
+            } else {
+                None
+            };
+            if let Some(key) = cache_key
+                && let Some(entry) = self.raster_cache.get_mut(&key)
+            {
                 entry.last_used = self.image_pass;
                 self.shrunk_images += usize::from(needed > max_side as f32);
                 return Some(entry.texture);
@@ -1412,14 +1439,32 @@ impl TextureManager {
                 width,
                 height,
                 &decoded.pixels,
-                Some("Raster image"),
+                Some(if decoded.animation.is_some() {
+                    "Animated raster image"
+                } else {
+                    "Raster image"
+                }),
                 TextureOptions {
                     mipmaps: decoded.mipmaps,
                 },
             );
             match uploaded {
                 Ok(id) => {
-                    self.insert_raster_entry(decoded.hash, decoded.step, decoded.mipmaps, id);
+                    let extra_bytes = if let Some(anim) = decoded.animation {
+                        let state = animated::AnimatedTextureState::new(anim, true);
+                        let cpu = state.cpu_bytes();
+                        self.animated.insert(id.0, state);
+                        cpu
+                    } else {
+                        0
+                    };
+                    self.insert_raster_entry_with_bytes(
+                        decoded.hash,
+                        decoded.step,
+                        decoded.mipmaps,
+                        id,
+                        extra_bytes,
+                    );
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -1440,7 +1485,19 @@ impl TextureManager {
         mipmaps: Mipmaps,
         id: TextureId,
     ) {
-        let bytes = self
+        self.insert_raster_entry_with_bytes(content_hash, step, mipmaps, id, 0);
+    }
+
+    #[cfg(feature = "raster-images")]
+    fn insert_raster_entry_with_bytes(
+        &mut self,
+        content_hash: u64,
+        step: u32,
+        mipmaps: Mipmaps,
+        id: TextureId,
+        extra_bytes: u64,
+    ) {
+        let gpu_bytes = self
             .textures
             .get(&id.0)
             .map_or(0, |t| mip_chain_bytes(t.width, t.height, t.mip_levels));
@@ -1448,7 +1505,7 @@ impl TextureManager {
             (content_hash, step, mipmaps),
             ImageCacheEntry {
                 texture: id,
-                bytes,
+                bytes: gpu_bytes.saturating_add(extra_bytes),
                 last_used: self.image_pass,
             },
         );
@@ -1500,10 +1557,67 @@ impl TextureManager {
             let needed = demanded_longest_edge(intrinsic, box_size, fit);
             let step = ladder_step(intrinsic, box_size, fit, max_side);
             let mipmaps = mip_policy(step, needed);
-            if let Some(entry) = self.raster_cache.get_mut(&(content_hash, step, mipmaps)) {
+            let cache_key = if self
+                .raster_cache
+                .contains_key(&(content_hash, step, mipmaps))
+            {
+                Some((content_hash, step, mipmaps))
+            } else if self
+                .raster_cache
+                .contains_key(&(content_hash, step, Mipmaps::None))
+            {
+                Some((content_hash, step, Mipmaps::None))
+            } else {
+                None
+            };
+            if let Some(key) = cache_key
+                && let Some(entry) = self.raster_cache.get_mut(&key)
+            {
                 entry.last_used = self.image_pass;
                 self.shrunk_images += usize::from(needed > max_side as f32);
                 return Ok(entry.texture);
+            }
+        }
+
+        if is_animated_image(bytes) {
+            let anim = decode_animated_image(bytes)?;
+            if anim.is_animated() {
+                let intrinsic = anim.dimensions();
+                self.raster_intrinsics.insert(content_hash, intrinsic);
+                let needed = demanded_longest_edge(intrinsic, box_size, fit);
+                let step = ladder_step(intrinsic, box_size, fit, max_side);
+                self.shrunk_images += usize::from(needed > max_side as f32);
+                let scaled = anim.downscale_all_frames(step);
+                let (width, height) = scaled.dimensions();
+                let first_pixels = scaled
+                    .frames()
+                    .first()
+                    .ok_or_else(|| TextureError::Decode("empty animated image".into()))?
+                    .pixels
+                    .as_slice();
+                let id = self.load_rgba_with_options(
+                    device,
+                    queue,
+                    bind_group_layout,
+                    width,
+                    height,
+                    first_pixels,
+                    Some("Animated raster image"),
+                    TextureOptions {
+                        mipmaps: Mipmaps::None,
+                    },
+                )?;
+                let state = animated::AnimatedTextureState::new(scaled, true);
+                let cpu_bytes = state.cpu_bytes();
+                self.animated.insert(id.0, state);
+                self.insert_raster_entry_with_bytes(
+                    content_hash,
+                    step,
+                    Mipmaps::None,
+                    id,
+                    cpu_bytes,
+                );
+                return Ok(id);
             }
         }
 
@@ -1561,6 +1675,7 @@ impl TextureManager {
                     removed.generation.fetch_add(1, Ordering::Relaxed);
                 }
                 self.bind_groups.remove(&entry.texture.0);
+                self.animated.remove(&entry.texture.0);
             }
             // The memo deliberately outlives the textures it describes, so a
             // re-decode still knows its step. Left alone it would grow with every
@@ -2057,7 +2172,288 @@ impl TextureManager {
         }
         #[cfg(feature = "raster-images")]
         self.raster_cache.retain(|_, entry| entry.texture != id);
+        self.animated.remove(&id.0);
         Ok(())
+    }
+
+    // =========================================================================
+    // Animated Textures (GIF, APNG, animated WebP, and procedural sequences)
+    // =========================================================================
+
+    /// Creates an animated texture from pre-decoded or procedural RGBA8 frames.
+    ///
+    /// Returns a standard [`TextureId`] usable anywhere a static texture is
+    /// accepted (`View::image`, `QuadInstance::with_texture`, clipped layers,
+    /// masks, etc.). Call [`advance_animated_textures`](Self::advance_animated_textures)
+    /// (or let `Renderer::resolve_images` tick automatically) to advance frames;
+    /// GPU uploads occur only when the active frame index changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::TooLarge`] if dimensions exceed device limits or
+    /// [`TextureError::SizeMismatch`] / [`TextureError::Decode`] if frame data
+    /// is invalid.
+    pub fn create_animated_rgba(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        data: AnimatedImageData,
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        let (width, height) = data.dimensions();
+        let first_pixels = data
+            .frames()
+            .first()
+            .ok_or_else(|| TextureError::Decode("animated image has no frames".into()))?
+            .pixels
+            .as_slice();
+        let id = self.load_rgba_with_options(
+            device,
+            queue,
+            bind_group_layout,
+            width,
+            height,
+            first_pixels,
+            label.or(Some("Animated texture")),
+            TextureOptions {
+                mipmaps: Mipmaps::None,
+            },
+        )?;
+        self.animated
+            .insert(id.0, animated::AnimatedTextureState::new(data, false));
+        Ok(id)
+    }
+
+    /// Loads an animated image (GIF, APNG, or animated WebP) from encoded
+    /// bytes and returns a managed [`TextureId`].
+    ///
+    /// Static images (1 frame) also succeed cleanly and return a standard
+    /// texture without registering unnecessary animation state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::Decode`] if the bytes cannot be decoded or
+    /// [`TextureError::TooLarge`] if dimensions exceed device limits.
+    #[cfg(feature = "raster-images")]
+    pub fn load_animated_image(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Result<TextureId, TextureError> {
+        let data = decode_animated_image(bytes)?;
+        let max_side = allocate::max_texture_side(device);
+        let longest = data.width().max(data.height());
+        let data = if longest > max_side {
+            self.shrunk_images += 1;
+            data.downscale_all_frames(max_side)
+        } else {
+            data
+        };
+        if !data.is_animated() {
+            let (w, h) = data.dimensions();
+            let first = data
+                .frames()
+                .first()
+                .ok_or_else(|| TextureError::Decode("empty image".into()))?;
+            return self.load_rgba_with_options(
+                device,
+                queue,
+                bind_group_layout,
+                w,
+                h,
+                &first.pixels,
+                label.or(Some("Image")),
+                TextureOptions::default(),
+            );
+        }
+        self.create_animated_rgba(device, queue, bind_group_layout, data, label)
+    }
+
+    /// Advances every active animated texture by `dt`, uploading only textures
+    /// whose displayed frame index changed. Returns `true` if at least one
+    /// GPU texture was updated.
+    pub fn advance_animated_textures(
+        &mut self,
+        queue: &wgpu::Queue,
+        dt: std::time::Duration,
+    ) -> bool {
+        if self.animated.is_empty() {
+            return false;
+        }
+        let mut changed_ids = Vec::new();
+        for (&raw_id, state) in &mut self.animated {
+            if state.advance(dt) {
+                changed_ids.push(raw_id);
+            }
+        }
+        let mut uploaded = false;
+        for raw_id in changed_ids {
+            if let Some(state) = self.animated.get(&raw_id)
+                && self
+                    .update(queue, TextureId(raw_id), state.current_pixels())
+                    .is_ok()
+            {
+                uploaded = true;
+            }
+        }
+        uploaded
+    }
+
+    /// Returns the shortest remaining duration until any active animated
+    /// texture needs to advance to its next frame, or `None` if all animations
+    /// are paused, finished, overridden, or under reduced motion.
+    ///
+    /// Feed this into `ControlFlow::WaitUntil` or `FramePacer::decide`
+    /// (`external_deadline`) so a 10 FPS GIF sleeps cleanly between frames
+    /// instead of waking at monitor refresh rate.
+    pub fn next_animated_texture_wake(&self) -> Option<std::time::Duration> {
+        self.animated
+            .values()
+            .filter_map(animated::AnimatedTextureState::time_until_next_frame)
+            .min()
+    }
+
+    /// Returns `true` if any active animated texture is currently playing and
+    /// will advance on a future frame.
+    pub fn has_active_animated_textures(&self) -> bool {
+        self.next_animated_texture_wake().is_some()
+    }
+
+    /// Pauses or resumes an animated texture. Resuming a finished finite
+    /// animation restarts it from frame 0. Returns `false` if `id` is not an
+    /// animated texture.
+    pub fn set_animated_playing(&mut self, id: TextureId, playing: bool) -> bool {
+        let Some(state) = self.animated.get_mut(&id.0) else {
+            return false;
+        };
+        state.set_playing(playing);
+        true
+    }
+
+    /// Overrides the [`LoopMode`] of an animated texture. Returns `false` if
+    /// `id` is not an animated texture.
+    pub fn set_animated_loop_mode(&mut self, id: TextureId, mode: LoopMode) -> bool {
+        let Some(state) = self.animated.get_mut(&id.0) else {
+            return false;
+        };
+        state.set_loop_mode(mode);
+        true
+    }
+
+    /// Sets the playback speed multiplier (`1.0` = real time, `2.0` = double
+    /// speed, `0.0` = frozen) for an animated texture. Returns `false` if `id`
+    /// is not an animated texture.
+    pub fn set_animated_speed(&mut self, id: TextureId, speed: f32) -> bool {
+        let Some(state) = self.animated.get_mut(&id.0) else {
+            return false;
+        };
+        state.set_speed(speed);
+        true
+    }
+
+    /// Pins an animated texture to an explicit frame (`Some(index)`, clamped to
+    /// `0..frame_count`) or returns it to timed playback (`None`), uploading
+    /// immediately if the displayed frame changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TextureError::InvalidId`] if `id` is not a managed animated
+    /// texture.
+    pub fn set_animated_frame(
+        &mut self,
+        queue: &wgpu::Queue,
+        id: TextureId,
+        frame: Option<usize>,
+    ) -> Result<bool, TextureError> {
+        let Some(state) = self.animated.get_mut(&id.0) else {
+            return Err(TextureError::InvalidId(id));
+        };
+        let changed = state.set_frame_override(frame);
+        if changed && let Some(state) = self.animated.get(&id.0) {
+            self.update(queue, id, state.current_pixels())?;
+        }
+        Ok(changed)
+    }
+
+    /// Returns a read-only playback snapshot for an animated texture, or `None`
+    /// if `id` is static or unknown.
+    pub fn animated_texture_info(&self, id: TextureId) -> Option<AnimatedTextureInfo> {
+        self.animated
+            .get(&id.0)
+            .map(animated::AnimatedTextureState::info)
+    }
+
+    /// Marks all `raster_cache`-owned animated textures inactive at the start
+    /// of a `resolve_images` pass; views referencing them re-activate them.
+    pub(crate) fn begin_cached_animated_pass(&mut self) {
+        for state in self.animated.values_mut() {
+            if state.cached_raster {
+                state.active_this_pass = false;
+            }
+        }
+    }
+
+    /// Applies per-view playback settings from `View::raster_image` to a cached
+    /// animated texture during `resolve_images`. Reduced-motion toggling and
+    /// GPU frame-0 snap are handled uniformly by
+    /// [`sync_reduced_motion_animated`](Self::sync_reduced_motion_animated).
+    #[cfg(feature = "raster-images")]
+    pub(crate) fn sync_cached_animated_view(
+        &mut self,
+        id: TextureId,
+        playing: bool,
+        loop_mode: Option<LoopMode>,
+    ) {
+        if let Some(state) = self.animated.get_mut(&id.0)
+            && state.cached_raster
+        {
+            state.active_this_pass = true;
+            state.sync_view_controls(playing, loop_mode);
+        }
+    }
+
+    /// Syncs `reduce_motion` without advancing wall-clock time (used by
+    /// deterministic `HeadlessContext::resolve_images`).
+    pub(crate) fn sync_reduced_motion_animated(
+        &mut self,
+        queue: &wgpu::Queue,
+        reduce_motion: bool,
+    ) {
+        let mut changed = Vec::new();
+        for (&raw_id, state) in &mut self.animated {
+            if state.cached_raster && state.set_reduced_motion(reduce_motion) {
+                changed.push(raw_id);
+            }
+        }
+        for raw_id in changed {
+            if let Some(state) = self.animated.get(&raw_id) {
+                let _ = self.update(queue, TextureId(raw_id), state.current_pixels());
+            }
+        }
+    }
+
+    /// Automatically ticks active animated textures by clamped wall-clock time
+    /// since the previous resolve pass, syncing `reduce_motion` first.
+    pub(crate) fn tick_animated_textures(&mut self, queue: &wgpu::Queue, reduce_motion: bool) {
+        self.sync_reduced_motion_animated(queue, reduce_motion);
+        if self.animated.is_empty() {
+            self.last_animated_tick = None;
+            return;
+        }
+        let now = web_time::Instant::now();
+        let dt = match self.last_animated_tick.replace(now) {
+            Some(prev) => now
+                .saturating_duration_since(prev)
+                .min(animated::MAX_ANIMATED_TICK_DT),
+            None => std::time::Duration::ZERO,
+        };
+        if !dt.is_zero() {
+            self.advance_animated_textures(queue, dt);
+        }
     }
 }
 

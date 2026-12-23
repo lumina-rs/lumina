@@ -18,7 +18,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use super::textures::{Mipmaps, RedrawWaker, TextureError};
+use super::textures::{
+    AnimatedImageData, Mipmaps, RedrawWaker, TextureError, decode_animated_image, is_animated_image,
+};
 use crate::api::ImageFit;
 
 /// The smallest longest-edge size a raster image decodes to. The sizes above
@@ -250,6 +252,9 @@ pub(crate) struct DecodedRaster {
     pub mipmaps: Mipmaps,
     pub intrinsic: (u32, u32),
     pub pixels: image::RgbaImage,
+    /// Present when the source decoded into 2+ animation frames (GIF, APNG,
+    /// animated WebP), already downscaled to `step`.
+    pub animation: Option<AnimatedImageData>,
 }
 
 /// What a worker sends back: pixels, or the news that these bytes never
@@ -403,23 +408,79 @@ fn decode_worker(
             }
         };
 
-        let outcome = match decode_rgba(&job.data) {
-            Ok(image) => {
-                let intrinsic = image.dimensions();
-                let needed = demanded_longest_edge(intrinsic, job.box_size, job.fit);
-                let step = ladder_step(intrinsic, job.box_size, job.fit, job.max_side);
-                DecodeOutcome::Ready(Box::new(DecodedRaster {
+        let outcome = if is_animated_image(&job.data) {
+            match decode_animated_image(&job.data) {
+                Ok(anim) if anim.is_animated() => {
+                    let intrinsic = anim.dimensions();
+                    let step = ladder_step(intrinsic, job.box_size, job.fit, job.max_side);
+                    let scaled = anim.downscale_all_frames(step);
+                    let (w, h) = scaled.dimensions();
+                    let first_pixels = scaled
+                        .frames()
+                        .first()
+                        .and_then(|f| image::RgbaImage::from_raw(w, h, f.pixels.clone()));
+                    match first_pixels {
+                        Some(pixels) => DecodeOutcome::Ready(Box::new(DecodedRaster {
+                            hash: job.hash,
+                            step,
+                            mipmaps: Mipmaps::None,
+                            intrinsic,
+                            pixels,
+                            animation: Some(scaled),
+                        })),
+                        None => DecodeOutcome::Failed {
+                            hash: job.hash,
+                            error: "animated image frame buffer size mismatch".into(),
+                        },
+                    }
+                }
+                Ok(single) => {
+                    let intrinsic = single.dimensions();
+                    let needed = demanded_longest_edge(intrinsic, job.box_size, job.fit);
+                    let step = ladder_step(intrinsic, job.box_size, job.fit, job.max_side);
+                    let first = single.into_frames().into_iter().next();
+                    match first.and_then(|f| {
+                        image::RgbaImage::from_raw(intrinsic.0, intrinsic.1, f.pixels)
+                    }) {
+                        Some(image) => DecodeOutcome::Ready(Box::new(DecodedRaster {
+                            hash: job.hash,
+                            step,
+                            mipmaps: mip_policy(step, needed),
+                            intrinsic,
+                            pixels: downscale_to_step(image, step),
+                            animation: None,
+                        })),
+                        None => DecodeOutcome::Failed {
+                            hash: job.hash,
+                            error: "empty animated image".into(),
+                        },
+                    }
+                }
+                Err(error) => DecodeOutcome::Failed {
                     hash: job.hash,
-                    step,
-                    mipmaps: mip_policy(step, needed),
-                    intrinsic,
-                    pixels: downscale_to_step(image, step),
-                }))
+                    error: error.to_string(),
+                },
             }
-            Err(error) => DecodeOutcome::Failed {
-                hash: job.hash,
-                error: error.to_string(),
-            },
+        } else {
+            match decode_rgba(&job.data) {
+                Ok(image) => {
+                    let intrinsic = image.dimensions();
+                    let needed = demanded_longest_edge(intrinsic, job.box_size, job.fit);
+                    let step = ladder_step(intrinsic, job.box_size, job.fit, job.max_side);
+                    DecodeOutcome::Ready(Box::new(DecodedRaster {
+                        hash: job.hash,
+                        step,
+                        mipmaps: mip_policy(step, needed),
+                        intrinsic,
+                        pixels: downscale_to_step(image, step),
+                        animation: None,
+                    }))
+                }
+                Err(error) => DecodeOutcome::Failed {
+                    hash: job.hash,
+                    error: error.to_string(),
+                },
+            }
         };
 
         if done.send(outcome).is_err() {

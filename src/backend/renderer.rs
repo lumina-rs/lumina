@@ -2788,7 +2788,90 @@ impl<'window> Renderer<'window> {
             self.compositor.texture_bind_group_layout(),
             tree,
             scale,
+            true,
         );
+    }
+
+    /// Loads an animated image (GIF, APNG, or animated WebP) from encoded bytes
+    /// and returns a managed [`TextureId`](crate::api::TextureId).
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    #[cfg(feature = "raster-images")]
+    pub fn load_animated_image(
+        &mut self,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(
+            self.textures
+                .load_animated_image(&self.device, &self.queue, layout, bytes, label),
+        )
+    }
+
+    /// Creates an animated texture from pre-decoded or procedural RGBA8 frames.
+    ///
+    /// Returns `None` if the compositor hasn't been initialized.
+    pub fn create_animated_rgba(
+        &mut self,
+        data: crate::backend::textures::AnimatedImageData,
+        label: Option<&str>,
+    ) -> Option<Result<crate::api::TextureId, crate::backend::textures::TextureError>> {
+        let layout = self.compositor.texture_bind_group_layout()?;
+        Some(
+            self.textures
+                .create_animated_rgba(&self.device, &self.queue, layout, data, label),
+        )
+    }
+
+    /// Advances all active animated textures by `dt`, uploading only textures
+    /// whose displayed frame changed. Returns `true` if any texture updated.
+    pub fn advance_animated_textures(&mut self, dt: std::time::Duration) -> bool {
+        self.textures.advance_animated_textures(&self.queue, dt)
+    }
+
+    /// Returns the shortest remaining duration until any active animated
+    /// texture needs to advance to its next frame, or `None` when idle.
+    pub fn next_animated_texture_wake(&self) -> Option<std::time::Duration> {
+        self.textures.next_animated_texture_wake()
+    }
+
+    /// Pauses or resumes an animated texture.
+    pub fn set_animated_playing(&mut self, id: crate::api::TextureId, playing: bool) -> bool {
+        self.textures.set_animated_playing(id, playing)
+    }
+
+    /// Overrides the [`LoopMode`](crate::LoopMode) of an animated texture.
+    pub fn set_animated_loop_mode(
+        &mut self,
+        id: crate::api::TextureId,
+        mode: crate::backend::textures::LoopMode,
+    ) -> bool {
+        self.textures.set_animated_loop_mode(id, mode)
+    }
+
+    /// Sets the playback speed multiplier (`1.0` = real time) of an animated
+    /// texture.
+    pub fn set_animated_speed(&mut self, id: crate::api::TextureId, speed: f32) -> bool {
+        self.textures.set_animated_speed(id, speed)
+    }
+
+    /// Pins an animated texture to an explicit frame (`Some(index)`) or clears
+    /// the override (`None`), uploading immediately on frame change.
+    pub fn set_animated_frame(
+        &mut self,
+        id: crate::api::TextureId,
+        frame: Option<usize>,
+    ) -> Result<bool, crate::backend::textures::TextureError> {
+        self.textures.set_animated_frame(&self.queue, id, frame)
+    }
+
+    /// Returns a read-only playback snapshot for an animated texture.
+    pub fn animated_texture_info(
+        &self,
+        id: crate::api::TextureId,
+    ) -> Option<crate::backend::textures::AnimatedTextureInfo> {
+        self.textures.animated_texture_info(id)
     }
 
     /// Loads a texture from encoded image bytes (PNG, JPEG, BMP, GIF, TIFF, etc.).

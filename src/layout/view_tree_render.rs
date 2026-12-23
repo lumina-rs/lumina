@@ -233,6 +233,10 @@ pub struct RasterImageRequest {
     /// How the texture maps to that box, which decides how much of the image
     /// has to survive the downscale.
     pub fit: ImageFit,
+    /// Whether an animated image plays (`true`, default) or stays paused.
+    pub playing: bool,
+    /// Optional repeat-mode override for animated images.
+    pub loop_mode: Option<crate::backend::textures::LoopMode>,
 }
 
 /// A request to prepare and paint a view's [`GpuCanvas`] at its laid-out
@@ -316,6 +320,8 @@ impl ViewTree {
                                 width,
                                 height,
                                 fit: view.style.image_fit_val(),
+                                playing: view.raster_image_playing,
+                                loop_mode: view.raster_image_loop_mode,
                             });
                         }
                     },
@@ -449,6 +455,8 @@ impl ViewTree {
                             width,
                             height,
                             fit: view.style.image_fit_val(),
+                            playing: view.raster_image_playing,
+                            loop_mode: view.raster_image_loop_mode,
                         });
                     }
                     #[cfg(feature = "svg")]

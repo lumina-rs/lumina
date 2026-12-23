@@ -25,21 +25,21 @@ use std::collections::HashMap;
 pub(crate) fn resolve_images(
     textures: &mut TextureManager,
     device: &wgpu::Device,
-    #[cfg_attr(
-        not(any(feature = "svg", feature = "raster-images")),
-        allow(unused_variables)
-    )]
     queue: &wgpu::Queue,
     layout: Option<&wgpu::BindGroupLayout>,
     tree: &mut ViewTree,
     scale: f32,
+    auto_advance_animations: bool,
 ) {
+    let reduce_motion = tree.motion_preference().prefers_reduced();
     if let Some(layout) = layout {
         let mut resolved = HashMap::new();
         // Pixels that landed while the last frame was in flight belong on the
         // GPU before this frame's views go looking for them.
         #[cfg(feature = "raster-images")]
         textures.apply_finished_decodes(device, queue, layout);
+
+        textures.begin_cached_animated_pass();
 
         let requests = tree.collect_all_image_requests(scale);
         #[cfg(feature = "raster-images")]
@@ -53,6 +53,7 @@ pub(crate) fn resolve_images(
                 (request.width, request.height),
                 request.fit,
             ) {
+                textures.sync_cached_animated_view(id, request.playing, request.loop_mode);
                 resolved.insert(request.view_id, (id, [0.0, 0.0, 1.0, 1.0]));
             }
         }
@@ -86,6 +87,11 @@ pub(crate) fn resolve_images(
         }
         textures.mark_canvas_resolve_ran();
         tree.apply_resolved_image_textures(&resolved);
+        if auto_advance_animations {
+            textures.tick_animated_textures(queue, reduce_motion);
+        } else {
+            textures.sync_reduced_motion_animated(queue, reduce_motion);
+        }
     }
     textures.finish_image_resolve();
 }

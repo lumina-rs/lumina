@@ -636,8 +636,10 @@ impl SharedGpuResources {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .compiled_count();
+        #[cfg(all(feature = "text", feature = "text-sdf"))]
+        let mut sdf_atlas = None;
         #[cfg(feature = "text")]
-        let (glyph_atlas, color_glyph_atlas, sdf_atlas) = {
+        let (glyph_atlas, color_glyph_atlas) = {
             let guard = self
                 .inner
                 .text
@@ -656,28 +658,20 @@ impl SharedGpuResources {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .stats();
                     #[cfg(feature = "text-sdf")]
-                    let sa = Some(
-                        state
-                            .sdf_atlas
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .stats(),
-                    );
-                    #[cfg(not(feature = "text-sdf"))]
-                    let sa = ();
-                    (Some(ga), Some(ca), sa)
+                    {
+                        sdf_atlas = Some(
+                            state
+                                .sdf_atlas
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .stats(),
+                        );
+                    }
+                    (Some(ga), Some(ca))
                 }
-                None => {
-                    #[cfg(feature = "text-sdf")]
-                    let sa = None;
-                    #[cfg(not(feature = "text-sdf"))]
-                    let sa = ();
-                    (None, None, sa)
-                }
+                None => (None, None),
             }
         };
-        #[cfg(all(feature = "text", not(feature = "text-sdf")))]
-        let _ = sdf_atlas;
 
         SharedGpuResourcesStats {
             surface_format: self.inner.surface_format,

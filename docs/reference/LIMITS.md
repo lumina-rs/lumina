@@ -821,6 +821,47 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   until the decode lands and wakes the host
 - **Tested by:** `decode_worker_count_clamps_and_pool_drains_past_max_workers`
 
+### `MAX_ANIMATED_FRAMES`
+
+`src/backend/textures/animated.rs`
+
+- **Value:** `512`
+- **Unit:** count (frames per decoded animated image)
+- **Bounds:** maximum frames decoded from an untrusted GIF, APNG, or animated WebP container
+- **Derived from:** 512 frames covers 51 seconds at 10 FPS or 21 seconds at 24 FPS for UI
+  reactions/stickers/clips while bounding decode CPU time and preventing multi-thousand-frame
+  container bombs from exhausting host memory
+- **Past it:** decoding stops cleanly at frame 512 with a warning log and plays the decoded prefix
+- **Tested by:** `animated_gif_truncates_past_max_animated_frames_and_byte_budget`
+
+### `MAX_ANIMATED_DECODED_BYTES`
+
+`src/backend/textures/animated.rs`
+
+- **Value:** `64 * 1024 * 1024`
+- **Unit:** bytes (uncompressed RGBA8 frame pixels per decoded animated image)
+- **Bounds:** maximum CPU pixel buffer memory decoded for a single animated image (matches
+  `RASTER_CACHE_DEFAULT_BUDGET`)
+- **Derived from:** equals the 64 MiB default `raster_cache` byte budget so one untrusted
+  high-resolution animated image cannot exceed the entire raster cache budget on decode; frame 0
+  always decodes so the image still renders
+- **Past it:** decoding stops cleanly at the last frame that fits within 64 MiB with a warning log
+- **Tested by:** `animated_gif_truncates_past_max_animated_frames_and_byte_budget`
+
+### `MAX_ANIMATED_TICK_DT`
+
+`src/backend/textures/animated.rs`
+
+- **Value:** `Duration::from_secs(1)`
+- **Unit:** duration (seconds per automatic resolve tick)
+- **Bounds:** maximum wall-clock elapsed delta applied in one `TextureManager::tick_animated_textures`
+  step
+- **Derived from:** bounds the step after OS sleep or background tab suspension so finite
+  animations (`Once`, `OnceAndHold`, `Repeat`) do not silently finish offscreen during a multi-minute
+  suspend while still covering any normal multi-frame hitch under 1 second
+- **Past it:** any elapsed interval longer than 1 second clamps to 1 second for that tick
+- **Tested by:** `animated_tick_dt_clamps_past_max_animated_tick_dt`
+
 ### `MAX_SDF_WORKERS`
 
 `src/text/sdf_generator.rs`

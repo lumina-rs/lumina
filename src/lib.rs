@@ -364,6 +364,9 @@ pub use engine::{
 pub use api::RasterImageSource;
 #[cfg(feature = "svg")]
 pub use api::SvgImageSource;
+pub use backend::textures::{AnimatedFrame, AnimatedImageData, AnimatedTextureInfo, LoopMode};
+#[cfg(feature = "raster-images")]
+pub use backend::textures::{decode_animated_image, is_animated_image};
 #[cfg(feature = "raster-images")]
 pub use layout::RasterImageRequest;
 #[cfg(feature = "svg")]

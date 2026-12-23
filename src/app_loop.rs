@@ -561,12 +561,18 @@ impl<A: App> Runner<A> {
         // beyond latched input/resize/requests is the app declaring itself
         // animating — a continuous, time-driven redraw the pacer gates on
         // visibility like any other.
+        let now = Instant::now();
+        let animated_deadline = self
+            .renderer
+            .as_ref()
+            .and_then(|r| r.next_animated_texture_wake())
+            .map(|d| now + d);
         let (redraw, control) = control_flow_for(pacer.decide(
-            Instant::now(),
+            now,
             DecideInputs {
                 animations_active: false,
                 has_continuous: self.app.is_animating(),
-                external_deadline: None,
+                external_deadline: animated_deadline,
             },
         ));
         event_loop.set_control_flow(control);

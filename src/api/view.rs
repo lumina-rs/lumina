@@ -189,6 +189,12 @@ pub struct View {
     /// most views to save memory).
     #[cfg(feature = "raster-images")]
     pub(crate) raster_image: Option<RasterImageSource>,
+    /// Whether an animated [`raster_image`](Self::raster_image) plays (default `true`).
+    #[cfg(feature = "raster-images")]
+    pub(crate) raster_image_playing: bool,
+    /// Optional repeat override for an animated [`raster_image`](Self::raster_image).
+    #[cfg(feature = "raster-images")]
+    pub(crate) raster_image_loop_mode: Option<crate::backend::textures::LoopMode>,
 
     /// Presence/layout animation configuration (boxed; `None` for the vast
     /// majority of views). Set by [`animate_children`](Self::animate_children)
@@ -298,6 +304,10 @@ impl View {
             svg_image: None,
             #[cfg(feature = "raster-images")]
             raster_image: None,
+            #[cfg(feature = "raster-images")]
+            raster_image_playing: true,
+            #[cfg(feature = "raster-images")]
+            raster_image_loop_mode: None,
             presence: None,
             hit_testable: false,
             interaction_group: false,
@@ -912,6 +922,30 @@ impl View {
         self
     }
 
+    /// Controls whether an animated [`raster_image`](Self::raster_image)
+    /// (GIF, APNG, animated WebP) plays or stays paused (default: `true`).
+    ///
+    /// Has no effect on static images. Under `prefers-reduced-motion`, animated
+    /// raster images automatically pause on frame 0 regardless of this setting.
+    #[cfg(feature = "raster-images")]
+    #[inline]
+    pub fn image_playing(mut self, playing: bool) -> Self {
+        self.raster_image_playing = playing;
+        self
+    }
+
+    /// Overrides the container repeat mode of an animated
+    /// [`raster_image`](Self::raster_image) (GIF, APNG, animated WebP).
+    ///
+    /// When omitted, the container's embedded loop count is honored (e.g.
+    /// infinite loop or finite play count).
+    #[cfg(feature = "raster-images")]
+    #[inline]
+    pub fn image_loop_mode(mut self, mode: crate::backend::textures::LoopMode) -> Self {
+        self.raster_image_loop_mode = Some(mode);
+        self
+    }
+
     /// Sets how an image texture maps to this view's layout box.
     ///
     /// Only relevant when a texture is applied (via `.image()` or `.grunge_texture()`).
@@ -1249,6 +1283,8 @@ impl View {
         #[cfg(feature = "raster-images")]
         {
             view.raster_image = self.raster_image.clone();
+            view.raster_image_playing = self.raster_image_playing;
+            view.raster_image_loop_mode = self.raster_image_loop_mode;
         }
         view.presence = self.presence.clone();
         view.children = self.children.iter().map(View::clone_structural).collect();

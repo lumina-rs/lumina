@@ -1,10 +1,12 @@
 # Texture Loading Implementation Plan
 
-> **Status:** Core COMPLETE. Advanced features NOT STARTED (GPU mipmaps, animated textures, atlas packing, HDR textures).
+> **Status:** Core COMPLETE; §2 Animated Textures COMPLETE. Remaining advanced features NOT STARTED (GPU mipmaps, atlas packing, HDR textures).
 >
 > **Core Features:** ✅ Complete - see `src/backend/textures.rs`
 >
-> **This document:** Planned advanced features (4 features, ~28-36 hours total)
+> **Animated Textures (§2):** ✅ Complete - see `src/backend/textures/animated.rs`
+>
+> **This document:** Planned advanced features (3 remaining)
 
 ---
 
@@ -51,7 +53,17 @@ textures.regenerate_mipmaps_gpu(&mut encoder, visualizer_tex)?;
 
 ---
 
-### 2. Animated Texture Sequences
+### 2. Animated Texture Sequences — ✅ IMPLEMENTED
+
+> **Shipped in `src/backend/textures/animated.rs`:** Implemented via in-place `TextureId` frame uploads (`TextureManager::update`, bumping `TextureStamp::Versioned` generation for automatic localized partial damage and `ContentLayerCache` invalidation) rather than `TextureArray` + shader timing. This supports arbitrary variable per-frame delays, avoids `max_texture_array_layers` (256) truncation on long GIFs/WebPs, works transparently with every `View` effect (`ImageFit`, `clip_shape`, `alpha_mask`, filters, morphs), respects `prefers-reduced-motion` (holding frame 0), and lets `AppLoop` / `lumina-ui` sleep between frames via `ControlFlow::WaitUntil` (`next_animated_texture_wake()`).
+>
+> - **Formats (`raster-images` feature, native + WASM):** Animated **GIF**, **APNG**, and **animated WebP** (`decode_animated_image`, `is_animated_image`, automatic off-thread decode + downscale in `View::raster_image` / `lumina_ui::widgets::image_bytes`).
+> - **Procedural / explicit sequences (`--no-default-features` compatible):** `AnimatedImageData::{from_frames, from_fps}`, `AnimatedFrame`, `LoopMode::{Loop, PingPong, Once, OnceAndHold, Repeat(u32)}`, `AnimatedTextureInfo`, and `TextureManager` / `Renderer` / `HeadlessContext` methods (`create_animated_rgba`, `load_animated_image`, `advance_animated_textures`, `next_animated_texture_wake`, `has_active_animated_textures`, `set_animated_playing`, `set_animated_loop_mode`, `set_animated_speed`, `set_animated_frame`, `animated_texture_info`).
+> - **Declarative controls:** `View::{image_playing, image_loop_mode}` and `lumina_ui::widgets::Image::{playing, loop_mode}`.
+> - **Safety limits (registered in `docs/reference/LIMITS.md`):** `MAX_ANIMATED_FRAMES = 512`, `MAX_ANIMATED_DECODED_BYTES = 64 MiB`, `MAX_ANIMATED_TICK_DT = 1 s`.
+
+<details>
+<summary>Original pre-implementation sketch</summary>
 
 **Problem:** Sprite animations require CPU timing and texture switching per animation per frame.
 
@@ -99,6 +111,8 @@ struct AnimatedInstance {
 ```
 
 **Effort:** 6-8 hours
+
+</details>
 
 ---
 
@@ -215,7 +229,7 @@ renderer.configure_surface(SurfaceConfig {
 | Priority | Feature | Effort | Cumulative | Personas |
 |----------|---------|--------|------------|----------|
 | 1 | GPU Mipmap Generation | 4-6h | 4-6h | Alex, Marcus |
-| 2 | Animated Texture Sequences | 6-8h | 10-14h | Marcus, Alex, Ravi |
+| 2 | ~~Animated Texture Sequences~~ ✅ | 6-8h | 10-14h | Marcus, Alex, Ravi |
 | 3 | Runtime Atlas Packing | 8-10h | 18-24h | Elias, Alex, Ravi |
 | 4 | HDR Texture Pipeline | 10-12h | 28-36h | Marcus, Alex |
 

@@ -334,17 +334,17 @@ macros = ["dep:lumina-macros"]
 # capture can disable both `raster-images` and `png` to omit the `image` crate.
 png = ["dep:image", "image/png"]
 
-# Common web raster image decoding (PNG, JPEG, WebP) for `View::raster_image`,
-# `Renderer::load_image`, and `TextureManager::load_image`. Included in
-# `default`; disable with `default-features = false` for text/vector-only apps.
-raster-images = ["png", "image/jpeg", "image/webp"]
+# Common web raster image decoding (PNG/APNG, JPEG, WebP/animated WebP, GIF) for
+# `View::raster_image`, `Renderer::load_image`, `Renderer::load_animated_image`,
+# and `TextureManager::load_image`. Included in `default`; disable with
+# `default-features = false` for text/vector-only apps.
+raster-images = ["png", "image/jpeg", "image/webp", "image/gif"]
 
-# Additional raster image formats (GIF, BMP, TIFF, ICO, TGA, QOI, PNM, DDS,
-# Farbfeld) on top of `raster-images`. Opt-in so default apps don't carry
-# ~250–300 KiB of uncommon codecs.
+# Additional raster image formats (BMP, TIFF, ICO, TGA, QOI, PNM, DDS, Farbfeld)
+# on top of `raster-images`. Opt-in so default apps don't carry ~250–300 KiB of
+# uncommon codecs.
 raster-images-extra = [
   "raster-images",
-  "image/gif",
   "image/bmp",
   "image/tiff",
   "image/ico",
