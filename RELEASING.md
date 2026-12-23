@@ -103,25 +103,36 @@ Verify:
 - Compressed tarball size stays well under crates.io's 10 MiB limit.
 - `cargo publish --dry-run` builds cleanly from the packaged tarball.
 
-### 4. Commit, tag, and publish
+### 4. Commit, push, and wait for CI before publishing
 ```bash
 git add Cargo.toml CHANGELOG.md
 git commit -m "release: vX.Y.Z"
+git push origin main
+```
+Wait for **all CI workflows on that exact commit to pass** (including cross-platform, feature-matrix, GPU/GLES, and WASM checks) before tagging or publishing:
+```bash
+gh run watch   # or inspect Actions for the pushed commit
+```
+If CI fails, fix the issue on `main` and re-verify CI green before burning a version number on crates.io. Do this **for each repo in dependency order** — wait for the upstream repo's CI to pass and `cargo publish` to land in the crates.io index before pushing and verifying the next dependent repo.
+
+### 5. Tag and publish
+Only after CI is green on the pushed release commit:
+```bash
 git tag -s vX.Y.Z -m "vX.Y.Z"
-git push origin main vX.Y.Z
+git push origin vX.Y.Z
 cargo publish
 ```
 
-### 5. First-publish ownership (one-time per crate)
+### 6. First-publish ownership (one-time per crate)
 Immediately after `0.1.0` publishes, grant the org team ownership on crates.io:
 ```bash
 cargo owner --add github:lumina-rs:publishers <crate-name>
 ```
 
-### 6. GitHub Release
+### 7. GitHub Release
 Create a GitHub Release for tag `vX.Y.Z` with that release's `CHANGELOG.md` section as the body. For binary tools (`lumina-builder`, `cargo-ship-cli`), attach the packaged release artifacts.
 
-### 7. Refresh website WASM demos & all downstream examples
+### 8. Refresh website WASM demos & all downstream examples
 Run this **strictly after** every crate in the release is confirmed live in the crates.io sparse index (pushing `lumina-website` early causes GitHub Pages to resolve the previous crate versions; the `pre-push` hook also blocks pushing `lumina-website` while any upstream repo has unpushed commits or any demo manifest/lockfile lags behind a sibling `Cargo.toml` version):
 ```bash
 # On every release (minor and patch), update the version requirements in
