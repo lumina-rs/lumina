@@ -302,9 +302,170 @@ pub fn compositor_format(surface_format: wgpu::TextureFormat) -> wgpu::TextureFo
     }
 }
 
+/// The surface configuration and gamut-resolve encoding an SDR
+/// [`Renderer`](crate::Renderer) settles on; see [`negotiate_sdr_surface`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SdrSurfaceNegotiation {
+    /// Format for `SurfaceConfiguration`.
+    pub surface_format: wgpu::TextureFormat,
+    /// Format for the render views written to the swapchain.
+    pub render_format: wgpu::TextureFormat,
+    /// Color space for `SurfaceConfiguration`.
+    pub color_space: wgpu::SurfaceColorSpace,
+    /// The actual gamut achieved (may fall back to [`ColorGamut::Srgb`](crate::api::ColorGamut::Srgb) on
+    /// surfaces that do not advertise wide-gamut support).
+    pub color_gamut: crate::api::ColorGamut,
+    /// When `Some`, the compositor renders into an `Rgba16Float` intermediate
+    /// in linear extended sRGB and [`GamutResolvePipeline`](super::pipelines::GamutResolvePipeline)
+    /// resolves it to the swapchain with this encoding. `None` renders directly
+    /// to the sRGB swapchain with zero extra passes.
+    pub resolve_encoding: Option<super::pipelines::GamutOutputEncoding>,
+}
+
+/// Searches `caps.format_capabilities` for the best `SurfaceColorSpace::DisplayP3`
+/// surface format.
+///
+/// Preference order:
+/// 1. `Rgb10a2Unorm` when `!transparent` (10-bit RGB eliminates banding across
+///    the wider P3 gamut; skipped for transparent windows because 2-bit alpha
+///    bands translucent window edges).
+/// 2. Any 8-bit `*Srgb` format (`Bgra8UnormSrgb` / `Rgba8UnormSrgb`) so the
+///    hardware applies the sRGB OETF on store with no extra view format.
+/// 3. Any 8-bit non-sRGB format (`Bgra8Unorm` / `Rgba8Unorm`, e.g. WebGPU)
+///    rendered through its `*Srgb` view format.
+fn find_display_p3_surface(
+    caps: &wgpu::SurfaceCapabilities,
+    transparent: bool,
+) -> Option<(
+    wgpu::TextureFormat,
+    wgpu::TextureFormat,
+    super::pipelines::GamutOutputEncoding,
+)> {
+    use super::pipelines::GamutOutputEncoding;
+    use wgpu::{SurfaceColorSpaces, TextureFormat};
+
+    let offers_p3 = |format: TextureFormat| {
+        caps.format_capabilities
+            .iter()
+            .any(|f| f.format == format && f.color_spaces.contains(SurfaceColorSpaces::DISPLAY_P3))
+    };
+
+    if !transparent && offers_p3(TextureFormat::Rgb10a2Unorm) {
+        return Some((
+            TextureFormat::Rgb10a2Unorm,
+            TextureFormat::Rgb10a2Unorm,
+            GamutOutputEncoding::DisplayP3Encoded,
+        ));
+    }
+
+    if let Some(srgb_fmt) = caps
+        .format_capabilities
+        .iter()
+        .find(|f| {
+            f.color_spaces.contains(SurfaceColorSpaces::DISPLAY_P3)
+                && matches!(
+                    f.format,
+                    TextureFormat::Bgra8UnormSrgb | TextureFormat::Rgba8UnormSrgb
+                )
+        })
+        .map(|f| f.format)
+    {
+        return Some((srgb_fmt, srgb_fmt, GamutOutputEncoding::DisplayP3Linear));
+    }
+
+    if let Some(unorm_fmt) = caps
+        .format_capabilities
+        .iter()
+        .find(|f| {
+            f.color_spaces.contains(SurfaceColorSpaces::DISPLAY_P3)
+                && matches!(
+                    f.format,
+                    TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm
+                )
+        })
+        .map(|f| f.format)
+    {
+        return Some((
+            unorm_fmt,
+            unorm_fmt.add_srgb_suffix(),
+            GamutOutputEncoding::DisplayP3Linear,
+        ));
+    }
+
+    None
+}
+
+/// Negotiates an SDR surface format and color space honoring `color_gamut`.
+///
+/// - When `color_gamut` is [`ColorGamut::Srgb`](crate::api::ColorGamut::Srgb), returns the standard direct
+///   sRGB swapchain configuration (`resolve_encoding: None`, zero overhead).
+/// - When `color_gamut` is [`ColorGamut::DisplayP3`](crate::api::ColorGamut::DisplayP3), prefers a native
+///   `SurfaceColorSpace::DisplayP3` swapchain (Metal, Vulkan/Wayland, WebGPU),
+///   falling back to `Rgba16Float` + `ExtendedSrgbLinear` with P3-clamped SDR
+///   output (DX12, where DXGI exposes wide gamut via scRGB), and finally to
+///   standard sRGB on sRGB-only surfaces.
+pub fn negotiate_sdr_surface(
+    caps: &wgpu::SurfaceCapabilities,
+    color_gamut: crate::api::ColorGamut,
+    blend_space: crate::backend::BlendSpace,
+    transparent: bool,
+) -> SdrSurfaceNegotiation {
+    use super::pipelines::GamutOutputEncoding;
+    use crate::api::ColorGamut;
+    use wgpu::{SurfaceColorSpace, SurfaceColorSpaces, TextureFormat};
+
+    if color_gamut == ColorGamut::DisplayP3 {
+        if let Some((surface_format, render_format, encoding)) =
+            find_display_p3_surface(caps, transparent)
+        {
+            return SdrSurfaceNegotiation {
+                surface_format,
+                render_format,
+                color_space: SurfaceColorSpace::DisplayP3,
+                color_gamut: ColorGamut::DisplayP3,
+                resolve_encoding: Some(encoding),
+            };
+        }
+
+        let offers_scrgb = caps.format_capabilities.iter().any(|f| {
+            f.format == TextureFormat::Rgba16Float
+                && f.color_spaces
+                    .contains(SurfaceColorSpaces::EXTENDED_SRGB_LINEAR)
+        });
+        if offers_scrgb {
+            return SdrSurfaceNegotiation {
+                surface_format: TextureFormat::Rgba16Float,
+                render_format: TextureFormat::Rgba16Float,
+                color_space: SurfaceColorSpace::ExtendedSrgbLinear,
+                color_gamut: ColorGamut::DisplayP3,
+                resolve_encoding: Some(GamutOutputEncoding::ScRgbDisplayP3),
+            };
+        }
+    }
+
+    let surface_format = caps
+        .formats
+        .iter()
+        .find(|f| f.has_srgb_suffix())
+        .copied()
+        .unwrap_or(caps.formats[0]);
+    let render_format = match blend_space {
+        crate::backend::BlendSpace::Linear => surface_format.add_srgb_suffix(),
+        crate::backend::BlendSpace::Srgb => surface_format.remove_srgb_suffix(),
+    };
+    SdrSurfaceNegotiation {
+        surface_format,
+        render_format,
+        color_space: SurfaceColorSpace::Auto,
+        color_gamut: ColorGamut::Srgb,
+        resolve_encoding: None,
+    }
+}
+
 /// The surface configuration and display encoding an HDR-capable
 /// [`Renderer`](crate::Renderer) settles on; see
-/// [`negotiate_hdr_surface`].
+/// [`negotiate_hdr_surface`] and [`negotiate_hdr_surface_with_options`].
 #[cfg(feature = "hdr")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -322,6 +483,17 @@ pub struct SurfaceNegotiation {
 
 /// Negotiates the most capable surface the adapter offers, HDR first.
 ///
+/// Equivalent to
+/// [`negotiate_hdr_surface_with_options`]
+/// with [`ColorGamut::Srgb`](crate::api::ColorGamut::Srgb) and `transparent = false`.
+#[cfg(feature = "hdr")]
+pub fn negotiate_hdr_surface(caps: &wgpu::SurfaceCapabilities) -> SurfaceNegotiation {
+    negotiate_hdr_surface_with_options(caps, crate::api::ColorGamut::Srgb, false)
+}
+
+/// Negotiates the most capable surface the adapter offers: HDR first, then
+/// wide-gamut Display P3 SDR when requested via `color_gamut`, then sRGB.
+///
 /// A format only counts as HDR together with a color space that makes it
 /// so: `Rgba16Float` presented as extended linear sRGB (scRGB), or
 /// `Rgb10a2Unorm` presented as BT.2100 PQ (HDR10). Either format under the
@@ -332,10 +504,16 @@ pub struct SurfaceNegotiation {
 /// 1. `Rgba16Float` + extended linear sRGB — linear floats reach the display
 ///    unencoded (macOS EDR, Windows scRGB, Vulkan where the driver offers it)
 /// 2. `Rgb10a2Unorm` + BT.2100 PQ — HDR10, which the tonemap pass PQ-encodes
-/// 3. The best sRGB format, standard dynamic range
+/// 3. When `color_gamut == ColorGamut::DisplayP3`: Display P3 SDR
+///    (`Rgb10a2Unorm` when opaque, else 8-bit `*Srgb` / UNORM with `*Srgb` view)
+/// 4. The best sRGB format, standard dynamic range
 #[cfg(feature = "hdr")]
-pub fn negotiate_hdr_surface(caps: &wgpu::SurfaceCapabilities) -> SurfaceNegotiation {
-    use crate::api::DisplayEncoding;
+pub fn negotiate_hdr_surface_with_options(
+    caps: &wgpu::SurfaceCapabilities,
+    color_gamut: crate::api::ColorGamut,
+    transparent: bool,
+) -> SurfaceNegotiation {
+    use crate::api::{ColorGamut, DisplayEncoding};
     use wgpu::{SurfaceColorSpace, SurfaceColorSpaces, TextureFormat};
 
     let offers = |format: TextureFormat, space: SurfaceColorSpaces| {
@@ -362,6 +540,17 @@ pub fn negotiate_hdr_surface(caps: &wgpu::SurfaceCapabilities) -> SurfaceNegotia
             render_format: TextureFormat::Rgb10a2Unorm,
             color_space: SurfaceColorSpace::Bt2100Pq,
             encoding: DisplayEncoding::Bt2100Pq,
+        };
+    }
+
+    if color_gamut == ColorGamut::DisplayP3
+        && let Some((surface_format, render_format, _)) = find_display_p3_surface(caps, transparent)
+    {
+        return SurfaceNegotiation {
+            surface_format,
+            render_format,
+            color_space: SurfaceColorSpace::DisplayP3,
+            encoding: DisplayEncoding::DisplayP3,
         };
     }
 
@@ -981,10 +1170,9 @@ mod tests {
     }
 
     // ========================================================================
-    // HDR Surface Negotiation Tests
+    // Surface Negotiation Tests (SDR Wide-Gamut + HDR)
     // ========================================================================
 
-    #[cfg(feature = "hdr")]
     fn make_caps(
         formats: Vec<(wgpu::TextureFormat, wgpu::SurfaceColorSpaces)>,
     ) -> wgpu::SurfaceCapabilities {
@@ -1013,6 +1201,156 @@ mod tests {
             alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
         }
+    }
+
+    #[test]
+    fn negotiate_sdr_srgb_default_stays_direct() {
+        use crate::api::ColorGamut;
+        use crate::backend::BlendSpace;
+        use wgpu::SurfaceColorSpaces as S;
+        let caps = make_caps(vec![
+            (wgpu::TextureFormat::Bgra8Unorm, S::SRGB | S::DISPLAY_P3),
+            (wgpu::TextureFormat::Bgra8UnormSrgb, S::SRGB | S::DISPLAY_P3),
+            (wgpu::TextureFormat::Rgb10a2Unorm, S::SRGB | S::DISPLAY_P3),
+        ]);
+        let n = negotiate_sdr_surface(&caps, ColorGamut::Srgb, BlendSpace::Linear, false);
+        assert_eq!(n.surface_format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(n.render_format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(n.color_space, wgpu::SurfaceColorSpace::Auto);
+        assert_eq!(n.color_gamut, ColorGamut::Srgb);
+        assert_eq!(n.resolve_encoding, None);
+    }
+
+    #[test]
+    fn negotiate_sdr_display_p3_prefers_10bit_when_opaque_and_8bit_srgb_when_transparent() {
+        use crate::api::ColorGamut;
+        use crate::backend::BlendSpace;
+        use crate::backend::pipelines::GamutOutputEncoding;
+        use wgpu::SurfaceColorSpaces as S;
+        // Metal advertises Bgra8Unorm, Bgra8UnormSrgb, Rgba16Float, Rgb10a2Unorm with DISPLAY_P3.
+        let metal_caps = make_caps(vec![
+            (wgpu::TextureFormat::Bgra8Unorm, S::SRGB | S::DISPLAY_P3),
+            (wgpu::TextureFormat::Bgra8UnormSrgb, S::SRGB | S::DISPLAY_P3),
+            (
+                wgpu::TextureFormat::Rgba16Float,
+                S::SRGB | S::DISPLAY_P3 | S::EXTENDED_SRGB_LINEAR,
+            ),
+            (wgpu::TextureFormat::Rgb10a2Unorm, S::SRGB | S::DISPLAY_P3),
+        ]);
+
+        let opaque = negotiate_sdr_surface(
+            &metal_caps,
+            ColorGamut::DisplayP3,
+            BlendSpace::Linear,
+            false,
+        );
+        assert_eq!(opaque.surface_format, wgpu::TextureFormat::Rgb10a2Unorm);
+        assert_eq!(opaque.render_format, wgpu::TextureFormat::Rgb10a2Unorm);
+        assert_eq!(opaque.color_space, wgpu::SurfaceColorSpace::DisplayP3);
+        assert_eq!(opaque.color_gamut, ColorGamut::DisplayP3);
+        assert_eq!(
+            opaque.resolve_encoding,
+            Some(GamutOutputEncoding::DisplayP3Encoded)
+        );
+
+        let transparent =
+            negotiate_sdr_surface(&metal_caps, ColorGamut::DisplayP3, BlendSpace::Linear, true);
+        assert_eq!(
+            transparent.surface_format,
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        assert_eq!(
+            transparent.render_format,
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        assert_eq!(transparent.color_space, wgpu::SurfaceColorSpace::DisplayP3);
+        assert_eq!(transparent.color_gamut, ColorGamut::DisplayP3);
+        assert_eq!(
+            transparent.resolve_encoding,
+            Some(GamutOutputEncoding::DisplayP3Linear)
+        );
+    }
+
+    #[test]
+    fn negotiate_sdr_display_p3_webgpu_adds_srgb_view_format() {
+        use crate::api::ColorGamut;
+        use crate::backend::BlendSpace;
+        use crate::backend::pipelines::GamutOutputEncoding;
+        use wgpu::SurfaceColorSpaces as S;
+        let web_caps = make_caps(vec![
+            (wgpu::TextureFormat::Bgra8Unorm, S::SRGB | S::DISPLAY_P3),
+            (wgpu::TextureFormat::Rgba8Unorm, S::SRGB | S::DISPLAY_P3),
+        ]);
+        let n = negotiate_sdr_surface(&web_caps, ColorGamut::DisplayP3, BlendSpace::Linear, false);
+        assert_eq!(n.surface_format, wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(n.render_format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(n.color_space, wgpu::SurfaceColorSpace::DisplayP3);
+        assert_eq!(n.color_gamut, ColorGamut::DisplayP3);
+        assert_eq!(
+            n.resolve_encoding,
+            Some(GamutOutputEncoding::DisplayP3Linear)
+        );
+    }
+
+    #[test]
+    fn negotiate_sdr_display_p3_dx12_falls_back_to_scrgb_p3() {
+        use crate::api::ColorGamut;
+        use crate::backend::BlendSpace;
+        use crate::backend::pipelines::GamutOutputEncoding;
+        use wgpu::SurfaceColorSpaces as S;
+        // DXGI never reports DISPLAY_P3, only SRGB + EXTENDED_SRGB_LINEAR on Rgba16Float.
+        let dx12_caps = make_caps(vec![
+            (wgpu::TextureFormat::Bgra8UnormSrgb, S::SRGB),
+            (wgpu::TextureFormat::Rgb10a2Unorm, S::SRGB | S::BT2100_PQ),
+            (wgpu::TextureFormat::Rgba16Float, S::EXTENDED_SRGB_LINEAR),
+        ]);
+        let n = negotiate_sdr_surface(&dx12_caps, ColorGamut::DisplayP3, BlendSpace::Linear, false);
+        assert_eq!(n.surface_format, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(n.render_format, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(n.color_space, wgpu::SurfaceColorSpace::ExtendedSrgbLinear);
+        assert_eq!(n.color_gamut, ColorGamut::DisplayP3);
+        assert_eq!(
+            n.resolve_encoding,
+            Some(GamutOutputEncoding::ScRgbDisplayP3)
+        );
+    }
+
+    #[test]
+    fn negotiate_sdr_display_p3_falls_back_to_srgb_when_unsupported() {
+        use crate::api::ColorGamut;
+        use crate::backend::BlendSpace;
+        use wgpu::SurfaceColorSpaces as S;
+        let srgb_only = make_caps(vec![(wgpu::TextureFormat::Bgra8UnormSrgb, S::SRGB)]);
+        let n = negotiate_sdr_surface(&srgb_only, ColorGamut::DisplayP3, BlendSpace::Linear, false);
+        assert_eq!(n.surface_format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(n.render_format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(n.color_space, wgpu::SurfaceColorSpace::Auto);
+        assert_eq!(n.color_gamut, ColorGamut::Srgb);
+        assert_eq!(n.resolve_encoding, None);
+    }
+
+    #[cfg(feature = "hdr")]
+    #[test]
+    fn negotiate_hdr_with_display_p3_falls_back_to_p3_before_srgb() {
+        use crate::api::{ColorGamut, DisplayEncoding};
+        use wgpu::SurfaceColorSpaces as S;
+        // Surface without HDR (e.g. WebGPU or Wayland SDR with P3)
+        let p3_sdr = make_caps(vec![
+            (wgpu::TextureFormat::Bgra8UnormSrgb, S::SRGB | S::DISPLAY_P3),
+            (wgpu::TextureFormat::Rgb10a2Unorm, S::SRGB | S::DISPLAY_P3),
+        ]);
+        let n = negotiate_hdr_surface_with_options(&p3_sdr, ColorGamut::DisplayP3, false);
+        assert_eq!(n.surface_format, wgpu::TextureFormat::Rgb10a2Unorm);
+        assert_eq!(n.color_space, wgpu::SurfaceColorSpace::DisplayP3);
+        assert_eq!(n.encoding, DisplayEncoding::DisplayP3);
+        assert!(!n.encoding.is_hdr());
+        assert!(n.encoding.is_wide_gamut());
+
+        // When transparent, skips 2-bit alpha Rgb10a2Unorm.
+        let t = negotiate_hdr_surface_with_options(&p3_sdr, ColorGamut::DisplayP3, true);
+        assert_eq!(t.surface_format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(t.color_space, wgpu::SurfaceColorSpace::DisplayP3);
+        assert_eq!(t.encoding, DisplayEncoding::DisplayP3);
     }
 
     #[cfg(feature = "hdr")]

@@ -75,33 +75,59 @@ pub enum DisplayEncoding {
     /// on an `Rgb10a2Unorm` surface. The signal is absolute luminance, so
     /// [`DisplayTarget::sdr_white_nits`] decides how bright 1.0 is.
     Bt2100Pq,
+    /// Wide-gamut standard dynamic range: Display P3 primaries, D65 white
+    /// point, sRGB transfer function. Values outside the P3 `[0, 1]` cube clip.
+    DisplayP3,
 }
 
 impl DisplayEncoding {
     /// Whether values above 1.0 can reach the display brighter than SDR white.
     #[inline]
     pub fn is_hdr(self) -> bool {
+        matches!(self, Self::ScRgbLinear | Self::Bt2100Pq)
+    }
+
+    /// Whether this encoding covers a wider colour gamut than standard sRGB
+    /// (Display P3, scRGB, or BT.2020 HDR10).
+    #[inline]
+    pub fn is_wide_gamut(self) -> bool {
         !matches!(self, Self::Srgb)
     }
 
-    /// Returns the GPU shader constant for this encoding: the tonemap pass
-    /// writes linear values for the first two (the format or the display
-    /// interprets them) and PQ-encodes for the third.
+    /// Returns the GPU shader constant for this encoding: `0` writes linear
+    /// BT.709 (an sRGB view or scRGB surface interprets it), `1` PQ-encodes
+    /// BT.2020 for HDR10, and `2` converts to clamped linear Display P3 (for
+    /// an `*Srgb` view; see [`to_u32_for_format`](Self::to_u32_for_format)
+    /// when targeting a non-sRGB Display P3 surface like `Rgb10a2Unorm`).
     #[inline]
     pub(crate) fn to_u32(self) -> u32 {
         match self {
             Self::Srgb | Self::ScRgbLinear => 0,
             Self::Bt2100Pq => 1,
+            Self::DisplayP3 => 2,
+        }
+    }
+
+    /// Shader constant specialized for `target_format`: Display P3 writes
+    /// linear P3 to `*Srgb` views (`2`, hardware applies sRGB OETF) and
+    /// sRGB-encoded P3 to non-sRGB views such as `Rgb10a2Unorm` (`3`).
+    #[inline]
+    pub(crate) fn to_u32_for_format(self, target_format: wgpu::TextureFormat) -> u32 {
+        match self {
+            Self::DisplayP3 if !target_format.has_srgb_suffix() => 3,
+            other => other.to_u32(),
         }
     }
 
     /// The luminance a value of 1.0 denotes on this encoding when the OS
-    /// reports nothing better: 80 nits, the SDR reference, for sRGB and
-    /// scRGB; 203 nits, BT.2408's graphics white, for HDR10.
+    /// reports nothing better: 80 nits, the SDR reference, for sRGB, Display
+    /// P3, and scRGB; 203 nits, BT.2408's graphics white, for HDR10.
     #[inline]
     pub fn reference_white_nits(self) -> f32 {
         match self {
-            Self::Srgb | Self::ScRgbLinear => crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS,
+            Self::Srgb | Self::DisplayP3 | Self::ScRgbLinear => {
+                crate::math::hdr_transfer::SDR_REFERENCE_WHITE_NITS
+            }
             Self::Bt2100Pq => crate::math::hdr_transfer::HDR10_REFERENCE_WHITE_NITS,
         }
     }
@@ -292,8 +318,13 @@ mod tests {
     #[test]
     fn display_encoding_hdr_classification() {
         assert!(!DisplayEncoding::Srgb.is_hdr());
+        assert!(!DisplayEncoding::DisplayP3.is_hdr());
         assert!(DisplayEncoding::ScRgbLinear.is_hdr());
         assert!(DisplayEncoding::Bt2100Pq.is_hdr());
+        assert!(!DisplayEncoding::Srgb.is_wide_gamut());
+        assert!(DisplayEncoding::DisplayP3.is_wide_gamut());
+        assert!(DisplayEncoding::ScRgbLinear.is_wide_gamut());
+        assert!(DisplayEncoding::Bt2100Pq.is_wide_gamut());
         assert_eq!(DisplayEncoding::default(), DisplayEncoding::Srgb);
     }
 
@@ -302,6 +333,15 @@ mod tests {
         assert_eq!(DisplayEncoding::Srgb.to_u32(), 0);
         assert_eq!(DisplayEncoding::ScRgbLinear.to_u32(), 0);
         assert_eq!(DisplayEncoding::Bt2100Pq.to_u32(), 1);
+        assert_eq!(DisplayEncoding::DisplayP3.to_u32(), 2);
+        assert_eq!(
+            DisplayEncoding::DisplayP3.to_u32_for_format(wgpu::TextureFormat::Bgra8UnormSrgb),
+            2
+        );
+        assert_eq!(
+            DisplayEncoding::DisplayP3.to_u32_for_format(wgpu::TextureFormat::Rgb10a2Unorm),
+            3
+        );
     }
 
     #[test]
@@ -309,6 +349,9 @@ mod tests {
         assert_eq!(DisplayTarget::default(), DisplayTarget::sdr());
         assert_eq!(DisplayTarget::sdr().sdr_white_nits, 80.0);
         assert!(!DisplayTarget::sdr().is_hdr());
+        let p3 = DisplayTarget::new(DisplayEncoding::DisplayP3);
+        assert_eq!(p3.sdr_white_nits, 80.0);
+        assert!(!p3.is_hdr());
         let pq = DisplayTarget::new(DisplayEncoding::Bt2100Pq);
         assert_eq!(pq.sdr_white_nits, 203.0);
         assert!(pq.is_hdr());

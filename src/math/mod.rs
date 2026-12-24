@@ -17,6 +17,8 @@ pub mod animation_events;
 pub mod blend;
 mod blur;
 pub mod color_difference;
+#[doc(hidden)]
+pub mod color_gamut;
 pub mod corner_radius;
 #[doc(hidden)]
 pub mod glyph_dilation;

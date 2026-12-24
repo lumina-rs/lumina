@@ -19,6 +19,7 @@ use crate::backend::render_targets::RenderTarget;
 /// Bloom and tone mapping from an HDR scene to a display target.
 pub struct HdrResolve {
     tonemap: TonemapPipeline,
+    target_format: wgpu::TextureFormat,
     display: DisplayTarget,
     config: HdrConfig,
     bloom_config: Option<BloomConfig>,
@@ -43,6 +44,7 @@ impl HdrResolve {
     ) -> Self {
         Self {
             tonemap: TonemapPipeline::new(device, target_format),
+            target_format,
             display,
             config,
             bloom_config: None,
@@ -93,6 +95,7 @@ impl HdrResolve {
         display: DisplayTarget,
     ) {
         self.tonemap = TonemapPipeline::new(device, target_format);
+        self.target_format = target_format;
         self.display = display;
     }
 
@@ -180,7 +183,7 @@ impl HdrResolve {
                 exposure: self.config.exposure_ev,
                 tone_op: self.config.operator.to_u32(),
                 max_nits: self.config.max_nits,
-                display_encoding: self.display.encoding.to_u32(),
+                display_encoding: self.display.encoding.to_u32_for_format(self.target_format),
                 bloom_intensity,
                 sdr_white_nits: self.display.sdr_white_nits,
                 alpha_mode: tonemap_alpha_mode_u32(self.alpha_mode),

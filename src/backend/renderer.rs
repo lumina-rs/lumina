@@ -155,6 +155,11 @@ pub struct Renderer<'window> {
     /// encoding and where the OS puts SDR white.
     #[cfg(feature = "hdr")]
     display: crate::api::DisplayTarget,
+    /// Color gamut requested via [`RendererConfig::color_gamut`].
+    requested_color_gamut: crate::api::ColorGamut,
+    /// Color gamut actually active on the current swapchain (may fall back to
+    /// [`ColorGamut::Srgb`](crate::ColorGamut::Srgb) on sRGB-only surfaces).
+    active_color_gamut: crate::api::ColorGamut,
 
     // Delegate all rendering to Compositor
     compositor: Compositor,
@@ -253,6 +258,12 @@ pub struct Renderer<'window> {
     #[cfg(feature = "hdr")]
     hdr_resolve: crate::backend::HdrResolve,
 
+    /// Wide-gamut SDR intermediate (`Rgba16Float`) and gamut-resolve pass,
+    /// allocated only when a non-HDR renderer negotiates Display P3 / wide-gamut
+    /// output. `None` on standard sRGB surfaces (zero extra memory or passes).
+    #[cfg(not(feature = "hdr"))]
+    wide_gamut: Option<WideGamutStage>,
+
     /// Pre-render callbacks invoked before each frame.
     /// Foreign renderers use these to encode GPU commands that produce the
     /// content their foreign textures show.
@@ -281,6 +292,15 @@ pub struct Renderer<'window> {
     /// on macOS) is currently enabled on the active surface. Cached here so
     /// steady-state per-event sync skips redundant platform calls.
     transactional_present: bool,
+}
+
+/// Wide-gamut SDR intermediate and resolve pipeline owned by [`Renderer`] when
+/// the `hdr` feature is off and a Display P3 / scRGB SDR surface is active.
+#[cfg(not(feature = "hdr"))]
+struct WideGamutStage {
+    intermediate: crate::backend::render_targets::RenderTarget,
+    resolve: crate::backend::pipelines::GamutResolvePipeline,
+    encoding: crate::backend::pipelines::GamutOutputEncoding,
 }
 
 /// One frame's pushed developer-tool overlay: drawn above the app's own
@@ -539,8 +559,8 @@ impl<'window> Renderer<'window> {
         // Configure the surface
         let surface_caps = surface.get_capabilities(&adapter);
 
-        // When HDR is enabled, negotiate the best HDR-capable surface format.
-        // Falls back to sRGB if no HDR format is available.
+        // When HDR is enabled, negotiate the best HDR-capable surface format
+        // (falling back to Display P3 when requested, then sRGB).
         #[cfg(feature = "hdr")]
         let negotiation = {
             if !config.blend_space.is_linear() {
@@ -549,7 +569,11 @@ impl<'window> Renderer<'window> {
                      linearly by definition — falling back to BlendSpace::Linear"
                 );
             }
-            let negotiation = crate::backend::render_targets::negotiate_hdr_surface(&surface_caps);
+            let negotiation = crate::backend::render_targets::negotiate_hdr_surface_with_options(
+                &surface_caps,
+                config.color_gamut,
+                config.transparent,
+            );
             tracing::info!(
                 surface_format = ?negotiation.surface_format,
                 color_space = ?negotiation.color_space,
@@ -559,33 +583,54 @@ impl<'window> Renderer<'window> {
             negotiation
         };
         #[cfg(feature = "hdr")]
-        let (surface_format, render_format) =
-            (negotiation.surface_format, negotiation.render_format);
+        let (surface_format, render_format, color_space) = (
+            negotiation.surface_format,
+            negotiation.render_format,
+            negotiation.color_space,
+        );
         #[cfg(feature = "hdr")]
         let display = display_target(&surface, &adapter, negotiation.encoding);
-
-        #[cfg(not(feature = "hdr"))]
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.has_srgb_suffix())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        // The render format decides the blend space (BlendSpace::of_format is
-        // the single source of truth downstream):
-        // - Linear: render through an sRGB view — on native the surface is
-        //   typically already sRGB (e.g. Bgra8UnormSrgb); on web WebGPU only
-        //   offers non-sRGB formats, so the sRGB variant is added as a view
-        //   format. Hardware decodes/encodes around every blend.
-        // - Srgb: render through the raw UNORM view, so blending runs on the
-        //   stored gamma-encoded bytes, the way browsers composite SDR.
-        // When HDR: render_format is already set by negotiate_hdr_surface.
-        #[cfg(not(feature = "hdr"))]
-        let render_format = match config.blend_space {
-            crate::backend::BlendSpace::Linear => surface_format.add_srgb_suffix(),
-            crate::backend::BlendSpace::Srgb => surface_format.remove_srgb_suffix(),
+        #[cfg(feature = "hdr")]
+        let active_color_gamut = if negotiation.encoding.is_wide_gamut() {
+            crate::api::ColorGamut::DisplayP3
+        } else {
+            crate::api::ColorGamut::Srgb
         };
+
+        #[cfg(not(feature = "hdr"))]
+        let sdr_negotiation = {
+            if config.color_gamut.is_wide() && !config.blend_space.is_linear() {
+                tracing::warn!(
+                    "BlendSpace::Srgb is sRGB-only; wide-gamut Display P3 composites \
+                     in linear extended sRGB — falling back to BlendSpace::Linear"
+                );
+            }
+            let negotiation = crate::backend::render_targets::negotiate_sdr_surface(
+                &surface_caps,
+                config.color_gamut,
+                config.blend_space,
+                config.transparent,
+            );
+            if config.color_gamut.is_wide() {
+                tracing::info!(
+                    requested = ?config.color_gamut,
+                    active = ?negotiation.color_gamut,
+                    surface_format = ?negotiation.surface_format,
+                    render_format = ?negotiation.render_format,
+                    color_space = ?negotiation.color_space,
+                    "Wide-gamut SDR surface negotiation"
+                );
+            }
+            negotiation
+        };
+        #[cfg(not(feature = "hdr"))]
+        let (surface_format, render_format, color_space, active_color_gamut, resolve_encoding) = (
+            sdr_negotiation.surface_format,
+            sdr_negotiation.render_format,
+            sdr_negotiation.color_space,
+            sdr_negotiation.color_gamut,
+            sdr_negotiation.resolve_encoding,
+        );
 
         // Select the best available present mode
         let actual_present_mode = presentation_mode.select_best(&surface_caps);
@@ -610,10 +655,7 @@ impl<'window> Renderer<'window> {
                 vec![]
             },
             desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
-            #[cfg(feature = "hdr")]
-            color_space: negotiation.color_space,
-            #[cfg(not(feature = "hdr"))]
-            color_space: wgpu::SurfaceColorSpace::Auto,
+            color_space,
         };
         surface.configure(&device, &surface_config);
 
@@ -628,8 +670,11 @@ impl<'window> Renderer<'window> {
             },
             surface_config,
             render_format,
+            active_color_gamut,
             #[cfg(feature = "hdr")]
             display,
+            #[cfg(not(feature = "hdr"))]
+            resolve_encoding,
             fit,
             (width, height),
             config,
@@ -712,7 +757,11 @@ impl<'window> Renderer<'window> {
         surface: RenderSurface<'window>,
         surface_config: wgpu::SurfaceConfiguration,
         render_format: wgpu::TextureFormat,
+        active_color_gamut: crate::api::ColorGamut,
         #[cfg(feature = "hdr")] display: crate::api::DisplayTarget,
+        #[cfg(not(feature = "hdr"))] resolve_encoding: Option<
+            crate::backend::pipelines::GamutOutputEncoding,
+        >,
         fit: allocate::FrameFit,
         window_size: (u32, u32),
         config: RendererConfig,
@@ -722,6 +771,7 @@ impl<'window> Renderer<'window> {
         let presentation_mode = config.presentation_mode;
         let transparent = config.transparent;
         let enable_feedback = config.enable_feedback;
+        let requested_color_gamut = config.color_gamut;
 
         // Prewarm only the core pipelines (SDF + Text; Blit and StyledText
         // compile alongside them on native worker threads). Backdrop/glass
@@ -775,9 +825,16 @@ impl<'window> Renderer<'window> {
             builder = builder.max_backdrop_regions(max_regions);
         }
 
-        // When HDR is enabled, the compositor uses Rgba16Float for all internal
-        // rendering. A final blit copies the HDR intermediate to the swapchain.
+        // When HDR or wide-gamut Display P3 is active, the compositor uses
+        // Rgba16Float so out-of-sRGB and HDR channels survive blending unclipped.
+        #[cfg(feature = "hdr")]
         let compositor_fmt = crate::backend::render_targets::compositor_format(render_format);
+        #[cfg(not(feature = "hdr"))]
+        let compositor_fmt = if resolve_encoding.is_some() {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            crate::backend::render_targets::compositor_format(render_format)
+        };
         let mut compositor = builder.build_with_text_renderer(
             device.clone(),
             queue.clone(),
@@ -810,21 +867,43 @@ impl<'window> Renderer<'window> {
         )
         .map_err(CompositorError::from)?;
         #[cfg(feature = "hdr")]
-        let hdr_config = if display.is_hdr() {
-            // HDR swapchain detected — default to Passthrough so HDR values
-            // reach the display. The user can switch to ACES/Reinhard if desired.
-            crate::api::HdrConfig {
-                operator: crate::api::ToneMapOperator::Passthrough,
-                ..Default::default()
-            }
-        } else {
-            crate::api::HdrConfig::default()
-        };
+        let hdr_config =
+            if display.is_hdr() || display.encoding == crate::api::DisplayEncoding::DisplayP3 {
+                // HDR or Display P3 swapchain detected — default to Passthrough so
+                // wide-gamut and HDR values reach the display unclipped (ACES clips
+                // negative linear sRGB channels used by Display P3).
+                crate::api::HdrConfig {
+                    operator: crate::api::ToneMapOperator::Passthrough,
+                    ..Default::default()
+                }
+            } else {
+                crate::api::HdrConfig::default()
+            };
         #[cfg(feature = "hdr")]
         let mut hdr_resolve =
             crate::backend::HdrResolve::new(&device, render_format, display, hdr_config);
         #[cfg(feature = "hdr")]
         hdr_resolve.set_alpha_mode(surface_config.alpha_mode);
+
+        #[cfg(not(feature = "hdr"))]
+        let wide_gamut = match resolve_encoding {
+            Some(encoding) => Some(WideGamutStage {
+                intermediate: crate::backend::render_targets::RenderTarget::new(
+                    &device,
+                    fit.width,
+                    fit.height,
+                    wgpu::TextureFormat::Rgba16Float,
+                    Some("Lumina Wide-Gamut Intermediate"),
+                )
+                .map_err(CompositorError::from)?,
+                resolve: crate::backend::pipelines::GamutResolvePipeline::new(
+                    &device,
+                    render_format,
+                ),
+                encoding,
+            }),
+            None => None,
+        };
 
         Ok(Self {
             instance,
@@ -836,6 +915,8 @@ impl<'window> Renderer<'window> {
             render_format,
             #[cfg(feature = "hdr")]
             display,
+            requested_color_gamut,
+            active_color_gamut,
             compositor,
             textures,
             presentation_mode,
@@ -866,6 +947,8 @@ impl<'window> Renderer<'window> {
             hdr_intermediate,
             #[cfg(feature = "hdr")]
             hdr_resolve,
+            #[cfg(not(feature = "hdr"))]
+            wide_gamut,
             pre_render_callbacks: Vec::new(),
             #[cfg(feature = "devtools")]
             devtools_overlay: None,
@@ -1308,6 +1391,16 @@ impl<'window> Renderer<'window> {
                 Some("Lumina HDR Intermediate"),
             )?;
         }
+        #[cfg(not(feature = "hdr"))]
+        if let Some(wg) = &mut self.wide_gamut {
+            wg.intermediate = crate::backend::render_targets::RenderTarget::new(
+                &self.device,
+                width,
+                height,
+                wgpu::TextureFormat::Rgba16Float,
+                Some("Lumina Wide-Gamut Intermediate"),
+            )?;
+        }
         Ok(())
     }
 
@@ -1410,13 +1503,29 @@ impl<'window> Renderer<'window> {
         self.display
     }
 
+    /// Returns the active output color gamut of the swapchain.
+    ///
+    /// Returns [`ColorGamut::DisplayP3`](crate::ColorGamut::DisplayP3) when
+    /// a Display P3, P3-clamped scRGB, or HDR wide-gamut swapchain is active,
+    /// and [`ColorGamut::Srgb`](crate::ColorGamut::Srgb) otherwise (including
+    /// when `ColorGamut::DisplayP3` was requested on an sRGB-only surface).
+    #[inline]
+    pub fn active_color_gamut(&self) -> crate::api::ColorGamut {
+        self.active_color_gamut
+    }
+
+    /// Returns the configured swapchain [`wgpu::SurfaceColorSpace`].
+    #[inline]
+    pub fn surface_color_space(&self) -> wgpu::SurfaceColorSpace {
+        self.surface_config.color_space
+    }
+
     /// Returns the active surface format.
     ///
     /// This is the format of the swapchain texture. Common values:
-    /// - `Bgra8UnormSrgb` — standard SDR
-    /// - `Rgba16Float` — HDR as scRGB (macOS EDR, Windows scRGB)
-    /// - `Rgb10a2Unorm` — HDR10, PQ-encoded by the tonemap pass
-    #[cfg(feature = "hdr")]
+    /// - `Bgra8UnormSrgb` / `Bgra8Unorm` — standard SDR or 8-bit Display P3
+    /// - `Rgb10a2Unorm` — 10-bit Display P3 SDR or HDR10 (PQ-encoded)
+    /// - `Rgba16Float` — scRGB wide-gamut SDR (DX12) or HDR (macOS EDR, Windows scRGB)
     #[inline]
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_config.format
@@ -1795,7 +1904,11 @@ impl<'window> Renderer<'window> {
 
         #[cfg(feature = "hdr")]
         let (surface_format, view_formats, color_space) = {
-            let negotiation = crate::backend::render_targets::negotiate_hdr_surface(&surface_caps);
+            let negotiation = crate::backend::render_targets::negotiate_hdr_surface_with_options(
+                &surface_caps,
+                self.requested_color_gamut,
+                self.transparent,
+            );
             let new_display = display_target(&surface, &self.adapter, negotiation.encoding);
             let surface_format = negotiation.surface_format;
             let new_render_format = negotiation.render_format;
@@ -1810,13 +1923,47 @@ impl<'window> Renderer<'window> {
                 self.render_format = new_render_format;
                 self.display = new_display;
             }
+            self.active_color_gamut = if negotiation.encoding.is_wide_gamut() {
+                crate::api::ColorGamut::DisplayP3
+            } else {
+                crate::api::ColorGamut::Srgb
+            };
             (surface_format, view_formats, negotiation.color_space)
         };
 
         #[cfg(not(feature = "hdr"))]
-        let (surface_format, view_formats, color_space) = {
+        let (surface_format, view_formats, color_space) = if let Some(wg) = &mut self.wide_gamut {
+            // Compositor pipelines are compiled for Rgba16Float, so any resumed
+            // surface format works by retargeting `GamutResolvePipeline`.
+            let negotiation = crate::backend::render_targets::negotiate_sdr_surface(
+                &surface_caps,
+                self.requested_color_gamut,
+                crate::backend::BlendSpace::Linear,
+                self.transparent,
+            );
+            let surface_format = negotiation.surface_format;
+            let new_render_format = negotiation.render_format;
+            let view_formats = if new_render_format != surface_format {
+                vec![new_render_format]
+            } else {
+                vec![]
+            };
+            if new_render_format != self.render_format {
+                wg.resolve = crate::backend::pipelines::GamutResolvePipeline::new(
+                    &self.device,
+                    new_render_format,
+                );
+                self.render_format = new_render_format;
+            }
+            wg.encoding = negotiation
+                .resolve_encoding
+                .unwrap_or(crate::backend::pipelines::GamutOutputEncoding::SrgbLinear);
+            self.active_color_gamut = negotiation.color_gamut;
+            (surface_format, view_formats, negotiation.color_space)
+        } else {
             let (surface_format, view_formats) =
                 select_compatible_surface_format(&surface_caps.formats, self.render_format)?;
+            self.active_color_gamut = crate::api::ColorGamut::Srgb;
             (surface_format, view_formats, wgpu::SurfaceColorSpace::Auto)
         };
 
@@ -3415,19 +3562,47 @@ impl Renderer<'static> {
         let (device, queue) = Self::request_device(&adapter).await?;
 
         #[cfg(feature = "hdr")]
-        let (surface_format, render_format, display) = (
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            crate::api::DisplayTarget::new(crate::api::DisplayEncoding::Srgb),
-        );
-        #[cfg(not(feature = "hdr"))]
-        let (surface_format, render_format) = {
-            let fmt = match config.blend_space {
-                crate::backend::BlendSpace::Linear => wgpu::TextureFormat::Rgba8UnormSrgb,
-                crate::backend::BlendSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
+        let (surface_format, render_format, color_space, active_color_gamut, display) =
+            if config.color_gamut == crate::api::ColorGamut::DisplayP3 {
+                (
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    wgpu::SurfaceColorSpace::DisplayP3,
+                    crate::api::ColorGamut::DisplayP3,
+                    crate::api::DisplayTarget::new(crate::api::DisplayEncoding::DisplayP3),
+                )
+            } else {
+                (
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    wgpu::SurfaceColorSpace::Srgb,
+                    crate::api::ColorGamut::Srgb,
+                    crate::api::DisplayTarget::new(crate::api::DisplayEncoding::Srgb),
+                )
             };
-            (fmt, fmt)
-        };
+        #[cfg(not(feature = "hdr"))]
+        let (surface_format, render_format, color_space, active_color_gamut, resolve_encoding) =
+            if config.color_gamut == crate::api::ColorGamut::DisplayP3 {
+                (
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    wgpu::SurfaceColorSpace::DisplayP3,
+                    crate::api::ColorGamut::DisplayP3,
+                    Some(crate::backend::pipelines::GamutOutputEncoding::DisplayP3Linear),
+                )
+            } else {
+                let fmt = match config.blend_space {
+                    crate::backend::BlendSpace::Linear => wgpu::TextureFormat::Rgba8UnormSrgb,
+                    crate::backend::BlendSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
+                };
+                (
+                    fmt,
+                    fmt,
+                    wgpu::SurfaceColorSpace::Auto,
+                    crate::api::ColorGamut::Srgb,
+                    None,
+                )
+            };
 
         let fit = allocate::fit_frame(width, height, allocate::max_texture_side(&device));
         let target = crate::backend::render_targets::RenderTarget::new(
@@ -3452,10 +3627,7 @@ impl Renderer<'static> {
             },
             view_formats: vec![],
             desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
-            #[cfg(feature = "hdr")]
-            color_space: wgpu::SurfaceColorSpace::Srgb,
-            #[cfg(not(feature = "hdr"))]
-            color_space: wgpu::SurfaceColorSpace::Auto,
+            color_space,
         };
 
         let mut renderer = Self::assemble(
@@ -3466,8 +3638,11 @@ impl Renderer<'static> {
             RenderSurface::Offscreen { target },
             surface_config,
             render_format,
+            active_color_gamut,
             #[cfg(feature = "hdr")]
             display,
+            #[cfg(not(feature = "hdr"))]
+            resolve_encoding,
             fit,
             (width, height),
             config,

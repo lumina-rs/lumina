@@ -1,8 +1,13 @@
-//! Color representation with HDR support.
+//! Color representation with wide-gamut Display P3 and HDR support.
 //!
-//! Colors are stored internally in **linear sRGB** space — correct for GPU blending,
-//! interpolation, HDR, and compositing math. The primary constructors accept **sRGB**
-//! values (what design tools, hex codes, and CSS use) and convert automatically.
+//! Colors are stored internally in **linear extended sRGB** (BT.709 primaries,
+//! D65 white point) — correct for GPU blending, interpolation, wide-gamut
+//! Display P3 (which sits seamlessly in extended linear sRGB using slightly
+//! negative or `> 1.0` channels), HDR, and compositing math. The primary
+//! constructors accept **sRGB** values (what design tools, hex codes, and CSS
+//! use) and convert automatically. For wide-gamut Display P3 colors, use
+//! [`Color::display_p3`], [`Color::display_p3_alpha`], or
+//! [`Color::linear_display_p3`].
 //!
 //! # Quick start
 //!
@@ -17,12 +22,60 @@
 //!
 //! // From sRGB float (for values from design tools that normalize to 0–1)
 //! let tint = Color::srgb(0.5, 0.3, 0.8);
+//!
+//! // Wide-gamut Display P3 (reaches full P3 saturation on wide-gamut surfaces)
+//! let vivid_red = Color::display_p3(1.0, 0.0, 0.0);
 //! ```
 //!
 //! For GPU/compositor internals that operate in linear space, use [`Color::linear`]
 //! or [`Color::linear_rgb`].
 
 use bytemuck::{Pod, Zeroable};
+
+/// Output color gamut requested for a renderer surface.
+///
+/// Defaults to [`ColorGamut::Srgb`], which renders directly to an sRGB
+/// swapchain with no intermediate pass. Opt into [`ColorGamut::DisplayP3`]
+/// via [`RendererConfig::with_color_gamut`](crate::RendererConfig::with_color_gamut),
+/// [`AppLoop::color_gamut`](crate::app_loop::AppLoop::color_gamut), or
+/// `lumina_ui::AppBuilder::color_gamut` to negotiate a wide-gamut SDR
+/// swapchain without enabling the `hdr` feature.
+///
+/// When [`ColorGamut::DisplayP3`] is active, the compositor renders in linear
+/// extended sRGB (`Rgba16Float`) so wide-gamut colors produced by
+/// [`Color::display_p3`] survive blending, shadows, blurs, and Oklab gradients
+/// unclipped, and a lightweight final resolve pass maps the frame into Display
+/// P3 primaries while keeping existing sRGB colors and images color-accurate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum ColorGamut {
+    /// Standard sRGB gamut (BT.709 primaries, D65 white point). Default.
+    #[default]
+    Srgb,
+    /// Wide-gamut Display P3 SDR (P3 primaries, D65 white point, sRGB transfer
+    /// function).
+    ///
+    /// Negotiates `SurfaceColorSpace::DisplayP3` on Metal, Vulkan/Wayland
+    /// (when advertised by the driver/compositor), and WebGPU — preferring
+    /// 10-bit `Rgb10a2Unorm` on opaque surfaces for band-free wide-gamut
+    /// gradients and 8-bit sRGB views on transparent or WebGPU surfaces. On
+    /// DX12 (where DXGI exposes wide gamut through scRGB rather than a
+    /// dedicated P3 swapchain color space), negotiates `Rgba16Float` with
+    /// `SurfaceColorSpace::ExtendedSrgbLinear` and clamps output to the SDR
+    /// Display P3 gamut cube. Falls back cleanly to [`ColorGamut::Srgb`] on
+    /// sRGB-only surfaces.
+    DisplayP3,
+}
+
+impl ColorGamut {
+    /// Whether this gamut extends beyond standard sRGB.
+    #[inline]
+    pub const fn is_wide(self) -> bool {
+        !matches!(self, Self::Srgb)
+    }
+}
 
 /// Precomputed sRGB-to-linear lookup table for u8 [0..255].
 /// Each entry is `srgb_to_linear(i / 255.0)` computed at full f64 precision.
@@ -320,21 +373,23 @@ pub(crate) fn linear_to_srgb_f32(c: f32) -> f32 {
     }
 }
 
-/// A color in linear sRGB space with alpha.
+/// A color in linear extended sRGB space with alpha.
 ///
-/// Stored in **linear** space for correct GPU blending, interpolation, and HDR.
-/// Construct with [`hex`](Self::hex), [`rgb`](Self::rgb), or [`srgb`](Self::srgb)
-/// for automatic sRGB-to-linear conversion. Use [`linear`](Self::linear) only for
-/// values already in linear space (GPU readback, physical light, interpolation results).
+/// Stored in **linear extended sRGB** (BT.709 primaries, D65 white point) for
+/// correct GPU blending, interpolation, wide-gamut Display P3, and HDR.
+/// Construct with [`hex`](Self::hex), [`rgb`](Self::rgb), [`srgb`](Self::srgb),
+/// or [`display_p3`](Self::display_p3) for automatic conversion. Use
+/// [`linear`](Self::linear) only for values already in linear extended sRGB
+/// (GPU readback, physical light, interpolation results).
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(C)]
 pub struct Color {
-    /// Red component in linear space (0.0 - 1.0+)
+    /// Red component in linear extended sRGB (0.0–1.0 for sRGB, outside for Display P3 / HDR)
     r: f32,
-    /// Green component in linear space (0.0 - 1.0+)
+    /// Green component in linear extended sRGB (0.0–1.0 for sRGB, outside for Display P3 / HDR)
     g: f32,
-    /// Blue component in linear space (0.0 - 1.0+)
+    /// Blue component in linear extended sRGB (0.0–1.0 for sRGB, outside for Display P3 / HDR)
     b: f32,
     /// Alpha component (0.0 - 1.0)
     a: f32,
@@ -468,6 +523,60 @@ impl Color {
             r: srgb_f32_to_linear(r),
             g: srgb_f32_to_linear(g),
             b: srgb_f32_to_linear(b),
+            a,
+        }
+    }
+
+    // ── Primary constructors: Display P3 ────────────────────────────────
+
+    /// Opaque color from Display P3 float components (0.0–1.0, sRGB transfer
+    /// function — matching CSS `color(display-p3 r g b)` and Apple's Display P3).
+    ///
+    /// Converts into Lumina's linear extended sRGB working space with no loss
+    /// of saturation. Out-of-sRGB colors carry slightly negative or `> 1.0`
+    /// linear sRGB channels, which render at full wide-gamut saturation on a
+    /// [`ColorGamut::DisplayP3`] or HDR surface and clip cleanly to sRGB on an
+    /// sRGB surface.
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// let p3_red = Color::display_p3(1.0, 0.0, 0.0);
+    /// assert!(!p3_red.is_in_srgb_gamut());
+    /// assert!(p3_red.is_in_display_p3_gamut());
+    /// ```
+    #[inline]
+    pub fn display_p3(r: f32, g: f32, b: f32) -> Self {
+        Self::display_p3_alpha(r, g, b, 1.0)
+    }
+
+    /// Color from Display P3 float components (0.0–1.0, sRGB transfer
+    /// function) with linear alpha (0.0–1.0).
+    ///
+    /// Matches CSS `color(display-p3 r g b / a)`.
+    #[inline]
+    pub fn display_p3_alpha(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let [lr, lg, lb] = crate::math::color_gamut::decode_display_p3([r, g, b]);
+        Self {
+            r: lr,
+            g: lg,
+            b: lb,
+            a,
+        }
+    }
+
+    /// Color from linear Display P3 components with linear alpha.
+    ///
+    /// `const`-compatible (uses only the linear Display P3 → linear sRGB
+    /// matrix, with no `powf`), making it suitable for `const` wide-gamut
+    /// palettes.
+    #[inline]
+    pub const fn linear_display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let [lr, lg, lb] = crate::math::color_gamut::linear_p3_to_linear_srgb([r, g, b]);
+        Self {
+            r: lr,
+            g: lg,
+            b: lb,
             a,
         }
     }
@@ -641,6 +750,63 @@ impl Color {
     pub fn to_rgba8(self) -> [u8; 4] {
         self.to_srgba()
             .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
+    // ── Encoders: Display P3 ────────────────────────────────────────────
+
+    /// Linear Display P3 components and alpha `[r, g, b, a]`.
+    ///
+    /// Exact `const` inverse of [`linear_display_p3`](Self::linear_display_p3).
+    #[inline]
+    pub const fn to_linear_display_p3(self) -> [f32; 4] {
+        let [r, g, b] =
+            crate::math::color_gamut::linear_srgb_to_linear_p3([self.r, self.g, self.b]);
+        [r, g, b, self.a]
+    }
+
+    /// Display P3 float components (sRGB transfer function) and linear alpha
+    /// `[r, g, b, a]`: the inverse of [`display_p3_alpha`](Self::display_p3_alpha).
+    ///
+    /// Channels outside `0.0..=1.0` (HDR or out-of-P3 values) are encoded on
+    /// the same unclamped curve as [`to_srgba`](Self::to_srgba) so they
+    /// round-trip cleanly.
+    ///
+    /// ```
+    /// use lumina::Color;
+    ///
+    /// let [r, g, b, a] = Color::display_p3_alpha(1.0, 0.2, 0.1, 0.5).to_display_p3();
+    /// assert!((r - 1.0).abs() < 1e-5 && (g - 0.2).abs() < 1e-5 && (b - 0.1).abs() < 1e-5);
+    /// assert_eq!(a, 0.5);
+    /// ```
+    #[inline]
+    pub fn to_display_p3(self) -> [f32; 4] {
+        let [r, g, b, a] = self.to_linear_display_p3();
+        [
+            linear_to_srgb_f32(r),
+            linear_to_srgb_f32(g),
+            linear_to_srgb_f32(b),
+            a,
+        ]
+    }
+
+    /// Whether this color lies inside the standard SDR sRGB gamut (`[0, 1]^3`
+    /// in linear sRGB, within a `1e-5` floating-point rounding tolerance).
+    #[inline]
+    pub fn is_in_srgb_gamut(self) -> bool {
+        const EPS: f32 = 1e-5;
+        let in_unit = |c: f32| (-EPS..=1.0 + EPS).contains(&c);
+        in_unit(self.r) && in_unit(self.g) && in_unit(self.b)
+    }
+
+    /// Whether this color lies inside the SDR Display P3 gamut (`[0, 1]^3`
+    /// in linear Display P3, within a `1e-5` floating-point rounding
+    /// tolerance).
+    #[inline]
+    pub fn is_in_display_p3_gamut(self) -> bool {
+        const EPS: f32 = 1e-5;
+        let [r, g, b, _] = self.to_linear_display_p3();
+        let in_unit = |c: f32| (-EPS..=1.0 + EPS).contains(&c);
+        in_unit(r) && in_unit(g) && in_unit(b)
     }
 
     // ── Interpolation ───────────────────────────────────────────────────
@@ -1083,5 +1249,76 @@ mod tests {
         assert_eq!(lit.r, 2.0);
         assert!((lit.g - 0.75).abs() < 1e-6);
         assert!((lit.b - 0.625).abs() < 1e-6);
+    }
+
+    // ── Display P3 ──────────────────────────────────────────────────────
+
+    #[test]
+    fn display_p3_round_trips_and_preserves_alpha() {
+        let cases = [
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [0.95, 0.25, 0.1, 0.6],
+            [0.15, 0.85, 0.65, 0.25],
+        ];
+        for [r, g, b, a] in cases {
+            let color = Color::display_p3_alpha(r, g, b, a);
+            let out = color.to_display_p3();
+            assert!((out[0] - r).abs() < 1e-5, "r: {r} -> {}", out[0]);
+            assert!((out[1] - g).abs() < 1e-5, "g: {g} -> {}", out[1]);
+            assert!((out[2] - b).abs() < 1e-5, "b: {b} -> {}", out[2]);
+            assert_eq!(out[3], a);
+        }
+    }
+
+    #[test]
+    fn linear_display_p3_is_const_and_inverts() {
+        const P3_RED: Color = Color::linear_display_p3(1.0, 0.0, 0.0, 0.75);
+        let [r, g, b, a] = P3_RED.to_linear_display_p3();
+        assert!((r - 1.0).abs() < 1e-5);
+        assert!(g.abs() < 1e-5);
+        assert!(b.abs() < 1e-5);
+        assert_eq!(a, 0.75);
+        assert!(!P3_RED.is_in_srgb_gamut());
+        assert!(P3_RED.is_in_display_p3_gamut());
+    }
+
+    #[test]
+    fn display_p3_gamut_predicates_classify_srgb_p3_and_hdr() {
+        // sRGB colors are inside both sRGB and Display P3.
+        for c in [
+            Color::BLACK,
+            Color::WHITE,
+            Color::RED,
+            Color::GREEN,
+            Color::BLUE,
+            Color::hex(0x007AFF),
+        ] {
+            assert!(c.is_in_srgb_gamut(), "{c:?} should be in sRGB");
+            assert!(c.is_in_display_p3_gamut(), "{c:?} should be in Display P3");
+        }
+        // Pure Display P3 primaries sit outside sRGB but inside Display P3.
+        for c in [
+            Color::display_p3(1.0, 0.0, 0.0),
+            Color::display_p3(0.0, 1.0, 0.0),
+            Color::display_p3(0.0, 0.0, 1.0),
+        ] {
+            assert!(!c.is_in_srgb_gamut(), "{c:?} should be outside sRGB");
+            assert!(c.is_in_display_p3_gamut(), "{c:?} should be in Display P3");
+        }
+        // Bright HDR color sits outside both SDR gamuts.
+        let hdr = Color::linear(2.0, 2.0, 2.0, 1.0);
+        assert!(!hdr.is_in_srgb_gamut());
+        assert!(!hdr.is_in_display_p3_gamut());
+    }
+
+    #[test]
+    fn color_gamut_default_and_wide_classification() {
+        assert_eq!(ColorGamut::default(), ColorGamut::Srgb);
+        assert!(!ColorGamut::Srgb.is_wide());
+        assert!(ColorGamut::DisplayP3.is_wide());
     }
 }

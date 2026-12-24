@@ -563,12 +563,15 @@ impl<'r, 'window> Frame<'r, 'window> {
         let ime = scene.take_ime();
         let ime_field_identity = scene.take_ime_field_identity();
 
-        // With HDR, the frame renders into the Rgba16Float intermediate,
-        // which a final pass resolves to the swapchain surface.
+        // With HDR or wide-gamut Display P3, the frame renders into an
+        // Rgba16Float intermediate, which a final pass resolves to the swapchain.
         #[cfg(feature = "hdr")]
         let output_view = &self.renderer.hdr_intermediate.view;
         #[cfg(not(feature = "hdr"))]
-        let output_view = &self.view;
+        let output_view = match &self.renderer.wide_gamut {
+            Some(wg) => &wg.intermediate.view,
+            None => &self.view,
+        };
 
         let drawn = scene.draw(SceneTarget {
             device: &self.renderer.device,
@@ -611,6 +614,23 @@ impl<'r, 'window> Frame<'r, 'window> {
             self.renderer.compositor.profiler.cancel_frame();
             release_frame_targets(&mut self.renderer.compositor, &mut self.renderer.textures);
             return Err(CompositorError::from(refusal).into());
+        }
+
+        // Wide-gamut SDR (non-HDR builds): map linear extended sRGB from the
+        // Rgba16Float intermediate into Display P3 (or DX12 P3-clamped scRGB).
+        #[cfg(not(feature = "hdr"))]
+        if let Some(wg) = &self.renderer.wide_gamut {
+            wg.resolve.encode_pooled(
+                &mut encoder,
+                &self.renderer.device,
+                &self.renderer.queue,
+                &crate::backend::pipelines::GamutResolveParams {
+                    source: &wg.intermediate.view,
+                    target: &self.view,
+                    encoding: wg.encoding,
+                    alpha_mode: self.renderer.surface_config.alpha_mode,
+                },
+            );
         }
 
         #[cfg(feature = "profiler")]

@@ -90,6 +90,30 @@ impl WebContext {
         canvas: HtmlCanvasElement,
         transparent: bool,
     ) -> Result<Self, WebError> {
+        Self::from_canvas_with_options(canvas, transparent, crate::ColorGamut::Srgb).await
+    }
+
+    /// Create a new WebContext from an existing canvas element, controlling
+    /// surface transparency and output [`ColorGamut`](crate::ColorGamut).
+    ///
+    /// When `color_gamut` is [`ColorGamut::DisplayP3`](crate::ColorGamut::DisplayP3)
+    /// and the browser supports the `"display-p3"` canvas color space, the
+    /// canvas is configured with `SurfaceColorSpace::DisplayP3`. Note that
+    /// `WebContext` is a low-level surface wrapper without a gamut-resolve
+    /// pass; callers using `WebContext` directly should resolve linear
+    /// extended-sRGB scenes through
+    /// [`GamutResolvePipeline`](super::pipelines::GamutResolvePipeline), or use
+    /// [`Renderer::with_config`](super::Renderer::with_config) which manages
+    /// the intermediate and resolve pass automatically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WebError`] if GPU initialization fails.
+    pub async fn from_canvas_with_options(
+        canvas: HtmlCanvasElement,
+        transparent: bool,
+        color_gamut: crate::ColorGamut,
+    ) -> Result<Self, WebError> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::BROWSER_WEBGPU;
         let instance = wgpu::Instance::new(desc);
@@ -125,15 +149,14 @@ impl WebContext {
 
         // Configure surface
         let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|f| f.has_srgb_suffix())
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        // Ensure sRGB rendering for correct gamma (WebGPU often only offers non-sRGB surfaces)
-        let render_format = surface_format.add_srgb_suffix();
+        let negotiation = super::render_targets::negotiate_sdr_surface(
+            &surface_caps,
+            color_gamut,
+            super::BlendSpace::Linear,
+            transparent,
+        );
+        let surface_format = negotiation.surface_format;
+        let render_format = negotiation.render_format;
 
         // Configuring sets the canvas's backing store to this size, which
         // the browser scales to the canvas's CSS box.
@@ -150,7 +173,7 @@ impl WebContext {
                 vec![]
             },
             desired_maximum_frame_latency: super::MAX_FRAME_LATENCY,
-            color_space: wgpu::SurfaceColorSpace::Auto,
+            color_space: negotiation.color_space,
         };
         surface.configure(&device, &surface_config);
 
@@ -208,6 +231,11 @@ impl WebContext {
     /// correct gamma on all platforms.
     pub fn render_format(&self) -> wgpu::TextureFormat {
         self.render_format
+    }
+
+    /// Get the configured surface color space (`Auto`/`Srgb` or `DisplayP3`).
+    pub fn color_space(&self) -> wgpu::SurfaceColorSpace {
+        self.surface_config.color_space
     }
 
     /// Get canvas dimensions in physical pixels: its backing store, which

@@ -57,7 +57,7 @@ Build on it and rendering stops being your problem. You build your application.
 - **Animated raster textures & procedural sequences** (`LoopMode`, `View::{image_playing, image_loop_mode}`, `TextureManager::create_animated_rgba`): off-thread GIF, APNG, and animated WebP decoding with per-view playback isolation, `prefers-reduced-motion` support, and `WaitUntil` frame pacing
 - **Transparent window compositing** (`RendererConfig::transparent`, `AppLoop::transparent`) with premultiplied alpha negotiation across Metal, Wayland, X11, and WebGPU
 - **Host-embedded rendering & shared GPU resources** (`PlatformBackend`, `Renderer::with_platform_backend`, `SharedGpuResources`, `CompositorBuilder::shared`): embed Lumina inside game engines, DAW plugins (VST3/CLAP), or custom `raw-window-handle` hosts with cursor, IME, resize negotiation, and redraw wakeups, and share compiled pipelines, glyph atlases, and baseline font databases across N compositors on one `wgpu::Device`
-- **HDR support** for OLED and wide-gamut displays
+- **Display P3 wide-gamut SDR & HDR support** (`ColorGamut::DisplayP3`, `Color::display_p3`, `RendererConfig::with_color_gamut`, `AppLoop::color_gamut`, plus the optional `hdr` feature): opt-in Display P3 swapchain negotiation across Metal (10-bit `Rgb10a2Unorm` when opaque, 8-bit sRGB when transparent), Vulkan/Wayland, WebGPU (`"display-p3"`), and DX12 (P3-clamped scRGB) without enabling `hdr`, keeping existing sRGB colors and images color-accurate via an `Rgba16Float` linear extended-sRGB intermediate and gamut-resolve pass
 - **120fps+ rendering** with proper frame pacing
 
 ### Linux as a First-Class Platform
@@ -391,7 +391,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 | **StreamingTexture** | Double-buffered 4K texture uploads without frame stalls for video or camera feeds |
 | **TextureStagingBuffer** | Non-blocking background texture uploads synchronized on the GPU timeline |
 | **Portable blur & glass pipeline** | Multi-pass Gaussian/Kawase backdrop blur, vibrancy, and refractive displacement across Vulkan, Metal, DX12, and WebGPU |
-| **HDR textures & swapchains (`hdr` feature)** | 16-bit float textures and configurable tone mapping for wide-gamut/HDR displays |
+| **Wide-gamut Display P3 SDR & HDR (`hdr` feature)** | Opt-in Display P3 SDR swapchains (`ColorGamut::DisplayP3`, zero extra features) plus 16-bit float textures and configurable tone mapping for HDR displays |
 | **SDF shapes + textures** | Analytical rounded rects, squircles, stars, and polygons with texture blending in one draw call |
 | **GPU pass profiling (`profiler` feature)** | App-facing per-pass GPU timestamps (`wgpu::QuerySet`) plus CPU phase, damage, and cache telemetry |
 | **Agent-drivable devtools (`lumina-devtools`)** | WebSocket + MCP server for launching, inspecting, driving, profiling, and screenshotting apps |

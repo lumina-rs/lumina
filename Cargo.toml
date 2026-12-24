@@ -718,6 +718,11 @@ name = "clip_shape_demo"
 path = "examples/effects/clip_shape_demo.rs"
 
 [[example]]
+name = "display_p3_demo"
+path = "examples/effects/display_p3_demo.rs"
+required-features = ["text"]
+
+[[example]]
 name = "hdr_demo"
 path = "examples/effects/hdr_demo.rs"
 required-features = ["hdr", "text"]

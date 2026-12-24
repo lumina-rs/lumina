@@ -97,6 +97,7 @@ pub use api::{
     CaretInfo,
     ChildAnimation,
     Color,
+    ColorGamut,
     ColorMatrix,
     CommandHandler,
     Computed,

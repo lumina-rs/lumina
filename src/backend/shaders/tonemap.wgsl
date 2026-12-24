@@ -20,7 +20,11 @@ struct TonemapUniforms {
     tone_op: u32,
     // Display peak luminance in nits (SDR: 80.0, HDR: 400-1000+)
     max_nits: f32,
-    // Display encoding: 0 = linear out (sRGB view / scRGB), 1 = BT.2100 PQ
+    // Display encoding:
+    //   0 = linear BT.709 out (sRGB view / scRGB)
+    //   1 = BT.2100 PQ (HDR10)
+    //   2 = linear Display P3 clamped to [0, 1] (for *Srgb views)
+    //   3 = sRGB-encoded Display P3 clamped to [0, 1] (for non-sRGB views like Rgb10a2Unorm)
     display_encoding: u32,
     // Strength of the bloom texture added to the scene; 0 when no bloom is bound.
     bloom_intensity: f32,
@@ -144,6 +148,10 @@ fn fs_tonemap(in: VertexOutput) -> @location(0) vec4<f32> {
     var encoded = mapped;
     if uniforms.display_encoding == 1u {
         encoded = encode_hdr10(mapped, uniforms.sdr_white_nits);
+    } else if uniforms.display_encoding == 2u {
+        encoded = clamp(linear_srgb_to_display_p3(mapped), vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if uniforms.display_encoding == 3u {
+        encoded = linear_to_srgb(clamp(linear_srgb_to_display_p3(mapped), vec3<f32>(0.0), vec3<f32>(1.0)));
     }
 
     if uniforms.alpha_mode == 1u {

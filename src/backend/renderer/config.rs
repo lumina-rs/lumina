@@ -261,6 +261,16 @@ pub struct RendererConfig {
     /// contrast boost and gamma-1.8 curve.
     #[cfg(feature = "text")]
     pub glyph_contrast: Option<crate::text::GlyphContrast>,
+    /// Output color gamut to negotiate for the window swapchain. Default:
+    /// [`ColorGamut::Srgb`](crate::ColorGamut::Srgb) (direct sRGB rendering,
+    /// zero extra passes).
+    ///
+    /// Set to [`ColorGamut::DisplayP3`](crate::ColorGamut::DisplayP3) to
+    /// negotiate a wide-gamut SDR swapchain on Metal, Vulkan/Wayland, DX12
+    /// (via P3-clamped scRGB), and WebGPU without enabling the `hdr` feature.
+    /// Wide-gamut surfaces always composite in linear extended sRGB
+    /// (`Rgba16Float`), falling back cleanly to sRGB on sRGB-only surfaces.
+    pub color_gamut: crate::api::ColorGamut,
 }
 
 impl RendererConfig {
@@ -348,6 +358,13 @@ impl RendererConfig {
     #[must_use]
     pub fn with_blend_space(mut self, space: crate::backend::BlendSpace) -> Self {
         self.blend_space = space;
+        self
+    }
+
+    /// Sets the requested output color gamut (see [`RendererConfig::color_gamut`]).
+    #[must_use]
+    pub fn with_color_gamut(mut self, gamut: crate::api::ColorGamut) -> Self {
+        self.color_gamut = gamut;
         self
     }
 
@@ -686,5 +703,13 @@ mod tests {
         assert!(!cfg.transparent);
         let cfg = cfg.with_transparent(true);
         assert!(cfg.transparent);
+    }
+
+    #[test]
+    fn renderer_config_with_color_gamut_sets_gamut() {
+        let cfg = RendererConfig::default();
+        assert_eq!(cfg.color_gamut, crate::api::ColorGamut::Srgb);
+        let cfg = cfg.with_color_gamut(crate::api::ColorGamut::DisplayP3);
+        assert_eq!(cfg.color_gamut, crate::api::ColorGamut::DisplayP3);
     }
 }

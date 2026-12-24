@@ -1887,7 +1887,9 @@ fn gradient_sample(grad: GradientRecord, raw_t: f32) -> vec4<f32> {
         let mixed_lab = mix(lower_lab, upper_lab, local_t);
         let rgb = oklab_to_linear_srgb(mixed_lab);
         let alpha = mix(lower_color.a, upper_color.a, local_t);
-        result = vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+        // Leave unclamped so wide-gamut Display P3 and HDR targets preserve
+        // out-of-sRGB Oklab stops; 8-bit UNORM/sRGB targets clamp on store.
+        result = vec4<f32>(rgb, alpha);
     } else if grad.color_space == COLORSPACE_SRGB {
         // Gamma-encoded interpolation (browser-default CSS gradients)
         let lower_enc = linear_to_srgb(max(lower_color.rgb, vec3<f32>(0.0)));

@@ -87,15 +87,21 @@ impl Screenshot {
 /// that surface, so those are clamped to `[0, 1]` and sRGB-encoded.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SurfaceEncoding {
-    /// Bytes are already R, G, B, A.
+    /// Bytes are already R, G, B, A (sRGB).
     Rgba8,
-    /// Bytes are B, G, R, A — the common swapchain layout on desktop.
+    /// Bytes are B, G, R, A (sRGB) — the common swapchain layout on desktop.
     Bgra8,
-    /// Four little-endian half floats, linear.
+    /// Bytes are R, G, B, A in Display P3 (sRGB transfer, P3 primaries).
+    Rgba8DisplayP3,
+    /// Bytes are B, G, R, A in Display P3 (sRGB transfer, P3 primaries).
+    Bgra8DisplayP3,
+    /// Four little-endian half floats, linear extended sRGB.
     Rgba16Float,
     /// One little-endian `u32`: 10 bits each of R, G, B from the low end,
     /// then 2 bits of alpha; sRGB-encoded.
     Rgb10a2Unorm,
+    /// Same 10:10:10:2 packing carrying Display P3 (sRGB transfer, P3 primaries).
+    Rgb10a2DisplayP3,
     /// The same packing carrying an HDR10 signal: PQ-encoded BT.2020, whose
     /// absolute luminance `sdr_white_nits` maps back to a scale where 1.0
     /// is SDR white.
@@ -117,13 +123,17 @@ impl SurfaceEncoding {
         sdr_white_nits: f32,
     ) -> Result<Self, ScreenshotError> {
         use wgpu::TextureFormat::*;
+        let is_p3 = color_space == wgpu::SurfaceColorSpace::DisplayP3;
         match format {
+            Rgba8Unorm | Rgba8UnormSrgb if is_p3 => Ok(Self::Rgba8DisplayP3),
             Rgba8Unorm | Rgba8UnormSrgb => Ok(Self::Rgba8),
+            Bgra8Unorm | Bgra8UnormSrgb if is_p3 => Ok(Self::Bgra8DisplayP3),
             Bgra8Unorm | Bgra8UnormSrgb => Ok(Self::Bgra8),
             Rgba16Float => Ok(Self::Rgba16Float),
             Rgb10a2Unorm if color_space == wgpu::SurfaceColorSpace::Bt2100Pq => {
                 Ok(Self::Rgb10a2Pq { sdr_white_nits })
             }
+            Rgb10a2Unorm if is_p3 => Ok(Self::Rgb10a2DisplayP3),
             Rgb10a2Unorm => Ok(Self::Rgb10a2Unorm),
             other => Err(ScreenshotError::Unsupported(format!(
                 "surface format {other:?} is not a swapchain format readback understands"
@@ -134,7 +144,13 @@ impl SurfaceEncoding {
     /// Bytes per texel as stored, the stride readback copies with.
     pub(crate) fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Rgba8 | Self::Bgra8 | Self::Rgb10a2Unorm | Self::Rgb10a2Pq { .. } => 4,
+            Self::Rgba8
+            | Self::Bgra8
+            | Self::Rgba8DisplayP3
+            | Self::Bgra8DisplayP3
+            | Self::Rgb10a2Unorm
+            | Self::Rgb10a2DisplayP3
+            | Self::Rgb10a2Pq { .. } => 4,
             Self::Rgba16Float => 8,
         }
     }
@@ -156,6 +172,23 @@ pub(crate) fn to_rgba8(
 ) -> Vec<u8> {
     let opaque = alpha_mode == wgpu::CompositeAlphaMode::Opaque;
     let premultiplied = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+    let decode_p3_unit = |r: f32, g: f32, b: f32, a: f32| -> [u8; 4] {
+        let [mut lr, mut lg, mut lb] = [r, g, b].map(crate::api::srgb_f32_to_linear);
+        if premultiplied {
+            let ac = a.clamp(0.0, 1.0);
+            if ac > 1e-4 {
+                lr /= ac;
+                lg /= ac;
+                lb /= ac;
+            } else {
+                lr = 0.0;
+                lg = 0.0;
+                lb = 0.0;
+            }
+        }
+        let [sr, sg, sb] = crate::math::color_gamut::linear_p3_to_linear_srgb([lr, lg, lb]);
+        Color::linear(sr, sg, sb, a).to_rgba8()
+    };
     let mut rgba: Vec<u8> = match encoding {
         SurfaceEncoding::Rgba8 => pixels.to_vec(),
         SurfaceEncoding::Bgra8 => pixels
@@ -163,6 +196,32 @@ pub(crate) fn to_rgba8(
             .0
             .iter()
             .flat_map(|&[b, g, r, a]| [r, g, b, a])
+            .collect(),
+        SurfaceEncoding::Rgba8DisplayP3 => pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b, a]| {
+                decode_p3_unit(
+                    f32::from(r) / 255.0,
+                    f32::from(g) / 255.0,
+                    f32::from(b) / 255.0,
+                    f32::from(a) / 255.0,
+                )
+            })
+            .collect(),
+        SurfaceEncoding::Bgra8DisplayP3 => pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[b, g, r, a]| {
+                decode_p3_unit(
+                    f32::from(r) / 255.0,
+                    f32::from(g) / 255.0,
+                    f32::from(b) / 255.0,
+                    f32::from(a) / 255.0,
+                )
+            })
             .collect(),
         SurfaceEncoding::Rgba16Float => pixels
             .as_chunks::<8>()
@@ -209,6 +268,15 @@ pub(crate) fn to_rgba8(
                     }
                 }
                 [to_byte(r), to_byte(g), to_byte(b), to_byte(a)]
+            })
+            .collect(),
+        SurfaceEncoding::Rgb10a2DisplayP3 => pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&bytes| {
+                let [r, g, b, a] = unpack_10_10_10_2(bytes);
+                decode_p3_unit(r, g, b, a)
             })
             .collect(),
         SurfaceEncoding::Rgb10a2Pq { sdr_white_nits } => pixels
@@ -573,6 +641,65 @@ mod tests {
             SurfaceEncoding::of(Rgb10a2Unorm, SurfaceColorSpace::Auto, 80.0).unwrap(),
             SurfaceEncoding::Rgb10a2Unorm
         );
+        assert_eq!(
+            SurfaceEncoding::of(Rgb10a2Unorm, SurfaceColorSpace::DisplayP3, 80.0).unwrap(),
+            SurfaceEncoding::Rgb10a2DisplayP3
+        );
+        assert_eq!(
+            SurfaceEncoding::of(
+                wgpu::TextureFormat::Bgra8UnormSrgb,
+                SurfaceColorSpace::DisplayP3,
+                80.0
+            )
+            .unwrap(),
+            SurfaceEncoding::Bgra8DisplayP3
+        );
+        assert_eq!(
+            SurfaceEncoding::of(
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                SurfaceColorSpace::DisplayP3,
+                80.0
+            )
+            .unwrap(),
+            SurfaceEncoding::Rgba8DisplayP3
+        );
+    }
+
+    #[test]
+    fn display_p3_surfaces_decode_back_to_srgb_rgba8() {
+        // sRGB red (255, 0, 0) stored in Display P3 is (234, 51, 35).
+        let p3_srgb_red_bgra = [35, 51, 234, 255];
+        let out = to_rgba8(
+            &p3_srgb_red_bgra,
+            SurfaceEncoding::Bgra8DisplayP3,
+            wgpu::CompositeAlphaMode::Opaque,
+            crate::backend::BlendSpace::Linear,
+        );
+        assert_eq!(out[0], 255);
+        assert!(out[1] <= 2 && out[2] <= 2, "got {out:?}");
+        assert_eq!(out[3], 255);
+
+        // 10-bit Display P3 sRGB red round-trips to exact sRGB (255, 0, 0).
+        let enc = crate::math::color_gamut::encode_display_p3([1.0, 0.0, 0.0]);
+        let code = |u: f32| (u * 1023.0).round() as u32;
+        let px10 = packed_10_10_10_2(code(enc[0]), code(enc[1]), code(enc[2]), 3);
+        let out10 = to_rgba8(
+            &px10,
+            SurfaceEncoding::Rgb10a2DisplayP3,
+            wgpu::CompositeAlphaMode::Opaque,
+            crate::backend::BlendSpace::Linear,
+        );
+        assert_eq!(out10, vec![255, 0, 0, 255]);
+
+        // Pure Display P3 red clamps cleanly to sRGB (255, 0, 0) for SDR PNG.
+        let pure_p3_red = [255, 0, 0, 255];
+        let out_clamped = to_rgba8(
+            &pure_p3_red,
+            SurfaceEncoding::Rgba8DisplayP3,
+            wgpu::CompositeAlphaMode::Opaque,
+            crate::backend::BlendSpace::Linear,
+        );
+        assert_eq!(out_clamped, vec![255, 0, 0, 255]);
     }
 
     #[cfg(feature = "png")]

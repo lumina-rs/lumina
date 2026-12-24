@@ -134,6 +134,15 @@ pub struct HeadlessConfig {
     /// windowed renderer presents.
     #[cfg(feature = "hdr")]
     pub hdr: Option<crate::api::DisplayEncoding>,
+    /// Output color gamut for wide-gamut SDR headless rendering. Default:
+    /// [`ColorGamut::Srgb`](crate::ColorGamut::Srgb).
+    ///
+    /// When set to [`ColorGamut::DisplayP3`](crate::ColorGamut::DisplayP3)
+    /// (via [`display_p3`](Self::display_p3)), the compositor renders into an
+    /// `Rgba16Float` intermediate and [`HeadlessContext::read_pixels`] resolves
+    /// it through [`GamutResolvePipeline`](crate::backend::pipelines::GamutResolvePipeline),
+    /// returning Display P3 encoded RGBA8 pixels.
+    pub color_gamut: crate::api::ColorGamut,
     /// Return the pixels of a frame that dropped content instead of
     /// [`HeadlessError::ContentDropped`]. See
     /// [`report_dropped`](Self::report_dropped).
@@ -177,6 +186,7 @@ impl Default for HeadlessConfig {
             glyph_contrast: crate::text::GlyphContrast::default(),
             #[cfg(feature = "hdr")]
             hdr: None,
+            color_gamut: crate::api::ColorGamut::Srgb,
             report_dropped: false,
             max_texture_side: None,
             max_buffer_size: None,
@@ -206,6 +216,9 @@ impl HeadlessConfig {
         config: &crate::backend::RendererConfig,
     ) -> Self {
         let mut headless = Self::new(width, height).blend_space(config.blend_space);
+        if config.color_gamut == crate::api::ColorGamut::DisplayP3 {
+            headless = headless.display_p3();
+        }
         if config.glyph_atlas_size.is_some() || config.glyph_atlas_max_size.is_some() {
             headless.glyph_atlas = Some((
                 config.glyph_atlas_size.unwrap_or(1024),
@@ -284,6 +297,18 @@ impl HeadlessConfig {
     #[cfg(feature = "hdr")]
     pub fn hdr10(mut self) -> Self {
         self.hdr = Some(crate::api::DisplayEncoding::Bt2100Pq);
+        self.format = wgpu::TextureFormat::Rgba16Float;
+        self
+    }
+
+    /// Renders the way a wide-gamut Display P3 SDR [`Renderer`](crate::Renderer)
+    /// does: the scene composes into an `Rgba16Float` intermediate in linear
+    /// extended sRGB, and [`read_pixels`](HeadlessContext::read_pixels) resolves
+    /// it into Display P3 RGBA8 bytes (sRGB transfer, Display P3 primaries).
+    ///
+    /// Works with or without the `hdr` feature enabled.
+    pub fn display_p3(mut self) -> Self {
+        self.color_gamut = crate::api::ColorGamut::DisplayP3;
         self.format = wgpu::TextureFormat::Rgba16Float;
         self
     }
@@ -574,6 +599,9 @@ pub struct HeadlessContext {
     /// the `Rgba16Float` scene to.
     #[cfg(feature = "hdr")]
     hdr: Option<HdrDisplay>,
+    /// The display side of [`HeadlessConfig::display_p3`]: resolves the
+    /// `Rgba16Float` linear extended-sRGB scene into Display P3 RGBA8 bytes.
+    wide_gamut: Option<WideGamutDisplay>,
     /// Which drops a frame may have and still return its pixels.
     drop_policy: DropPolicy,
     /// What the last frame dropped or drew approximately.
@@ -595,6 +623,13 @@ struct HdrDisplay {
     /// Readback borrows the context immutably (it is a query, not a render),
     /// while resolving lazily builds the bloom chain.
     resolve: std::cell::RefCell<crate::backend::HdrResolve>,
+}
+
+/// Display P3 SDR resolve target and pipeline for [`HeadlessConfig::display_p3`].
+struct WideGamutDisplay {
+    target: RenderTarget,
+    resolve: crate::backend::pipelines::GamutResolvePipeline,
+    encoding: crate::backend::pipelines::GamutOutputEncoding,
 }
 
 /// A [`HeadlessContext`]'s compositor and what it draws with, borrowed apart:
@@ -767,6 +802,26 @@ impl HeadlessContext {
             })
             .transpose()?;
 
+        let wide_gamut = if config.color_gamut == crate::api::ColorGamut::DisplayP3 {
+            let display_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+            Some(WideGamutDisplay {
+                target: RenderTarget::new(
+                    &device,
+                    config.width,
+                    config.height,
+                    display_format,
+                    Some("Headless Display P3 Target"),
+                )?,
+                resolve: crate::backend::pipelines::GamutResolvePipeline::new(
+                    &device,
+                    display_format,
+                ),
+                encoding: crate::backend::pipelines::GamutOutputEncoding::DisplayP3Linear,
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             adapter_info,
             device,
@@ -780,6 +835,7 @@ impl HeadlessContext {
             interaction_state: InteractionContext::new(),
             #[cfg(feature = "hdr")]
             hdr,
+            wide_gamut,
             drop_policy: {
                 let mut policy = DropPolicy::default();
                 if config.report_dropped {
@@ -874,11 +930,24 @@ impl HeadlessContext {
             )?),
             None => None,
         };
+        let wide_gamut_target = match &self.wide_gamut {
+            Some(wg) => Some(RenderTarget::new(
+                &self.device,
+                width,
+                height,
+                wg.target.format,
+                Some("Headless Display P3 Target"),
+            )?),
+            None => None,
+        };
         self.compositor.resize(&self.device, width, height)?;
         self.render_target = render_target;
         #[cfg(feature = "hdr")]
         if let (Some(hdr), Some(target)) = (&mut self.hdr, hdr_target) {
             hdr.target = target;
+        }
+        if let (Some(wg), Some(target)) = (&mut self.wide_gamut, wide_gamut_target) {
+            wg.target = target;
         }
         self.width = width;
         self.height = height;
@@ -1112,20 +1181,45 @@ impl HeadlessContext {
             });
 
         #[cfg(feature = "hdr")]
-        let presented = match &self.hdr {
-            Some(hdr) => {
-                hdr.resolve.borrow_mut().encode(
-                    &mut encoder,
-                    &self.device,
-                    &self.render_target,
-                    &hdr.target.view,
-                )?;
-                &hdr.target.texture
-            }
-            None => &self.render_target.texture,
+        let presented = if let Some(hdr) = &self.hdr {
+            hdr.resolve.borrow_mut().encode(
+                &mut encoder,
+                &self.device,
+                &self.render_target,
+                &hdr.target.view,
+            )?;
+            &hdr.target.texture
+        } else if let Some(wg) = &self.wide_gamut {
+            wg.resolve.encode(
+                &mut encoder,
+                &self.device,
+                &crate::backend::pipelines::GamutResolveParams {
+                    source: &self.render_target.view,
+                    target: &wg.target.view,
+                    encoding: wg.encoding,
+                    alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                },
+            );
+            &wg.target.texture
+        } else {
+            &self.render_target.texture
         };
         #[cfg(not(feature = "hdr"))]
-        let presented = &self.render_target.texture;
+        let presented = if let Some(wg) = &self.wide_gamut {
+            wg.resolve.encode(
+                &mut encoder,
+                &self.device,
+                &crate::backend::pipelines::GamutResolveParams {
+                    source: &self.render_target.view,
+                    target: &wg.target.view,
+                    encoding: wg.encoding,
+                    alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                },
+            );
+            &wg.target.texture
+        } else {
+            &self.render_target.texture
+        };
 
         readback.copy_texture_to_buffer(&mut encoder, presented);
         self.queue.submit(std::iter::once(encoder.finish()));

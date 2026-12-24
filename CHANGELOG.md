@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Display P3 / wide-gamut SDR swapchains & `Color` Display P3 API (`ColorGamut`, `Color::{display_p3, display_p3_alpha, linear_display_p3, to_display_p3, to_linear_display_p3, is_in_srgb_gamut, is_in_display_p3_gamut}`, `RendererConfig::{color_gamut, with_color_gamut}`, `AppLoop::color_gamut`, `Renderer::{active_color_gamut, surface_color_space, surface_format}`, `GamutOutputEncoding`, `GamutResolvePipeline`, `SdrSurfaceNegotiation`, `negotiate_sdr_surface`, `negotiate_hdr_surface_with_options`, `DisplayEncoding::DisplayP3`, `HeadlessConfig::display_p3`, `WebContext::{from_canvas_with_options, color_space}`, `examples/effects/display_p3_demo.rs`):**
+  - Added lossless Display P3 constructors, encoders, and gamut predicates over `Color`'s existing 16-byte linear extended-sRGB representation (`#[repr(C)]`, zero layout change).
+  - Added opt-in wide-gamut SDR swapchain negotiation (`ColorGamut::DisplayP3`, default `ColorGamut::Srgb` with zero overhead) that works without enabling the `hdr` feature: negotiates `SurfaceColorSpace::DisplayP3` on Metal, Vulkan/Wayland (`VK_EXT_swapchain_colorspace`), and WebGPU (`"display-p3"` canvas) — preferring 10-bit `Rgb10a2Unorm` on opaque surfaces for band-free wide-gamut gradients and 8-bit sRGB views on transparent or WebGPU surfaces — and P3-clamped linear scRGB (`Rgba16Float` + `ExtendedSrgbLinear`) on DX12, falling back cleanly to sRGB on sRGB-only surfaces and surviving `resume_surface` across monitor changes.
+  - Added an always-compiled `GamutResolvePipeline` (`gamut_resolve.wgsl`), Display P3 encoding paths in `HdrResolve` / `tonemap.wgsl`, unclamped Oklab wide-gamut gradient output in `sdf.wgsl`, and color-accurate Display P3 → sRGB decoding in `Screenshot` readback (8-bit and 10-bit).
+
 ## [0.3.2] - 2026-12-23
 
 ### Fixed

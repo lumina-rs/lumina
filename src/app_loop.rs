@@ -383,6 +383,17 @@ impl AppLoop {
         self
     }
 
+    /// Requests a wide-gamut output color space such as
+    /// [`ColorGamut::DisplayP3`](crate::ColorGamut::DisplayP3) on the window
+    /// swapchain (see [`RendererConfig::color_gamut`](crate::RendererConfig::color_gamut)).
+    ///
+    /// Falls back cleanly to standard sRGB on surfaces that do not advertise
+    /// wide-gamut support.
+    pub fn color_gamut(mut self, gamut: crate::ColorGamut) -> Self {
+        self.renderer_config.color_gamut = gamut;
+        self
+    }
+
     /// Shapes the window before it is created: decorations, level, resize
     /// limits, position, and the per-platform extensions such as
     /// `WindowAttributesExtMacOS`.

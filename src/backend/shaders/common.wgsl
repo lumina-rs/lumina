@@ -161,6 +161,28 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return srgb_encode(c);
 }
 
+// Linear BT.709 (extended linear sRGB) to linear Display P3 (D65 white point).
+// Mirrors `math::color_gamut::SRGB_TO_DISPLAY_P3` (WGSL mat3x3 is column-major).
+fn linear_srgb_to_display_p3(c: vec3<f32>) -> vec3<f32> {
+    let m = mat3x3<f32>(
+        vec3<f32>(0.82246197, 0.03319420, 0.01708263),
+        vec3<f32>(0.17753803, 0.96680580, 0.07239744),
+        vec3<f32>(0.0, 0.0, 0.91051993),
+    );
+    return m * c;
+}
+
+// Linear Display P3 to linear BT.709 (extended linear sRGB).
+// Mirrors `math::color_gamut::DISPLAY_P3_TO_SRGB` (WGSL mat3x3 is column-major).
+fn display_p3_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
+    let m = mat3x3<f32>(
+        vec3<f32>(1.22494018, -0.04205695, -0.01963755),
+        vec3<f32>(-0.22494018, 1.04205695, -0.07863605),
+        vec3<f32>(0.0, 0.0, 1.09827360),
+    );
+    return m * c;
+}
+
 // Unpremultiply guard: floor for the `rgb / a` divide so a near-zero alpha can't
 // blow up. The multiply back by alpha suppresses any error at tiny alpha, so the
 // exact value is not load-bearing.

@@ -44,6 +44,7 @@ mod color_text;
 mod drop_shadow;
 mod dual_filter;
 mod feedback;
+mod gamut_resolve;
 mod kawase;
 mod material;
 mod mip_pyramid;
@@ -79,6 +80,9 @@ pub use color_text::ColorTextPipeline;
 pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};
 pub use dual_filter::{DualFilterPipeline, DualFilterUniforms};
 pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
+pub use gamut_resolve::{
+    GamutOutputEncoding, GamutResolveParams, GamutResolvePipeline, GamutResolveUniforms,
+};
 pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
 pub use material::{
     AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
@@ -848,6 +852,7 @@ mod tests {
         assert_send_sync::<BlurPipeline>();
         assert_send_sync::<ColorMatrixPipeline>();
         assert_send_sync::<DropShadowPipeline>();
+        assert_send_sync::<GamutResolvePipeline>();
         assert_send_sync::<MaskedBlitPipeline>();
         assert_send_sync::<MipPyramidPipeline>();
         assert_send_sync::<PremultCompositePipeline>();
