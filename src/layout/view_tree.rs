@@ -367,6 +367,12 @@ pub struct ViewTree {
     pub(super) scale_factor: f32,
     /// Current cursor position in logical coordinates
     pub(super) cursor_position: (f32, f32),
+    /// Whether `cursor_position` reflects a live pointer inside the window.
+    ///
+    /// Prevents post-layout overlay hover reconciliation from treating the
+    /// initial `(0.0, 0.0)` default as a hovered coordinate before any move
+    /// arrives or after `CursorLeft` / touch lift.
+    pub(super) has_cursor_position: bool,
     /// Modifier keys held on evdev keyboards, which report no modifier state
     /// of their own.
     #[cfg(all(target_os = "linux", feature = "platform-drm"))]
@@ -701,6 +707,7 @@ impl ViewTree {
             modifiers: Modifiers::default(),
             scale_factor: 1.0,
             cursor_position: (0.0, 0.0),
+            has_cursor_position: false,
             #[cfg(all(target_os = "linux", feature = "platform-drm"))]
             evdev_modifiers: Default::default(),
             line_delta_multiplier: DEFAULT_LINE_DELTA_MULTIPLIER,

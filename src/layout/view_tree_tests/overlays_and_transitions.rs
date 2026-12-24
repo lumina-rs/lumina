@@ -1929,6 +1929,241 @@ fn resolved_overlay_keep_preserves_existing_tree_and_still_exits_when_undeclared
     assert!(tree.overlay("modal").is_some_and(|o| o.is_closing));
 }
 
+#[test]
+fn hit_test_overlay_aware_respects_blocking_and_content_hit_test() {
+    let main_btn = View::new()
+        .key("top-btn")
+        .style(Style::new().width(100.0).height(40.0));
+    let main_btn_id = main_btn.id();
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(main_btn);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.compute_layout(800.0, 600.0).unwrap();
+
+    // No overlays: point on main button hits main tree.
+    assert_eq!(
+        tree.hit_test_overlay_aware(50.0, 20.0),
+        Some((None, main_btn_id))
+    );
+
+    // Non-blocking, content-hit-tested overlay (like a toast stack) with content
+    // away from (50, 20) passes through to the main button, while its own card hits.
+    let toast_card = View::new()
+        .key("toast")
+        .style(Style::new().width(120.0).height(40.0).margin_left(600.0));
+    let toast_card_id = toast_card.id();
+    let toast_root = View::new()
+        .style(
+            Style::new()
+                .width(800.0)
+                .height(600.0)
+                .pointer_events(false),
+        )
+        .child(toast_card);
+    let mut toast_tree = ViewTree::new(toast_root).unwrap();
+    toast_tree.compute_layout(800.0, 600.0).unwrap();
+    tree.set_overlay(
+        OverlayLayer::new("toasts", toast_tree)
+            .blocks_pointer(false)
+            .hit_test_content(true),
+    );
+    assert_eq!(
+        tree.hit_test_overlay_aware(50.0, 20.0),
+        Some((None, main_btn_id)),
+        "empty space in a content-hit-tested non-blocking overlay falls through"
+    );
+    assert_eq!(
+        tree.hit_test_overlay_aware(640.0, 20.0),
+        Some((Some("toasts"), toast_card_id)),
+        "content inside a non-blocking overlay owns hits above the main tree"
+    );
+
+    // Blocking modal centered at (300, 200) intercepts the scrim at (50, 20)
+    // and routes hits inside (300..500, 200..320) to its own tree.
+    let modal_btn = View::new()
+        .key("modal-btn")
+        .style(Style::new().width(200.0).height(120.0));
+    let modal_btn_id = modal_btn.id();
+    let mut modal_tree = ViewTree::new(modal_btn).unwrap();
+    modal_tree.compute_layout(200.0, 120.0).unwrap();
+    modal_tree.set_transform(RenderTransform::with_offset(300.0, 200.0));
+    tree.set_overlay(OverlayLayer::new("modal", modal_tree).blocks_pointer(true));
+
+    assert_eq!(
+        tree.hit_test_overlay_aware(50.0, 20.0),
+        None,
+        "blocking modal scrim must occlude main-tree views behind it"
+    );
+    assert_eq!(
+        tree.hit_test_overlay_aware(350.0, 250.0),
+        Some((Some("modal"), modal_btn_id)),
+        "point inside blocking modal must resolve to the modal's view"
+    );
+}
+
+#[test]
+fn pointer_move_and_cursor_left_drive_overlay_aware_resolver_hover() {
+    use crate::api::events::{PointerEvent, PointerEventKind};
+    use crate::layout::{InteractionContext, OverlayResolver};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type TargetLog = Rc<RefCell<Vec<(Option<String>, Option<crate::api::ViewId>)>>>;
+
+    struct RecordingResolver {
+        targets: TargetLog,
+        legacy: Rc<RefCell<Vec<Option<crate::api::ViewId>>>>,
+        use_default_target: bool,
+    }
+
+    impl OverlayResolver for RecordingResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            Vec::new()
+        }
+
+        fn set_hovered(&self, view_id: Option<crate::api::ViewId>) {
+            self.legacy.borrow_mut().push(view_id);
+        }
+
+        fn set_hovered_target(
+            &self,
+            overlay_key: Option<&str>,
+            view_id: Option<crate::api::ViewId>,
+        ) {
+            if self.use_default_target {
+                if overlay_key.is_none() {
+                    self.set_hovered(view_id);
+                } else {
+                    self.set_hovered(None);
+                }
+            } else {
+                self.targets
+                    .borrow_mut()
+                    .push((overlay_key.map(str::to_owned), view_id));
+            }
+        }
+    }
+
+    let targets: TargetLog = Rc::new(RefCell::new(Vec::new()));
+    let legacy = Rc::new(RefCell::new(Vec::new()));
+
+    let top_btn = View::new()
+        .key("top-btn")
+        .style(Style::new().width(100.0).height(40.0));
+    let top_btn_id = top_btn.id();
+    let root = View::new()
+        .style(Style::new().width(800.0).height(600.0))
+        .child(top_btn);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(RecordingResolver {
+        targets: Rc::clone(&targets),
+        legacy: Rc::clone(&legacy),
+        use_default_target: false,
+    })));
+    let mut measurer = MockMeasurer;
+    tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+
+    let mut ctx = InteractionContext::new();
+
+    // Moving over the main button sends (None, Some(top_btn_id)).
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(50.0, 20.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(targets.borrow().last(), Some(&(None, Some(top_btn_id))));
+
+    // Adding a blocking modal while the cursor stays parked at (50, 20)
+    // immediately clears hover during pending overlay layout.
+    let modal_btn = View::new()
+        .key("modal-btn")
+        .style(Style::new().width(200.0).height(120.0));
+    let modal_btn_id = modal_btn.id();
+    let mut modal_tree = ViewTree::new(modal_btn).unwrap();
+    modal_tree.set_transform(RenderTransform::with_offset(300.0, 200.0));
+    tree.set_overlay(OverlayLayer::new("modal", modal_tree).blocks_pointer(true));
+    tree.layout_pending_overlays_with_text(800.0, 600.0, &mut measurer)
+        .unwrap();
+    assert_eq!(
+        targets.borrow().last(),
+        Some(&(None, None)),
+        "opening a blocking modal under a stationary cursor must clear resolver hover"
+    );
+
+    // Moving over the scrim above the top button keeps hover cleared.
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(60.0, 20.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(targets.borrow().last(), Some(&(None, None)));
+
+    // Moving inside the modal reports the modal key and view ID.
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(350.0, 250.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(
+        targets.borrow().last(),
+        Some(&(Some("modal".to_owned()), Some(modal_btn_id)))
+    );
+
+    // CursorLeft clears both interaction hover and resolver hover.
+    let left_event = winit::event::WindowEvent::CursorLeft {
+        device_id: winit::event::DeviceId::dummy(),
+    };
+    tree.handle_window_event(&mut ctx, &left_event);
+    assert_eq!(ctx.hovered(), None);
+    assert_eq!(targets.borrow().last(), Some(&(None, None)));
+
+    // A legacy 0.3.x resolver that only overrides `set_hovered` gets `None`
+    // through the default `set_hovered_target` implementation when over an overlay
+    // or scrim, and `Some(top_btn_id)` only on unoccluded main-tree hits.
+    struct LegacyOnlyResolver(Rc<RefCell<Vec<Option<crate::api::ViewId>>>>);
+    impl OverlayResolver for LegacyOnlyResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            Vec::new()
+        }
+        fn set_hovered(&self, view_id: Option<crate::api::ViewId>) {
+            self.0.borrow_mut().push(view_id);
+        }
+    }
+
+    tree.set_overlay_resolver(Some(Box::new(LegacyOnlyResolver(Rc::clone(&legacy)))));
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(50.0, 20.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(legacy.borrow().last(), Some(&None));
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(350.0, 250.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(legacy.borrow().last(), Some(&None));
+    tree.remove_overlay("modal");
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(50.0, 20.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(legacy.borrow().last(), Some(&Some(top_btn_id)));
+}
+
 // === Alpha Mask Tests ===
 
 #[test]

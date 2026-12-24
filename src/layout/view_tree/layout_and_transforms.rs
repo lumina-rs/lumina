@@ -221,6 +221,10 @@ impl ViewTree {
         }
         self.overlays_need_text_layout = false;
 
+        if self.has_cursor_position {
+            self.sync_resolver_hover_at(self.cursor_position.0, self.cursor_position.1);
+        }
+
         Ok(())
     }
 
@@ -254,6 +258,9 @@ impl ViewTree {
                 .compute_layout_with_text_internal(ow, oh, text_measurer)?;
         }
         self.overlays_need_text_layout = false;
+        if self.has_cursor_position {
+            self.sync_resolver_hover_at(self.cursor_position.0, self.cursor_position.1);
+        }
         Ok(true)
     }
 

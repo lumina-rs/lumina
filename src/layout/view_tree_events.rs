@@ -635,7 +635,21 @@ impl ViewTree {
             if kind == PointerEventKind::Down {
                 self.reconcile_overlay_focus(state);
             }
-            self.handle_pointer_event_batched(state, event, kind)
+            let is_hover_move =
+                kind == PointerEventKind::Move && event.pointer_type != PointerType::Touch;
+            if is_hover_move {
+                self.cursor_position = (event.x, event.y);
+                self.has_cursor_position = true;
+            }
+            let handled = self.handle_pointer_event_batched(state, event, kind);
+            if is_hover_move {
+                self.sync_resolver_hover_at(event.x, event.y);
+            } else if matches!(kind, PointerEventKind::Cancel)
+                || (kind == PointerEventKind::Down && self.has_pointer_capture())
+            {
+                self.clear_resolver_hover();
+            }
+            handled
         })
     }
 
@@ -812,12 +826,42 @@ impl ViewTree {
         }
     }
 
+    /// Whether the main tree or any active overlay currently holds pointer capture.
+    fn has_pointer_capture(&self) -> bool {
+        self.captured_view.is_some() || self.overlays.iter().any(|o| o.tree.captured().is_some())
+    }
+
+    /// Updates the overlay resolver's hover target from the current overlay
+    /// stack at screen coordinates `(x, y)`.
+    pub(super) fn sync_resolver_hover_at(&self, x: f32, y: f32) {
+        let Some(resolver) = self.overlay_resolver.as_deref() else {
+            return;
+        };
+        if self.has_pointer_capture() {
+            resolver.set_hovered_target(None, None);
+            return;
+        }
+        match self.hit_test_overlay_aware(x, y) {
+            Some((overlay_key, view_id)) => {
+                resolver.set_hovered_target(overlay_key, Some(view_id));
+            }
+            None => resolver.set_hovered_target(None, None),
+        }
+    }
+
+    /// Clears the overlay resolver's hover target.
+    pub(super) fn clear_resolver_hover(&self) {
+        if let Some(resolver) = self.overlay_resolver.as_deref() {
+            resolver.set_hovered_target(None, None);
+        }
+    }
+
     /// Whether overlay layer `i` takes a pointer at these screen coordinates.
     ///
     /// The single definition of "which layer the pointer is over": routing and
     /// hover release must agree, or a move can be dispatched to one tree while
     /// another is told it kept the hover.
-    fn layer_takes_pointer(&self, i: usize, x: f32, y: f32) -> bool {
+    pub(super) fn layer_takes_pointer(&self, i: usize, x: f32, y: f32) -> bool {
         let local_bounds = self.overlays[i].tree.cached_bounds().unwrap_or_default();
 
         let within = if let Some(transform) = self.overlays[i].tree.transform() {
@@ -908,6 +952,8 @@ impl ViewTree {
         state: &mut super::InteractionContext,
         event: &PointerEvent,
     ) {
+        self.has_cursor_position = false;
+        self.clear_resolver_hover();
         let path = state.hover_path().to_vec();
         if !path.is_empty() {
             self.leave_hover_path(state, &path, event);

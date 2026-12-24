@@ -596,6 +596,12 @@ impl ViewTree {
                 self.response(state, consumed)
             }
 
+            WindowEvent::CursorLeft { .. } => {
+                let event = self.mouse_pointer_event(0);
+                self.clear_hover(state, &event);
+                self.response(state, false)
+            }
+
             WindowEvent::MouseInput {
                 state: element_state,
                 button,

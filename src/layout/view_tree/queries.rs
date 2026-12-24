@@ -226,6 +226,32 @@ impl ViewTree {
         self.node_at(pos.x, pos.y)
     }
 
+    /// Finds the topmost view at `(x, y)` respecting active overlay layers and
+    /// `blocks_pointer`, returning `(overlay_key, view_id)`.
+    ///
+    /// Walks overlays front-to-back using the same hit-test and blocking rules
+    /// as [`handle_pointer_event`](Self::handle_pointer_event):
+    ///
+    /// - Returns `Some((Some(key), id))` when overlay `key` takes the pointer
+    ///   and hits `id`.
+    /// - Returns `None` when a blocking overlay intercepts the point on its
+    ///   backdrop, or when no view contains `(x, y)`.
+    /// - Returns `Some((None, id))` when the point reaches the main tree.
+    pub fn hit_test_overlay_aware(&self, x: f32, y: f32) -> Option<(Option<&str>, ViewId)> {
+        for i in (0..self.overlays.len()).rev() {
+            if self.layer_takes_pointer(i, x, y) {
+                return self.overlays[i]
+                    .tree
+                    .node_at(x, y)
+                    .map(|id| (Some(self.overlays[i].key.as_str()), id));
+            }
+            if self.overlays[i].blocks_pointer {
+                return None;
+            }
+        }
+        self.node_at(x, y).map(|id| (None, id))
+    }
+
     /// Checks if a point is over any UI element.
     pub fn is_point_over_ui(&self, pos: Vec2) -> bool {
         self.node_at_pos(pos).is_some()
