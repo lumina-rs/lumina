@@ -476,10 +476,7 @@ impl Compositor {
             &prepared.text_plan,
             &prepared.phases.phase_cuts,
             prepared.phases.needs_stencil,
-            prepared.under_quad_start,
-            prepared.under_quad_count,
-            prepared.edit_quad_start,
-            prepared.edit_quad_count,
+            &prepared.phase_decos,
             &prepared.scroll_decos,
             &scroll_keys,
             &prepared.fitted_scroll_infos,
@@ -1699,13 +1696,20 @@ impl Compositor {
             text_scissor_rect,
         )?;
 
+        let band0_deco = prepared
+            .phase_decos
+            .first()
+            .and_then(|bands| bands.first())
+            .copied()
+            .unwrap_or_default();
+
         self.draw_decoration_quads(
             encoder,
             prepared,
             textures,
             text_scissor_rect,
-            prepared.under_quad_start,
-            prepared.under_quad_count,
+            band0_deco.under_start,
+            band0_deco.under_count,
             "Lumina Span Background Pass",
             "span_background",
         )?;
@@ -1720,7 +1724,24 @@ impl Compositor {
             text_scissor_rect,
         )?;
 
+        self.draw_decoration_quads(
+            encoder,
+            prepared,
+            textures,
+            text_scissor_rect,
+            band0_deco.over_start,
+            band0_deco.over_count,
+            "Lumina Edit Decoration Pass",
+            "edit_decoration",
+        )?;
+
         for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[0]).skip(1) {
+            let band_deco = prepared
+                .phase_decos
+                .first()
+                .and_then(|bands| bands.get(band_marker as usize))
+                .copied()
+                .unwrap_or_default();
             let has_band_scroll = scroll_keys
                 .iter()
                 .any(|key| container_band(key) == band_marker);
@@ -1737,7 +1758,7 @@ impl Compositor {
                 textures,
                 prepared.phases.needs_stencil,
                 Some(scene_backdrop_cache),
-                (!has_band_scroll).then_some(band_text),
+                (!has_band_scroll && band_deco.under_count == 0).then_some(band_text),
                 text_scissor_rect,
                 |gr| {
                     gr.overlay_index.is_none()
@@ -1773,6 +1794,16 @@ impl Compositor {
                     text_scissor_rect,
                 )?;
             }
+            self.draw_decoration_quads(
+                encoder,
+                prepared,
+                textures,
+                text_scissor_rect,
+                band_deco.under_start,
+                band_deco.under_count,
+                "Lumina Span Background Pass",
+                "span_background",
+            )?;
             self.draw_clipped_text_phase_from(
                 &prepared.device,
                 encoder,
@@ -1783,18 +1814,19 @@ impl Compositor {
                 text_scissor_rect,
                 consumed,
             )?;
+            self.draw_decoration_quads(
+                encoder,
+                prepared,
+                textures,
+                text_scissor_rect,
+                band_deco.over_start,
+                band_deco.over_count,
+                "Lumina Edit Decoration Pass",
+                "edit_decoration",
+            )?;
         }
 
-        self.draw_decoration_quads(
-            encoder,
-            prepared,
-            textures,
-            text_scissor_rect,
-            prepared.edit_quad_start,
-            prepared.edit_quad_count,
-            "Lumina Edit Decoration Pass",
-            "edit_decoration",
-        )
+        Ok(())
     }
 
     /// Renders uncached transition screens into their offscreen targets and
@@ -1854,6 +1886,12 @@ impl Compositor {
             let mut cleared = false;
             #[cfg_attr(not(feature = "text"), allow(unused_variables))]
             for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[phase]) {
+                let band_deco = prepared
+                    .phase_decos
+                    .get(phase)
+                    .and_then(|bands| bands.get(band_marker as usize))
+                    .copied()
+                    .unwrap_or_default();
                 let has_band_quads = prepared
                     .group_ranges
                     .iter()
@@ -1873,7 +1911,7 @@ impl Compositor {
                         &prepared.frame_uniforms,
                         prepared.scale,
                         Some(layer_backdrop_cache),
-                        Some(band_text),
+                        (band_deco.under_count == 0).then_some(band_text),
                         None,
                     )?;
                     cleared = true;
@@ -1901,6 +1939,19 @@ impl Compositor {
                     0
                 };
 
+                self.draw_decoration_quads_to(
+                    encoder,
+                    &target.view,
+                    (tex_w, tex_h),
+                    &screen_frame_bind_group,
+                    textures,
+                    None,
+                    band_deco.under_start,
+                    band_deco.under_count,
+                    "Lumina Screen Span Background Pass",
+                    "screen_span_background",
+                )?;
+
                 #[cfg(feature = "text")]
                 self.draw_text_runs_from(
                     &prepared.device,
@@ -1916,6 +1967,19 @@ impl Compositor {
                 )?;
                 #[cfg(not(feature = "text"))]
                 let _ = consumed;
+
+                self.draw_decoration_quads_to(
+                    encoder,
+                    &target.view,
+                    (tex_w, tex_h),
+                    &screen_frame_bind_group,
+                    textures,
+                    None,
+                    band_deco.over_start,
+                    band_deco.over_count,
+                    "Lumina Screen Edit Decoration Pass",
+                    "screen_edit_decoration",
+                )?;
             }
 
             if composite.cacheable {
@@ -1957,6 +2021,12 @@ impl Compositor {
         if prepared.phases.has_shared_phase {
             let phase = 1 + prepared.phases.num_screen_layers;
             for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[phase]) {
+                let band_deco = prepared
+                    .phase_decos
+                    .get(phase)
+                    .and_then(|bands| bands.get(band_marker as usize))
+                    .copied()
+                    .unwrap_or_default();
                 let consumed = self.render_clipped_quad_groups(
                     encoder,
                     &prepared.scene_view,
@@ -1970,9 +2040,19 @@ impl Compositor {
                     textures,
                     prepared.phases.needs_stencil,
                     Some(scene_backdrop_cache),
-                    Some(band_text),
+                    (band_deco.under_count == 0).then_some(band_text),
                     text_scissor_rect,
                     |gr| gr.shared_element && gr.z_band == band_marker,
+                )?;
+                self.draw_decoration_quads(
+                    encoder,
+                    prepared,
+                    textures,
+                    text_scissor_rect,
+                    band_deco.under_start,
+                    band_deco.under_count,
+                    "Lumina Shared Span Background Pass",
+                    "shared_span_background",
                 )?;
                 self.draw_clipped_text_phase_from(
                     &prepared.device,
@@ -1983,6 +2063,16 @@ impl Compositor {
                     prepared.height,
                     text_scissor_rect,
                     consumed,
+                )?;
+                self.draw_decoration_quads(
+                    encoder,
+                    prepared,
+                    textures,
+                    text_scissor_rect,
+                    band_deco.over_start,
+                    band_deco.over_count,
+                    "Lumina Shared Edit Decoration Pass",
+                    "shared_edit_decoration",
                 )?;
             }
         }
@@ -1993,6 +2083,12 @@ impl Compositor {
                 + prepared.phases.num_shared_phases
                 + overlay_idx;
             for (band_marker, band_text) in (0u32..).zip(&prepared.text_plan.bands[phase]) {
+                let band_deco = prepared
+                    .phase_decos
+                    .get(phase)
+                    .and_then(|bands| bands.get(band_marker as usize))
+                    .copied()
+                    .unwrap_or_default();
                 let consumed = self.render_clipped_quad_groups(
                     encoder,
                     &prepared.scene_view,
@@ -2006,9 +2102,19 @@ impl Compositor {
                     textures,
                     prepared.phases.needs_stencil,
                     Some(scene_backdrop_cache),
-                    Some(band_text),
+                    (band_deco.under_count == 0).then_some(band_text),
                     text_scissor_rect,
                     |gr| gr.overlay_index == Some(overlay_idx) && gr.z_band == band_marker,
+                )?;
+                self.draw_decoration_quads(
+                    encoder,
+                    prepared,
+                    textures,
+                    text_scissor_rect,
+                    band_deco.under_start,
+                    band_deco.under_count,
+                    "Lumina Overlay Span Background Pass",
+                    "overlay_span_background",
                 )?;
                 self.draw_clipped_text_phase_from(
                     &prepared.device,
@@ -2019,6 +2125,16 @@ impl Compositor {
                     prepared.height,
                     text_scissor_rect,
                     consumed,
+                )?;
+                self.draw_decoration_quads(
+                    encoder,
+                    prepared,
+                    textures,
+                    text_scissor_rect,
+                    band_deco.over_start,
+                    band_deco.over_count,
+                    "Lumina Overlay Edit Decoration Pass",
+                    "overlay_edit_decoration",
                 )?;
             }
         }

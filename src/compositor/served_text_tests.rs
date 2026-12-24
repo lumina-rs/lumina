@@ -223,3 +223,111 @@ fn a_served_layer_keeps_the_records_of_the_edited_text_inside_it() {
         "selection endpoints moved with the scroll"
     );
 }
+
+#[test]
+fn overlay_edit_caret_renders_above_opaque_modal_surface() {
+    use crate::api::Position;
+
+    let main_root = View::new().with_style(|s| {
+        s.width_percent(100.0)
+            .height_percent(100.0)
+            .background(Color::BLUE)
+    });
+    let mut tree = ViewTree::new(main_root).expect("main tree");
+    tree.compute_layout(W as f32, H as f32).expect("layout");
+
+    let overlay_root = View::new()
+        .with_style(|s| s.width_percent(100.0).height_percent(100.0))
+        .child(
+            View::new()
+                .key("modal-editor")
+                .with_style(|s| {
+                    s.position(Position::Absolute)
+                        .left(20.0)
+                        .top(20.0)
+                        .width(160.0)
+                        .height(80.0)
+                        .padding_vh(crate::api::Space::Px(12.0), crate::api::Space::Px(12.0))
+                        .background(Color::BLACK)
+                })
+                .child(
+                    View::new()
+                        .key("modal-editor-text")
+                        .text("hello world")
+                        .font_size(16.0)
+                        .text_color(Color::WHITE)
+                        .text_edit_info(Some(TextEditInfo {
+                            caret: Some(CaretInfo {
+                                byte_offset: 3,
+                                color: Color::rgb(255, 0, 0),
+                                width: 4.0,
+                                corner_radius: 0.0,
+                                height_padding: 2.0,
+                            }),
+                            selection: None,
+                        }))
+                        .with_style(|s| s.width(136.0).height(24.0)),
+                ),
+        );
+    let mut overlay_tree = ViewTree::new(overlay_root).expect("overlay tree");
+    overlay_tree
+        .compute_layout(W as f32, H as f32)
+        .expect("overlay layout");
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new_with_text(W, H)).expect("harness");
+    let empty = std::collections::HashSet::new();
+    let interaction = InteractionContext::new();
+    let main_scene = tree.generate_clipped_scene_with_cache(&interaction, 1.0, &empty);
+    let overlay_scene = overlay_tree.generate_clipped_scene_with_cache(&interaction, 1.0, &empty);
+
+    let mut groups = main_scene.quad_groups;
+    for mut group in overlay_scene.quad_groups {
+        group.overlay_index = Some(0);
+        group.call_order = 1;
+        groups.push(group);
+    }
+    harness
+        .compositor_mut()
+        .queue_positioned_text(main_scene.text);
+    harness.compositor_mut().queue_overlay_text_ordered(
+        overlay_scene.text,
+        Some("modal"),
+        Some(0),
+        1,
+    );
+    harness
+        .render_clipped_groups_cached(&groups, CLEAR, REBUILD, &main_scene.scroll_containers, true)
+        .expect("the frame draws");
+
+    let caret_rect = harness
+        .compositor()
+        .ime_caret_rect()
+        .expect("overlay editor must file ime_caret_rect");
+    let pixels = harness.read_pixels();
+
+    let x0 = (caret_rect.x.floor() as i32 - 3).clamp(0, W as i32 - 1) as u32;
+    let x1 = ((caret_rect.x + caret_rect.width).ceil() as i32 + 3).clamp(0, W as i32) as u32;
+    let y0 = (caret_rect.y.floor() as i32 - 2).clamp(0, H as i32 - 1) as u32;
+    let y1 = ((caret_rect.y + caret_rect.height).ceil() as i32 + 2).clamp(0, H as i32) as u32;
+
+    let mut red_pixels = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let idx = ((y * W + x) * 4) as usize;
+            let [r, g, b, _a] = [
+                pixels[idx],
+                pixels[idx + 1],
+                pixels[idx + 2],
+                pixels[idx + 3],
+            ];
+            if r > 200 && g < 50 && b < 50 {
+                red_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        red_pixels >= 8,
+        "expected bright red caret pixels on top of opaque overlay surface inside {caret_rect:?}, found {red_pixels}"
+    );
+}

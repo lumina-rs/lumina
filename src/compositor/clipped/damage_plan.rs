@@ -114,10 +114,7 @@ impl Compositor {
         text_plan: &ClippedTextPlan,
         phase_cuts: &PhaseCuts,
         needs_stencil: bool,
-        under_quad_start: u32,
-        under_quad_count: u32,
-        edit_quad_start: u32,
-        edit_quad_count: u32,
+        phase_decos: &[Vec<DecoQuadRange>],
         scroll_decos: &HashMap<String, Vec<DecoQuadRange>>,
         scroll_keys: &[String],
         scroll_containers: &[crate::layout::ScrollContainerInfo],
@@ -242,33 +239,73 @@ impl Compositor {
             &scroll_in_place_damage,
             &mut walk,
         )?;
-        if under_quad_count > 0 {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
+        let push_deco_range = |state: &mut crate::compositor::state::CompositorState,
+                               resources: &crate::compositor::resources::CompositorResources,
+                               frame_number: u64,
+                               start: u32,
+                               count: u32| {
+            if count == 0 {
+                return;
+            }
             let item_ctx = ItemHashContext {
                 resources,
                 textures,
                 has_custom_texture_bind_group: false,
                 viewport: (width, height),
                 scale_factor: scale,
-                debug_mode: self.state.debug_mode,
+                debug_mode: state.debug_mode,
                 cursor_xy_bits,
                 shader_time_bits,
-                frame_number: self.frame_number,
+                frame_number,
             };
-            let start = under_quad_start as usize;
-            let end = (start + under_quad_count as usize).min(self.state.scaled_quad_buffer.len());
-            for inst in &self.state.scaled_quad_buffer[start..end] {
+            let s = start as usize;
+            let e = (s + count as usize).min(state.scaled_quad_buffer.len());
+            for inst in &state.scaled_quad_buffer[s..e] {
                 let item = quad_painted_item(inst, &item_ctx, None);
-                self.state.scene_damage.push_item(item);
+                state.scene_damage.push_item(item);
             }
+        };
+
+        let band0_deco = phase_decos
+            .first()
+            .and_then(|bands| bands.first())
+            .copied()
+            .unwrap_or_default();
+        if band0_deco.under_count > 0 {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            push_deco_range(
+                &mut self.state,
+                resources,
+                self.frame_number,
+                band0_deco.under_start,
+                band0_deco.under_count,
+            );
         }
         self.push_band_text_items(&text_plan.bands[0][0], (width, height))?;
+        if band0_deco.over_count > 0 {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            push_deco_range(
+                &mut self.state,
+                resources,
+                self.frame_number,
+                band0_deco.over_start,
+                band0_deco.over_count,
+            );
+        }
 
         // Main z-bands above 0.
         for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[0]).skip(1) {
+            let band_deco = phase_decos
+                .first()
+                .and_then(|bands| bands.get(band_marker as usize))
+                .copied()
+                .unwrap_or_default();
             self.push_clipped_group_items(
                 frame_uniforms,
                 textures,
@@ -304,31 +341,32 @@ impl Compositor {
                 &scroll_in_place_damage,
                 &mut walk,
             )?;
+            if band_deco.under_count > 0 {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                push_deco_range(
+                    &mut self.state,
+                    resources,
+                    self.frame_number,
+                    band_deco.under_start,
+                    band_deco.under_count,
+                );
+            }
             self.push_band_text_items(band_text, (width, height))?;
-        }
-
-        // Post-text edit decoration quads (caret, selection).
-        if edit_quad_count > 0 {
-            let resources = self
-                .resources
-                .as_ref()
-                .ok_or(CompositorError::NotInitialized)?;
-            let item_ctx = ItemHashContext {
-                resources,
-                textures,
-                has_custom_texture_bind_group: false,
-                viewport: (width, height),
-                scale_factor: scale,
-                debug_mode: self.state.debug_mode,
-                cursor_xy_bits,
-                shader_time_bits,
-                frame_number: self.frame_number,
-            };
-            let start = edit_quad_start as usize;
-            let end = (start + edit_quad_count as usize).min(self.state.scaled_quad_buffer.len());
-            for inst in &self.state.scaled_quad_buffer[start..end] {
-                let item = quad_painted_item(inst, &item_ctx, None);
-                self.state.scene_damage.push_item(item);
+            if band_deco.over_count > 0 {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                push_deco_range(
+                    &mut self.state,
+                    resources,
+                    self.frame_number,
+                    band_deco.over_start,
+                    band_deco.over_count,
+                );
             }
         }
 
@@ -386,6 +424,11 @@ impl Compositor {
         if has_shared_phase {
             let phase = 1 + num_screen_layers;
             for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
+                let band_deco = phase_decos
+                    .get(phase)
+                    .and_then(|bands| bands.get(band_marker as usize))
+                    .copied()
+                    .unwrap_or_default();
                 self.push_clipped_group_items(
                     frame_uniforms,
                     textures,
@@ -396,7 +439,33 @@ impl Compositor {
                     &mut walk,
                     |gr| gr.shared_element && gr.z_band == band_marker,
                 )?;
+                if band_deco.under_count > 0 {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    push_deco_range(
+                        &mut self.state,
+                        resources,
+                        self.frame_number,
+                        band_deco.under_start,
+                        band_deco.under_count,
+                    );
+                }
                 self.push_band_text_items(band_text, (width, height))?;
+                if band_deco.over_count > 0 {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    push_deco_range(
+                        &mut self.state,
+                        resources,
+                        self.frame_number,
+                        band_deco.over_start,
+                        band_deco.over_count,
+                    );
+                }
             }
         }
 
@@ -404,6 +473,11 @@ impl Compositor {
         for overlay_idx in 0..num_overlays {
             let phase = 1 + num_screen_layers + usize::from(has_shared_phase) + overlay_idx;
             for (band_marker, band_text) in (0u32..).zip(&text_plan.bands[phase]) {
+                let band_deco = phase_decos
+                    .get(phase)
+                    .and_then(|bands| bands.get(band_marker as usize))
+                    .copied()
+                    .unwrap_or_default();
                 self.push_clipped_group_items(
                     frame_uniforms,
                     textures,
@@ -414,7 +488,33 @@ impl Compositor {
                     &mut walk,
                     |gr| gr.overlay_index == Some(overlay_idx) && gr.z_band == band_marker,
                 )?;
+                if band_deco.under_count > 0 {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    push_deco_range(
+                        &mut self.state,
+                        resources,
+                        self.frame_number,
+                        band_deco.under_start,
+                        band_deco.under_count,
+                    );
+                }
                 self.push_band_text_items(band_text, (width, height))?;
+                if band_deco.over_count > 0 {
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    push_deco_range(
+                        &mut self.state,
+                        resources,
+                        self.frame_number,
+                        band_deco.over_start,
+                        band_deco.over_count,
+                    );
+                }
             }
         }
 
@@ -2196,10 +2296,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &[],
                 &[],
@@ -2318,10 +2415,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &[],
                 &[],
@@ -2367,10 +2461,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &[],
                 &[],
@@ -2398,10 +2489,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &[],
                 &[],
@@ -2432,10 +2520,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &[],
                 &[],
@@ -2549,10 +2634,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
@@ -2593,10 +2675,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
@@ -2629,10 +2708,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
@@ -2673,10 +2749,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &HashMap::new(),
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
@@ -2789,10 +2862,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &scroll_decos,
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),
@@ -2830,10 +2900,7 @@ mod tests {
                 &text_plan,
                 &phase_cuts,
                 false,
-                0,
-                0,
-                0,
-                0,
+                &[],
                 &scroll_decos,
                 &scroll_keys,
                 std::slice::from_ref(&scroll_info),

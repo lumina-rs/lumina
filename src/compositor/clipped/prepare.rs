@@ -68,10 +68,7 @@ pub(super) struct DecoQuadRange {
 }
 
 struct UploadedDecorationQuads {
-    under_quad_start: u32,
-    under_quad_count: u32,
-    edit_quad_start: u32,
-    edit_quad_count: u32,
+    phase_decos: Vec<Vec<DecoQuadRange>>,
     scroll_decos: HashMap<String, Vec<DecoQuadRange>>,
 }
 
@@ -93,10 +90,7 @@ pub(super) struct PreparedClippedFrame {
     pub direct_scroll_keys: HashSet<String>,
     pub scroll_rtt_geometry: HashMap<String, RttGeometry>,
     pub group_ranges: Vec<ClippedGroupRange>,
-    pub under_quad_start: u32,
-    pub under_quad_count: u32,
-    pub edit_quad_start: u32,
-    pub edit_quad_count: u32,
+    pub phase_decos: Vec<Vec<DecoQuadRange>>,
     pub scroll_decos: HashMap<String, Vec<DecoQuadRange>>,
     pub scroll_fidelity: HashMap<String, crate::compositor::FidelityReport>,
     pub frame_uniforms: SdfFrameUniforms,
@@ -196,10 +190,7 @@ impl Compositor {
         )?;
 
         let UploadedDecorationQuads {
-            under_quad_start,
-            under_quad_count,
-            edit_quad_start,
-            edit_quad_count,
+            phase_decos,
             scroll_decos,
         } = self.append_decoration_quads_and_upload(
             &device,
@@ -208,7 +199,7 @@ impl Compositor {
             group_ranges.len() as u32,
             &converted.fitted_scroll_infos,
             &direct_scroll_keys,
-            &phases.phase_cuts,
+            &phases,
             scale,
             needs_scaling,
             max_z,
@@ -312,10 +303,7 @@ impl Compositor {
             direct_scroll_keys,
             scroll_rtt_geometry,
             group_ranges,
-            under_quad_start,
-            under_quad_count,
-            edit_quad_start,
-            edit_quad_count,
+            phase_decos,
             scroll_decos,
             scroll_fidelity,
             frame_uniforms,
@@ -1181,16 +1169,18 @@ impl Compositor {
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] direct_scroll_keys: &HashSet<
             String,
         >,
-        #[cfg_attr(not(feature = "text"), allow(unused_variables))] phase_cuts: &PhaseCuts,
+        #[cfg_attr(not(feature = "text"), allow(unused_variables))] phases: &ClippedPhaseSummary,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] scale: f32,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] needs_scaling: bool,
         #[cfg_attr(not(feature = "text"), allow(unused_variables))] max_z: f32,
     ) -> Result<UploadedDecorationQuads, CompositorError> {
-        let (under_quad_start, under_quad_count, edit_quad_start, edit_quad_count);
+        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
+        let mut phase_decos: Vec<Vec<DecoQuadRange>> = Vec::new();
         #[cfg_attr(not(feature = "text"), allow(unused_mut))]
         let mut scroll_decos: HashMap<String, Vec<DecoQuadRange>> = HashMap::new();
         #[cfg(feature = "text")]
         {
+            use crate::compositor::layer_overlay::is_layer_overlay_text;
             use crate::compositor::render::text_helpers::{
                 TextDecorationQuads, collect_item_text_decorations,
             };
@@ -1206,12 +1196,175 @@ impl Compositor {
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             self.state.edit_text_layouts.clear();
 
-            let mut main_decos = TextDecorationQuads::default();
+            let num_phases =
+                1 + phases.num_screen_layers + phases.num_shared_phases + phases.overlays.count();
+            let mut phase_buckets: Vec<Vec<TextDecorationQuads>> = Vec::with_capacity(num_phases);
+            phase_buckets.push(
+                (0..=phases.phase_cuts.main.len())
+                    .map(|_| TextDecorationQuads::default())
+                    .collect(),
+            );
+            for layer in 0..phases.num_screen_layers {
+                let cuts = phases
+                    .phase_cuts
+                    .screen
+                    .get(layer)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                phase_buckets.push(
+                    (0..=cuts.len())
+                        .map(|_| TextDecorationQuads::default())
+                        .collect(),
+                );
+            }
+            if phases.has_shared_phase {
+                phase_buckets.push(
+                    (0..=phases.phase_cuts.shared.len())
+                        .map(|_| TextDecorationQuads::default())
+                        .collect(),
+                );
+            }
+            for overlay_idx in 0..phases.overlays.count() {
+                let cuts = phases
+                    .phase_cuts
+                    .overlay
+                    .get(overlay_idx)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                phase_buckets.push(
+                    (0..=cuts.len())
+                        .map(|_| TextDecorationQuads::default())
+                        .collect(),
+                );
+            }
+
             let mut scroll_buckets: HashMap<String, Vec<TextDecorationQuads>> = HashMap::new();
 
             if let Some(text_renderer) = resources.text.text_renderer.as_mut() {
                 for text in &text_items {
-                    if let Some(ref scroll_key) = text.scroll_container_key {
+                    let order =
+                        crate::compositor::z_band::ZOrder::new(text.z_index, text.call_order);
+
+                    // Route each text item's decorations to the exact same phase
+                    // and z-band as `accumulate_clipped_text` so carets,
+                    // selections, underlines, and span backgrounds render with
+                    // their own overlay/screen/shared/main/scroll pass instead
+                    // of being buried behind modals or transition screens.
+                    if is_layer_overlay_text(text)
+                        && let Some(ov_idx) = phases.overlays.layer_index()
+                    {
+                        let phase =
+                            1 + phases.num_screen_layers + phases.num_shared_phases + ov_idx;
+                        let cuts = phases
+                            .phase_cuts
+                            .overlay
+                            .get(ov_idx)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let band = crate::compositor::z_band::band_of(cuts, order) as usize;
+                        if let Some(bucket) = phase_buckets
+                            .get_mut(phase)
+                            .and_then(|bands| bands.get_mut(band))
+                        {
+                            collect_item_text_decorations(
+                                &mut self.state,
+                                text_renderer,
+                                text,
+                                text.clip_bounds,
+                                scale,
+                                true,
+                                bucket,
+                            );
+                        }
+                    } else if is_main_phase_text(text, phases.has_shared_phase) {
+                        let band =
+                            crate::compositor::z_band::band_of(&phases.phase_cuts.main, order)
+                                as usize;
+                        if let Some(bucket) = phase_buckets
+                            .get_mut(0)
+                            .and_then(|bands| bands.get_mut(band))
+                        {
+                            collect_item_text_decorations(
+                                &mut self.state,
+                                text_renderer,
+                                text,
+                                text.clip_bounds,
+                                scale,
+                                true,
+                                bucket,
+                            );
+                        }
+                    } else if let Some(ov_idx) = text.overlay_index
+                        && ov_idx < phases.overlays.count()
+                    {
+                        let phase =
+                            1 + phases.num_screen_layers + phases.num_shared_phases + ov_idx;
+                        let cuts = phases
+                            .phase_cuts
+                            .overlay
+                            .get(ov_idx)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let band = crate::compositor::z_band::band_of(cuts, order) as usize;
+                        if let Some(bucket) = phase_buckets
+                            .get_mut(phase)
+                            .and_then(|bands| bands.get_mut(band))
+                        {
+                            collect_item_text_decorations(
+                                &mut self.state,
+                                text_renderer,
+                                text,
+                                text.clip_bounds,
+                                scale,
+                                true,
+                                bucket,
+                            );
+                        }
+                    } else if phases.num_screen_layers > 0 && is_screen_transition_text(text) {
+                        let layer = text.screen_layer.unwrap_or(0) as usize;
+                        let phase = 1 + layer;
+                        let cuts = phases
+                            .phase_cuts
+                            .screen
+                            .get(layer)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let band = crate::compositor::z_band::band_of(cuts, order) as usize;
+                        if let Some(bucket) = phase_buckets
+                            .get_mut(phase)
+                            .and_then(|bands| bands.get_mut(band))
+                        {
+                            collect_item_text_decorations(
+                                &mut self.state,
+                                text_renderer,
+                                text,
+                                text.clip_bounds,
+                                scale,
+                                true,
+                                bucket,
+                            );
+                        }
+                    } else if phases.has_shared_phase && in_shared_element_band(text.z_index, true)
+                    {
+                        let phase = 1 + phases.num_screen_layers;
+                        let band =
+                            crate::compositor::z_band::band_of(&phases.phase_cuts.shared, order)
+                                as usize;
+                        if let Some(bucket) = phase_buckets
+                            .get_mut(phase)
+                            .and_then(|bands| bands.get_mut(band))
+                        {
+                            collect_item_text_decorations(
+                                &mut self.state,
+                                text_renderer,
+                                text,
+                                text.clip_bounds,
+                                scale,
+                                true,
+                                bucket,
+                            );
+                        }
+                    } else if let Some(ref scroll_key) = text.scroll_container_key {
                         let clip_bounds = if direct_scroll_keys.contains(scroll_key.as_ref())
                             && let Some(sc) = scroll_containers
                                 .iter()
@@ -1221,15 +1374,13 @@ impl Compositor {
                         } else {
                             text.clip_bounds
                         };
-                        let cuts = phase_cuts
+                        let cuts = phases
+                            .phase_cuts
                             .scroll
                             .get(scroll_key.as_ref())
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        let band = crate::compositor::z_band::band_of(
-                            cuts,
-                            crate::compositor::z_band::ZOrder::new(text.z_index, text.call_order),
-                        ) as usize;
+                        let band = crate::compositor::z_band::band_of(cuts, order) as usize;
                         let bands = scroll_buckets
                             .entry(scroll_key.as_ref().to_owned())
                             .or_insert_with(|| {
@@ -1250,29 +1401,33 @@ impl Compositor {
                             &mut bands[band],
                         );
                     } else {
-                        collect_item_text_decorations(
-                            &mut self.state,
-                            text_renderer,
-                            text,
-                            text.clip_bounds,
-                            scale,
-                            true,
-                            &mut main_decos,
-                        );
+                        let band =
+                            crate::compositor::z_band::band_of(&phases.phase_cuts.main, order)
+                                as usize;
+                        if let Some(bucket) = phase_buckets
+                            .get_mut(0)
+                            .and_then(|bands| bands.get_mut(band))
+                        {
+                            collect_item_text_decorations(
+                                &mut self.state,
+                                text_renderer,
+                                text,
+                                text.clip_bounds,
+                                scale,
+                                true,
+                                bucket,
+                            );
+                        }
                     }
                 }
             }
             self.state.text.queued_text = text_items;
 
-            let max_z = main_decos
-                .under_text
+            let max_z = phase_buckets
                 .iter()
-                .chain(main_decos.over_text.iter())
-                .chain(scroll_buckets.values().flat_map(|bands| {
-                    bands
-                        .iter()
-                        .flat_map(|b| b.under_text.iter().chain(b.over_text.iter()))
-                }))
+                .flat_map(|bands| bands.iter())
+                .chain(scroll_buckets.values().flat_map(|bands| bands.iter()))
+                .flat_map(|b| b.under_text.iter().chain(b.over_text.iter()))
                 .map(|q| q.position[2])
                 .fold(max_z, f32::max);
             self.state.current_max_z = Some(max_z);
@@ -1292,10 +1447,23 @@ impl Compositor {
                 (start, count)
             };
 
-            (under_quad_start, under_quad_count) =
-                push_decos(&main_decos.under_text, &mut self.state.scaled_quad_buffer);
-            (edit_quad_start, edit_quad_count) =
-                push_decos(&main_decos.over_text, &mut self.state.scaled_quad_buffer);
+            phase_decos.reserve(phase_buckets.len());
+            for bands in phase_buckets {
+                let mut ranges = Vec::with_capacity(bands.len());
+                for band in &bands {
+                    let (under_start, under_count) =
+                        push_decos(&band.under_text, &mut self.state.scaled_quad_buffer);
+                    let (over_start, over_count) =
+                        push_decos(&band.over_text, &mut self.state.scaled_quad_buffer);
+                    ranges.push(DecoQuadRange {
+                        under_start,
+                        under_count,
+                        over_start,
+                        over_count,
+                    });
+                }
+                phase_decos.push(ranges);
+            }
 
             for (key, bands) in scroll_buckets {
                 let mut ranges = Vec::with_capacity(bands.len());
@@ -1319,13 +1487,6 @@ impl Compositor {
                     scroll_decos.insert(key, ranges);
                 }
             }
-        }
-        #[cfg(not(feature = "text"))]
-        {
-            under_quad_start = 0;
-            under_quad_count = 0;
-            edit_quad_start = 0;
-            edit_quad_count = 0;
         }
 
         let resources = self
@@ -1372,10 +1533,7 @@ impl Compositor {
         }
 
         Ok(UploadedDecorationQuads {
-            under_quad_start,
-            under_quad_count,
-            edit_quad_start,
-            edit_quad_count,
+            phase_decos,
             scroll_decos,
         })
     }
