@@ -12,6 +12,7 @@
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
+use lumina::compositor::CompositorError;
 use lumina::{ImageFit, Quad, Renderer, TextureId};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -74,28 +75,28 @@ impl SvgDemo {
         }
     }
 
-    fn load_svgs(&mut self, renderer: &mut Renderer) {
+    fn load_svgs(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
         let scale = 2.0; // retina
 
-        // Load each SVG at a good display size
-        self.heart = renderer
-            .load_svg_texture(HEART_SVG, 128, 128, scale, Some("Heart"))
-            .and_then(|r| r.ok());
-        self.star = renderer
-            .load_svg_texture(STAR_SVG, 128, 128, scale, Some("Star"))
-            .and_then(|r| r.ok());
-        self.circle = renderer
-            .load_svg_texture(CIRCLE_SVG, 128, 128, scale, Some("Gradient Circle"))
-            .and_then(|r| r.ok());
-        self.logo = renderer
-            .load_svg_texture(LOGO_SVG, 200, 80, scale, Some("Logo"))
-            .and_then(|r| r.ok());
+        let mut load = |svg: &[u8], w: u32, h: u32, name: &str| -> Result<TextureId, RenderError> {
+            match renderer.load_svg_texture(svg, w, h, scale, Some(name)) {
+                Some(Ok(id)) => Ok(id),
+                Some(Err(err)) => Err(RenderError::Compositor(
+                    CompositorError::InitializationFailed(format!(
+                        "failed to load SVG '{name}': {err}"
+                    )),
+                )),
+                None => Err(RenderError::Compositor(CompositorError::NotInitialized)),
+            }
+        };
 
-        let loaded = [self.heart, self.star, self.circle, self.logo]
-            .iter()
-            .filter(|t| t.is_some())
-            .count();
-        println!("Loaded {loaded}/4 SVG textures");
+        self.heart = Some(load(HEART_SVG, 128, 128, "Heart")?);
+        self.star = Some(load(STAR_SVG, 128, 128, "Star")?);
+        self.circle = Some(load(CIRCLE_SVG, 128, 128, "Gradient Circle")?);
+        self.logo = Some(load(LOGO_SVG, 200, 80, "Logo")?);
+
+        println!("Loaded 4/4 SVG textures");
+        Ok(())
     }
 
     /// Returns (texture_id, quads) for the current mode.
@@ -114,13 +115,12 @@ impl SvgDemo {
         };
         let mut quads = Vec::new();
 
-        // Large heart with shadow
+        // Hero heart (transparent alpha SVG — no bounding-box shadow artifact)
         quads.push(
             Quad::new()
-                .at(60.0, 60.0)
+                .at(60.0, 64.0)
                 .size(200.0, 200.0)
-                .with_texture(tex, 1.0)
-                .shadow(16.0, Color::srgba(0.91, 0.30, 0.24, 0.4), [0.0, 8.0]),
+                .with_texture(tex, 1.0),
         );
 
         // Row of hearts at decreasing blend levels
@@ -187,13 +187,12 @@ impl SvgDemo {
         };
         let mut quads = Vec::new();
 
-        // Large star with glow shadow
+        // Hero star (transparent alpha SVG — no bounding-box shadow artifact)
         quads.push(
             Quad::new()
-                .at(60.0, 60.0)
+                .at(60.0, 64.0)
                 .size(200.0, 200.0)
-                .with_texture(tex, 1.0)
-                .shadow(24.0, Color::srgba(0.95, 0.77, 0.06, 0.5), [0.0, 4.0]),
+                .with_texture(tex, 1.0),
         );
 
         // Star grid (3x3) showing tiling via texture_scale
@@ -416,7 +415,7 @@ impl SvgDemo {
 
 impl App for SvgDemo {
     fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
-        self.load_svgs(renderer);
+        self.load_svgs(renderer)?;
 
         println!("Lumina v{} - SVG Demo", lumina::VERSION);
         println!();

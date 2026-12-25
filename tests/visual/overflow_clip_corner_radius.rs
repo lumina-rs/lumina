@@ -694,3 +694,275 @@ fn negative_origin_rounded_clips_keep_their_own_corners() {
         assert!(!red(1, 79), "and so is the bottom-left");
     }
 }
+
+/// Regression test for RL-4: a `ColorSwatch`-like rounded container
+/// (`overflow: Hidden` + `corner_radius`, both with and without `clip_shape`)
+/// containing oversized children inside an offset cached `ScrollView`
+/// (`cache_scroll_content(true)`) must clip its children strictly inside the
+/// container bounds at both 1× and 2× scale.
+#[test]
+#[ignore = "requires GPU backend"]
+fn rounded_clip_inside_offset_cached_scroll_container_clips_oversized_children() {
+    use lumina::Space;
+    use lumina::api::{Position, Shape};
+    use lumina::backend::{BlendSpace, Renderer, RendererConfig};
+    use lumina::testing::{Fuzz, compare_renders};
+
+    #[derive(Clone, Copy)]
+    enum ClipMode {
+        OverflowOnly,
+        ClipShape,
+        ExplicitAlphaMask,
+    }
+
+    let build_tree = |mode: ClipMode,
+                      cache_scroll: bool,
+                      with_backdrop_sibling: bool,
+                      alt_color: bool,
+                      w: f32,
+                      h: f32| {
+        let mut cells = Vec::new();
+        for r in 0..5 {
+            let mut row = Vec::new();
+            for c in 0..5 {
+                let col = if (r + c) % 2 == 0 {
+                    if alt_color { Color::GREEN } else { Color::RED }
+                } else {
+                    Color::BLUE
+                };
+                row.push(View::new().with_style(move |s| {
+                    s.width(6.0).height(6.0).flex_shrink(0.0).background(col)
+                }));
+            }
+            cells.push(
+                View::new()
+                    .with_style(|s| s.row().gap(Space::Px(0.0)).height(6.0))
+                    .children(row),
+            );
+        }
+        let grid = View::new()
+            .with_style(|s| {
+                s.position(Position::Absolute)
+                    .inset(0.0, 0.0, 0.0, 0.0)
+                    .column()
+                    .gap(Space::Px(0.0))
+            })
+            .children(cells);
+
+        let swatch = View::new()
+            .key("swatch")
+            .with_style(move |mut s| {
+                s = s
+                    .width(17.0)
+                    .height(17.0)
+                    .flex_shrink(0.0)
+                    .position(Position::Relative)
+                    .corner_radius(Radius::Px(8.5))
+                    .overflow(Overflow::Hidden)
+                    .border(1.0, Color::WHITE);
+                match mode {
+                    ClipMode::OverflowOnly => {}
+                    ClipMode::ClipShape => s = s.clip_shape(Shape::RoundedRect),
+                    ClipMode::ExplicitAlphaMask => s = s.alpha_mask(Shape::RoundedRect),
+                }
+                s
+            })
+            .child(grid)
+            .child(View::new().with_style(|s| {
+                s.position(Position::Absolute)
+                    .inset(0.0, 0.0, 0.0, 0.0)
+                    .background(Color::rgba(0, 255, 0, 64))
+            }));
+
+        let section = View::new()
+            .with_style(|s| s.overflow(Overflow::Hidden))
+            .child(swatch);
+
+        let mut scroller = View::new()
+            .key("scroll_panel")
+            .with_style(move |s| {
+                s.absolute()
+                    .left(80.0)
+                    .top(30.0)
+                    .width(120.0)
+                    .height(80.0)
+                    .column()
+                    .padding(Space::Px(10.0))
+                    .overflow(Overflow::Scroll)
+                    .cache_scroll_content(cache_scroll)
+                    .background(Color::BLACK)
+            })
+            .child(section);
+
+        if with_backdrop_sibling {
+            scroller = scroller.child(View::new().with_style(|s| {
+                s.margin_top(20.0)
+                    .width(40.0)
+                    .height(20.0)
+                    .flex_shrink(0.0)
+                    .backdrop(8.0)
+                    .background(Color::rgba(255, 255, 255, 30))
+            }));
+        }
+        scroller = scroller
+            .child(View::new().with_style(|s| s.width(20.0).height(200.0).flex_shrink(0.0)));
+
+        View::new()
+            .with_style(move |s| s.width(w).height(h).background(Color::BLACK))
+            .child(scroller)
+    };
+
+    for scale in [1.0f32, 2.0] {
+        let w = 240u32;
+        let h = 140u32;
+        let pw = (w as f32 * scale) as u32;
+        let ph = (h as f32 * scale) as u32;
+        let config = RendererConfig::default().with_blend_space(BlendSpace::Srgb);
+        let mut renderer =
+            pollster::block_on(Renderer::new_headless(pw, ph, scale, config)).expect("renderer");
+
+        for (label, mode) in [
+            ("overflow_only", ClipMode::OverflowOnly),
+            ("clip_shape", ClipMode::ClipShape),
+            ("alpha_mask", ClipMode::ExplicitAlphaMask),
+        ] {
+            for with_backdrop in [false, true] {
+                let mut cached_tree = ViewTree::new(build_tree(
+                    mode,
+                    true,
+                    with_backdrop,
+                    false,
+                    w as f32,
+                    h as f32,
+                ))
+                .expect("cached tree");
+                let mut uncached_tree = ViewTree::new(build_tree(
+                    mode,
+                    false,
+                    with_backdrop,
+                    false,
+                    w as f32,
+                    h as f32,
+                ))
+                .expect("uncached tree");
+
+                for frame_idx in 1..=4 {
+                    if frame_idx == 2 {
+                        // Identical rebuild -> cache hit
+                        cached_tree
+                            .set_root(build_tree(
+                                mode,
+                                true,
+                                with_backdrop,
+                                false,
+                                w as f32,
+                                h as f32,
+                            ))
+                            .expect("set_root");
+                        uncached_tree
+                            .set_root(build_tree(
+                                mode,
+                                false,
+                                with_backdrop,
+                                false,
+                                w as f32,
+                                h as f32,
+                            ))
+                            .expect("set_root");
+                    } else if frame_idx == 3 {
+                        // Mutate swatch -> in-place RTT partial damage (layer_scissor)
+                        cached_tree
+                            .set_root(build_tree(
+                                mode,
+                                true,
+                                with_backdrop,
+                                true,
+                                w as f32,
+                                h as f32,
+                            ))
+                            .expect("set_root");
+                        uncached_tree
+                            .set_root(build_tree(
+                                mode,
+                                false,
+                                with_backdrop,
+                                true,
+                                w as f32,
+                                h as f32,
+                            ))
+                            .expect("set_root");
+                    } else if frame_idx == 4 {
+                        // Scroll by 4px to exercise scroll RTT blit offset
+                        cached_tree.set_scroll_offset_by_key("scroll_panel", 0.0, -4.0);
+                        uncached_tree.set_scroll_offset_by_key("scroll_panel", 0.0, -4.0);
+                    }
+
+                    renderer.request_screenshot();
+                    renderer
+                        .frame(wgpu::Color::BLACK, frame_idx as f64 * 0.016)
+                        .expect("frame")
+                        .animated_view_tree(&mut cached_tree)
+                        .present()
+                        .expect("present");
+                    let cached_px = renderer
+                        .take_screenshot()
+                        .expect("screenshot ok")
+                        .expect("screenshot present")
+                        .rgba;
+
+                    renderer.request_screenshot();
+                    renderer
+                        .frame(wgpu::Color::BLACK, frame_idx as f64 * 0.016)
+                        .expect("frame")
+                        .animated_view_tree(&mut uncached_tree)
+                        .present()
+                        .expect("present");
+                    let uncached_px = renderer
+                        .take_screenshot()
+                        .expect("screenshot ok")
+                        .expect("screenshot present")
+                        .rgba;
+
+                    let tag = format!(
+                        "overflow_clip_corner_radius/scroll_swatch_{label}_bd{with_backdrop}_{scale}x_f{frame_idx}"
+                    );
+                    lumina::testing::capture(&tag, &cached_px, pw, ph).expect("capture");
+
+                    compare_renders(
+                        &tag,
+                        &uncached_px,
+                        &cached_px,
+                        pw,
+                        ph,
+                        Fuzz {
+                            max_difference: 2,
+                            max_pixels: 80,
+                        },
+                    )
+                    .unwrap_or_else(|e| panic!("{e}"));
+
+                    let dy = if frame_idx == 4 { -4 } else { 0 };
+                    let sw_y0 = 40 + dy;
+                    let sw_y1 = 57 + dy;
+                    for ly in 40..72 {
+                        for lx in 90..122 {
+                            let in_swatch =
+                                (90..108).contains(&lx) && (sw_y0..=sw_y1).contains(&ly);
+                            if !in_swatch {
+                                let ax = ((lx as f32 + 0.5) * scale) as u32;
+                                let ay = ((ly as f32 + 0.5) * scale) as u32;
+                                let idx = ((ay * pw + ax) * 4) as usize;
+                                let (r, g, b) =
+                                    (cached_px[idx], cached_px[idx + 1], cached_px[idx + 2]);
+                                assert!(
+                                    r < 10 && g < 10 && b < 10,
+                                    "{tag}: checkerboard spilled outside swatch at logical ({lx}, {ly}): rgb=({r},{g},{b})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

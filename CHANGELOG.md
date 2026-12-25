@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Examples curation, WebGPU migration & UI polish:**
+  - Consolidated overlapping examples (`vibrant_view_demo` into `vibrancy_demo` with toggleable vibrant text using `TextTier`, `clip_shape_demo` into `alpha_mask_demo`, `optical_materials_demo` into `material_gallery`, and `styled_text_demo` into `text_demo`), retired redundant micro-examples (`render_to_png`, `state_demo`, `per_edge_border_demo`, `displacement_demo`, `vibrant_text_demo`, `examples/rich_text_web`, and pre-built `lumina_dashboard_demo.html`), and migrated per-edge border checks into `tests/visual/css_borders.rs` plus an RTT rounded-clip visual regression test in `tests/visual/overflow_clip_corner_radius.rs`.
+  - Upgraded `examples/web_demo` to Rust edition 2024 using `WebContext` + `Compositor` + `RenderRequest` + `Shape::polyline` directly.
+  - Polished demo ergonomics and fidelity across the example suite: persisted `ViewTree` instances and wired `App::view_tree()` / `dispatch_to_tree`, fixed unconditional `is_animating()` loops on input-driven demos, switched timing to `web_time::Instant`, removed non-perf FPS readouts and internal debug formatting in user-facing labels, calibrated `hdr_demo` bloom spread and `desktop_shell` Light-mode border contrast + initial window geometry, enabled synchronous IME cursor-area updates + `Preedit` composition in `rich_text_editor_demo`, propagated SVG load errors in `svg_demo`, and standardized `display_p3_demo` and showcase cards onto design tokens.
+
 ### Added
 - **Overlay-aware hit-testing & resolver hover (`ViewTree::hit_test_overlay_aware`, `OverlayResolver::set_hovered_target`):**
   - Added `ViewTree::hit_test_overlay_aware(x, y) -> Option<(Option<&str>, ViewId)>` mirroring `handle_pointer_event`'s front-to-back `blocks_pointer` and `hit_test_content` rules.

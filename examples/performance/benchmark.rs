@@ -31,7 +31,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use lumina::api::Color;
 use lumina::backend::{PresentationMode, RenderError, SurfaceFailure};

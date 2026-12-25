@@ -21,14 +21,14 @@
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, BloomConfig, Color, HdrConfig, JustifyContent, Radius, Space, TextTier,
-    ToneMapOperator, View, ViewTree,
+    AlignItems, BloomConfig, Color, DisplayEncoding, HdrConfig, JustifyContent, Radius, Space,
+    TextTier, ToneMapOperator, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-const WINDOW_WIDTH: u32 = 950;
-const WINDOW_HEIGHT: u32 = 700;
+const WINDOW_WIDTH: u32 = 980;
+const WINDOW_HEIGHT: u32 = 760;
 
 // ============================================================================
 // Theme
@@ -146,12 +146,12 @@ fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
                 .background(theme.card_bg)
                 .corner_radius(Radius::Xl)
                 .padding(Space::Md)
-                .gap(Space::Md)
+                .gap(Space::Lg)
                 .flex_grow(1.0)
         })
         // Color swatch
         .child(View::new().with_style(|s| {
-            s.height(60.0)
+            s.height(58.0)
                 .background(hdr_color)
                 .corner_radius(Radius::Md)
         }))
@@ -160,14 +160,14 @@ fn build_swatch_card(swatch: &Swatch, theme: &Theme) -> View {
             View::new()
                 .text(swatch.label)
                 .text_tier(TextTier::Footnote)
-                .text_color(theme.text_dim),
+                .text_color(theme.text),
         )
 }
 
 fn build_gradient_bar(theme: &Theme, width: f32) -> View {
     // Build a row of narrow strips forming an SDR → HDR gradient
     let steps = 24;
-    let mut row = View::new().with_style(|s| s.row().gap(Space::Px(0.0)).corner_radius(Radius::Md));
+    let mut row = View::new().with_style(|s| s.row().gap(Space::None).corner_radius(Radius::Md));
 
     for i in 0..steps {
         let t = i as f32 / (steps - 1) as f32;
@@ -307,8 +307,8 @@ fn build_ui(
                 .height(height)
                 .background(theme.bg)
                 .column()
-                .padding(Space::Xl)
-                .gap(Space::Lg)
+                .padding(Space::Xxl)
+                .gap(Space::Xl)
         })
         // Header
         .child(
@@ -425,16 +425,34 @@ struct HdrApp {
     bloom_tuning: BloomConfig,
     supports_hdr: bool,
     surface_format_name: String,
+    tree: Option<ViewTree>,
+}
+
+fn format_display_encoding(enc: DisplayEncoding) -> &'static str {
+    match enc {
+        DisplayEncoding::ScRgbLinear => "16-bit Linear Extended sRGB",
+        DisplayEncoding::Bt2100Pq => "10-bit HDR10 PQ",
+        DisplayEncoding::DisplayP3 => "Wide-Gamut Display P3",
+        DisplayEncoding::Srgb => "8-bit Standard sRGB",
+        _ => "Extended Color Space",
+    }
 }
 
 impl HdrApp {
     fn new() -> Self {
+        let tuning = BloomConfig {
+            threshold: 1.85,
+            intensity: 0.08,
+            max_mip_levels: 3,
+            ..BloomConfig::default()
+        };
         Self {
             hdr_config: HdrConfig::default(),
-            bloom: Some(BloomConfig::default()),
-            bloom_tuning: BloomConfig::default(),
+            bloom: Some(tuning),
+            bloom_tuning: tuning,
             supports_hdr: false,
             surface_format_name: String::new(),
+            tree: None,
         }
     }
 
@@ -468,14 +486,30 @@ impl App for HdrApp {
     fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         self.supports_hdr = renderer.supports_hdr();
         let display = renderer.display_target();
-        self.surface_format_name =
-            format!("{:?} as {:?}", renderer.surface_format(), display.encoding);
+        self.surface_format_name = format_display_encoding(display.encoding).to_string();
         self.hdr_config = *renderer.hdr_config();
         self.apply_bloom(renderer);
 
+        let (w, h) = renderer.size();
+        let theme = Theme::dark();
+        let ui = build_ui(
+            &theme,
+            &self.hdr_config,
+            (self.bloom.is_some(), &self.bloom_tuning),
+            self.supports_hdr,
+            &self.surface_format_name,
+            (w, h),
+            0.0,
+        );
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+        renderer
+            .layout_view_tree(&mut tree, w, h, 0.0)
+            .expect("layout failed");
+        self.tree = Some(tree);
+
         println!("Lumina HDR Demo v{}", lumina::VERSION);
         println!(
-            "  Surface: {} (HDR: {})",
+            "  Output: {} (HDR: {})",
             self.surface_format_name, self.supports_hdr
         );
         println!("  Peak luminance: {} nits", renderer.peak_luminance_nits());
@@ -488,6 +522,10 @@ impl App for HdrApp {
 
     fn is_animating(&self) -> bool {
         true
+    }
+
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -566,23 +604,23 @@ impl App for HdrApp {
             (w, h),
             time,
         );
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        let text_renderer = frame
-            .renderer
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
-            .expect("layout failed");
-
-        let quads = tree.generate_quads();
-        let positioned_text = tree.generate_positioned_text(None);
-
+        let tree = self.tree.get_or_insert_with(|| {
+            ViewTree::new(build_ui(
+                &theme,
+                &self.hdr_config,
+                (self.bloom.is_some(), &self.bloom_tuning),
+                self.supports_hdr,
+                &self.surface_format_name,
+                (w, h),
+                0.0,
+            ))
+            .expect("tree")
+        });
+        let _ = tree.set_root(ui);
         frame
             .renderer
-            .compositor_mut()
-            .queue_positioned_text(positioned_text.to_vec());
+            .layout_view_tree(tree, w, h, frame.dt)
+            .expect("layout failed");
 
         let clear_color = wgpu::Color {
             r: theme.bg.linear_r() as f64,
@@ -594,7 +632,7 @@ impl App for HdrApp {
         frame
             .renderer
             .frame(clear_color, time)?
-            .quads(&quads)
+            .animated_view_tree(tree)
             .present()?;
 
         Ok(())

@@ -512,11 +512,6 @@ name = "hello_lumina"
 path = "examples/basics/hello_lumina.rs"
 
 [[example]]
-name = "render_to_png"
-path = "examples/basics/render_to_png.rs"
-required-features = ["png"]
-
-[[example]]
 name = "starter"
 path = "examples/basics/starter.rs"
 
@@ -540,21 +535,6 @@ required-features = ["svg"]
 [[example]]
 name = "text_demo"
 path = "examples/text/text_demo.rs"
-required-features = ["text"]
-
-[[example]]
-name = "styled_text_demo"
-path = "examples/text/styled_text_demo.rs"
-required-features = ["text"]
-
-[[example]]
-name = "vibrant_text_demo"
-path = "examples/text/vibrant_text_demo.rs"
-required-features = ["text"]
-
-[[example]]
-name = "vibrant_view_demo"
-path = "examples/text/vibrant_view_demo.rs"
 required-features = ["text"]
 
 # `.scalable()` raster-thrashes into invisibility without `text-sdf`; the
@@ -587,10 +567,6 @@ path = "examples/materials/material_gallery.rs"
 name = "vibrancy_demo"
 path = "examples/materials/vibrancy_demo.rs"
 
-[[example]]
-name = "optical_materials_demo"
-path = "examples/materials/optical_materials_demo.rs"
-
 # --- Layout ---
 [[example]]
 name = "multi_viewtree_demo"
@@ -605,10 +581,6 @@ name = "grid_demo"
 path = "examples/layout/grid_demo.rs"
 
 # --- State ---
-[[example]]
-name = "state_demo"
-path = "examples/state/state_demo.rs"
-
 [[example]]
 name = "interactive_states_demo"
 path = "examples/state/interactive_states_demo.rs"
@@ -698,24 +670,12 @@ name = "surface_effect_demo"
 path = "examples/effects/surface_effect_demo.rs"
 
 [[example]]
-name = "displacement_demo"
-path = "examples/effects/displacement_demo.rs"
-
-[[example]]
 name = "refractive_glass_demo"
 path = "examples/effects/refractive_glass_demo.rs"
 
 [[example]]
-name = "per_edge_border_demo"
-path = "examples/effects/per_edge_border_demo.rs"
-
-[[example]]
 name = "squircle_button_demo"
 path = "examples/effects/squircle_button_demo.rs"
-
-[[example]]
-name = "clip_shape_demo"
-path = "examples/effects/clip_shape_demo.rs"
 
 [[example]]
 name = "display_p3_demo"

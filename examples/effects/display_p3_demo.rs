@@ -16,8 +16,8 @@
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, ColorGamut, Gradient, JustifyContent, Radius, Renderer, Space, Style, View,
-    ViewTree,
+    AlignItems, Color, ColorGamut, Gradient, JustifyContent, Radius, Renderer, Space, Style,
+    TextTier, View, ViewTree,
 };
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -73,12 +73,12 @@ impl DisplayP3Demo {
             .into_iter()
             .map(|(name, srgb, p3)| {
                 View::new()
-                    .style(Style::new().column().gap(Space::Px(8.0)).flex_grow(1.0))
+                    .style(Style::new().column().gap(Space::Sm).flex_grow(1.0))
                     .child(
                         View::new().style(
                             Style::new()
                                 .height(110.0)
-                                .corner_radius(Radius::Px(12.0))
+                                .corner_radius(Radius::Lg)
                                 .background(srgb)
                                 .border(1.0, Color::rgba(255, 255, 255, 36)),
                         ),
@@ -87,17 +87,16 @@ impl DisplayP3Demo {
                         View::new().style(
                             Style::new()
                                 .height(110.0)
-                                .corner_radius(Radius::Px(12.0))
+                                .corner_radius(Radius::Lg)
                                 .background(p3)
                                 .border(1.0, Color::rgba(255, 255, 255, 36)),
                         ),
                     )
                     .child(
-                        View::new().text(name).style(
-                            Style::new()
-                                .font_size(13.0)
-                                .text_color(Color::rgb(210, 214, 224)),
-                        ),
+                        View::new()
+                            .text(name)
+                            .text_tier(TextTier::Footnote)
+                            .style(Style::new().text_color(Color::rgb(210, 214, 224))),
                     )
             })
             .collect();
@@ -116,8 +115,8 @@ impl DisplayP3Demo {
                     .width_percent(100.0)
                     .height_percent(100.0)
                     .column()
-                    .padding(Space::Px(28.0))
-                    .gap(Space::Px(18.0))
+                    .padding(Space::Xxl)
+                    .gap(Space::Lg)
                     .background(Color::rgb(18, 20, 26)),
             )
             .child(
@@ -131,17 +130,20 @@ impl DisplayP3Demo {
                     .child(
                         View::new()
                             .text("Display P3 Wide-Gamut SDR")
-                            .style(Style::new().font_size(24.0).text_color(Color::WHITE)),
+                            .text_tier(TextTier::Title)
+                            .style(Style::new().text_color(Color::WHITE)),
                     )
                     .child(
-                        View::new().text(&self.status).style(
-                            Style::new()
-                                .font_size(13.0)
-                                .text_color(Color::rgb(170, 212, 255))
-                                .padding_vh(Space::Px(6.0), Space::Px(12.0))
-                                .corner_radius(Radius::Px(8.0))
-                                .background(Color::rgba(255, 255, 255, 18)),
-                        ),
+                        View::new()
+                            .text(&self.status)
+                            .text_tier(TextTier::Footnote)
+                            .style(
+                                Style::new()
+                                    .text_color(Color::rgb(170, 212, 255))
+                                    .padding_vh(Space::Xs, Space::Md)
+                                    .corner_radius(Radius::Md)
+                                    .background(Color::rgba(255, 255, 255, 18)),
+                            ),
                     ),
             )
             .child(
@@ -149,31 +151,25 @@ impl DisplayP3Demo {
                     .text(
                         "Top row: sRGB (color-managed inside P3)  |  Bottom row: Display P3 wide-gamut primaries",
                     )
-                    .style(
-                        Style::new()
-                            .font_size(14.0)
-                            .text_color(Color::rgb(168, 174, 188)),
-                    ),
+                    .text_tier(TextTier::Callout)
+                    .style(Style::new().text_color(Color::rgb(168, 174, 188))),
             )
             .child(
                 View::new()
-                    .style(Style::new().row().gap(Space::Px(14.0)))
+                    .style(Style::new().row().gap(Space::Md))
                     .children(swatch_columns),
             )
             .child(
                 View::new()
                     .text("Oklab wide-gamut Display P3 gradient")
-                    .style(
-                        Style::new()
-                            .font_size(14.0)
-                            .text_color(Color::rgb(168, 174, 188)),
-                    ),
+                    .text_tier(TextTier::Callout)
+                    .style(Style::new().text_color(Color::rgb(168, 174, 188))),
             )
             .child(
                 View::new().style(
                     Style::new()
                         .height(64.0)
-                        .corner_radius(Radius::Px(12.0))
+                        .corner_radius(Radius::Lg)
                         .inline_gradient(p3_gradient)
                         .border(1.0, Color::rgba(255, 255, 255, 36)),
                 ),
@@ -185,12 +181,16 @@ impl DisplayP3Demo {
 
 impl App for DisplayP3Demo {
     fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
-        self.status = format!(
-            "Gamut: {:?} | Format: {:?} | Space: {:?}",
-            renderer.active_color_gamut(),
-            renderer.surface_format(),
-            renderer.surface_color_space(),
-        );
+        let gamut = match renderer.active_color_gamut() {
+            ColorGamut::DisplayP3 => "Display P3",
+            ColorGamut::Srgb => "sRGB",
+            _ => "Extended",
+        };
+        let space = match renderer.surface_color_space() {
+            wgpu::SurfaceColorSpace::DisplayP3 => "Display P3 Swapchain",
+            _ => "sRGB Swapchain",
+        };
+        self.status = format!("Active Gamut: {gamut}  \u{00b7}  Output: {space}");
         self.build_ui();
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! High-refresh rendering demonstration.
 //!
-//! This example showcases Lumina's Phase 6 features:
+//! This example showcases Lumina's low-latency presentation features:
 //! - Mailbox presentation mode for lowest latency
 //! - Decoupled simulation (240Hz) and render loops
 //! - State interpolation for smooth 120fps+ rendering

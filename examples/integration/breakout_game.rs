@@ -377,6 +377,19 @@ fn build_quads(game: &Game, width: f32, height: f32, time: f64) -> Vec<Quad> {
         );
     }
 
+    // SDF life pips in top-right HUD (replacing Unicode heart glyph dependency).
+    for i in 0..game.lives {
+        let pip_x = width - 88.0 + i as f32 * 22.0;
+        q.push(
+            Quad::new().at(pip_x, 16.0).size(14.0, 14.0).with_style(
+                Style::new()
+                    .shape(Shape::Ellipse)
+                    .background(Color::srgba(1.0, 0.36, 0.42, 1.0))
+                    .border(1.5, Color::srgba(1.0, 0.72, 0.76, 0.85)),
+            ),
+        );
+    }
+
     q
 }
 
@@ -464,14 +477,12 @@ impl App for BreakoutApp {
                 .color(Color::WHITE)
                 .queue();
 
-            // Lives as hearts
-            let lives_str: String = (0..self.game.lives).map(|_| '\u{2665}').collect();
             frame
                 .renderer
-                .text(&format!("LIVES: {lives_str}"))
-                .at(w - 160.0, 12.0)
+                .text("LIVES:")
+                .at(w - 156.0, 12.0)
                 .size(20.0)
-                .color(Color::srgba(1.0, 0.4, 0.4, 1.0))
+                .color(Color::srgba(1.0, 0.72, 0.76, 1.0))
                 .queue();
 
             // Controls hint along bottom margin

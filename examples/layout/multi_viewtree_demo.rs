@@ -37,14 +37,28 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
-    AlignItems, Color, JustifyContent, Quad, Radius, Renderer, Space, Style, StyleOverride,
-    TextTier, View, ViewId, ViewTree,
+    AlignItems, Color, CursorStyle, JustifyContent, Quad, Radius, Renderer, Space, Style,
+    StyleOverride, TextTier, View, ViewTree,
 };
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
+
+#[derive(Clone, Copy)]
+enum UiAction {
+    Action1,
+    Action2,
+    OpenModal,
+    CancelModal,
+    ConfirmModal,
+}
+
+type PendingAction = Rc<Cell<Option<UiAction>>>;
 
 // ============================================================================
 // Colors
@@ -64,18 +78,24 @@ const SCRIM: Color = Color::rgba(0, 0, 0, 153);
 // UI Builders
 // ============================================================================
 
-/// Builds a simple button view.
-fn build_button(key: &'static str, label: &str) -> View {
+/// Builds a focusable, pressable button view routed through `dispatch_to_tree`.
+fn build_button(key: &'static str, label: &str, action: UiAction, pending: &PendingAction) -> View {
+    let slot = Rc::clone(pending);
     View::new()
         .key(key)
+        .focusable(true)
+        .on_click(move || slot.set(Some(action)))
         .style(
             Style::new()
                 .background(CARD)
                 .padding(Space::Lg)
                 .corner_radius(Radius::Lg)
-                .border(1.0, ACCENT.with_alpha(0.3)),
+                .border(1.0, ACCENT.with_alpha(0.3))
+                .cursor(CursorStyle::Pointer),
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
+        .focused_style(StyleOverride::new().outline(2.0, ACCENT))
+        .pressed_style(StyleOverride::new().scale(0.96).background(CARD_HOVER))
         .child(
             View::new()
                 .text(label)
@@ -85,14 +105,15 @@ fn build_button(key: &'static str, label: &str) -> View {
 }
 
 /// Builds the main application UI tree.
-fn build_main_ui(w: f32, h: f32, last_action: &str) -> (View, ViewId, ViewId, ViewId) {
-    let btn1 = build_button("main-action-1", "Action 1");
-    let btn2 = build_button("main-action-2", "Action 2");
-    let btn_modal = build_button("main-open-modal", "Open Modal (M)");
-
-    let id1 = btn1.id();
-    let id2 = btn2.id();
-    let id_modal = btn_modal.id();
+fn build_main_ui(w: f32, h: f32, last_action: &str, pending: &PendingAction) -> View {
+    let btn1 = build_button("main-action-1", "Action 1", UiAction::Action1, pending);
+    let btn2 = build_button("main-action-2", "Action 2", UiAction::Action2, pending);
+    let btn_modal = build_button(
+        "main-open-modal",
+        "Open Modal (M)",
+        UiAction::OpenModal,
+        pending,
+    );
 
     let status_pill = View::new()
         .style(
@@ -109,7 +130,7 @@ fn build_main_ui(w: f32, h: f32, last_action: &str) -> (View, ViewId, ViewId, Vi
                 .text_color(TEXT),
         );
 
-    let root = View::new()
+    View::new()
         .style(
             Style::new()
                 .width(w)
@@ -120,46 +141,45 @@ fn build_main_ui(w: f32, h: f32, last_action: &str) -> (View, ViewId, ViewId, Vi
                 .justify(JustifyContent::Center)
                 .gap(Space::Xl),
         )
-        // Title
         .child(
             View::new()
                 .text("Multiple ViewTree Demo")
                 .text_tier(TextTier::Title)
                 .text_color(TEXT),
         )
-        // Description
         .child(
             View::new()
-                .text("M: Toggle modal | Click buttons | Q: Quit")
+                .text("M: Toggle modal | Tab / Enter / Click buttons | Q: Quit")
                 .text_tier(TextTier::Caption)
                 .text_color(TEXT_DIM),
         )
-        // Action buttons row
         .child(
             View::new()
                 .style(Style::new().row().gap(Space::Lg))
                 .children([btn1, btn2, btn_modal]),
         )
-        // Live action feedback
-        .child(status_pill);
-
-    (root, id1, id2, id_modal)
+        .child(status_pill)
 }
 
 /// Builds a modal dialog.
 /// The modal tree uses a full-viewport root that centers the dialog.
-fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
-    // Cancel button
+fn build_modal(w: f32, h: f32, pending: &PendingAction) -> View {
+    let cancel_slot = Rc::clone(pending);
     let cancel_btn = View::new()
         .key("modal-cancel")
+        .focusable(true)
+        .on_click(move || cancel_slot.set(Some(UiAction::CancelModal)))
         .style(
             Style::new()
                 .background(CARD)
                 .padding_vh(Space::Lg, Space::Xl)
                 .corner_radius(Radius::Lg)
-                .border(1.0, TEXT_DIM.with_alpha(0.3)),
+                .border(1.0, TEXT_DIM.with_alpha(0.3))
+                .cursor(CursorStyle::Pointer),
         )
         .hover_style(StyleOverride::new().background(CARD_HOVER))
+        .focused_style(StyleOverride::new().outline(2.0, ACCENT))
+        .pressed_style(StyleOverride::new().scale(0.96))
         .child(
             View::new()
                 .text("Cancel")
@@ -167,16 +187,21 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .text_color(TEXT),
         );
 
-    // Confirm button
+    let confirm_slot = Rc::clone(pending);
     let confirm_btn = View::new()
         .key("modal-confirm")
+        .focusable(true)
+        .on_click(move || confirm_slot.set(Some(UiAction::ConfirmModal)))
         .style(
             Style::new()
                 .background(ACCENT)
                 .padding_vh(Space::Lg, Space::Xl)
-                .corner_radius(Radius::Lg),
+                .corner_radius(Radius::Lg)
+                .cursor(CursorStyle::Pointer),
         )
         .hover_style(StyleOverride::new().background(ACCENT_HOVER))
+        .focused_style(StyleOverride::new().outline(2.0, Color::WHITE))
+        .pressed_style(StyleOverride::new().scale(0.96))
         .child(
             View::new()
                 .text("Confirm")
@@ -184,10 +209,6 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .text_color(Color::WHITE),
         );
 
-    let cancel_id = cancel_btn.id();
-    let confirm_id = confirm_btn.id();
-
-    // Modal dialog box
     let dialog = View::new()
         .style(
             Style::new()
@@ -195,7 +216,7 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .height(250.0)
                 .z_index(1000.0)
                 .background(MODAL_BG)
-                .corner_radius(Radius::Px(16.0))
+                .corner_radius(Radius::Xl)
                 .shadow(24.0, Color::srgba(0.0, 0.0, 0.0, 0.4), [0.0, 8.0])
                 .border(1.0, ACCENT.with_alpha(0.2))
                 .column()
@@ -203,35 +224,27 @@ fn build_modal(w: f32, h: f32) -> (View, ViewId, ViewId) {
                 .justify(JustifyContent::SpaceBetween)
                 .padding(Space::Xl),
         )
-        // Modal header
         .child(
             View::new()
                 .text("Modal Dialog")
                 .text_tier(TextTier::Subtitle)
                 .text_color(TEXT),
         )
-        // Modal content
         .child(
             View::new()
-                .text("This modal is rendered in a separate ViewTree.\nClick Confirm/Cancel, or press Escape or M to dismiss.")
+                .text("This modal is rendered in a separate ViewTree.\nClick Confirm/Cancel, press Tab + Enter, or Escape / M to dismiss.")
                 .text_tier(TextTier::Body)
                 .text_color(TEXT_DIM),
         )
-        // Modal buttons row
         .child(
             View::new()
                 .style(Style::new().row().gap(Space::Lg))
                 .children([cancel_btn, confirm_btn]),
         );
 
-    // Root container centers the dialog
-    let root = View::new()
-        .style(
-            Style::new().width(w).height(h).center(), // Centers child both horizontally and vertically
-        )
-        .child(dialog);
-
-    (root, cancel_id, confirm_id)
+    View::new()
+        .style(Style::new().width(w).height(h).center())
+        .child(dialog)
 }
 
 // ============================================================================
@@ -264,15 +277,9 @@ enum ActiveTree {
 struct MultiViewTreeDemo {
     main_tree: Option<ViewTree>,
     modal_tree: Option<ViewTree>,
-    // Button IDs for hit testing
-    main_btn1: Option<ViewId>,
-    main_btn2: Option<ViewId>,
-    main_open_modal: Option<ViewId>,
-    modal_cancel: Option<ViewId>,
-    modal_confirm: Option<ViewId>,
+    pending_action: PendingAction,
     modal_open: bool,
     active_tree: ActiveTree,
-    cursor_pos: (f32, f32),
     last_action: String,
     action_count: u32,
 }
@@ -282,14 +289,9 @@ impl MultiViewTreeDemo {
         Self {
             main_tree: None,
             modal_tree: None,
-            main_btn1: None,
-            main_btn2: None,
-            main_open_modal: None,
-            modal_cancel: None,
-            modal_confirm: None,
+            pending_action: Rc::new(Cell::new(None)),
             modal_open: false,
             active_tree: ActiveTree::Main,
-            cursor_pos: (0.0, 0.0),
             last_action: "None yet".to_string(),
             action_count: 0,
         }
@@ -315,22 +317,20 @@ impl MultiViewTreeDemo {
             self.modal_open = false;
             self.active_tree = ActiveTree::Main;
             self.modal_tree = None;
-            self.modal_cancel = None;
-            self.modal_confirm = None;
             renderer.interaction_state_mut().set_hovered(None::<&str>);
         }
     }
 
     fn rebuild_main(&mut self, renderer: &mut Renderer) {
-        // Use logical size from renderer
         let (w, h) = renderer.size();
         let scale = renderer.scale_factor();
-        let (view, id1, id2, id_modal) = build_main_ui(w, h, &self.last_action);
-        self.main_btn1 = Some(id1);
-        self.main_btn2 = Some(id2);
-        self.main_open_modal = Some(id_modal);
+        let view = build_main_ui(w, h, &self.last_action, &self.pending_action);
 
-        if let Ok(mut tree) = ViewTree::new(view) {
+        if let Some(tree) = &mut self.main_tree {
+            let _ = tree.set_root(view);
+            tree.set_scale_factor(scale);
+            layout_tree(renderer, tree, w, h);
+        } else if let Ok(mut tree) = ViewTree::new(view) {
             tree.set_scale_factor(scale);
             layout_tree(renderer, &mut tree, w, h);
             self.main_tree = Some(tree);
@@ -341,59 +341,19 @@ impl MultiViewTreeDemo {
         if !self.modal_open {
             return;
         }
-
-        // Use logical size from renderer
         let (w, h) = renderer.size();
         let scale = renderer.scale_factor();
-        let (view, cancel_id, confirm_id) = build_modal(w, h);
-        self.modal_cancel = Some(cancel_id);
-        self.modal_confirm = Some(confirm_id);
+        let view = build_modal(w, h, &self.pending_action);
 
-        if let Ok(mut tree) = ViewTree::new(view) {
+        if let Some(tree) = &mut self.modal_tree {
+            let _ = tree.set_root(view);
+            tree.set_scale_factor(scale);
+            layout_tree(renderer, tree, w, h);
+        } else if let Ok(mut tree) = ViewTree::new(view) {
             tree.set_scale_factor(scale);
             layout_tree(renderer, &mut tree, w, h);
             self.modal_tree = Some(tree);
         }
-    }
-
-    fn handle_click(&mut self, x: f32, y: f32, renderer: &mut Renderer) -> bool {
-        match self.active_tree {
-            ActiveTree::Modal => {
-                if let Some(modal_tree) = &self.modal_tree {
-                    let hit = modal_tree.interactive_view_at(x, y);
-                    if hit == self.modal_cancel {
-                        println!("Modal: Cancel clicked");
-                        self.close_modal(renderer);
-                        self.record_action("Modal canceled", renderer);
-                        return true;
-                    } else if hit == self.modal_confirm {
-                        println!("Modal: Confirm clicked");
-                        self.close_modal(renderer);
-                        self.record_action("Modal confirmed", renderer);
-                        return true;
-                    }
-                }
-            }
-            ActiveTree::Main => {
-                if let Some(main_tree) = &self.main_tree {
-                    let hit = main_tree.interactive_view_at(x, y);
-                    if hit == self.main_open_modal {
-                        println!("Open modal clicked");
-                        self.open_modal(renderer);
-                        return true;
-                    } else if hit == self.main_btn1 {
-                        println!("Action 1 clicked");
-                        self.record_action("Action 1 clicked", renderer);
-                        return true;
-                    } else if hit == self.main_btn2 {
-                        println!("Action 2 clicked");
-                        self.record_action("Action 2 clicked", renderer);
-                        return true;
-                    }
-                }
-            }
-        }
-        false
     }
 }
 
@@ -424,42 +384,23 @@ impl App for MultiViewTreeDemo {
                     self.rebuild_modal(cx.renderer);
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
-                // Route hover updates to the active tree so hover styles stay live.
-                let active = match self.active_tree {
-                    ActiveTree::Modal => self.modal_tree.as_mut(),
-                    ActiveTree::Main => self.main_tree.as_mut(),
-                };
-                if let Some(tree) = active {
-                    cx.renderer.dispatch_to_tree(tree, event);
-                }
-                cx.request_frame();
-            }
             WindowEvent::CursorLeft { .. } => {
                 cx.renderer
                     .interaction_state_mut()
                     .set_hovered(None::<&str>);
                 cx.request_frame();
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if self.handle_click(self.cursor_pos.0, self.cursor_pos.1, cx.renderer) {
-                    cx.request_frame();
-                }
-            }
-            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
                 match key.physical_key {
-                    PhysicalKey::Code(KeyCode::KeyQ) => cx.exit(),
-                    PhysicalKey::Code(KeyCode::Escape) => {
-                        if self.modal_open {
-                            self.close_modal(cx.renderer);
-                            self.record_action("Modal dismissed (Escape)", cx.renderer);
-                            cx.request_frame();
-                        }
+                    PhysicalKey::Code(KeyCode::KeyQ) => {
+                        cx.exit();
+                        return;
+                    }
+                    PhysicalKey::Code(KeyCode::Escape) if self.modal_open => {
+                        self.close_modal(cx.renderer);
+                        self.record_action("Modal dismissed (Escape)", cx.renderer);
+                        cx.request_frame();
+                        return;
                     }
                     PhysicalKey::Code(KeyCode::KeyM) => {
                         if self.modal_open {
@@ -469,11 +410,50 @@ impl App for MultiViewTreeDemo {
                             self.open_modal(cx.renderer);
                         }
                         cx.request_frame();
+                        return;
                     }
                     _ => {}
                 }
             }
             _ => {}
+        }
+
+        let active = match self.active_tree {
+            ActiveTree::Modal => self.modal_tree.as_mut(),
+            ActiveTree::Main => self.main_tree.as_mut(),
+        };
+        if let Some(tree) = active
+            && cx.renderer.dispatch_to_tree(tree, event)
+        {
+            cx.request_frame();
+        }
+
+        if let Some(action) = self.pending_action.take() {
+            match action {
+                UiAction::Action1 => {
+                    println!("Action 1 triggered");
+                    self.record_action("Action 1", cx.renderer);
+                }
+                UiAction::Action2 => {
+                    println!("Action 2 triggered");
+                    self.record_action("Action 2", cx.renderer);
+                }
+                UiAction::OpenModal => {
+                    println!("Open modal triggered");
+                    self.open_modal(cx.renderer);
+                }
+                UiAction::CancelModal => {
+                    println!("Modal: Cancel triggered");
+                    self.close_modal(cx.renderer);
+                    self.record_action("Modal canceled", cx.renderer);
+                }
+                UiAction::ConfirmModal => {
+                    println!("Modal: Confirm triggered");
+                    self.close_modal(cx.renderer);
+                    self.record_action("Modal confirmed", cx.renderer);
+                }
+            }
+            cx.request_frame();
         }
     }
 

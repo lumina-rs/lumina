@@ -35,9 +35,10 @@ type Status = Rc<Cell<&'static str>>;
 // Three neutral surfaces, two text colours, and one accent that marks the
 // primary action and nothing else. Hierarchy is tonal: no borders, no
 // shadows, so nothing competes with the step from ground to card to field.
-const BACKGROUND: Color = Color::rgb(240, 240, 243);
+const BACKGROUND: Color = Color::rgb(236, 237, 242);
 const SURFACE: Color = Color::WHITE;
-const FIELD: Color = Color::rgb(246, 246, 249);
+const FIELD: Color = Color::rgb(241, 242, 247);
+const FIELD_BORDER: Color = Color::rgb(214, 217, 226);
 const TEXT: Color = Color::rgb(26, 26, 31);
 const TEXT_SECONDARY: Color = Color::rgb(115, 117, 128);
 const ACCENT: Color = Color::rgb(36, 100, 232);
@@ -136,6 +137,7 @@ fn field(label: &str, value: &str) -> View {
                     Style::new()
                         .padding_vh(Space::Sm, Space::Md)
                         .background(FIELD)
+                        .border(1.0, FIELD_BORDER)
                         .corner_radius(Radius::Md),
                 )
                 .child(View::new().text(value).text_tier(TextTier::Control)),

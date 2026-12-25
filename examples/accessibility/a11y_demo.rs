@@ -55,9 +55,8 @@ fn button(
         .style(
             Style::new()
                 .width(200.0)
-                .height(44.0)
-                // 44 - 2 × 12 leaves exactly one 16px line of text.
-                .padding(Space::Px(12.0))
+                .padding_vh(Space::Md, Space::Lg)
+                .center()
                 .background(background)
                 .corner_radius(Radius::Lg),
         )
@@ -103,9 +102,9 @@ fn build_ui(dialog: &DialogOpen, status: &StatusText, status_text: &'static str)
             button(
                 "Submit Form",
                 "submit-btn",
-                Color::srgba(0.25, 0.55, 0.88, 1.0),
-                Color::srgba(0.35, 0.65, 0.96, 1.0),
-                Color::srgba(0.18, 0.45, 0.78, 1.0),
+                Color::srgba(0.09, 0.36, 0.72, 1.0),
+                Color::srgba(0.12, 0.43, 0.80, 1.0),
+                Color::srgba(0.06, 0.28, 0.60, 1.0),
             )
             .on_click({
                 let status = status.clone();
@@ -116,9 +115,9 @@ fn build_ui(dialog: &DialogOpen, status: &StatusText, status_text: &'static str)
             button(
                 "Cancel",
                 "cancel-btn",
-                Color::srgba(0.45, 0.45, 0.5, 1.0),
-                Color::srgba(0.55, 0.55, 0.6, 1.0),
-                Color::srgba(0.36, 0.36, 0.42, 1.0),
+                Color::srgba(0.28, 0.29, 0.35, 1.0),
+                Color::srgba(0.35, 0.36, 0.42, 1.0),
+                Color::srgba(0.22, 0.23, 0.28, 1.0),
             )
             .on_click({
                 let status = status.clone();
@@ -129,9 +128,9 @@ fn build_ui(dialog: &DialogOpen, status: &StatusText, status_text: &'static str)
             button(
                 "Preferences",
                 "preferences-btn",
-                Color::srgba(0.35, 0.35, 0.48, 1.0),
-                Color::srgba(0.44, 0.44, 0.58, 1.0),
-                Color::srgba(0.28, 0.28, 0.4, 1.0),
+                Color::srgba(0.30, 0.30, 0.44, 1.0),
+                Color::srgba(0.37, 0.37, 0.52, 1.0),
+                Color::srgba(0.23, 0.23, 0.36, 1.0),
             )
             .on_click({
                 let dialog = dialog.clone();
@@ -203,9 +202,9 @@ fn build_dialog(dialog: &DialogOpen, status: &StatusText) -> View {
             button(
                 "Close",
                 "close-btn",
-                Color::srgba(0.25, 0.55, 0.88, 1.0),
-                Color::srgba(0.35, 0.65, 0.96, 1.0),
-                Color::srgba(0.18, 0.45, 0.78, 1.0),
+                Color::srgba(0.09, 0.36, 0.72, 1.0),
+                Color::srgba(0.12, 0.43, 0.80, 1.0),
+                Color::srgba(0.06, 0.28, 0.60, 1.0),
             )
             .on_click({
                 let dialog = dialog.clone();

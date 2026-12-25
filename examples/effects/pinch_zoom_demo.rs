@@ -12,8 +12,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::time::Instant;
-
 use lumina::Quad;
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
@@ -115,13 +113,7 @@ fn palette(index: usize) -> Color {
 // Pattern Generation
 // ============================================================================
 
-fn generate_quads(
-    zoom: &ZoomState,
-    viewport_w: f32,
-    viewport_h: f32,
-    time: f64,
-    fps: f32,
-) -> Vec<Quad> {
+fn generate_quads(zoom: &ZoomState, viewport_w: f32, viewport_h: f32, time: f64) -> Vec<Quad> {
     let mut quads = Vec::new();
 
     // Background
@@ -240,36 +232,6 @@ fn generate_quads(
             .corner_radii([6.0; 4]),
     );
 
-    // FPS pill — below zoom bar
-    let fps_y = hud_y + hud_h + 8.0;
-    let fps_w = 60.0;
-    let fps_h = 24.0;
-    let fps_x = viewport_w - fps_w - 16.0;
-    quads.push(
-        Quad::new()
-            .at(fps_x, fps_y)
-            .size(fps_w, fps_h)
-            .color(Color::srgba(0.0, 0.0, 0.0, 0.6))
-            .corner_radii([6.0; 4]),
-    );
-
-    // FPS bar fill — maps 0..144 fps to full width
-    let fps_fill = (fps / 144.0).clamp(0.0, 1.0);
-    let fps_bar_color = if fps > 55.0 {
-        Color::srgba(0.3, 0.85, 0.4, 0.7) // green = good
-    } else if fps > 30.0 {
-        Color::srgba(1.0, 0.76, 0.03, 0.7) // amber = ok
-    } else {
-        Color::srgba(0.95, 0.26, 0.21, 0.7) // red = bad
-    };
-    quads.push(
-        Quad::new()
-            .at(fps_x + 4.0, fps_y + 7.0)
-            .size((fps_w - 8.0) * fps_fill, 10.0)
-            .color(fps_bar_color)
-            .corner_radii([5.0; 4]),
-    );
-
     // Crosshair at cursor position to show zoom center
     let ch_size = 20.0;
     let ch_thick = 2.0;
@@ -307,50 +269,14 @@ fn generate_quads(
     quads
 }
 
-// ============================================================================
-// FPS Counter
-// ============================================================================
-
-struct FpsCounter {
-    frame_count: u32,
-    last_update: Instant,
-    fps: f32,
-}
-
-impl FpsCounter {
-    fn new() -> Self {
-        Self {
-            frame_count: 0,
-            last_update: Instant::now(),
-            fps: 0.0,
-        }
-    }
-
-    fn tick(&mut self) {
-        self.frame_count += 1;
-        let elapsed = self.last_update.elapsed().as_secs_f32();
-        if elapsed >= 0.5 {
-            self.fps = self.frame_count as f32 / elapsed;
-            self.frame_count = 0;
-            self.last_update = Instant::now();
-        }
-    }
-}
-
-// ============================================================================
-// Application
-// ============================================================================
-
 struct PinchZoomApp {
     zoom: ZoomState,
-    fps: FpsCounter,
 }
 
 impl PinchZoomApp {
     fn new() -> Self {
         Self {
             zoom: ZoomState::new(),
-            fps: FpsCounter::new(),
         }
     }
 }
@@ -402,17 +328,15 @@ impl App for PinchZoomApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        self.fps.tick();
         let (w, h) = (frame.width, frame.height);
         let time = frame.time;
-        let quads = generate_quads(&self.zoom, w, h, time, self.fps.fps);
+        let quads = generate_quads(&self.zoom, w, h, time);
 
-        // HUD text: zoom % and FPS
+        // HUD text: zoom %
         #[cfg(feature = "text")]
         {
             let zoom_pct = self.zoom.scale * 100.0;
             let zoom_label = format!("{:.0}%", zoom_pct);
-            let fps_label = format!("{:.0} fps", self.fps.fps);
 
             let hud_x = w - 120.0 - 16.0;
             frame
@@ -422,13 +346,6 @@ impl App for PinchZoomApp {
                 .size(13.0)
                 .color(Color::WHITE)
                 .font_weight(700)
-                .queue();
-            frame
-                .renderer
-                .text(&fps_label)
-                .at(w - 60.0 - 16.0 + 4.0, 58.0)
-                .size(11.0)
-                .color(Color::WHITE.with_alpha(0.85))
                 .queue();
             frame
                 .renderer

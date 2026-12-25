@@ -1,6 +1,6 @@
 //! Adaptive Vibrancy Demo - Game HUD
 //!
-//! Demonstrates Phase 15 adaptive vibrancy system with a simulated game scene:
+//! Demonstrates Lumina's adaptive vibrancy system with a simulated game scene:
 //! - Animated background simulating camera pan, explosions, lighting changes
 //! - HUD elements with adaptive vibrancy (health bar, minimap, notifications)
 //! - A/B comparison between standard and adaptive modes
@@ -240,10 +240,10 @@ fn create_game_background(width: f32, height: f32, time: f64) -> Vec<Quad> {
         );
     }
 
-    // High contrast elements (tests linear color space)
+    // High contrast elements (tests linear color space), kept above the bottom HUD bar
     for i in 0..4 {
-        let x = 200.0 + i as f32 * 350.0;
-        let y = height - 100.0 + ((time * 2.5 + f64::from(i)).sin() * 20.0) as f32;
+        let x = 200.0 + i as f32 * 300.0;
+        let y = (height - 170.0).max(200.0) + ((time * 2.5 + f64::from(i)).sin() * 20.0) as f32;
         let brightness = if i % 2 == 0 { 1.0 } else { 0.02 };
 
         instances.push(
@@ -409,8 +409,13 @@ fn create_hud_foreground(
 
     #[cfg(feature = "text")]
     {
-        let bar_w = (width - 440.0).clamp(520.0, 920.0);
-        let bar_h = 56.0;
+        let available_w = if notification_visible {
+            (width - 428.0).max(240.0)
+        } else {
+            (width - 60.0).max(240.0)
+        };
+        let bar_w = available_w.min(920.0);
+        let bar_h = if bar_w < 680.0 { 72.0 } else { 56.0 };
         instances.push(
             Quad::new()
                 .at(30.0, height - bar_h - 30.0)
@@ -449,7 +454,7 @@ impl App for GameHudApp {
         println!("  Lumina Adaptive Vibrancy Demo");
         println!("  Game HUD Example");
         println!("========================================\n");
-        println!("Demonstrates Phase 15 adaptive vibrancy:\n");
+        println!("Demonstrates adaptive vibrancy:\n");
         println!("  - Temporal blending reduces flicker on dynamic backdrops");
         println!("  - Multi-scale sampling for smoother gradients");
         println!("  - Quality presets for performance tuning\n");
@@ -566,19 +571,26 @@ impl App for GameHudApp {
         let hud_config = self.hud_backdrop_config(adaptive);
         let notification_visible = self.notification_visible;
         #[cfg(feature = "text")]
+        let blend_label = match self.blend_mode {
+            VibrancyBlendMode::Auto => "Auto",
+            VibrancyBlendMode::Lighten => "Lighten",
+            VibrancyBlendMode::Darken => "Darken",
+            _ => "Custom",
+        };
+        #[cfg(feature = "text")]
         let status_text = format!(
-            "Mode: {} | Quality: {} (blur {:.0}px) | Temporal: {:.2} | Radius: {} | Blend: {:?}{}",
+            "Mode: {} | Quality: {} (blur {:.0} px) | Temporal: {:.2} | Radius: {} | Blend: {}{}",
             if self.adaptive_enabled {
-                "ADAPTIVE"
+                "Adaptive"
             } else {
-                "STANDARD"
+                "Standard"
             },
             self.quality_name(),
             hud_config.blur_radius,
             self.temporal_blend,
             self.radius_summary(),
-            self.blend_mode,
-            if self.paused { " | PAUSED" } else { "" },
+            blend_label,
+            if self.paused { " | Paused" } else { "" },
         );
 
         let (width, height) = (frame.width, frame.height);
@@ -637,12 +649,21 @@ impl App for GameHudApp {
                     .queue();
             }
 
-            // Bottom-left settings & controls bar
-            let bar_y = height - 56.0 - 30.0;
+            // Bottom-left settings & controls bar (bounded clear of notification panel)
+            let available_w = if notification_visible {
+                (width - 428.0).max(240.0)
+            } else {
+                (width - 60.0).max(240.0)
+            };
+            let bar_w = available_w.min(920.0);
+            let bar_h = if bar_w < 680.0 { 72.0 } else { 56.0 };
+            let bar_y = height - bar_h - 30.0;
+            let text_max_w = (bar_w - 28.0).max(160.0);
             compositor
                 .text(&status_text)
                 .at(44.0, bar_y + 10.0)
                 .size(13.0)
+                .max_width(text_max_w)
                 .color(Color::srgba(0.95, 0.97, 1.0, 0.96))
                 .layer(RenderLayer::Overlay)
                 .queue();
@@ -650,6 +671,8 @@ impl App for GameHudApp {
                 .text("A: Adaptive | 1-4: Quality | Up/Down: Temporal | Left/Right: Radius | B: Blend | Space: Pause | Q/Esc: Quit")
                 .at(44.0, bar_y + 32.0)
                 .size(12.0)
+                .line_height(15.0)
+                .max_width(text_max_w)
                 .color(Color::srgba(0.72, 0.78, 0.9, 0.9))
                 .layer(RenderLayer::Overlay)
                 .queue();

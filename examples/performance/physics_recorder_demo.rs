@@ -501,9 +501,14 @@ impl App for RecorderApp {
         Ok(())
     }
 
-    // Springs animate continuously; redraw every visible frame.
     fn is_animating(&self) -> bool {
-        true
+        self.recorder.is_recording()
+            || self.recorder.is_playing_back()
+            || self.timeline.is_dragging()
+            || self
+                .boxes
+                .iter()
+                .any(|b| b.scale_spring.is_animating() || b.offset_spring.is_animating())
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -568,6 +573,7 @@ impl App for RecorderApp {
                         }
                         _ => {}
                     }
+                    cx.request_frame();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -579,6 +585,7 @@ impl App for RecorderApp {
                         self.mouse_pos.1,
                         &mut self.recorder,
                     );
+                    cx.request_frame();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -587,10 +594,12 @@ impl App for RecorderApp {
                         ElementState::Pressed => {
                             self.mouse_down = true;
                             self.handle_click(self.mouse_pos.0, self.mouse_pos.1);
+                            cx.request_frame();
                         }
                         ElementState::Released => {
                             self.mouse_down = false;
                             self.timeline.handle_mouse_up();
+                            cx.request_frame();
                         }
                     }
                 }

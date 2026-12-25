@@ -193,7 +193,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<ColorCard>>>]) -> V
                 .gap(Space::Md)
                 .padding(Space::Lg)
                 .background(CARD_BG)
-                .corner_radius(Radius::Px(16.0)),
+                .corner_radius(Radius::Xl),
         )
         .child(
             View::new()
@@ -210,7 +210,7 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<ColorCard>>>]) -> V
                 .gap(Space::Md)
                 .padding(Space::Lg)
                 .background(CARD_BG)
-                .corner_radius(Radius::Px(16.0)),
+                .corner_radius(Radius::Xl),
         )
         .child(
             View::new()
@@ -291,6 +291,8 @@ fn build_ui(width: f32, height: f32, slots: &[Rc<Cell<Option<ColorCard>>>]) -> V
 struct DragApp {
     view_tree: Option<ViewTree>,
     slots: Vec<Rc<Cell<Option<ColorCard>>>>,
+    needs_rebuild: bool,
+    animating: bool,
 }
 
 impl DragApp {
@@ -298,14 +300,27 @@ impl DragApp {
         Self {
             view_tree: None,
             slots: (0..5).map(|_| Rc::new(Cell::new(None))).collect(),
+            needs_rebuild: true,
+            animating: false,
         }
     }
 
-    fn reset_slots(&self) {
+    fn reset_slots(&mut self) {
         for slot in &self.slots {
             slot.set(None);
         }
+        self.needs_rebuild = true;
         println!("[drag] Reset all slots");
+    }
+
+    fn snapshot_slots(&self) -> [Option<&'static str>; 5] {
+        [
+            self.slots[0].get().map(|c| c.name),
+            self.slots[1].get().map(|c| c.name),
+            self.slots[2].get().map(|c| c.name),
+            self.slots[3].get().map(|c| c.name),
+            self.slots[4].get().map(|c| c.name),
+        ]
     }
 
     fn rebuild_ui(&mut self, width: f32, height: f32) {
@@ -322,6 +337,7 @@ impl DragApp {
                 Err(e) => eprintln!("Failed to build UI: {e}"),
             }
         }
+        self.needs_rebuild = false;
     }
 }
 
@@ -335,10 +351,12 @@ impl App for DragApp {
         Ok(())
     }
 
-    // Hover/press/drag-over transitions play out over time, so redraw every
-    // visible frame; occlusion still stops rendering while hidden.
     fn is_animating(&self) -> bool {
-        true
+        self.animating
+            || self
+                .view_tree
+                .as_ref()
+                .is_some_and(|t| t.drag_position().is_some())
     }
 
     // Opts into the runner's F12 inspector (with --features devtools).
@@ -347,34 +365,51 @@ impl App for DragApp {
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
-        // Q quits and R resets filled slots; Escape is left to the ViewTree,
-        // which uses it to cancel an active drag.
         if let WindowEvent::KeyboardInput { event: key, .. } = event
             && key.state.is_pressed()
         {
             match key.physical_key {
                 PhysicalKey::Code(KeyCode::KeyQ) => cx.exit(),
-                PhysicalKey::Code(KeyCode::KeyR) => self.reset_slots(),
+                PhysicalKey::Code(KeyCode::KeyR) => {
+                    self.reset_slots();
+                    cx.request_frame();
+                }
                 _ => {}
             }
         }
 
-        // Every event goes to the ViewTree (drag, hover, keyboard); the
-        // runner has already given the renderer its part.
+        if matches!(event, WindowEvent::Resized(_)) {
+            self.needs_rebuild = true;
+        }
+
+        let before = self.snapshot_slots();
         if let Some(tree) = &mut self.view_tree {
-            cx.renderer.dispatch_to_tree(tree, event);
+            let handled = cx.renderer.dispatch_to_tree(tree, event);
+            if handled
+                || cx.renderer.interaction_state().is_animating()
+                || tree.drag_position().is_some()
+            {
+                self.animating = true;
+                cx.request_frame();
+            }
+        }
+        if self.snapshot_slots() != before {
+            self.needs_rebuild = true;
+            cx.request_frame();
         }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        // Rebuild the UI every frame so drop state is reflected.
-        // (In a real app you'd use signals/reactivity instead.)
-        self.rebuild_ui(frame.width, frame.height);
+        if self.needs_rebuild {
+            self.rebuild_ui(frame.width, frame.height);
+        }
         let Some(tree) = &mut self.view_tree else {
             return Ok(());
         };
         let dt = frame.clamped_dt();
         frame.renderer.interaction_state_mut().tick_frame(tree, dt);
+        self.animating =
+            frame.renderer.interaction_state().is_animating() || tree.drag_position().is_some();
 
         frame
             .renderer

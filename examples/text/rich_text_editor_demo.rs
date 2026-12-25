@@ -67,10 +67,11 @@ use lumina::text::{
 // are implemented in lumina.
 use lumina::api::events::Modifiers;
 use lumina::{
-    Clipboard, Color, Quad, Radius, RichText, Space, SpanStyle, StyledSpan, TextOverflow, TextSpan,
-    TextTier, View,
+    Clipboard, Color, ImeEvent, Quad, Radius, RichText, Space, SpanStyle, StyledSpan, TextOverflow,
+    TextSpan, TextTier, View,
 };
 
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
@@ -315,6 +316,10 @@ struct EditorState {
     /// Timestamp of last cursor/text activity — cursor stays solid for
     /// one blink cycle after this, then resumes blinking.
     last_activity: Instant,
+    /// Active IME composition text inserted temporarily at `selection.active`.
+    preedit: Option<String>,
+    /// Caret byte range `(start, end)` within `preedit`.
+    preedit_cursor: Option<(usize, usize)>,
 }
 
 impl EditorState {
@@ -343,7 +348,13 @@ impl EditorState {
             preferred_x: None,
             undo: UndoManager::new(100),
             last_activity: Instant::now(),
+            preedit: None,
+            preedit_cursor: None,
         }
+    }
+
+    fn is_composing(&self) -> bool {
+        self.preedit.is_some()
     }
 
     fn current_spans(&self) -> Vec<StyledSpan> {
@@ -670,8 +681,11 @@ fn build_selection_quads(selection_rects: &[(f32, f32, f32, f32)], area: TextAre
 fn cursor_blink_alpha(last_activity: Instant) -> f32 {
     let elapsed_ms = last_activity.elapsed().as_millis() as u64;
     const BLINK_MS: u64 = 500;
-    // Stay solid for one full blink cycle after activity, then alternate
-    if elapsed_ms < BLINK_MS || ((elapsed_ms - BLINK_MS) / BLINK_MS).is_multiple_of(2) {
+    const IDLE_STOP_MS: u64 = 5000;
+    // Blink cleanly for 5s after activity, then settle solid so idle drops to 0% GPU.
+    if !(BLINK_MS..IDLE_STOP_MS).contains(&elapsed_ms)
+        || ((elapsed_ms - BLINK_MS) / BLINK_MS).is_multiple_of(2)
+    {
         1.0
     } else {
         0.0
@@ -900,8 +914,13 @@ struct RichTextEditorApp {
     clipboard: Option<Clipboard>,
     /// Feedback message to show (e.g., "Copied!")
     feedback_message: Option<(String, Instant)>,
-    /// Where the last frame's layout put the text area; `None` until the
-    /// first frame.
+    /// Persistent root ViewTree for `App::view_tree()`.
+    tree: Option<ViewTree>,
+    /// Persistent ViewTree for the bottom stats bar.
+    stats_tree: Option<ViewTree>,
+    /// Persistent ViewTree for the middle-truncated path preview.
+    path_tree: Option<ViewTree>,
+    /// Where the last layout pass put the text area.
     text_area: Option<TextArea>,
     /// Tracks whether `window.set_ime_allowed(true)` has been called.
     ime_enabled: bool,
@@ -920,8 +939,87 @@ impl RichTextEditorApp {
             cursor_pos: (0.0, 0.0),
             clipboard,
             feedback_message: None,
+            tree: None,
+            stats_tree: None,
+            path_tree: None,
             text_area: None,
             ime_enabled: false,
+        }
+    }
+
+    fn sync_ui_layout(&mut self, renderer: &mut Renderer, width: f32, height: f32) {
+        let ui = build_ui(&self.state, width, height);
+        let tree = self.tree.get_or_insert_with(|| {
+            ViewTree::new(build_ui(&self.state, width, height)).expect("failed to create view tree")
+        });
+        let _ = tree.set_root(ui);
+        let text_renderer = renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("compositor should have text support");
+        tree.compute_layout_with_text(width, height, text_renderer)
+            .expect("layout computation failed");
+        let (_, card) = tree
+            .view_by_key(TEXT_AREA_KEY)
+            .expect("build_ui lays out the text area");
+        self.text_area = Some(TextArea {
+            x: card.x + TEXT_AREA_INSET,
+            y: card.y + TEXT_AREA_INSET,
+        });
+    }
+
+    fn update_ime_cursor_area(&self, renderer: &mut Renderer, window: &winit::window::Window) {
+        let Some(area) = self.text_area else {
+            return;
+        };
+        let max_width = if self.state.is_scrollable() {
+            TEXT_AREA_WIDTH - 20.0
+        } else {
+            TEXT_AREA_WIDTH
+        };
+        let text_renderer = renderer
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
+
+        let cursor_pos = if let Some(ref preedit) = self.state.preedit {
+            let (buffer, preedit_start, _end) = text_renderer.create_buffer_with_preedit_and_width(
+                &self.state.plain_text,
+                self.state.selection.active,
+                preedit,
+                16.0,
+                24.0,
+                max_width,
+            );
+            let preedit_cursor = self
+                .state
+                .preedit_cursor
+                .unwrap_or((preedit.len(), preedit.len()));
+            text_renderer.get_preedit_cursor_pos(&buffer, preedit_start, preedit_cursor)
+        } else {
+            let spans = self.state.current_spans();
+            let buffer = text_renderer.create_buffer_with_spans(
+                &self.state.plain_text,
+                &spans,
+                16.0,
+                24.0,
+                Some(max_width),
+            );
+            text_renderer.get_cursor_pos(&buffer, self.state.selection.active)
+        };
+
+        if let Some((cx, cy, h)) = cursor_pos {
+            let scroll_y = if self.state.is_scrollable() {
+                self.state.scroll_offset
+            } else {
+                0.0
+            };
+            let wx = area.x + cx;
+            let wy = (area.y + cy - scroll_y).clamp(area.y, area.y + TEXT_AREA_HEIGHT - h);
+            window.set_ime_cursor_area(
+                LogicalPosition::new(wx, wy),
+                LogicalSize::new(1.0, h.max(1.0)),
+            );
         }
     }
 
@@ -1069,33 +1167,14 @@ impl RichTextEditorApp {
         let time = frame.time;
         let (w, h) = (frame.width, frame.height);
 
-        // Build base UI with ViewTree
-        let ui = build_ui(&self.state, w, h);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
         let renderer = &mut *frame.renderer;
+        self.sync_ui_layout(renderer, w, h);
+        let area = self.text_area.expect("sync_ui_layout populates text_area");
+        let tree = self.tree.as_ref().expect("sync_ui_layout populates tree");
 
-        // Layout
-        let text_renderer = renderer
-            .compositor_mut()
-            .text_renderer_mut()
-            .expect("compositor should have text support");
-        tree.compute_layout_with_text(w, h, text_renderer)
-            .expect("layout computation failed");
-        let (_, card) = tree
-            .view_by_key(TEXT_AREA_KEY)
-            .expect("build_ui lays out the text area");
-        let area = TextArea {
-            x: card.x + TEXT_AREA_INSET,
-            y: card.y + TEXT_AREA_INSET,
-        };
-        self.text_area = Some(area);
-
-        // Generate quads and text from ViewTree
         let ui_quads = tree.generate_quads();
         let positioned_text = tree.generate_positioned_text(None);
 
-        // Queue positioned text
         renderer
             .compositor_mut()
             .queue_positioned_text(positioned_text.to_vec());
@@ -1122,199 +1201,293 @@ impl RichTextEditorApp {
             .text_renderer_mut()
             .expect("compositor should have text support");
 
-        match self.state.current_sample() {
-            TextSample::Plain(_) | TextSample::Rich(_) | TextSample::Code(_) => {
-                let spans = self.state.current_spans();
-                // Create buffer for the text - MUST match the displayed text's max_width & spans
-                let buffer = text_renderer.create_buffer_with_spans(
+        if let Some(ref preedit) = self.state.preedit {
+            let max_width = if self.state.is_scrollable() {
+                TEXT_AREA_WIDTH - 20.0
+            } else {
+                TEXT_AREA_WIDTH
+            };
+            let cursor = self.state.selection.active.min(self.state.plain_text.len());
+            let mut composed = String::with_capacity(self.state.plain_text.len() + preedit.len());
+            composed.push_str(&self.state.plain_text[..cursor]);
+            composed.push_str(preedit);
+            composed.push_str(&self.state.plain_text[cursor..]);
+
+            let (buffer, preedit_start, preedit_end) = text_renderer
+                .create_buffer_with_preedit_and_width(
                     &self.state.plain_text,
-                    &spans,
+                    cursor,
+                    preedit,
                     16.0,
                     24.0,
-                    Some(TEXT_AREA_WIDTH),
+                    max_width,
                 );
-
-                // Get selection rectangles
-                if self.state.selection.is_selection() {
-                    let rects = text_renderer.get_selection_rects(
-                        &buffer,
-                        self.state.selection.start(),
-                        self.state.selection.end(),
-                    );
-                    all_quads.extend(build_selection_quads(&rects, area));
-                }
-
-                // Get cursor position
-                let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
-                if let Some(cursor_quad) =
-                    build_cursor_quad(cursor_pos, self.state.last_activity, area)
-                {
-                    all_quads.push(cursor_quad);
-                }
-
-                // Queue the text with its styled spans
-                renderer
-                    .compositor_mut()
-                    .text(&self.state.plain_text)
-                    .spans(spans)
-                    .at(area.x, area.y)
-                    .size(16.0)
-                    .line_height(24.0)
-                    .max_width(TEXT_AREA_WIDTH)
-                    .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
-                    .queue();
-            }
-            TextSample::FilePath(_) => {
-                // Editable path in the top half of the card, with a live
-                // middle-truncated 400px preview underneath.
-                let buffer = text_renderer.create_buffer_with_width(
-                    &self.state.plain_text,
-                    16.0,
-                    24.0,
-                    TEXT_AREA_WIDTH,
-                );
-
-                if self.state.selection.is_selection() {
-                    let rects = text_renderer.get_selection_rects(
-                        &buffer,
-                        self.state.selection.start(),
-                        self.state.selection.end(),
-                    );
-                    all_quads.extend(build_selection_quads(&rects, area));
-                }
-
-                let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
-                if let Some(cursor_quad) =
-                    build_cursor_quad(cursor_pos, self.state.last_activity, area)
-                {
-                    all_quads.push(cursor_quad);
-                }
-
-                renderer
-                    .compositor_mut()
-                    .text(&self.state.plain_text)
-                    .at(area.x, area.y)
-                    .size(16.0)
-                    .line_height(24.0)
-                    .max_width(TEXT_AREA_WIDTH)
-                    .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
-                    .clip_bounds(area.x, area.y, TEXT_AREA_WIDTH, 115.0)
-                    .queue();
-
-                // Divider between editable path and live middle-truncated preview
-                all_quads.push(
-                    Quad::new()
-                        .at(area.x, area.y + 128.0)
-                        .size(TEXT_AREA_WIDTH, 1.0)
-                        .color(Color::srgba(0.25, 0.25, 0.32, 1.0)),
-                );
-
-                let preview_y = area.y + 148.0;
-                let path_ui = build_file_path_preview(&self.state.plain_text, TEXT_AREA_WIDTH);
-                let mut path_tree =
-                    ViewTree::new(path_ui).expect("failed to create path view tree");
-
-                let text_renderer = renderer
-                    .compositor_mut()
-                    .text_renderer_mut()
-                    .expect("text renderer");
-                path_tree
-                    .compute_layout_with_text(
-                        TEXT_AREA_WIDTH,
-                        TEXT_AREA_HEIGHT - 148.0,
-                        text_renderer,
-                    )
-                    .expect("path layout failed");
-
-                let path_quads = path_tree.generate_quads();
-                let path_text = path_tree.generate_positioned_text(None);
-
-                for quad in path_quads {
-                    let (x, y) = (quad.position[0], quad.position[1]);
-                    all_quads.push(quad.at(area.x + x, preview_y + y));
-                }
-
-                renderer.compositor_mut().queue_positioned_text_offset(
-                    path_text.to_vec(),
-                    area.x,
-                    preview_y,
-                );
-            }
-            TextSample::Scrollable(_) => {
-                // ScrollView Integration - Text with clipping
-                let text_renderer = renderer
-                    .compositor_mut()
-                    .text_renderer_mut()
-                    .expect("text renderer");
-
-                // Create buffer to measure content height
-                let buffer = text_renderer.create_buffer_with_width(
-                    &self.state.plain_text,
-                    16.0,
-                    24.0,
-                    TEXT_AREA_WIDTH - 20.0, // Leave room for scrollbar
-                );
-
-                // Count wrapped visual lines rather than logical paragraphs so
-                // the scroll range and scrollbar thumb match rendered height.
+            if self.state.is_scrollable() {
                 let visual_lines = buffer.layout_runs().count().max(1);
                 self.state.content_height = visual_lines as f32 * 24.0;
                 let max_scroll = (self.state.content_height - TEXT_AREA_HEIGHT).max(0.0);
                 self.state.scroll_offset = self.state.scroll_offset.clamp(0.0, max_scroll);
+            }
+            let scroll_y = if self.state.is_scrollable() {
+                self.state.scroll_offset
+            } else {
+                0.0
+            };
 
-                // Get selection rectangles (in content space, before scroll)
-                if self.state.selection.is_selection() {
-                    let rects = text_renderer.get_selection_rects(
-                        &buffer,
-                        self.state.selection.start(),
-                        self.state.selection.end(),
+            let underlines = text_renderer.get_preedit_underline_rects(
+                &buffer,
+                preedit_start,
+                preedit_end,
+                2.0,
+                1.5,
+            );
+            for (ux, uy, uw, uh) in underlines {
+                if let Some((cx, cy, cw, ch)) =
+                    clip_rect_to_bounds(ux, uy, uw, uh, scroll_y, TEXT_AREA_HEIGHT)
+                {
+                    all_quads.push(
+                        Quad::new()
+                            .at(area.x + cx, area.y + cy)
+                            .size(cw, ch)
+                            .color(Color::srgba(0.4, 0.7, 1.0, 0.9)),
                     );
+                }
+            }
+
+            let preedit_cursor = self
+                .state
+                .preedit_cursor
+                .unwrap_or((preedit.len(), preedit.len()));
+            let cursor_pos =
+                text_renderer.get_preedit_cursor_pos(&buffer, preedit_start, preedit_cursor);
+            if let Some(cursor_quad) =
+                build_cursor_quad_clipped(cursor_pos, self.state.last_activity, scroll_y, area)
+            {
+                all_quads.push(cursor_quad);
+            }
+
+            let clip_h = if matches!(self.state.current_sample(), TextSample::FilePath(_)) {
+                115.0
+            } else {
+                TEXT_AREA_HEIGHT
+            };
+            renderer
+                .compositor_mut()
+                .text(&composed)
+                .at(area.x, area.y - scroll_y)
+                .size(16.0)
+                .line_height(24.0)
+                .max_width(max_width)
+                .color(Color::srgba(0.95, 0.95, 1.0, 1.0))
+                .clip_bounds(area.x, area.y, TEXT_AREA_WIDTH, clip_h)
+                .queue();
+        } else {
+            match self.state.current_sample() {
+                TextSample::Plain(_) | TextSample::Rich(_) | TextSample::Code(_) => {
+                    let spans = self.state.current_spans();
+                    // Create buffer for the text - MUST match the displayed text's max_width & spans
+                    let buffer = text_renderer.create_buffer_with_spans(
+                        &self.state.plain_text,
+                        &spans,
+                        16.0,
+                        24.0,
+                        Some(TEXT_AREA_WIDTH),
+                    );
+
+                    // Get selection rectangles
+                    if self.state.selection.is_selection() {
+                        let rects = text_renderer.get_selection_rects(
+                            &buffer,
+                            self.state.selection.start(),
+                            self.state.selection.end(),
+                        );
+                        all_quads.extend(build_selection_quads(&rects, area));
+                    }
+
+                    // Get cursor position
+                    let cursor_pos =
+                        text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
+                    if let Some(cursor_quad) =
+                        build_cursor_quad(cursor_pos, self.state.last_activity, area)
+                    {
+                        all_quads.push(cursor_quad);
+                    }
+
+                    // Queue the text with its styled spans
+                    renderer
+                        .compositor_mut()
+                        .text(&self.state.plain_text)
+                        .spans(spans)
+                        .at(area.x, area.y)
+                        .size(16.0)
+                        .line_height(24.0)
+                        .max_width(TEXT_AREA_WIDTH)
+                        .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
+                        .queue();
+                }
+                TextSample::FilePath(_) => {
+                    // Editable path in the top half of the card, with a live
+                    // middle-truncated 400px preview underneath.
+                    let buffer = text_renderer.create_buffer_with_width(
+                        &self.state.plain_text,
+                        16.0,
+                        24.0,
+                        TEXT_AREA_WIDTH,
+                    );
+
+                    if self.state.selection.is_selection() {
+                        let rects = text_renderer.get_selection_rects(
+                            &buffer,
+                            self.state.selection.start(),
+                            self.state.selection.end(),
+                        );
+                        all_quads.extend(build_selection_quads(&rects, area));
+                    }
+
+                    let cursor_pos =
+                        text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
+                    if let Some(cursor_quad) =
+                        build_cursor_quad(cursor_pos, self.state.last_activity, area)
+                    {
+                        all_quads.push(cursor_quad);
+                    }
+
+                    renderer
+                        .compositor_mut()
+                        .text(&self.state.plain_text)
+                        .at(area.x, area.y)
+                        .size(16.0)
+                        .line_height(24.0)
+                        .max_width(TEXT_AREA_WIDTH)
+                        .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
+                        .clip_bounds(area.x, area.y, TEXT_AREA_WIDTH, 115.0)
+                        .queue();
+
+                    // Divider between editable path and live middle-truncated preview
+                    all_quads.push(
+                        Quad::new()
+                            .at(area.x, area.y + 128.0)
+                            .size(TEXT_AREA_WIDTH, 1.0)
+                            .color(Color::srgba(0.25, 0.25, 0.32, 1.0)),
+                    );
+
+                    let preview_y = area.y + 148.0;
+                    let path_ui = build_file_path_preview(&self.state.plain_text, TEXT_AREA_WIDTH);
+                    let path_tree = self.path_tree.get_or_insert_with(|| {
+                        ViewTree::new(build_file_path_preview(
+                            &self.state.plain_text,
+                            TEXT_AREA_WIDTH,
+                        ))
+                        .expect("failed to create path view tree")
+                    });
+                    let _ = path_tree.set_root(path_ui);
+
+                    let text_renderer = renderer
+                        .compositor_mut()
+                        .text_renderer_mut()
+                        .expect("text renderer");
+                    path_tree
+                        .compute_layout_with_text(
+                            TEXT_AREA_WIDTH,
+                            TEXT_AREA_HEIGHT - 148.0,
+                            text_renderer,
+                        )
+                        .expect("path layout failed");
+
+                    let path_quads = path_tree.generate_quads();
+                    let path_text = path_tree.generate_positioned_text(None);
+
+                    for quad in path_quads {
+                        let (x, y) = (quad.position[0], quad.position[1]);
+                        all_quads.push(quad.at(area.x + x, preview_y + y));
+                    }
+
+                    renderer.compositor_mut().queue_positioned_text_offset(
+                        path_text.to_vec(),
+                        area.x,
+                        preview_y,
+                    );
+                }
+                TextSample::Scrollable(_) => {
+                    // ScrollView Integration - Text with clipping
+                    let text_renderer = renderer
+                        .compositor_mut()
+                        .text_renderer_mut()
+                        .expect("text renderer");
+
+                    // Create buffer to measure content height
+                    let buffer = text_renderer.create_buffer_with_width(
+                        &self.state.plain_text,
+                        16.0,
+                        24.0,
+                        TEXT_AREA_WIDTH - 20.0, // Leave room for scrollbar
+                    );
+
+                    // Count wrapped visual lines rather than logical paragraphs so
+                    // the scroll range and scrollbar thumb match rendered height.
+                    let visual_lines = buffer.layout_runs().count().max(1);
+                    self.state.content_height = visual_lines as f32 * 24.0;
+                    let max_scroll = (self.state.content_height - TEXT_AREA_HEIGHT).max(0.0);
+                    self.state.scroll_offset = self.state.scroll_offset.clamp(0.0, max_scroll);
+
+                    // Get selection rectangles (in content space, before scroll)
+                    if self.state.selection.is_selection() {
+                        let rects = text_renderer.get_selection_rects(
+                            &buffer,
+                            self.state.selection.start(),
+                            self.state.selection.end(),
+                        );
+                        // Apply scroll offset and clipping
+                        all_quads.extend(build_selection_quads_clipped(
+                            &rects,
+                            self.state.scroll_offset,
+                            area,
+                        ));
+                    }
+
+                    // Get cursor position (in content space, before scroll)
+                    let cursor_pos =
+                        text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
                     // Apply scroll offset and clipping
-                    all_quads.extend(build_selection_quads_clipped(
-                        &rects,
+                    if let Some(cursor_quad) = build_cursor_quad_clipped(
+                        cursor_pos,
+                        self.state.last_activity,
                         self.state.scroll_offset,
                         area,
-                    ));
-                }
+                    ) {
+                        all_quads.push(cursor_quad);
+                    }
 
-                // Get cursor position (in content space, before scroll)
-                let cursor_pos = text_renderer.get_cursor_pos(&buffer, self.state.selection.active);
-                // Apply scroll offset and clipping
-                if let Some(cursor_quad) = build_cursor_quad_clipped(
-                    cursor_pos,
-                    self.state.last_activity,
-                    self.state.scroll_offset,
-                    area,
-                ) {
-                    all_quads.push(cursor_quad);
-                }
+                    // Add scroll indicator
+                    if let Some(scrollbar) = build_scroll_indicator(
+                        self.state.scroll_offset,
+                        self.state.content_height,
+                        area,
+                    ) {
+                        all_quads.push(scrollbar);
+                    }
 
-                // Add scroll indicator
-                if let Some(scrollbar) = build_scroll_indicator(
-                    self.state.scroll_offset,
-                    self.state.content_height,
-                    area,
-                ) {
-                    all_quads.push(scrollbar);
+                    // Queue text with scroll offset and clip bounds for proper clipping
+                    renderer
+                        .compositor_mut()
+                        .text(&self.state.plain_text)
+                        .at(area.x, area.y - self.state.scroll_offset)
+                        .size(16.0)
+                        .line_height(24.0)
+                        .max_width(TEXT_AREA_WIDTH - 20.0)
+                        .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
+                        .clip_bounds(area.x, area.y, TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT)
+                        .queue();
                 }
-
-                // Queue text with scroll offset and clip bounds for proper clipping
-                renderer
-                    .compositor_mut()
-                    .text(&self.state.plain_text)
-                    .at(area.x, area.y - self.state.scroll_offset)
-                    .size(16.0)
-                    .line_height(24.0)
-                    .max_width(TEXT_AREA_WIDTH - 20.0)
-                    .color(Color::srgba(0.9, 0.9, 0.95, 1.0))
-                    .clip_bounds(area.x, area.y, TEXT_AREA_WIDTH, TEXT_AREA_HEIGHT)
-                    .queue();
             }
         }
 
         // Build and render stats
         let stats_ui = build_stats_view(&self.state);
-        let mut stats_tree = ViewTree::new(stats_ui).expect("failed to create stats view tree");
+        let stats_tree = self.stats_tree.get_or_insert_with(|| {
+            ViewTree::new(build_stats_view(&self.state)).expect("failed to create stats view tree")
+        });
+        let _ = stats_tree.set_root(stats_ui);
 
         let text_renderer = renderer
             .compositor_mut()
@@ -1496,7 +1669,10 @@ impl RichTextEditorApp {
 }
 
 impl App for RichTextEditorApp {
-    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        let (w, h) = renderer.size();
+        self.sync_ui_layout(renderer, w, h);
+
         println!("\n==========================================");
         println!("   Lumina Rich Text Editor Demo");
         println!("==========================================\n");
@@ -1518,16 +1694,21 @@ impl App for RichTextEditorApp {
         Ok(())
     }
 
-    // The caret blinks and the clipboard-feedback pill fades continuously, so
-    // request a frame every visible cycle. Occlusion still stops rendering.
     fn is_animating(&self) -> bool {
-        true
+        self.feedback_message.is_some()
+            || self.state.is_dragging
+            || self.state.last_activity.elapsed().as_millis() < 5000
+    }
+
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         if !self.ime_enabled {
             cx.window.set_ime_allowed(true);
             self.ime_enabled = true;
+            self.update_ime_cursor_area(cx.renderer, cx.window);
         }
 
         match event {
@@ -1542,6 +1723,8 @@ impl App for RichTextEditorApp {
                     let cursor =
                         self.handle_mouse_at(self.cursor_pos.0, self.cursor_pos.1, cx.renderer);
                     self.state.handle_drag(cursor);
+                    self.update_ime_cursor_area(cx.renderer, cx.window);
+                    cx.request_frame();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
@@ -1551,6 +1734,8 @@ impl App for RichTextEditorApp {
                     {
                         self.state
                             .handle_click(self.cursor_pos.0, self.cursor_pos.1, cursor);
+                        self.update_ime_cursor_area(cx.renderer, cx.window);
+                        cx.request_frame();
                     }
                 }
                 (ElementState::Released, MouseButton::Left) => {
@@ -1561,9 +1746,8 @@ impl App for RichTextEditorApp {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 let primary_mod =
                     self.state.modifiers.super_key() || self.state.modifiers.control_key();
-                // Handle demo keys first (never bare Q so users can type 'q'/'Q').
                 match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Escape) => {
+                    PhysicalKey::Code(KeyCode::Escape) if !self.state.is_composing() => {
                         cx.exit();
                         return;
                     }
@@ -1571,16 +1755,26 @@ impl App for RichTextEditorApp {
                         cx.exit();
                         return;
                     }
-                    PhysicalKey::Code(KeyCode::Tab) => {
+                    PhysicalKey::Code(KeyCode::Tab) if !self.state.is_composing() => {
                         if self.state.modifiers.shift_key() {
                             self.state.prev_sample();
                         } else {
                             self.state.next_sample();
                         }
+                        self.state.preedit = None;
+                        self.state.preedit_cursor = None;
+                        let (w, h) = cx.renderer.size();
+                        self.sync_ui_layout(cx.renderer, w, h);
+                        self.update_ime_cursor_area(cx.renderer, cx.window);
+                        cx.request_frame();
                         println!("Sample: {}", self.state.current_title());
                         return;
                     }
                     _ => {}
+                }
+
+                if self.state.is_composing() {
+                    return;
                 }
 
                 // Convert winit key event to Lumina key and handle text editing shortcuts
@@ -1793,6 +1987,8 @@ impl App for RichTextEditorApp {
                             _ => {}
                         }
                         self.state.last_activity = Instant::now();
+                        self.update_ime_cursor_area(cx.renderer, cx.window);
+                        cx.request_frame();
                         return;
                     }
                 }
@@ -1802,15 +1998,45 @@ impl App for RichTextEditorApp {
                     let s: String = text.chars().filter(|c| !c.is_control()).collect();
                     if !s.is_empty() {
                         self.insert_text(&s);
+                        self.update_ime_cursor_area(cx.renderer, cx.window);
+                        cx.request_frame();
                     }
                 }
             }
             WindowEvent::Ime(ime) => {
-                use lumina::ImeEvent;
                 let event = ImeEvent::from_winit(ime);
-                if let ImeEvent::Commit(text) = event {
-                    self.insert_text(&text);
+                match event {
+                    ImeEvent::Preedit { text, cursor } => {
+                        if text.is_empty() {
+                            self.state.preedit = None;
+                            self.state.preedit_cursor = None;
+                        } else {
+                            self.state.preedit = Some(text);
+                            self.state.preedit_cursor = cursor;
+                        }
+                        self.state.last_activity = Instant::now();
+                        self.update_ime_cursor_area(cx.renderer, cx.window);
+                        cx.request_frame();
+                    }
+                    ImeEvent::Commit(text) => {
+                        self.state.preedit = None;
+                        self.state.preedit_cursor = None;
+                        self.insert_text(&text);
+                        self.update_ime_cursor_area(cx.renderer, cx.window);
+                        cx.request_frame();
+                    }
+                    ImeEvent::Disabled => {
+                        self.state.preedit = None;
+                        self.state.preedit_cursor = None;
+                        cx.request_frame();
+                    }
+                    ImeEvent::Enabled | _ => {}
                 }
+            }
+            WindowEvent::Resized(_) => {
+                let (w, h) = cx.renderer.size();
+                self.sync_ui_layout(cx.renderer, w, h);
+                self.update_ime_cursor_area(cx.renderer, cx.window);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // Handle scroll for scrollable text samples
@@ -1819,6 +2045,8 @@ impl App for RichTextEditorApp {
                     winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32, // Pixel-based (trackpad)
                 };
                 self.state.handle_scroll(scroll_amount);
+                self.update_ime_cursor_area(cx.renderer, cx.window);
+                cx.request_frame();
             }
             _ => {}
         }

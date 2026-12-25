@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-For the lower-level instanced path (`QuadInstance::new().at(x, y).size(w, h).color(Color::hex(0x6366f1)).corner_radius(12.0)`), see `examples/basics/hello_lumina.rs`. For a full interactive screen with hover/press states and design tokens, see `examples/basics/starter.rs`.
+For the lower-level instanced path (`QuadInstance::new().at(x, y).size(w, h).color(Color::hex(0x6366f1)).corner_radius(12.0)`), see the `instances` mode in `examples/performance/benchmark.rs`, and for the high-level `Quad` path, see `examples/basics/hello_lumina.rs`. For a full interactive screen with hover/press states and design tokens, see `examples/basics/starter.rs`.
 
 ### Backdrop Blur Effect Example
 

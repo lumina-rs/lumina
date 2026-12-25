@@ -369,6 +369,8 @@ struct RippleApp {
     /// The key of the view where the current mouse press started,
     /// used so we can release ripples on that same view.
     pressed_key: Option<String>,
+    tree: Option<ViewTree>,
+    animating: bool,
 }
 
 impl RippleApp {
@@ -382,7 +384,21 @@ impl RippleApp {
             mouse_pos: (0.0, 0.0),
             last_hovered_key: None,
             pressed_key: None,
+            tree: None,
+            animating: false,
         }
+    }
+
+    fn rebuild_tree(&mut self, renderer: &mut lumina::Renderer) {
+        let (w, h) = renderer.size();
+        let ui = build_ui(w, h);
+        let tree = self
+            .tree
+            .get_or_insert_with(|| ViewTree::new(build_ui(w, h)).expect("tree"));
+        let _ = tree.set_root(ui);
+        renderer
+            .layout_view_tree(tree, w, h, 0.0)
+            .expect("layout failed");
     }
 
     /// Update reveal highlight state based on current mouse position.
@@ -474,33 +490,9 @@ impl RippleApp {
     }
 }
 
-/// Build a temporary tree for hit testing during input events.
-///
-/// This is needed because the render tree is rebuilt each frame. It must use
-/// text-aware layout so bounds match the rendered tree.
-fn build_hit_test_tree(renderer: &mut lumina::Renderer) -> Option<ViewTree> {
-    let (w, h) = renderer.size();
-
-    let ui = build_ui(w, h);
-    let mut tree = ViewTree::new(ui).ok()?;
-
-    #[cfg(feature = "text")]
-    {
-        let text_renderer = renderer.compositor_mut().text_renderer_mut()?;
-        tree.compute_layout_with_text(w, h, text_renderer).ok()?;
-    }
-    #[cfg(not(feature = "text"))]
-    tree.compute_layout(w, h).ok()?;
-
-    Some(tree)
-}
-
-// ============================================================================
-// Event Handling
-// ============================================================================
-
 impl App for RippleApp {
-    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        self.rebuild_tree(renderer);
         println!("Ripple & Reveal Effects Demo");
         println!("============================");
         println!("Controls:");
@@ -510,10 +502,12 @@ impl App for RippleApp {
         Ok(())
     }
 
-    // Ripples expand and reveals track the pointer over time; redraw every
-    // visible frame so those animations advance.
     fn is_animating(&self) -> bool {
-        true
+        self.animating || self.interaction.has_active_ripples_or_reveals()
+    }
+
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -528,7 +522,16 @@ impl App for RippleApp {
 
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
-                // Reveal updates happen in render() via update_reveal().
+                if let Some(tree) = self.tree.as_ref() {
+                    let was_hovering = self.last_hovered_key.is_some();
+                    let hovering = tree
+                        .interactive_key_at(self.mouse_pos.0, self.mouse_pos.1)
+                        .is_some();
+                    if hovering || was_hovering {
+                        self.animating = true;
+                        cx.request_frame();
+                    }
+                }
             }
 
             WindowEvent::MouseInput {
@@ -537,59 +540,45 @@ impl App for RippleApp {
                 ..
             } => match state {
                 ElementState::Pressed => {
-                    if let Some(tree) = build_hit_test_tree(cx.renderer) {
+                    if let Some(tree) = self.tree.take() {
                         self.on_pointer_down(&tree);
+                        self.tree = Some(tree);
+                        self.animating = true;
+                        cx.request_frame();
                     }
                 }
                 ElementState::Released => {
                     self.on_pointer_up();
+                    self.animating = true;
+                    cx.request_frame();
                 }
             },
+
+            WindowEvent::Resized(_) => {
+                self.rebuild_tree(cx.renderer);
+                cx.request_frame();
+            }
 
             _ => {}
         }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        // Tick ripple and reveal animations with the paced frame delta, which
-        // is already zero across any hidden interval.
-        self.interaction.update_ripples_and_reveals(frame.dt);
+        let active_tick = self.interaction.update_ripples_and_reveals(frame.dt);
 
-        let (w, h) = (frame.width, frame.height);
+        if let Some(tree) = self.tree.take() {
+            self.update_reveal(&tree);
+            self.tree = Some(tree);
+        }
 
-        // Build and layout the UI.
-        let ui = build_ui(w, h);
-        let mut tree = match ViewTree::new(ui) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("ViewTree error: {:?}", e);
-                return Ok(());
-            }
+        self.animating =
+            active_tick || self.pressed_key.is_some() || self.last_hovered_key.is_some();
+
+        let tree = match self.tree.as_ref() {
+            Some(tree) => tree,
+            None => return Ok(()),
         };
 
-        #[cfg(feature = "text")]
-        {
-            let text_renderer = frame
-                .renderer
-                .compositor_mut()
-                .text_renderer_mut()
-                .expect("compositor should have text support");
-
-            if let Err(e) = tree.compute_layout_with_text(w, h, text_renderer) {
-                eprintln!("Layout error: {:?}", e);
-                return Ok(());
-            }
-        }
-        #[cfg(not(feature = "text"))]
-        if let Err(e) = tree.compute_layout(w, h) {
-            eprintln!("Layout error: {:?}", e);
-            return Ok(());
-        }
-
-        // Update reveal highlight position based on current hover.
-        self.update_reveal(&tree);
-
-        // Generate animated quads (includes ripple/reveal overlays).
         let quads = tree.generate_animated_quads(&self.interaction);
 
         #[cfg(feature = "text")]
@@ -601,7 +590,6 @@ impl App for RippleApp {
                 .queue_positioned_text(positioned_text.to_vec());
         }
 
-        // Render.
         let theme = Theme::dark();
         let clear_color = wgpu::Color {
             r: theme.bg.linear_r() as f64,

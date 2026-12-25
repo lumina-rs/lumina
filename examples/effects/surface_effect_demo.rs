@@ -279,6 +279,7 @@ struct SurfaceEffectApp {
     /// (separately) while the user pauses.
     anim_time: f64,
     paused: bool,
+    tree: Option<ViewTree>,
 }
 
 impl SurfaceEffectApp {
@@ -287,7 +288,21 @@ impl SurfaceEffectApp {
             effects: create_effects(),
             anim_time: 0.0,
             paused: false,
+            tree: None,
         }
+    }
+
+    fn rebuild_tree(&mut self, renderer: &mut lumina::Renderer) {
+        let (w, h) = renderer.size();
+        let theme = Theme::dark();
+        let ui = build_ui(&theme, &self.effects, w, h, self.paused);
+        let tree = self.tree.get_or_insert_with(|| {
+            ViewTree::new(build_ui(&theme, &self.effects, w, h, self.paused)).expect("tree")
+        });
+        let _ = tree.set_root(ui);
+        renderer
+            .layout_view_tree(tree, w, h, 0.0)
+            .expect("layout computation failed");
     }
 }
 
@@ -296,7 +311,8 @@ impl SurfaceEffectApp {
 // ============================================================================
 
 impl App for SurfaceEffectApp {
-    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        self.rebuild_tree(renderer);
         println!("Surface Effects Demo");
         println!("====================");
         println!("Controls:");
@@ -321,69 +337,39 @@ impl App for SurfaceEffectApp {
         !self.paused
     }
 
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
+    }
+
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
-        if let WindowEvent::KeyboardInput { event, .. } = event
-            && event.state.is_pressed()
-        {
-            match event.physical_key {
-                PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
-                    cx.exit();
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) => {
+                        cx.exit();
+                    }
+                    PhysicalKey::Code(KeyCode::Space) => {
+                        self.paused = !self.paused;
+                        self.rebuild_tree(cx.renderer);
+                        cx.request_frame();
+                    }
+                    _ => {}
                 }
-                PhysicalKey::Code(KeyCode::Space) => {
-                    self.paused = !self.paused;
-                    // Redraw once so the footer status updates even when
-                    // pausing stops the animation loop.
-                    cx.request_frame();
-                }
-                _ => {}
             }
+            WindowEvent::Resized(_) => {
+                self.rebuild_tree(cx.renderer);
+            }
+            _ => {}
         }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        // Advance the animation only while running. frame.dt is paced —
-        // already zero across any hidden interval — so this freezes on both
-        // pause and occlusion without special-casing either.
         if !self.paused {
             self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
-        let paused = self.paused;
-
-        let (w, h) = (frame.width, frame.height);
         let theme = Theme::dark();
 
-        // Build UI with View/ViewTree API
-        let ui = build_ui(&theme, &self.effects, w, h, paused);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        // Layout with text measurement
-        #[cfg(feature = "text")]
-        {
-            let text_renderer = frame
-                .renderer
-                .compositor_mut()
-                .text_renderer_mut()
-                .expect("compositor should have text support");
-            tree.compute_layout_with_text(w, h, text_renderer)
-                .expect("layout computation failed");
-        }
-        #[cfg(not(feature = "text"))]
-        tree.compute_layout(w, h)
-            .expect("layout computation failed");
-
-        let quads = tree.generate_quads();
-
-        #[cfg(feature = "text")]
-        {
-            let positioned_text = tree.generate_positioned_text(None);
-            frame
-                .renderer
-                .compositor_mut()
-                .queue_positioned_text(positioned_text.to_vec());
-        }
-
-        // Render frame
         let clear_color = wgpu::Color {
             r: theme.bg.linear_r() as f64,
             g: theme.bg.linear_g() as f64,
@@ -391,11 +377,11 @@ impl App for SurfaceEffectApp {
             a: 1.0,
         };
 
-        frame
-            .renderer
-            .frame(clear_color, time)?
-            .quads(&quads)
-            .present()?;
+        let mut render_frame = frame.renderer.frame(clear_color, time)?;
+        if let Some(tree) = self.tree.as_mut() {
+            render_frame = render_frame.animated_view_tree(tree);
+        }
+        render_frame.present()?;
 
         Ok(())
     }

@@ -77,7 +77,7 @@ fn card(index: usize) -> View {
         })
 }
 
-fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
+fn build_ui(width: f32, height: f32, hint: &str) -> View {
     let mut grid = View::new().key("grid").with_style(|s| {
         s.width_percent(100.0)
             .grid_columns([GridTrack::repeat(
@@ -91,11 +91,12 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
             .gap(Space::Lg)
     });
     for index in 0..CARD_TITLES.len() {
-        grid = grid.child(card(index));
+        grid = grid.child(card(index).key(format!("card-{index}")));
     }
 
     let header = View::new()
-        .text(columns_hint)
+        .key("header")
+        .text(hint)
         .text_tier(TextTier::Callout)
         .with_style(|s| s.height(28.0).text_color(Color::srgb(0.62, 0.64, 0.72)));
 
@@ -112,85 +113,101 @@ fn build_ui(width: f32, height: f32, columns_hint: &str) -> View {
         .child(grid)
 }
 
-struct GridDemo;
+struct GridDemo {
+    tree: Option<ViewTree>,
+}
+
+impl GridDemo {
+    fn new() -> Self {
+        Self { tree: None }
+    }
+
+    fn rebuild_tree(&mut self, renderer: &mut Renderer) {
+        let (w, h) = renderer.size();
+        let placeholder_hint =
+            "Responsive CSS Grid (min 220 px columns)  ·  Resize window to reflow  ·  Q/Esc: Quit";
+        let ui = build_ui(w, h, placeholder_hint);
+        let tree = self
+            .tree
+            .get_or_insert_with(|| ViewTree::new(build_ui(w, h, placeholder_hint)).expect("tree"));
+        let _ = tree.set_root(ui);
+        renderer
+            .layout_view_tree(tree, w, h, 0.0)
+            .expect("layout computation failed");
+
+        // Derive the laid-out column count directly from the first card's width vs grid width.
+        if let (Some((_, grid_bounds)), Some((_, c0_bounds))) =
+            (tree.view_by_key("grid"), tree.view_by_key("card-0"))
+        {
+            let cols = if c0_bounds.width > 0.0 && grid_bounds.width > 0.0 {
+                // Card 0 spans 2 columns when >= 2 fit, otherwise 1.
+                let first_col_w = tree
+                    .view_by_key("card-1")
+                    .map(|(_, b)| b.width)
+                    .unwrap_or(c0_bounds.width);
+                let gap = renderer.design_tokens().space(Space::Lg);
+                ((grid_bounds.width + gap) / (first_col_w + gap))
+                    .round()
+                    .max(1.0) as usize
+            } else {
+                1
+            };
+            let hint = format!(
+                "Responsive Grid — {cols} columns at {w:.0} px  ·  Resize window to reflow  ·  Q/Esc: Quit"
+            );
+            let _ = tree.set_root(build_ui(w, h, &hint));
+            renderer
+                .layout_view_tree(tree, w, h, 0.0)
+                .expect("layout computation failed");
+        }
+    }
+}
 
 impl App for GridDemo {
-    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        self.rebuild_tree(renderer);
         println!("Lumina CSS Grid Demo - Responsive Cards");
         println!("=======================================");
-        println!();
-        println!("  Style::new().grid_columns([GridTrack::repeat(");
-        println!("      RepeatCount::AutoFill,");
-        println!("      vec![GridTrack::minmax(TrackBound::Px(220.0), TrackBound::Fr(1.0))],");
-        println!("  )])");
         println!();
         println!("Resize the window — the column count follows the container width.");
         println!("Q/Escape: quit");
         Ok(())
     }
 
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
+    }
+
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
-        if let WindowEvent::KeyboardInput { event, .. } = event
-            && event.state.is_pressed()
-            && let PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ) = event.physical_key
-        {
-            cx.exit();
+        match event {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state.is_pressed()
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyQ)
+                    ) =>
+            {
+                cx.exit();
+            }
+            WindowEvent::Resized(_) => {
+                self.rebuild_tree(cx.renderer);
+            }
+            _ => {}
         }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        let (w, h) = (frame.width, frame.height);
-
-        // The native grid recomputes the column count from the container
-        // width at layout time; this hint just narrates it in the header,
-        // from the same tokens the page's padding and gap resolve against.
-        let tokens = frame.renderer.design_tokens();
-        let gap = tokens.space(Space::Lg);
-        let content = w - 2.0 * tokens.space(Space::Xl);
-        let columns = (((content + gap) / (220.0 + gap)).floor() as usize).max(1);
-        let hint = format!(
-            "repeat(auto-fill, minmax(220px, 1fr)) — {columns} columns at {w:.0}px  ·  Resize window to reflow columns | Q/Esc: Quit"
-        );
-
-        let ui = build_ui(w, h, &hint);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        #[cfg(feature = "text")]
-        {
-            let text_renderer = frame
-                .renderer
-                .compositor_mut()
-                .text_renderer_mut()
-                .expect("renderer should have text support");
-            tree.compute_layout_with_text(w, h, text_renderer)
-                .expect("layout computation failed");
-        }
-        #[cfg(not(feature = "text"))]
-        tree.compute_layout(w, h)
-            .expect("layout computation failed");
-
-        let quads = tree.generate_quads();
-
-        #[cfg(feature = "text")]
-        {
-            let positioned_text = tree.generate_positioned_text(None);
-            frame
-                .renderer
-                .compositor_mut()
-                .queue_positioned_text(positioned_text.to_vec());
-        }
-
         let clear_color = wgpu::Color {
             r: BG.linear_r() as f64,
             g: BG.linear_g() as f64,
             b: BG.linear_b() as f64,
             a: 1.0,
         };
-        frame
-            .renderer
-            .frame(clear_color, frame.time)?
-            .quads(&quads)
-            .present()?;
+        let mut f = frame.renderer.frame(clear_color, frame.time)?;
+        if let Some(tree) = self.tree.as_mut() {
+            f = f.view_tree(tree);
+        }
+        f.present()?;
         Ok(())
     }
 }
@@ -198,6 +215,6 @@ impl App for GridDemo {
 fn main() {
     AppLoop::new("Lumina CSS Grid Demo - Responsive Cards")
         .size(960, 640)
-        .run(GridDemo)
+        .run(GridDemo::new())
         .expect("Event loop error");
 }

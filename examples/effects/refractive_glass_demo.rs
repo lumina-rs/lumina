@@ -21,8 +21,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::time::Instant;
-
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 use lumina::{
@@ -129,11 +127,6 @@ struct RefractiveGlassApp {
 
     // Background ViewTree (text content to be distorted)
     background_tree: Option<ViewTree>,
-
-    // FPS tracking
-    frame_count: u32,
-    fps_timer: Instant,
-    current_fps: f32,
 }
 
 impl RefractiveGlassApp {
@@ -155,10 +148,6 @@ impl RefractiveGlassApp {
             mouse_pos: (0.0, 0.0),
 
             background_tree: None,
-
-            frame_count: 0,
-            fps_timer: Instant::now(),
-            current_fps: 0.0,
         }
     }
 
@@ -297,9 +286,12 @@ impl App for RefractiveGlassApp {
         Ok(())
     }
 
-    // The glass shading is time-driven; redraw every visible frame.
     fn is_animating(&self) -> bool {
-        true
+        false
+    }
+
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.background_tree.as_ref()
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -397,6 +389,7 @@ impl App for RefractiveGlassApp {
 
                 if self.dragging {
                     self.glass_pos = (x - self.drag_offset.0, y - self.drag_offset.1);
+                    cx.request_frame();
                 }
             }
 
@@ -419,22 +412,17 @@ impl App for RefractiveGlassApp {
 
             WindowEvent::Resized(_) => {
                 self.rebuild_background_tree(cx.renderer);
+                cx.request_frame();
             }
 
             _ => {}
         }
+        if matches!(event, WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed()) {
+            cx.request_frame();
+        }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        // FPS tracking
-        self.frame_count += 1;
-        let elapsed = self.fps_timer.elapsed().as_secs_f32();
-        if elapsed >= 0.5 {
-            self.current_fps = self.frame_count as f32 / elapsed;
-            self.frame_count = 0;
-            self.fps_timer = Instant::now();
-        }
-
         let time = frame.time;
         let (w, h) = (frame.width, frame.height);
 
@@ -553,15 +541,6 @@ impl App for RefractiveGlassApp {
                 .at(15.0, 15.0)
                 .size(18.0)
                 .color(Color::WHITE)
-                .z(3.0)
-                .queue();
-
-            frame
-                .renderer
-                .text(&format!("{:.0} fps", self.current_fps))
-                .at(w - 70.0, 15.0)
-                .size(14.0)
-                .color(Color::WHITE.with_alpha(0.7))
                 .z(3.0)
                 .queue();
 

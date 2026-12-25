@@ -1,45 +1,38 @@
 //! Material Gallery Demo
 //!
-//! Showcases the full diversity of materials possible with Lumina's compositor.
-//! Demonstrates the orthogonal material system where effects can be freely combined.
-//!
-//! Materials demonstrated:
+//! Showcases Lumina's material system in an interactive scrollable gallery:
 //! - Glass: Frosted, vibrant dark, black glass
 //! - Gradients: Sunset (multi-stop Oklab), aurora, chrome reflections
 //! - Radial: Spotlight, sapphire gemstone, fire
 //! - Conic: Color wheel
 //! - Metals: Rose gold, titanium
 //! - Effects: Neon glow, force field, underwater
-//! - Stylized: Sketchy (distortion), skewed action button
+//! - Stylized: Sketchy edges, skewed action button
+//! - Optical: Dynamic cursor-lit frosted, holographic, machined metal,
+//!   touch surface, chrome bar, and energy field materials
 //!
 //! Controls:
-//!   Mouse       - Hover over materials to highlight
+//!   Mouse       - Hover cards & move cursor for dynamic specular lighting
 //!   Click       - Select material and show details
 //!   Arrow keys  - Navigate selection
-//!   Scroll      - Scroll gallery
+//!   Scroll      - Browse all rows
 //!   Q/Escape    - Quit
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::VecDeque;
-
-use web_time::Instant;
-
-use lumina::Material;
-use lumina::Quad;
 use lumina::RenderLayer;
 use lumina::api::Color;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::gradients::{Gradient, GradientDefinition};
 use lumina::backend::{RenderError, Renderer, RendererConfig};
 use lumina::compositor::BackdropConfig;
+use lumina::{ColorScheme, CursorPosition, GlassVariant, Material, Quad};
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 const WINDOW_WIDTH: u32 = 1400;
 const WINDOW_HEIGHT: u32 = 900;
-const FPS_SAMPLE_COUNT: usize = 60;
 
 // Grid layout
 const HEADER_HEIGHT: f32 = 84.0;
@@ -91,6 +84,8 @@ struct MaterialDef {
     skew: Option<(f32, f32)>,
     /// SDF distortion strength for wobbly edges
     distortion: Option<f32>,
+    /// Optional optical preset factory (specular highlights, rim & inset shadow)
+    optical_builder: Option<fn() -> Material>,
     /// Registered material ID (filled during init)
     material_id: u32,
     /// Registered gradient ID for advanced gradients (filled during init)
@@ -111,6 +106,7 @@ impl MaterialDef {
             gradient: GradientType::None,
             skew: None,
             distortion: None,
+            optical_builder: None,
             material_id: 0,
             gradient_id: None,
         }
@@ -129,6 +125,7 @@ impl MaterialDef {
             gradient: GradientType::None,
             skew: None,
             distortion: None,
+            optical_builder: None,
             material_id: 0,
             gradient_id: None,
         }
@@ -152,6 +149,31 @@ impl MaterialDef {
             gradient: GradientType::Advanced { kind, builder },
             skew: None,
             distortion: None,
+            optical_builder: None,
+            material_id: 0,
+            gradient_id: None,
+        }
+    }
+
+    fn optical(
+        name: &'static str,
+        description: &'static str,
+        fill: Color,
+        builder: fn() -> Material,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            category: "Optical",
+            config: BackdropConfig::default(),
+            fill,
+            border: None,
+            shadow: None,
+            uses_blur: false,
+            gradient: GradientType::None,
+            skew: None,
+            distortion: None,
+            optical_builder: Some(builder),
             material_id: 0,
             gradient_id: None,
         }
@@ -189,6 +211,9 @@ impl MaterialDef {
 
     /// Converts this MaterialDef to a Material with all effects.
     fn to_material(&self) -> Material {
+        if let Some(builder) = self.optical_builder {
+            return builder();
+        }
         let mut mat = Material::new();
 
         // Add backdrop blur for glass materials
@@ -580,6 +605,45 @@ fn create_material_definitions() -> Vec<MaterialDef> {
             Color::srgba(0.8, 0.9, 0.95, 0.15),
         )
         .with_border(1.0, Color::WHITE.with_alpha(0.5)),
+        // =====================================================================
+        // ROW 6: Optical & Dynamic Lighting Materials
+        // =====================================================================
+        MaterialDef::optical(
+            "Optical Glass",
+            "Frosted surface with specular rim reflection",
+            Color::srgba(0.12, 0.14, 0.18, 0.72),
+            || Material::glass(GlassVariant::Regular, ColorScheme::Light),
+        ),
+        MaterialDef::optical(
+            "Holographic",
+            "Iridescent specular sweep responding to cursor light",
+            Color::srgba(0.20, 0.40, 0.60, 0.75),
+            Material::holographic,
+        ),
+        MaterialDef::optical(
+            "Machined Metal",
+            "Brushed metallic sheen with bevel shadow",
+            Color::srgba(0.70, 0.72, 0.76, 1.0),
+            Material::machined_metal,
+        ),
+        MaterialDef::optical(
+            "Touch Surface",
+            "Tactile inset bezel for hardware controls",
+            Color::srgba(0.15, 0.18, 0.24, 1.0),
+            Material::touch_surface,
+        ),
+        MaterialDef::optical(
+            "Chrome Bar",
+            "Specular metallic bar with subtle highlight",
+            Color::srgba(0.82, 0.85, 0.90, 0.92),
+            Material::chrome_bar,
+        ),
+        MaterialDef::optical(
+            "Energy Field",
+            "Luminous translucent shield responding to cursor",
+            Color::srgba(0.20, 0.58, 0.90, 0.65),
+            Material::energy_field,
+        ),
     ]
 }
 
@@ -589,8 +653,6 @@ fn create_material_definitions() -> Vec<MaterialDef> {
 
 struct MaterialGalleryApp {
     materials: Vec<MaterialDef>,
-    frame_times: VecDeque<f64>,
-    frame_count: u64,
 
     // Interaction state
     mouse_pos: (f32, f32),
@@ -609,9 +671,7 @@ impl MaterialGalleryApp {
     fn new() -> Self {
         Self {
             materials: create_material_definitions(),
-            frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
-            frame_count: 0,
-            mouse_pos: (0.0, 0.0),
+            mouse_pos: (WINDOW_WIDTH as f32 * 0.5, WINDOW_HEIGHT as f32 * 0.5),
             hovered_index: None,
             selected_index: None,
             scroll_offset: 0.0,
@@ -620,14 +680,6 @@ impl MaterialGalleryApp {
             hover_border_material_id: None,
             selected_border_material_id: None,
         }
-    }
-
-    fn avg_fps(&self) -> f64 {
-        if self.frame_times.is_empty() {
-            return 0.0;
-        }
-        let avg: f64 = self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
-        if avg > 0.0 { 1.0 / avg } else { 0.0 }
     }
 
     fn card_position(&self, index: usize) -> (f32, f32) {
@@ -821,13 +873,13 @@ fn create_all_cards(
             );
         }
 
-        // Label background - offset for skewed cards
         let label_w = card_w - 16.0;
         instances.push(
             Quad::new()
                 .at(card_x + 8.0 + label_x_offset, card_y + card_h - 36.0)
                 .size(label_w, 28.0)
-                .color(Color::srgba(0.0, 0.0, 0.0, 0.4))
+                .color(Color::srgba(0.04, 0.05, 0.09, 0.95))
+                .border(0.5, Color::srgba(1.0, 1.0, 1.0, 0.16))
                 .corner_radii([6.0; 4]),
         );
     }
@@ -922,7 +974,7 @@ impl App for MaterialGalleryApp {
     }
 
     fn is_animating(&self) -> bool {
-        true
+        false
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -934,6 +986,7 @@ impl App for MaterialGalleryApp {
                         let next = self.selected_index.map(|i| i + 1).unwrap_or(0);
                         if next < self.materials.len() {
                             self.select_material(next);
+                            cx.request_frame();
                         }
                     }
                     PhysicalKey::Code(KeyCode::ArrowLeft) => {
@@ -941,12 +994,14 @@ impl App for MaterialGalleryApp {
                             && i > 0
                         {
                             self.select_material(i - 1);
+                            cx.request_frame();
                         }
                     }
                     PhysicalKey::Code(KeyCode::ArrowDown) => {
                         let next = self.selected_index.map(|i| i + GRID_COLS).unwrap_or(0);
                         if next < self.materials.len() {
                             self.select_material(next);
+                            cx.request_frame();
                         }
                     }
                     PhysicalKey::Code(KeyCode::ArrowUp) => {
@@ -954,6 +1009,7 @@ impl App for MaterialGalleryApp {
                             && i >= GRID_COLS
                         {
                             self.select_material(i - GRID_COLS);
+                            cx.request_frame();
                         }
                     }
                     _ => {}
@@ -962,6 +1018,7 @@ impl App for MaterialGalleryApp {
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
                 self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
+                cx.request_frame();
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if *state == ElementState::Pressed
@@ -969,6 +1026,7 @@ impl App for MaterialGalleryApp {
                     && let Some(idx) = self.hovered_index
                 {
                     self.select_material(idx);
+                    cx.request_frame();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -979,24 +1037,23 @@ impl App for MaterialGalleryApp {
                 let max_scroll = self.max_scroll(self.viewport_height);
                 self.scroll_offset = (self.scroll_offset + scroll_amount).clamp(0.0, max_scroll);
                 self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
+                cx.request_frame();
             }
             WindowEvent::Resized(_) => {
                 self.viewport_height = cx.renderer.size().1;
                 let max_scroll = self.max_scroll(self.viewport_height);
                 self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
                 self.hovered_index = self.hit_test(self.mouse_pos.0, self.mouse_pos.1);
+                cx.request_frame();
             }
             _ => {}
         }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        let frame_start = Instant::now();
         let (width, height) = (frame.width, frame.height);
         self.viewport_height = height;
 
-        #[cfg(feature = "text")]
-        let avg_fps = self.avg_fps();
         let scroll_offset = self.scroll_offset;
         let hovered_index = self.hovered_index;
         let selected_index = self.selected_index;
@@ -1070,20 +1127,11 @@ impl App for MaterialGalleryApp {
 
             compositor
                 .text(
-                    "Hover: Highlight \u{2022} Click/Arrows: Select \u{2022} Scroll: Browse \u{2022} Q/Esc: Quit",
+                    "Hover: Highlight \u{2022} Click/Arrows: Select \u{2022} Scroll: Browse \u{2022} Move Cursor: Dynamic Lighting \u{2022} Q/Esc: Quit",
                 )
                 .at(GRID_MARGIN_X, 54.0)
                 .size(13.5)
-                .color(Color::srgba(1.0, 1.0, 1.0, 0.65))
-                .layer(RenderLayer::Overlay)
-                .queue();
-
-            let fps_text = format!("{:.0} FPS", avg_fps);
-            compositor
-                .text(&fps_text)
-                .at(width - 88.0, 24.0)
-                .size(14.0)
-                .color(Color::srgba(0.6, 0.8, 1.0, 0.85))
+                .color(Color::srgba(1.0, 1.0, 1.0, 0.72))
                 .layer(RenderLayer::Overlay)
                 .queue();
 
@@ -1125,22 +1173,14 @@ impl App for MaterialGalleryApp {
             a: 1.0,
         };
 
+        let cursor = CursorPosition::at(self.mouse_pos.0, self.mouse_pos.1);
+
         frame
             .renderer
             .frame(clear_color, frame.time)?
+            .cursor(&cursor)
             .quads(&quads)
             .present()?;
-
-        let frame_time = frame_start.elapsed().as_secs_f64();
-        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-            self.frame_times.pop_front();
-        }
-        self.frame_times.push_back(frame_time);
-        self.frame_count += 1;
-
-        if self.frame_count.is_multiple_of(300) {
-            println!("FPS: {:.1}", self.avg_fps());
-        }
 
         Ok(())
     }

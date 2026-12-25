@@ -1317,9 +1317,15 @@ impl VisualizerApp {
         // ====================================================================
         #[cfg(feature = "text")]
         if self.show_hud {
-            let hud_h = 52.0;
-            let hud_y = (height - hud_h - 16.0).max(16.0);
             let hud_w = (width - 32.0).clamp(240.0, 1100.0);
+            let show_sparkline = hud_w >= 540.0 && self.energy_history.len() >= 2;
+            let text_max_w = if show_sparkline {
+                (hud_w - 180.0).max(120.0)
+            } else {
+                (hud_w - 32.0).max(120.0)
+            };
+            let hud_h = if text_max_w < 740.0 { 68.0 } else { 52.0 };
+            let hud_y = (height - hud_h - 16.0).max(16.0);
             let hud_x = (width - hud_w) * 0.5;
             quads.push(
                 Quad::new()
@@ -1333,7 +1339,7 @@ impl VisualizerApp {
             );
 
             // 64-point live energy sparkline embedded on the right side of the HUD pill
-            if hud_w >= 540.0 && self.energy_history.len() >= 2 {
+            if show_sparkline {
                 let box_w = 140.0;
                 let box_h = 32.0;
                 let box_x = hud_x + hud_w - box_w - 12.0;
@@ -1731,19 +1737,24 @@ impl App for VisualizerApp {
 
         #[cfg(feature = "text")]
         if self.show_hud {
-            let hud_h = 52.0;
-            let hud_y = (frame.height - hud_h - 16.0).max(16.0);
             let hud_w = (frame.width - 32.0).clamp(240.0, 1100.0);
+            let show_sparkline = hud_w >= 540.0 && self.energy_history.len() >= 2;
+            let text_max_w = if show_sparkline {
+                (hud_w - 180.0).max(120.0)
+            } else {
+                (hud_w - 32.0).max(120.0)
+            };
+            let hud_h = if text_max_w < 740.0 { 68.0 } else { 52.0 };
+            let hud_y = (frame.height - hud_h - 16.0).max(16.0);
             let hud_x = (frame.width - hud_w) * 0.5;
             let paused_tag = if self.paused { "  ·  PAUSED" } else { "" };
             let status_line = format!(
-                "{}  ·  {}  ·  Complexity {}/5  ·  Feedback: {}  ·  Glass: {}  ·  {:.0} fps{}",
+                "{}  ·  {}  ·  Complexity {}/5  ·  Feedback: {}  ·  Glass: {}{}",
                 self.audio.mood.name(),
                 self.palette.name(),
                 self.complexity_level + 1,
                 self.feedback_mode.name(),
                 self.glass_status_label(),
-                self.current_fps,
                 paused_tag,
             );
             frame
@@ -1751,6 +1762,7 @@ impl App for VisualizerApp {
                 .text(&status_line)
                 .at(hud_x + 16.0, hud_y + 9.0)
                 .size(13.0)
+                .max_width(text_max_w)
                 .color(Color::srgba(0.95, 0.96, 1.0, 0.96))
                 .layer(RenderLayer::Overlay)
                 .queue();
@@ -1763,6 +1775,8 @@ impl App for VisualizerApp {
                 .text(hint_line)
                 .at(hud_x + 16.0, hud_y + 29.0)
                 .size(11.5)
+                .line_height(15.0)
+                .max_width(text_max_w)
                 .color(Color::srgba(0.70, 0.76, 0.86, 0.90))
                 .layer(RenderLayer::Overlay)
                 .queue();

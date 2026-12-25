@@ -140,6 +140,25 @@ impl App for HelloApp {
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         let quads = create_quads(frame.width, frame.height, frame.time);
 
+        #[cfg(feature = "text")]
+        {
+            frame
+                .renderer
+                .text("Hello, Lumina")
+                .at(80.0, 72.0)
+                .size(22.0)
+                .color(Color::WHITE)
+                .queue();
+            frame
+                .renderer
+                .text("GPU-rendered SDF shapes: bobbing, skew, rotation, distortion, pills & mixed radii")
+                .at(80.0, frame.height - 84.0)
+                .size(13.0)
+                .max_width((frame.width - 160.0).max(160.0))
+                .color(Color::srgba(0.72, 0.76, 0.86, 0.9))
+                .queue();
+        }
+
         // That's it! One call to render everything.
         frame
             .renderer

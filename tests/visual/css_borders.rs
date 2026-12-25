@@ -406,3 +406,115 @@ fn per_edge_borders_hidpi_2x() {
     assert_pixel_near(&frame, 120, 43, fill, 3, "2x interior below top border");
     assert_pixel_near(&frame, 120, 139, fill, 3, "2x open bottom fill");
 }
+
+/// Top+bottom divider, left+bottom L-shape, and varying bottom border widths
+/// (1, 2, 3, 5px) render cleanly without leaking onto unset edges.
+#[test]
+#[ignore = "requires GPU backend"]
+fn per_edge_top_bottom_l_shape_and_varying_widths() {
+    const W: u32 = 340;
+    const H: u32 = 160;
+    let mut harness = pollster::block_on(CompositorTestHarness::new(W, H)).expect("harness");
+
+    let bg = Color::rgb(245, 246, 250);
+    let fill = Color::rgb(255, 255, 255);
+    let accent = Color::rgb(64, 122, 217);
+    let rule = Color::rgb(180, 184, 192);
+
+    // 1. Top + bottom divider at (16, 16), 90x50, 2px top & bottom rule, open left/right.
+    let top_bottom = View::new().style(
+        Style::new()
+            .absolute()
+            .left(16.0)
+            .top(16.0)
+            .width(90.0)
+            .height(50.0)
+            .background(fill)
+            .border_top(2.0, rule)
+            .border_bottom(2.0, rule),
+    );
+
+    // 2. L-shaped (left 4px accent + bottom 2px rule) at (126, 16), 90x50, open top/right.
+    let l_shape = View::new().style(
+        Style::new()
+            .absolute()
+            .left(126.0)
+            .top(16.0)
+            .width(90.0)
+            .height(50.0)
+            .background(fill)
+            .border_left(4.0, accent)
+            .border_bottom(2.0, rule),
+    );
+
+    // 3. Varying bottom border widths: 1, 2, 3, 5px in Row 2 (y = 84, height = 50).
+    let mut root = View::new()
+        .style(Style::new().width(W as f32).height(H as f32).background(bg))
+        .child(top_bottom)
+        .child(l_shape);
+
+    let widths = [1.0f32, 2.0, 3.0, 5.0];
+    for (i, &bw) in widths.iter().enumerate() {
+        let x = 16.0 + i as f32 * 80.0;
+        root = root.child(
+            View::new().style(
+                Style::new()
+                    .absolute()
+                    .left(x)
+                    .top(84.0)
+                    .width(64.0)
+                    .height(50.0)
+                    .background(fill)
+                    .border_bottom(bw, accent),
+            ),
+        );
+    }
+
+    let frame = render_view(&mut harness, root);
+    frame.capture("css_borders/per_edge_l_shape_and_widths");
+
+    // Top + bottom: top at y=16..18, bottom at y=64..66, left/right stay fill.
+    assert_pixel_near(&frame, 61, 16, rule, 3, "top+bottom top edge");
+    assert_pixel_near(&frame, 61, 64, rule, 3, "top+bottom bottom edge");
+    assert_pixel_near(&frame, 17, 41, fill, 3, "top+bottom open left edge");
+    assert_pixel_near(&frame, 104, 41, fill, 3, "top+bottom open right edge");
+
+    // L-shape: top stays fill, left 4px is accent, bottom 2px at center is rule, right stays fill.
+    assert_pixel_near(&frame, 171, 17, fill, 3, "L-shape open top edge");
+    assert_pixel_near(&frame, 128, 41, accent, 3, "L-shape left accent border");
+    assert_pixel_near(
+        &frame,
+        131,
+        41,
+        fill,
+        3,
+        "L-shape interior past 4px left border",
+    );
+    assert_pixel_near(&frame, 171, 64, rule, 3, "L-shape bottom border");
+    assert_pixel_near(&frame, 214, 41, fill, 3, "L-shape open right edge");
+
+    // Varying bottom border widths at y = 84 + 50 = 134 bottom edge:
+    for (i, &bw) in widths.iter().enumerate() {
+        let cx = 16 + i as u32 * 80 + 32;
+        let stroke_y = 134 - bw as u32;
+        let above_y = stroke_y - 2;
+        assert_pixel_near(
+            &frame,
+            cx,
+            above_y,
+            fill,
+            3,
+            "interior above varying bottom border",
+        );
+        assert_pixel_near(&frame, cx, 133, accent, 3, "bottom border last pixel");
+        assert_pixel_near(&frame, cx, stroke_y, accent, 3, "bottom border top pixel");
+        assert_pixel_near(
+            &frame,
+            cx,
+            85,
+            fill,
+            3,
+            "varying bottom border open top edge",
+        );
+    }
+}

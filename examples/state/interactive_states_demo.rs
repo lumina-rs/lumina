@@ -235,16 +235,14 @@ fn create_ui(width: f32, height: f32, pending: &PendingToggles) -> Result<ViewTr
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
-                        .gap(Space::Md)
-                        .margin_vh(20.0, 0.0),
+                        .gap(Space::Md),
                 )
                 .children([button1, button2, button3, button4, button5]),
             View::new()
                 .style(
                     Style::new()
                         .flex_direction(FlexDirection::Row)
-                        .gap(Space::Lg)
-                        .margin_vh(20.0, 0.0),
+                        .gap(Space::Lg),
                 )
                 .children([
                     create_hover_card("Hover Card 1", "Hover to see the lift effect").key("card-1"),
@@ -271,6 +269,7 @@ fn create_ui(width: f32, height: f32, pending: &PendingToggles) -> Result<ViewTr
 struct InteractiveStatesApp {
     view_tree: Option<ViewTree>,
     pending_toggles: PendingToggles,
+    animating: bool,
 }
 
 impl InteractiveStatesApp {
@@ -301,9 +300,8 @@ impl App for InteractiveStatesApp {
         Ok(())
     }
 
-    // State transitions animate over time; redraw every visible frame.
     fn is_animating(&self) -> bool {
-        true
+        self.animating
     }
 
     // Opts into the runner's F12 inspector (with --features devtools).
@@ -321,6 +319,8 @@ impl App for InteractiveStatesApp {
                             let state = cx.renderer.interaction_state_mut();
                             let next = !state.is_disabled("btn-5");
                             state.set_disabled("btn-5", next);
+                            self.animating = true;
+                            cx.request_frame();
                         }
                         _ => {}
                     }
@@ -331,6 +331,7 @@ impl App for InteractiveStatesApp {
                 // The runner already forwarded the resize to the renderer;
                 // rebuild the view tree for the new dimensions.
                 self.do_layout(cx.renderer);
+                cx.request_frame();
             }
 
             _ => {}
@@ -338,16 +339,28 @@ impl App for InteractiveStatesApp {
 
         // The tree tracks hover, press and focus from the events themselves.
         if let Some(tree) = &mut self.view_tree {
-            cx.renderer.dispatch_to_tree(tree, event);
+            let handled = cx.renderer.dispatch_to_tree(tree, event);
+            if handled || cx.renderer.interaction_state().is_animating() {
+                self.animating = true;
+                cx.request_frame();
+            }
         }
 
         // Apply any selection toggles queued by `on_click` callbacks.
-        let state = cx.renderer.interaction_state_mut();
-        for key in self.pending_toggles.borrow_mut().drain(..) {
-            if !state.is_disabled(key) {
-                let next = !state.is_selected(key);
-                state.set_selected(key, next);
+        let mut toggled = false;
+        {
+            let state = cx.renderer.interaction_state_mut();
+            for key in self.pending_toggles.borrow_mut().drain(..) {
+                if !state.is_disabled(key) {
+                    let next = !state.is_selected(key);
+                    state.set_selected(key, next);
+                    self.animating = true;
+                    toggled = true;
+                }
             }
+        }
+        if toggled {
+            cx.request_frame();
         }
     }
 
@@ -357,6 +370,7 @@ impl App for InteractiveStatesApp {
         };
         let dt = frame.clamped_dt();
         frame.renderer.interaction_state_mut().tick_frame(tree, dt);
+        self.animating = frame.renderer.interaction_state().is_animating();
 
         frame
             .renderer

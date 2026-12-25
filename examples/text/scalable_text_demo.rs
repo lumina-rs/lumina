@@ -43,7 +43,7 @@ fn row(caption: &str, sample: View) -> View {
                 .padding(Space::Xl)
                 .gap(Space::Md)
                 .background(CARD)
-                .corner_radius(Radius::Px(16.0))
+                .corner_radius(Radius::Xl)
         })
         .child(caption)
         .child(sample)
@@ -63,7 +63,7 @@ fn build_footer(font_size: f32, paused: bool) -> View {
         left = left.child(
             View::new()
                 .with_style(|s| {
-                    s.padding_vh(Space::Px(2.0), Space::Sm)
+                    s.padding_vh(Space::Xs, Space::Sm)
                         .background(Color::rgb(217, 119, 6))
                         .corner_radius(Radius::Sm)
                 })
@@ -125,10 +125,13 @@ struct ScalableTextApp {
     /// frozen while the window is hidden and (separately) while paused.
     anim_time: f64,
     paused: bool,
+    tree: Option<ViewTree>,
 }
 
 impl App for ScalableTextApp {
-    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+        let (w, h) = renderer.size();
+        self.tree = Some(ViewTree::new(build_ui(w, h, 36.0, self.paused)).expect("tree"));
         println!("Lumina Scalable Text Demo");
         println!("=========================");
         println!();
@@ -142,6 +145,10 @@ impl App for ScalableTextApp {
     // running, and idle when paused. Occlusion still stops rendering.
     fn is_animating(&self) -> bool {
         !self.paused
+    }
+
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -160,19 +167,19 @@ impl App for ScalableTextApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        // frame.dt is paced (already zero across any hidden interval), so
-        // gating on `paused` freezes the pulse on both pause and occlusion.
         if !self.paused {
             self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
 
-        // Pulse between 14px and 58px. Raster text rasterizes a fresh bitmap
-        // set at nearly every frame of this sweep; SDF text never does.
         let font_size = 36.0 + 22.0 * (time * 1.2).sin() as f32;
 
         let ui = build_ui(frame.width, frame.height, font_size, self.paused);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+        let tree = self.tree.get_or_insert_with(|| {
+            ViewTree::new(build_ui(frame.width, frame.height, font_size, self.paused))
+                .expect("tree")
+        });
+        let _ = tree.set_root(ui);
 
         let clear_color = wgpu::Color {
             r: 0.018,
@@ -180,12 +187,10 @@ impl App for ScalableTextApp {
             b: 0.035,
             a: 1.0,
         };
-        // frame().view_tree() renders through the flat path (which also routes
-        // scalable text through the SDF lane when the `text-sdf` feature is enabled).
         frame
             .renderer
             .frame(clear_color, time)?
-            .view_tree(&mut tree)
+            .view_tree(tree)
             .present()?;
         Ok(())
     }

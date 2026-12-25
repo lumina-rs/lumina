@@ -1782,14 +1782,13 @@ pub fn default_triad_rects(viewport: (f32, f32)) -> [WindowRect; 3] {
     let act_x = (work.right() - act_w - 40.0).max(work.x + 120.0);
     let act = WindowRect::new(act_x, work.y + 26.0, act_w, act_h).clamped_to(viewport);
 
-    // Positioned to straddle BOTH the bottom-right of Live GPU AND the left
-    // edge of Activity so frame 1 shows Liquid Glass refracting live GPU
-    // shader pixels and blurred Activity text simultaneously, while ending
-    // cleanly above the Floating Dock's upward backdrop-capture halo.
+    // Positioned to straddle the bottom-right corner of Live GPU and the
+    // wallpaper while clearing Activity's left edge cleanly so none of
+    // Activity's text is occluded on launch.
     let insp_w = (work.width * 0.32).clamp(MIN_WINDOW_WIDTH, 396.0);
     let insp_h = (work.height * 0.54).clamp(MIN_WINDOW_HEIGHT, 360.0);
-    let insp_x = (act.x - insp_w + 80.0)
-        .max(live.x + live.width * 0.48)
+    let insp_x = (act.x - insp_w - 24.0)
+        .max(work.x + 28.0)
         .min(work.right() - insp_w - 20.0);
     let insp_y = (work.bottom() - insp_h - 110.0).max(work.y + 180.0);
     let insp = WindowRect::new(insp_x, insp_y, insp_w, insp_h).clamped_to(viewport);

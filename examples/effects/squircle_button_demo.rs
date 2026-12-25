@@ -35,8 +35,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::VecDeque;
-use std::time::Instant;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use lumina::api::{AlignItems, JustifyContent};
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
@@ -44,7 +44,8 @@ use lumina::backend::{RenderError, Renderer};
 use lumina::compositor::BackdropConfig;
 use lumina::layout::ViewTree;
 use lumina::{
-    Color, DisplacementShape, LightingMode, Material, Quad, Radius, Space, TextTier, View,
+    Color, CursorPosition, CursorStyle, DisplacementShape, LightingMode, Material, Quad, Radius,
+    Space, TextTier, View,
 };
 
 use winit::event::WindowEvent;
@@ -52,22 +53,12 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 
 const WINDOW_WIDTH: u32 = 1200;
 const WINDOW_HEIGHT: u32 = 800;
-const FPS_SAMPLE_COUNT: usize = 120;
 
 // Button dimensions
 const BUTTON_WIDTH: f32 = 320.0;
 const BUTTON_HEIGHT: f32 = 100.0;
 const CORNER_RADIUS: Radius = Radius::Px(32.0);
-
-// Preview button dimensions. `update_preview_bounds` rebuilds the hit areas
-// from these by hand, so the layout spells them as measures, not steps.
 const PREVIEW_SIZE: f32 = 70.0;
-const PREVIEW_GAP: f32 = 15.0;
-const PREVIEW_LABEL_GAP: f32 = 6.0;
-const PREVIEW_SECTION_GAP: f32 = 16.0;
-const STATUS_LINE_GAP: f32 = 4.0;
-const FOOTNOTE_LINE_HEIGHT: f32 = 14.3;
-const PAGE_PADDING: f32 = 30.0;
 
 // ============================================================================
 // Button Settings
@@ -126,12 +117,12 @@ impl ButtonSettings {
     fn displacement_name(&self) -> &'static str {
         match self.displacement_shape {
             DisplacementShape::None => "None",
-            DisplacementShape::ConvexLens => "ConvexLens (Refractive Glass)",
-            DisplacementShape::ConcaveLens => "ConcaveLens (Fisheye)",
+            DisplacementShape::ConvexLens => "Convex Lens (Refractive Glass)",
+            DisplacementShape::ConcaveLens => "Concave Lens (Fisheye)",
             DisplacementShape::Ripple => "Ripple (Animated)",
-            DisplacementShape::HeatHaze => "HeatHaze (Animated)",
+            DisplacementShape::HeatHaze => "Heat Haze (Animated)",
             DisplacementShape::Swirl => "Swirl (Animated)",
-            DisplacementShape::EdgeBand => "EdgeBand (measured glass)",
+            DisplacementShape::EdgeBand => "Liquid Glass Edge",
             _ => "Other",
         }
     }
@@ -139,12 +130,12 @@ impl ButtonSettings {
     fn short_displacement_name(&self) -> &'static str {
         match self.displacement_shape {
             DisplacementShape::None => "None",
-            DisplacementShape::ConvexLens => "ConvexLens",
-            DisplacementShape::ConcaveLens => "ConcaveLens",
+            DisplacementShape::ConvexLens => "Convex Lens",
+            DisplacementShape::ConcaveLens => "Concave Lens",
             DisplacementShape::Ripple => "Ripple",
-            DisplacementShape::HeatHaze => "HeatHaze",
+            DisplacementShape::HeatHaze => "Heat Haze",
             DisplacementShape::Swirl => "Swirl",
-            DisplacementShape::EdgeBand => "EdgeBand",
+            DisplacementShape::EdgeBand => "Glass Edge",
             _ => "Other",
         }
     }
@@ -248,16 +239,27 @@ impl ButtonSettings {
 // UI Building
 // ============================================================================
 
-/// Build a preview button for a displacement shape
-fn build_preview_button(shape: DisplacementShape, label: &str, settings: &ButtonSettings) -> View {
+/// Build a clickable preview button for a displacement shape.
+fn build_preview_button(
+    shape: DisplacementShape,
+    label: &'static str,
+    settings: &ButtonSettings,
+    clicked_shape: &Rc<Cell<Option<DisplacementShape>>>,
+) -> View {
     let is_selected = shape as u32 == settings.displacement_shape as u32;
     let material = settings.build_preview_material(shape, is_selected);
+    let slot = Rc::clone(clicked_shape);
 
     View::new()
+        .key(label)
+        .on_click(move || {
+            slot.set(Some(shape));
+        })
         .with_style(|s| {
             s.column()
                 .align(AlignItems::Center)
-                .gap(Space::Px(PREVIEW_LABEL_GAP))
+                .gap(Space::Xs)
+                .cursor(CursorStyle::Pointer)
         })
         .child(View::new().with_style(|s| {
             s.width(PREVIEW_SIZE)
@@ -267,7 +269,7 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
                 } else {
                     Color::srgba(0.1, 0.1, 0.15, 0.6)
                 })
-                .corner_radius(Radius::Px(14.0))
+                .corner_radius(Radius::Lg)
                 .with_material(material)
         }))
         .child(
@@ -277,18 +279,25 @@ fn build_preview_button(shape: DisplacementShape, label: &str, settings: &Button
                 .text_color(if is_selected {
                     Color::srgba(0.6, 0.9, 1.0, 1.0)
                 } else {
-                    Color::srgba(1.0, 1.0, 1.0, 0.5)
+                    Color::srgba(1.0, 1.0, 1.0, 0.62)
                 }),
         )
 }
 
-/// Build the main UI layout
-fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
+/// Build the main UI layout.
+fn build_ui(
+    settings: &ButtonSettings,
+    paused: bool,
+    show_help: bool,
+    w: f32,
+    h: f32,
+    clicked_shape: &Rc<Cell<Option<DisplacementShape>>>,
+) -> View {
     let button_material = settings.build_button_material();
 
     let paused_prefix = if paused { "PAUSED  |  " } else { "" };
     let status_line_1 = format!(
-        "{paused_prefix}Smoothing: {:.2} ({})  |  Disp: {:.2}  |  Edge: {:.2}  |  IOR: {:.1}",
+        "{paused_prefix}Smoothing: {:.2} ({})  |  Refraction: {:.2}  |  Edge: {:.2}  |  IOR: {:.1}",
         settings.corner_smoothing,
         settings.corner_smoothing_name(),
         settings.displacement_strength,
@@ -296,9 +305,9 @@ fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
         settings.displacement_ior,
     );
     let specular_state = if settings.specular_enabled {
-        "ON"
+        "On"
     } else {
-        "OFF"
+        "Off"
     };
     let status_line_2 = format!(
         "Blur: {:.0}  |  Vibrancy: {:.1}  |  Brightness: {:+.2}  |  Specular: {} ({:.1})  |  Lighting: {}",
@@ -310,14 +319,14 @@ fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
         settings.lighting_mode_name(),
     );
 
-    View::new()
+    let mut root = View::new()
         .with_style(|s| {
             s.width(w)
                 .height(h)
                 .column()
                 .align(AlignItems::Center)
                 .justify(JustifyContent::SpaceBetween)
-                .padding(Space::Px(PAGE_PADDING))
+                .padding(Space::Xxl)
         })
         // Header section
         .child(
@@ -331,9 +340,9 @@ fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
                 )
                 .child(
                     View::new()
-                        .text("Click a shape below or press: D: Cycle | Up/Down: Disp | E/T: Edge | Left/Right: IOR | Space: Pause | H: Help")
+                        .text("Click a shape below or press: D: Cycle | Up/Down: Refraction | E/T: Edge | Left/Right: IOR | Space: Pause | H: Help")
                         .text_tier(TextTier::Caption)
-                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.55)),
+                        .text_color(Color::srgba(1.0, 1.0, 1.0, 0.65)),
                 ),
         )
         // Main button section
@@ -347,7 +356,7 @@ fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
                         .column()
                         .align(AlignItems::Center)
                         .justify(JustifyContent::Center)
-                        .gap(Space::Md)
+                        .gap(Space::Sm)
                         .with_material(button_material)
                 })
                 .child(
@@ -361,7 +370,7 @@ fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
                     View::new()
                         .text(settings.short_displacement_name())
                         .text_tier(TextTier::Callout)
-                        .text_color(Color::srgba(0.7, 0.9, 1.0, 0.9)),
+                        .text_color(Color::srgba(0.7, 0.9, 1.0, 0.95)),
                 ),
         )
         // Preview buttons section
@@ -370,85 +379,53 @@ fn build_ui(settings: &ButtonSettings, paused: bool, w: f32, h: f32) -> View {
                 .with_style(|s| {
                     s.column()
                         .align(AlignItems::Center)
-                        .gap(Space::Px(PREVIEW_SECTION_GAP))
+                        .gap(Space::Lg)
                 })
                 .child(
                     View::new()
-                        .with_style(|s| s.row().gap(Space::Px(PREVIEW_GAP)))
-                        .child(build_preview_button(DisplacementShape::None, "None", settings))
-                        .child(build_preview_button(DisplacementShape::ConvexLens, "Convex", settings))
-                        .child(build_preview_button(DisplacementShape::ConcaveLens, "Concave", settings))
-                        .child(build_preview_button(DisplacementShape::Ripple, "Ripple", settings))
-                        .child(build_preview_button(DisplacementShape::HeatHaze, "Heat", settings))
-                        .child(build_preview_button(DisplacementShape::Swirl, "Swirl", settings))
-                        .child(build_preview_button(DisplacementShape::EdgeBand, "EdgeBand", settings)),
+                        .with_style(|s| s.row().gap(Space::Md))
+                        .child(build_preview_button(DisplacementShape::None, "None", settings, clicked_shape))
+                        .child(build_preview_button(DisplacementShape::ConvexLens, "Convex", settings, clicked_shape))
+                        .child(build_preview_button(DisplacementShape::ConcaveLens, "Concave", settings, clicked_shape))
+                        .child(build_preview_button(DisplacementShape::Ripple, "Ripple", settings, clicked_shape))
+                        .child(build_preview_button(DisplacementShape::HeatHaze, "Heat", settings, clicked_shape))
+                        .child(build_preview_button(DisplacementShape::Swirl, "Swirl", settings, clicked_shape))
+                        .child(build_preview_button(DisplacementShape::EdgeBand, "Glass Edge", settings, clicked_shape)),
                 )
                 .child(
                     View::new()
                         .with_style(|s| {
                             s.column()
                                 .align(AlignItems::Center)
-                                .gap(Space::Px(STATUS_LINE_GAP))
+                                .gap(Space::Xs)
                         })
                         .child(
                             View::new()
                                 .text(&status_line_1)
                                 .text_tier(TextTier::Footnote)
                                 .text_color(if paused {
-                                    Color::srgba(1.0, 0.82, 0.35, 0.9)
+                                    Color::srgba(1.0, 0.82, 0.35, 0.95)
                                 } else {
-                                    Color::srgba(1.0, 1.0, 1.0, 0.55)
+                                    Color::srgba(1.0, 1.0, 1.0, 0.65)
                                 }),
                         )
                         .child(
                             View::new()
                                 .text(&status_line_2)
                                 .text_tier(TextTier::Footnote)
-                                .text_color(Color::srgba(1.0, 1.0, 1.0, 0.45)),
+                                .text_color(Color::srgba(1.0, 1.0, 1.0, 0.55)),
                         ),
                 ),
-        )
+        );
+
+    if show_help {
+        root = root.child(build_help_modal(w, h));
+    }
+
+    root
 }
 
-/// Draw the centered controls modal above the backdrop layer.
-#[cfg(feature = "text")]
-fn push_help_overlay(quads: &mut Vec<Quad>, renderer: &mut Renderer, w: f32, h: f32) {
-    let card_w = 560.0;
-    let card_h = 510.0;
-    let card_x = (w - card_w) * 0.5;
-    let card_y = (h - card_h) * 0.5;
-
-    // Scrim and modal card sit above backdrop z (0.0) so they render sharp.
-    quads.push(
-        Quad::new()
-            .at(0.0, 0.0)
-            .size(w, h)
-            .z(4.0)
-            .color(Color::srgba(0.0, 0.0, 0.0, 0.55)),
-    );
-    quads.push(
-        Quad::new()
-            .at(card_x, card_y)
-            .size(card_w, card_h)
-            .z(5.0)
-            .color(Color::srgba(0.08, 0.09, 0.13, 0.96))
-            .corner_radius(16.0)
-            .border(1.5, Color::WHITE.with_alpha(0.22)),
-    );
-
-    let text_x = card_x + 24.0;
-    let mut y = card_y + 20.0;
-
-    renderer
-        .text("Controls — Press H to close")
-        .at(text_x, y)
-        .z(6.0)
-        .size(18.0)
-        .font_weight(700)
-        .color(Color::WHITE)
-        .queue();
-    y += 32.0;
-
+fn build_help_modal(w: f32, h: f32) -> View {
     let sections: &[(&str, &[&str])] = &[
         (
             "Corner Smoothing",
@@ -458,10 +435,10 @@ fn push_help_overlay(quads: &mut Vec<Quad>, renderer: &mut Renderer, w: f32, h: 
             ],
         ),
         (
-            "Displacement",
+            "Refraction & Displacement",
             &[
-                "D / Click       Cycle or pick shape (incl. EdgeBand)",
-                "Up / Down       Center displacement strength +/- 0.02",
+                "D / Click       Cycle or pick shape (including Glass Edge)",
+                "Up / Down       Center refraction strength +/- 0.02",
                 "E / T           Edge refraction strength +/- 0.02",
                 "Left / Right    Index of refraction (IOR) +/- 0.1",
             ],
@@ -493,29 +470,54 @@ fn push_help_overlay(quads: &mut Vec<Quad>, renderer: &mut Renderer, w: f32, h: 
         ),
     ];
 
-    for &(heading, rows) in sections {
-        renderer
-            .text(heading)
-            .at(text_x, y)
-            .z(6.0)
-            .size(13.0)
-            .font_weight(700)
-            .color(Color::srgba(0.5, 0.85, 1.0, 1.0))
-            .queue();
-        y += 20.0;
+    let mut card = View::new()
+        .with_style(|s| {
+            s.width(560.0)
+                .background(Color::srgba(0.08, 0.09, 0.13, 0.96))
+                .corner_radius(Radius::Xl)
+                .border(1.5, Color::WHITE.with_alpha(0.22))
+                .padding(Space::Xl)
+                .column()
+                .gap(Space::Md)
+        })
+        .child(
+            View::new()
+                .text("Controls — Press H to close")
+                .text_tier(TextTier::Subtitle)
+                .text_color(Color::WHITE),
+        );
 
+    for &(heading, rows) in sections {
+        let mut group = View::new().with_style(|s| s.column().gap(Space::Xs));
+        group = group.child(
+            View::new()
+                .text(heading)
+                .text_tier(TextTier::Caption)
+                .text_color(Color::srgba(0.55, 0.85, 1.0, 1.0)),
+        );
         for &row in rows {
-            renderer
-                .text(row)
-                .at(text_x + 8.0, y)
-                .z(6.0)
-                .size(12.5)
-                .color(Color::WHITE.with_alpha(0.88))
-                .queue();
-            y += 18.0;
+            group = group.child(
+                View::new()
+                    .text(row)
+                    .text_tier(TextTier::Footnote)
+                    .text_color(Color::WHITE.with_alpha(0.88)),
+            );
         }
-        y += 8.0;
+        card = card.child(group);
     }
+
+    View::new()
+        .with_style(move |s| {
+            s.absolute()
+                .left(0.0)
+                .top(0.0)
+                .width(w)
+                .height(h)
+                .z_index(10.0)
+                .background(Color::srgba(0.0, 0.0, 0.0, 0.55))
+                .center()
+        })
+        .child(card)
 }
 
 /// Build animated background quads
@@ -593,14 +595,11 @@ struct SquircleApp {
     /// delta, so it freezes automatically while the window is hidden and
     /// (separately) while the user pauses.
     anim_time: f64,
-    frame_times: VecDeque<f64>,
-    frame_count: u64,
     paused: bool,
-    #[cfg(feature = "text")]
     show_help: bool,
     cursor_pos: (f32, f32),
-    // Preview button bounds for click detection: [(x, y, w, h, shape), ...]
-    preview_bounds: Vec<(f32, f32, f32, f32, DisplacementShape)>,
+    clicked_shape: Rc<Cell<Option<DisplacementShape>>>,
+    tree: Option<ViewTree>,
 }
 
 impl SquircleApp {
@@ -608,44 +607,39 @@ impl SquircleApp {
         Self {
             settings: ButtonSettings::default(),
             anim_time: 0.0,
-            frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
-            frame_count: 0,
             paused: false,
-            #[cfg(feature = "text")]
             show_help: false,
-            cursor_pos: (0.0, 0.0),
-            preview_bounds: Vec::new(),
+            cursor_pos: (WINDOW_WIDTH as f32 * 0.5, WINDOW_HEIGHT as f32 * 0.5),
+            clicked_shape: Rc::new(Cell::new(None)),
+            tree: None,
         }
     }
 
-    fn avg_fps(&self) -> f64 {
-        if self.frame_times.is_empty() {
-            return 0.0;
-        }
-        let avg_frame_time: f64 =
-            self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
-        if avg_frame_time > 0.0 {
-            1.0 / avg_frame_time
-        } else {
-            0.0
-        }
-    }
-
-    /// Check if a point is inside a rectangle
-    fn point_in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
-        px >= x && px <= x + w && py >= y && py <= y + h
-    }
-
-    /// Handle click at position, returns true if a preview button was clicked
-    fn handle_click(&mut self, x: f32, y: f32) -> bool {
-        for (bx, by, bw, bh, shape) in &self.preview_bounds {
-            if Self::point_in_rect(x, y, *bx, *by, *bw, *bh) {
-                self.settings.displacement_shape = *shape;
-                println!("Displacement: {}", self.settings.displacement_name());
-                return true;
-            }
-        }
-        false
+    fn rebuild_tree(&mut self, renderer: &mut Renderer) {
+        let (w, h) = renderer.size();
+        let ui = build_ui(
+            &self.settings,
+            self.paused,
+            self.show_help,
+            w,
+            h,
+            &self.clicked_shape,
+        );
+        let tree = self.tree.get_or_insert_with(|| {
+            ViewTree::new(build_ui(
+                &self.settings,
+                self.paused,
+                self.show_help,
+                w,
+                h,
+                &self.clicked_shape,
+            ))
+            .expect("failed to create view tree")
+        });
+        let _ = tree.set_root(ui);
+        renderer
+            .layout_view_tree(tree, w, h, 0.0)
+            .expect("layout computation failed");
     }
 
     fn print_status(&self) {
@@ -694,11 +688,11 @@ impl SquircleApp {
         println!("  1/2/3     - Preset: Standard/Squircle/Superellipse");
         println!("  [/]       - Adjust smoothing +/- 0.05");
         println!();
-        println!("Displacement:");
+        println!("Refraction & Displacement:");
         println!(
-            "  D          - Cycle shape (None/ConvexLens/ConcaveLens/Ripple/HeatHaze/Swirl/EdgeBand)"
+            "  D / Click - Cycle shape (None / Convex / Concave / Ripple / Heat / Swirl / Glass Edge)"
         );
-        println!("  Up/Down    - Adjust center displacement strength +/- 0.02");
+        println!("  Up/Down    - Adjust center refraction strength +/- 0.02");
         println!("  E/T        - Adjust edge refraction strength +/- 0.02");
         println!("  Left/Right - Adjust IOR +/- 0.1");
         println!();
@@ -719,36 +713,6 @@ impl SquircleApp {
         println!("  Q/Escape  - Quit");
         println!("================\n");
     }
-
-    /// Update preview button bounds based on layout
-    fn update_preview_bounds(&mut self, w: f32, h: f32) {
-        self.preview_bounds.clear();
-
-        // Calculate preview button positions (they're in a row at the bottom)
-        // This matches the layout structure in build_ui
-        let shapes = [
-            DisplacementShape::None,
-            DisplacementShape::ConvexLens,
-            DisplacementShape::ConcaveLens,
-            DisplacementShape::Ripple,
-            DisplacementShape::HeatHaze,
-            DisplacementShape::Swirl,
-            DisplacementShape::EdgeBand,
-        ];
-
-        let count = shapes.len() as f32;
-        let total_width = count * PREVIEW_SIZE + (count - 1.0) * PREVIEW_GAP;
-        let start_x = (w - total_width) / 2.0;
-        let status_block_h = 2.0 * FOOTNOTE_LINE_HEIGHT + STATUS_LINE_GAP;
-        let item_h = PREVIEW_SIZE + PREVIEW_LABEL_GAP + FOOTNOTE_LINE_HEIGHT;
-        let y = h - PAGE_PADDING - status_block_h - PREVIEW_SECTION_GAP - item_h;
-
-        for (i, shape) in shapes.iter().enumerate() {
-            let x = start_x + i as f32 * (PREVIEW_SIZE + PREVIEW_GAP);
-            self.preview_bounds
-                .push((x, y, PREVIEW_SIZE, item_h, *shape));
-        }
-    }
 }
 
 // ============================================================================
@@ -756,7 +720,8 @@ impl SquircleApp {
 // ============================================================================
 
 impl App for SquircleApp {
-    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        self.rebuild_tree(renderer);
         println!("\n==========================================");
         println!("   Lumina Interactive Squircle Button Demo");
         println!("==========================================\n");
@@ -777,17 +742,31 @@ impl App for SquircleApp {
         !self.paused
     }
 
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
+    }
+
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
+        if let Some(tree) = self.tree.as_mut() {
+            cx.renderer.dispatch_to_tree(tree, event);
+        }
+        if let Some(shape) = self.clicked_shape.take() {
+            self.settings.displacement_shape = shape;
+            self.rebuild_tree(cx.renderer);
+            cx.request_frame();
+        }
+
+        let mut settings_changed = false;
+
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = cx.renderer.to_logical(position.x as f32, position.y as f32);
-            }
-            WindowEvent::MouseInput { state, button, .. } => {
-                use winit::event::{ElementState, MouseButton};
-                if *state == ElementState::Pressed && *button == MouseButton::Left {
-                    let (x, y) = self.cursor_pos;
-                    self.handle_click(x, y);
+                if self.paused {
+                    cx.request_frame();
                 }
+            }
+            WindowEvent::Resized(_) => {
+                self.rebuild_tree(cx.renderer);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.physical_key {
@@ -796,154 +775,124 @@ impl App for SquircleApp {
                     }
                     PhysicalKey::Code(KeyCode::Space) => {
                         self.paused = !self.paused;
-                        println!(
-                            "Animation {}",
-                            if self.paused { "PAUSED" } else { "RESUMED" }
-                        );
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyH) => {
-                        #[cfg(feature = "text")]
-                        {
-                            self.show_help = !self.show_help;
-                        }
+                        self.show_help = !self.show_help;
+                        settings_changed = true;
                         Self::print_help();
                     }
                     PhysicalKey::Code(KeyCode::KeyR) => {
                         self.settings = ButtonSettings::default();
-                        println!("Settings reset to defaults");
+                        settings_changed = true;
                         self.print_status();
                     }
 
                     // Corner smoothing presets
                     PhysicalKey::Code(KeyCode::Digit1) => {
                         self.settings.corner_smoothing = 0.0;
-                        println!("Corner: Standard (0.0)");
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::Digit2) => {
                         self.settings.corner_smoothing = 0.6;
-                        println!("Corner: Squircle (0.6)");
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::Digit3) => {
                         self.settings.corner_smoothing = 1.0;
-                        println!("Corner: Superellipse (1.0)");
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::BracketLeft) => {
                         self.settings.corner_smoothing =
                             (self.settings.corner_smoothing - 0.05).max(0.0);
-                        println!("Corner smoothing: {:.2}", self.settings.corner_smoothing);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::BracketRight) => {
                         self.settings.corner_smoothing =
                             (self.settings.corner_smoothing + 0.05).min(1.0);
-                        println!("Corner smoothing: {:.2}", self.settings.corner_smoothing);
+                        settings_changed = true;
                     }
 
                     // Displacement
                     PhysicalKey::Code(KeyCode::KeyD) => {
                         self.settings.cycle_displacement();
-                        println!("Displacement: {}", self.settings.displacement_name());
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::ArrowUp) => {
                         self.settings.displacement_strength =
                             (self.settings.displacement_strength + 0.02).min(0.5);
-                        println!(
-                            "Displacement strength: {:.2}",
-                            self.settings.displacement_strength
-                        );
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::ArrowDown) => {
                         self.settings.displacement_strength =
                             (self.settings.displacement_strength - 0.02).max(0.0);
-                        println!(
-                            "Displacement strength: {:.2}",
-                            self.settings.displacement_strength
-                        );
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::ArrowRight) => {
                         self.settings.displacement_ior =
                             (self.settings.displacement_ior + 0.1).min(3.0);
-                        println!("IOR: {:.1}", self.settings.displacement_ior);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::ArrowLeft) => {
                         self.settings.displacement_ior =
                             (self.settings.displacement_ior - 0.1).max(1.0);
-                        println!("IOR: {:.1}", self.settings.displacement_ior);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyE) => {
                         self.settings.displacement_edge_strength =
                             (self.settings.displacement_edge_strength + 0.02).min(0.5);
-                        println!(
-                            "Edge strength: {:.2}",
-                            self.settings.displacement_edge_strength
-                        );
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyT) => {
                         self.settings.displacement_edge_strength =
                             (self.settings.displacement_edge_strength - 0.02).max(0.0);
-                        println!(
-                            "Edge strength: {:.2}",
-                            self.settings.displacement_edge_strength
-                        );
+                        settings_changed = true;
                     }
 
                     // Backdrop blur
                     PhysicalKey::Code(KeyCode::KeyB) => {
                         self.settings.blur_radius = (self.settings.blur_radius + 2.0).min(60.0);
-                        println!("Blur radius: {:.1}", self.settings.blur_radius);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyN) => {
                         self.settings.blur_radius = (self.settings.blur_radius - 2.0).max(0.0);
-                        println!("Blur radius: {:.1}", self.settings.blur_radius);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyV) => {
                         self.settings.vibrancy = (self.settings.vibrancy + 0.1).min(2.5);
-                        println!("Vibrancy: {:.2}", self.settings.vibrancy);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyC) => {
                         self.settings.vibrancy = (self.settings.vibrancy - 0.1).max(0.0);
-                        println!("Vibrancy: {:.2}", self.settings.vibrancy);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyI) => {
                         self.settings.brightness = (self.settings.brightness + 0.05).min(0.5);
-                        println!("Brightness: {:.2}", self.settings.brightness);
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyK) => {
                         self.settings.brightness = (self.settings.brightness - 0.05).max(-0.5);
-                        println!("Brightness: {:.2}", self.settings.brightness);
+                        settings_changed = true;
                     }
 
                     // Specular
                     PhysicalKey::Code(KeyCode::KeyS) => {
                         self.settings.specular_enabled = !self.settings.specular_enabled;
-                        println!(
-                            "Specular: {}",
-                            if self.settings.specular_enabled {
-                                "ON"
-                            } else {
-                                "OFF"
-                            }
-                        );
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::KeyL) => {
                         self.settings.cycle_lighting_mode();
-                        println!("Lighting: {}", self.settings.lighting_mode_name());
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::Equal) | PhysicalKey::Code(KeyCode::NumpadAdd) => {
                         self.settings.specular_intensity =
                             (self.settings.specular_intensity + 0.1).min(1.0);
-                        println!(
-                            "Specular intensity: {:.2}",
-                            self.settings.specular_intensity
-                        );
+                        settings_changed = true;
                     }
                     PhysicalKey::Code(KeyCode::Minus)
                     | PhysicalKey::Code(KeyCode::NumpadSubtract) => {
                         self.settings.specular_intensity =
                             (self.settings.specular_intensity - 0.1).max(0.0);
-                        println!(
-                            "Specular intensity: {:.2}",
-                            self.settings.specular_intensity
-                        );
+                        settings_changed = true;
                     }
 
                     _ => {}
@@ -951,66 +900,22 @@ impl App for SquircleApp {
             }
             _ => {}
         }
+
+        if settings_changed {
+            self.rebuild_tree(cx.renderer);
+            cx.request_frame();
+        }
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        let frame_start = Instant::now();
-
-        // Advance the animation only while running. frame.dt is paced —
-        // already zero across any hidden interval — so this freezes on both
-        // pause and occlusion without special-casing either.
         if !self.paused {
             self.anim_time += f64::from(frame.dt);
         }
         let time = self.anim_time;
         let (w, h) = (frame.width, frame.height);
 
-        // Update preview button bounds (no borrow conflict now)
-        self.update_preview_bounds(w, h);
-
-        // Build animated background quads
         let background_quads = build_background_quads(w, h, time);
 
-        // Build UI with ViewTree
-        let ui = build_ui(&self.settings, self.paused, w, h);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
-
-        let renderer = &mut *frame.renderer;
-
-        // Layout with text measurement
-        #[cfg(feature = "text")]
-        {
-            let text_renderer = renderer
-                .compositor_mut()
-                .text_renderer_mut()
-                .expect("compositor should have text support");
-            tree.compute_layout_with_text(w, h, text_renderer)
-                .expect("layout computation failed");
-        }
-        #[cfg(not(feature = "text"))]
-        tree.compute_layout(w, h)
-            .expect("layout computation failed");
-
-        let ui_quads = tree.generate_quads();
-
-        #[cfg(feature = "text")]
-        {
-            let positioned_text = tree.generate_positioned_text(None);
-            renderer
-                .compositor_mut()
-                .queue_positioned_text(positioned_text.to_vec());
-        }
-
-        // Combine background and UI quads
-        let mut all_quads = background_quads;
-        all_quads.extend(ui_quads);
-
-        #[cfg(feature = "text")]
-        if self.show_help {
-            push_help_overlay(&mut all_quads, renderer, w, h);
-        }
-
-        // Render frame
         let clear_color = wgpu::Color {
             r: 0.08,
             g: 0.08,
@@ -1018,28 +923,16 @@ impl App for SquircleApp {
             a: 1.0,
         };
 
-        renderer
+        let cursor = CursorPosition::at(self.cursor_pos.0, self.cursor_pos.1);
+        let mut render_frame = frame
+            .renderer
             .frame(clear_color, time)?
-            .quads(&all_quads)
-            .present()?;
-
-        // Track frame time
-        let frame_time = frame_start.elapsed().as_secs_f64();
-        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-            self.frame_times.pop_front();
+            .cursor(&cursor)
+            .quads(&background_quads);
+        if let Some(tree) = self.tree.as_mut() {
+            render_frame = render_frame.animated_view_tree(tree);
         }
-        self.frame_times.push_back(frame_time);
-        self.frame_count += 1;
-
-        // Print FPS periodically
-        if self.frame_count.is_multiple_of(300) {
-            println!(
-                "FPS: {:.1} | {} | Smoothing: {:.2}",
-                self.avg_fps(),
-                self.settings.displacement_name(),
-                self.settings.corner_smoothing,
-            );
-        }
+        render_frame.present()?;
 
         Ok(())
     }

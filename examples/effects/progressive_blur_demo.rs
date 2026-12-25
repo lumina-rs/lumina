@@ -29,7 +29,7 @@
 use lumina::api::{BlurRamp, Filter};
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
-use lumina::{AlignItems, Color, Radius, Space, TextTier, View, ViewTree};
+use lumina::{AlignItems, Color, JustifyContent, Radius, Space, TextTier, View, ViewTree};
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -69,8 +69,7 @@ fn content(theme: &Theme) -> View {
             .background(Color::srgba(0.16, 0.16, 0.22, 1.0))
             .corner_radius(Radius::Xl)
             .column()
-            // The stripes below are `CONTENT - 24.0` wide: they fill this inset.
-            .padding(Space::Px(12.0))
+            .padding(Space::Md)
             .gap(Space::Md)
     });
     let lines = [
@@ -82,7 +81,7 @@ fn content(theme: &Theme) -> View {
     for (i, line) in lines.iter().enumerate() {
         column = column
             .child(View::new().with_style(move |s| {
-                s.width(CONTENT - 24.0)
+                s.width_percent(100.0)
                     .height(10.0)
                     .corner_radius(Radius::Full)
                     .background(theme.stripes[i])
@@ -101,12 +100,13 @@ fn card(theme: &Theme, label: &str, body: View) -> View {
     View::new()
         .with_style(|s| {
             s.background(theme.card)
-                .corner_radius(Radius::Px(16.0))
+                .corner_radius(Radius::Xl)
                 .padding(Space::Lg)
                 .column()
-                .gap(Space::Lg)
+                .gap(Space::Md)
                 .flex_grow(1.0)
                 .align(AlignItems::Center)
+                .justify(JustifyContent::Center)
         })
         .child(
             View::new()
@@ -164,51 +164,67 @@ fn fold_ramp(t: f32) -> BlurRamp {
 }
 
 fn build_ui(theme: &Theme, t: f32) -> View {
-    View::new()
-        .with_style(|s| {
-            s.background(theme.bg)
-                .padding(Space::Xl)
-                .row()
-                .gap(Space::Lg)
-                .align(AlignItems::Stretch)
-                .flex_grow(1.0)
-        })
+    let cards = View::new()
+        .with_style(|s| s.row().gap(Space::Lg).align(AlignItems::Stretch))
         .child(card(
             theme,
-            "Content ramp — filter, vertical()",
+            "Vertical Content Fade",
             content_ramp(theme, BlurRamp::vertical()),
         ))
         .child(card(
             theme,
-            "Fold line — linear(), animated",
+            "Sweeping Fold Wipe",
             content_ramp(theme, fold_ramp(t)),
         ))
         .child(card(
             theme,
-            "Focus ring — radial()",
+            "Radial Focus Ring",
             content_ramp(theme, BlurRamp::radial([0.5, 0.5], 0.15, 0.7)),
         ))
         .child(card(
             theme,
-            "Toolbar — backdrop_ramp()",
+            "Backdrop Scrim Toolbar",
             toolbar_over_content(theme),
-        ))
+        ));
+
+    View::new()
+        .with_style(|s| {
+            s.width_percent(100.0)
+                .height_percent(100.0)
+                .background(theme.bg)
+                .padding(Space::Xl)
+                .align(AlignItems::Center)
+                .justify(JustifyContent::Center)
+        })
+        .child(cards)
 }
 
 struct ProgressiveBlurApp {
     theme: Theme,
     elapsed: f32,
+    tree: Option<ViewTree>,
 }
 
 impl App for ProgressiveBlurApp {
-    fn on_ready(&mut self, _renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut lumina::Renderer) -> Result<(), RenderError> {
         println!("Lumina v{} - Progressive Blur Demo", lumina::VERSION);
         println!("Press Q or Escape to quit");
+        let ui = build_ui(&self.theme, self.elapsed);
+        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+        let (w, h) = renderer.size();
+        renderer
+            .layout_view_tree(&mut tree, w, h, 0.0)
+            .expect("layout failed");
+        self.tree = Some(tree);
         Ok(())
     }
 
     fn is_animating(&self) -> bool {
         true
+    }
+
+    fn view_tree(&self) -> Option<&ViewTree> {
+        self.tree.as_ref()
     }
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
@@ -223,22 +239,25 @@ impl App for ProgressiveBlurApp {
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
         self.elapsed += frame.dt;
         let ui = build_ui(&self.theme, self.elapsed);
-        let mut tree = ViewTree::new(ui).expect("failed to create view tree");
+        let tree = self
+            .tree
+            .get_or_insert_with(|| ViewTree::new(build_ui(&self.theme, 0.0)).expect("tree"));
+        let _ = tree.set_root(ui);
         frame
             .renderer
-            .layout_view_tree(&mut tree, frame.width, frame.height, frame.dt)
+            .layout_view_tree(tree, frame.width, frame.height, frame.dt)
             .expect("layout failed");
 
         let clear = wgpu::Color {
-            r: 0.07,
-            g: 0.07,
-            b: 0.10,
+            r: f64::from(self.theme.bg.linear_r()),
+            g: f64::from(self.theme.bg.linear_g()),
+            b: f64::from(self.theme.bg.linear_b()),
             a: 1.0,
         };
         frame
             .renderer
             .frame(clear, frame.time)?
-            .animated_view_tree(&mut tree)
+            .animated_view_tree(tree)
             .present()?;
         Ok(())
     }
@@ -247,10 +266,11 @@ impl App for ProgressiveBlurApp {
 fn main() {
     tracing_subscriber::fmt::init();
     AppLoop::new("Lumina - Progressive Blur")
-        .size(1180, 420)
+        .size(1180, 440)
         .run(ProgressiveBlurApp {
             theme: Theme::dark(),
             elapsed: 0.0,
+            tree: None,
         })
         .expect("event loop failed");
 }

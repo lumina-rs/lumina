@@ -22,69 +22,39 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::VecDeque;
-use std::time::Instant;
-
 use lumina::Quad;
-#[cfg(feature = "text")]
-use lumina::RenderLayer;
 use lumina::Renderer;
 use lumina::app_loop::{App, AppLoop, EventCx, FrameCx};
 use lumina::backend::RenderError;
 
-// ViewTree is always used for foreground rendering, inspector is optional
 use lumina::{
-    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Radius, Space, View, ViewTree,
+    AlignItems, Color, Dimension, FlexDirection, JustifyContent, Radius, Space, TextTier, View,
+    ViewTree,
 };
 
 use winit::event::WindowEvent;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-const FPS_SAMPLE_COUNT: usize = 120;
-
 struct BackdropApp {
-    frame_times: VecDeque<f64>,
-    frame_count: u64,
     blur_radius: f32,
     blur_enabled: bool,
-    /// ViewTree is the single source of truth for foreground panel layout.
-    /// This is used both for rendering (via generate_quads()) and for inspector hit-testing.
     view_tree: Option<ViewTree>,
 }
 
 impl BackdropApp {
     fn new() -> Self {
         Self {
-            frame_times: VecDeque::with_capacity(FPS_SAMPLE_COUNT),
-            frame_count: 0,
             blur_radius: 16.0,
             blur_enabled: true,
             view_tree: None,
         }
     }
 
-    fn avg_fps(&self) -> f64 {
-        if self.frame_times.is_empty() {
-            return 0.0;
-        }
-        let avg_frame_time: f64 =
-            self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64;
-        if avg_frame_time > 0.0 {
-            1.0 / avg_frame_time
-        } else {
-            0.0
-        }
-    }
-
     /// Rebuilds the ViewTree with current blur settings.
-    fn rebuild_view_tree(&mut self, renderer: &Renderer) {
+    fn rebuild_view_tree(&mut self, renderer: &mut Renderer) {
         let (w, h) = renderer.size();
-        let blur = if self.blur_enabled {
-            self.blur_radius
-        } else {
-            0.0
-        };
-        self.view_tree = Some(create_panel_view_tree(w, h, blur));
+        let tree = create_panel_view_tree(renderer, w, h, self.blur_enabled, self.blur_radius);
+        self.view_tree = Some(tree);
     }
 }
 
@@ -151,15 +121,18 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     (r + m, g + m, b + m)
 }
 
-/// Creates the ViewTree for foreground panels.
-///
-/// When `blur_radius > 0`, the central panel will have backdrop blur enabled,
-/// which causes the Renderer's auto-detection to blur the background behind it.
-fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree {
+/// Creates the ViewTree for foreground panels, status badge, and bottom HUD.
+fn create_panel_view_tree(
+    renderer: &mut Renderer,
+    width: f32,
+    height: f32,
+    blur_enabled: bool,
+    blur_radius: f32,
+) -> ViewTree {
+    let active_blur = if blur_enabled { blur_radius } else { 0.0 };
     let panel_width = 400.0;
     let panel_height = 300.0;
 
-    // Inner content panels using proper flexbox layout
     let inner_views: Vec<View> = (0..3)
         .map(|i| {
             View::new()
@@ -173,7 +146,6 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
         })
         .collect();
 
-    // Central panel with flexbox layout and optional backdrop blur
     let central_panel = View::new()
         .with_style(|mut s| {
             s.background = Color::srgba(1.0, 1.0, 1.0, 0.15);
@@ -181,44 +153,73 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
             s.height = Dimension::Px(panel_height);
             let bc = Color::srgba(1.0, 1.0, 1.0, 0.3);
             s.flex_direction = FlexDirection::Column;
-            // Enable backdrop blur when blur_radius > 0
-            if blur_radius > 0.0 {
+            if active_blur > 0.0 {
                 s.backdrop = true;
-                s.backdrop_blur = blur_radius;
+                s.backdrop_blur = active_blur;
             }
             s.border(1.0, bc)
                 .padding(Space::Xxl)
                 .gap(Space::Xl)
-                .corner_radius(Radius::Px(24.0))
+                .corner_radius(Radius::Xl)
         })
         .label("Central Panel")
         .children(inner_views);
 
-    // Status indicator - absolutely positioned, reflects blur_enabled state
-    let blur_on = blur_radius > 0.0;
+    let badge_label = if blur_enabled {
+        format!("Blur: {:.0} px", blur_radius)
+    } else {
+        "Blur: Off".to_string()
+    };
+
     let status_indicator = View::new()
         .with_style(|mut s| {
-            s.width = Dimension::Px(136.0);
-            s.height = Dimension::Px(40.0);
-            s.background = if blur_on {
-                Color::srgba(0.2, 0.8, 0.4, 0.9)
+            s.background = if blur_enabled {
+                Color::srgba(0.18, 0.62, 0.36, 0.92)
             } else {
-                Color::srgba(0.6, 0.25, 0.28, 0.9)
+                Color::srgba(0.58, 0.22, 0.26, 0.92)
             };
-            let bc = if blur_on {
-                Color::srgba(0.4, 1.0, 0.6, 1.0)
+            let bc = if blur_enabled {
+                Color::srgba(0.4, 0.95, 0.6, 0.9)
             } else {
-                Color::srgba(0.9, 0.45, 0.48, 1.0)
+                Color::srgba(0.95, 0.45, 0.48, 0.9)
             };
             s.absolute()
                 .top(20.0)
                 .right(20.0)
-                .border(2.0, bc)
+                .padding_vh(Space::Sm, Space::Lg)
+                .border(1.5, bc)
                 .corner_radius(Radius::Lg)
         })
-        .label("Status Indicator");
+        .label("Status Indicator")
+        .child(
+            View::new()
+                .text(badge_label)
+                .text_tier(TextTier::Callout)
+                .text_color(Color::WHITE),
+        );
 
-    // Root view centers its children
+    let hud_line = format!(
+        "Blur: {} ({:.0} px)  |  Space: Toggle  |  Up/Down: Radius  |  F12: Inspector  |  Q/Esc: Quit",
+        if blur_enabled { "On" } else { "Off" },
+        blur_radius,
+    );
+    let hud_bar = View::new()
+        .with_style(|s| {
+            s.absolute()
+                .bottom(20.0)
+                .padding_vh(Space::Sm, Space::Lg)
+                .background(Color::srgba(0.06, 0.08, 0.12, 0.86))
+                .corner_radius(Radius::Lg)
+                .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.16))
+        })
+        .label("Controls HUD")
+        .child(
+            View::new()
+                .text(hud_line)
+                .text_tier(TextTier::Footnote)
+                .text_color(Color::srgba(0.90, 0.94, 1.0, 0.95)),
+        );
+
     let root = View::new()
         .label("Root")
         .with_style(|mut s| {
@@ -229,10 +230,13 @@ fn create_panel_view_tree(width: f32, height: f32, blur_radius: f32) -> ViewTree
             s
         })
         .child(central_panel)
-        .child(status_indicator);
+        .child(status_indicator)
+        .child(hud_bar);
 
     let mut tree = ViewTree::new(root).expect("failed to create view tree");
-    tree.compute_layout(width, height).unwrap();
+    renderer
+        .layout_view_tree(&mut tree, width, height, 0.0)
+        .expect("layout failed");
     tree
 }
 
@@ -325,74 +329,10 @@ impl App for BackdropApp {
     }
 
     fn render(&mut self, frame: &mut FrameCx) -> Result<(), RenderError> {
-        let frame_start = Instant::now();
-
-        // Paced time: frozen while the window is hidden, so the background
-        // resumes in place on reveal.
         let time = frame.time;
         let (width, height) = (frame.width, frame.height);
 
-        // Background: procedural animated content.
         let background = create_background_instances(width, height, time);
-
-        // Foreground: static panels from the ViewTree (backdrop blur in style).
-        let foreground = self
-            .view_tree
-            .as_ref()
-            .map(|tree| tree.generate_quads())
-            .unwrap_or_default();
-
-        // Combine background and foreground — auto-backdrop detection sees
-        // the backdrop flag on foreground quads and applies blur.
-        #[cfg_attr(not(feature = "text"), allow(unused_mut))]
-        let mut all_quads: Vec<_> = background.into_iter().chain(foreground).collect();
-
-        #[cfg(feature = "text")]
-        {
-            // Status badge label (top-right)
-            let badge_label = if self.blur_enabled {
-                format!("Blur: {:.0}px", self.blur_radius)
-            } else {
-                "Blur: OFF".to_string()
-            };
-            frame
-                .renderer
-                .text(&badge_label)
-                .at(width - 140.0, 31.0)
-                .size(14.0)
-                .color(Color::WHITE)
-                .layer(RenderLayer::Overlay)
-                .queue();
-
-            // Bottom HUD bar with current state and controls
-            let hud_w = (width - 40.0).min(760.0);
-            let hud_h = 40.0;
-            let hud_x = (width - hud_w) / 2.0;
-            let hud_y = (height - hud_h - 20.0).max(20.0);
-            all_quads.push(
-                Quad::new()
-                    .at(hud_x, hud_y)
-                    .size(hud_w, hud_h)
-                    .color(Color::srgba(0.06, 0.08, 0.12, 0.84))
-                    .corner_radius(10.0)
-                    .border(1.0, Color::srgba(1.0, 1.0, 1.0, 0.16))
-                    .layer(RenderLayer::Overlay),
-            );
-            let hud_line = format!(
-                "Blur: {} ({:.0}px)  |  Space: Blur | Up/Down: Radius | F12: Inspector (devtools) | Q/Esc: Quit",
-                if self.blur_enabled { "ON" } else { "OFF" },
-                self.blur_radius,
-            );
-            frame
-                .renderer
-                .text(&hud_line)
-                .at(hud_x + 16.0, hud_y + 12.0)
-                .size(12.5)
-                .color(Color::srgba(0.9, 0.94, 1.0, 0.95))
-                .layer(RenderLayer::Overlay)
-                .queue();
-        }
-
         let clear_color = wgpu::Color {
             r: 0.05,
             g: 0.05,
@@ -400,27 +340,12 @@ impl App for BackdropApp {
             a: 1.0,
         };
 
-        frame
-            .renderer
-            .frame(clear_color, time)?
-            .quads(&all_quads)
-            .present()?;
-
-        // Track frame time and print stats periodically.
-        let frame_time = frame_start.elapsed().as_secs_f64();
-        if self.frame_times.len() >= FPS_SAMPLE_COUNT {
-            self.frame_times.pop_front();
+        let mut f = frame.renderer.frame(clear_color, time)?;
+        f = f.quads(&background);
+        if let Some(tree) = self.view_tree.as_mut() {
+            f = f.animated_view_tree(tree);
         }
-        self.frame_times.push_back(frame_time);
-        self.frame_count += 1;
-
-        if self.frame_count.is_multiple_of(120) {
-            println!(
-                "FPS: {:.1} | Backdrop blur: {}",
-                self.avg_fps(),
-                self.blur_enabled
-            );
-        }
+        f.present()?;
 
         Ok(())
     }

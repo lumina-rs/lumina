@@ -38,7 +38,7 @@ fn step_button(label: &str, key: &'static str, count: &Rc<Cell<i32>>, step: i32)
                 .width(160.0)
                 .height(96.0)
                 .background(ACCENT)
-                .corner_radius(Radius::Px(16.0))
+                .corner_radius(Radius::Xl)
                 .center(),
         )
         .pressed_style(StyleOverride::new().background(ACCENT_PRESSED).scale(0.97))
@@ -88,7 +88,7 @@ fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, 
                 .style(
                     Style::new()
                         .background(PANEL)
-                        .corner_radius(Radius::Px(24.0))
+                        .corner_radius(Radius::Xl)
                         .padding(Space::Xxl)
                         .row()
                         .align(AlignItems::Center)

@@ -126,10 +126,71 @@ impl ImeDemo {
             ime_cursor_area: None,
         }
     }
+
+    fn update_cursor_area(&mut self, renderer: &mut Renderer) {
+        let (width, _) = renderer.size();
+        let text_area_width = (width - PADDING * 2.0 - 40.0).max(40.0);
+        let text_origin = [PADDING + 20.0, PADDING + 70.0];
+        let scale = renderer.scale_factor();
+        let is_placeholder = self.text_field.is_empty() && !self.text_field.is_composing();
+
+        let ime_cursor_info = {
+            let text_renderer = renderer.compositor_mut().text_renderer_mut().unwrap();
+            let (buffer, preedit_start, _preedit_end) =
+                if let Some(preedit) = self.text_field.preedit() {
+                    text_renderer.create_buffer_with_preedit_and_width(
+                        self.text_field.text(),
+                        self.text_field.cursor(),
+                        preedit,
+                        FONT_SIZE,
+                        LINE_HEIGHT,
+                        text_area_width,
+                    )
+                } else {
+                    let display = if is_placeholder {
+                        "Type here..."
+                    } else {
+                        self.text_field.text()
+                    };
+                    let buf = text_renderer.create_buffer_with_width(
+                        display,
+                        FONT_SIZE,
+                        LINE_HEIGHT,
+                        text_area_width,
+                    );
+                    (buf, 0, 0)
+                };
+
+            if self.text_field.is_composing() {
+                self.text_field
+                    .preedit_cursor()
+                    .and_then(|c| text_renderer.get_preedit_cursor_pos(&buffer, preedit_start, c))
+            } else {
+                text_renderer.get_cursor_pos(&buffer, self.text_field.cursor())
+            }
+        };
+
+        if let Some((x, y, h)) = ime_cursor_info {
+            let text_x = text_origin[0] + x;
+            let text_y = text_origin[1] + y;
+            self.ime_cursor_area = Some((
+                (text_x * scale) as i32,
+                (text_y * scale) as i32,
+                (h * scale).max(1.0) as u32,
+            ));
+        }
+    }
+
+    fn apply_cursor_area(&self, window: &winit::window::Window) {
+        if let Some((x, y, h)) = self.ime_cursor_area {
+            window.set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(1, h));
+        }
+    }
 }
 
 impl App for ImeDemo {
-    fn on_ready(&mut self, _renderer: &mut Renderer) -> Result<(), RenderError> {
+    fn on_ready(&mut self, renderer: &mut Renderer) -> Result<(), RenderError> {
+        self.update_cursor_area(renderer);
         println!("\n=== IME Demo ===");
         println!("Type text to test IME input.");
         println!("Enable your system IME and type in Japanese/Chinese/Korean.");
@@ -140,10 +201,9 @@ impl App for ImeDemo {
 
     fn on_event(&mut self, event: &WindowEvent, cx: &mut EventCx) {
         if !self.ime_enabled {
-            // Enable IME manually — this demo doesn't use a ViewTree, so
-            // automatic IME management via PlatformOutput isn't available.
             cx.window.set_ime_allowed(true);
             self.ime_enabled = true;
+            self.apply_cursor_area(cx.window);
         }
 
         match event {
@@ -161,11 +221,15 @@ impl App for ImeDemo {
                     }
                     PhysicalKey::Code(KeyCode::Backspace) if !self.text_field.is_composing() => {
                         self.text_field.delete_backward();
+                        self.update_cursor_area(cx.renderer);
+                        self.apply_cursor_area(cx.window);
                         cx.request_frame();
                     }
                     PhysicalKey::Code(KeyCode::Enter) if !self.text_field.is_composing() => {
                         println!("\n[Buffer cleared]");
                         self.text_field.clear();
+                        self.update_cursor_area(cx.renderer);
+                        self.apply_cursor_area(cx.window);
                         cx.request_frame();
                     }
                     _ if !primary_mod => {
@@ -173,9 +237,11 @@ impl App for ImeDemo {
                             for ch in text.chars() {
                                 if !ch.is_control() {
                                     self.text_field.insert_char(ch);
-                                    cx.request_frame();
                                 }
                             }
+                            self.update_cursor_area(cx.renderer);
+                            self.apply_cursor_area(cx.window);
+                            cx.request_frame();
                         }
                     }
                     _ => {}
@@ -183,15 +249,17 @@ impl App for ImeDemo {
             }
             WindowEvent::Ime(ime) => {
                 let event = ImeEvent::from_winit(ime);
-                println!("[IME] {:?}", event);
                 self.text_field.handle_ime(&event);
+                self.update_cursor_area(cx.renderer);
+                self.apply_cursor_area(cx.window);
                 cx.request_frame();
             }
+            WindowEvent::Resized(_) => {
+                self.update_cursor_area(cx.renderer);
+                self.apply_cursor_area(cx.window);
+            }
             WindowEvent::RedrawRequested => {
-                if let Some((x, y, h)) = self.ime_cursor_area {
-                    cx.window
-                        .set_ime_cursor_area(PhysicalPosition::new(x, y), PhysicalSize::new(1, h));
-                }
+                self.apply_cursor_area(cx.window);
             }
             _ => {}
         }
@@ -329,7 +397,7 @@ impl App for ImeDemo {
         // Add preedit underlines to quads
         quads.extend(underline_quads);
 
-        // Phase 2: Prepare text instances using queue_arc and text_resources_mut
+        // Prepare text instances using queue_arc and text_resources_mut
         let main_text_instances = {
             let queue = renderer.queue_arc();
             let (text_renderer, glyph_atlas) =
