@@ -155,7 +155,7 @@ impl EditTextLayout {
             let start = text.len();
             text.push_str(&line.text()[prefix..]);
             let content = start..text.len();
-            text.push_str(line.ending().as_str());
+            text.push_str(crate::text::bidi::line_raw_ending_str(line));
             lines.push((content, text.len(), prefix));
         }
 

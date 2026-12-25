@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Unicode bidi paragraph separators in text shaping (`TextRenderer`, `text::bidi`, `EditTextLayout`):**
+  - Split and normalized non-CRLF Unicode `BidiClass::B` paragraph separators (`U+001C..=U+001E`, `U+0085`, `U+2029`) before passing text to `cosmic-text 0.19`'s `Buffer::set_text`, preventing `ShapeLine::build` panics (`assert_eq!(line_rtl, rtl)`) when a string mixes RTL and LTR runs across those separators while preserving exact raw UTF-8 byte offsets for `StyledSpan`s, caret/hit-testing, and accessibility `EditTextLayout`.
+
 ### Changed
 - **Examples curation, WebGPU migration & UI polish:**
   - Consolidated overlapping examples (`vibrant_view_demo` into `vibrancy_demo` with toggleable vibrant text using `TextTier`, `clip_shape_demo` into `alpha_mask_demo`, `optical_materials_demo` into `material_gallery`, and `styled_text_demo` into `text_demo`), retired redundant micro-examples (`render_to_png`, `state_demo`, `per_edge_border_demo`, `displacement_demo`, `vibrant_text_demo`, `examples/rich_text_web`, and pre-built `lumina_dashboard_demo.html`), and migrated per-edge border checks into `tests/visual/css_borders.rs` plus an RTT rounded-clip visual regression test in `tests/visual/overflow_clip_corner_radius.rs`.

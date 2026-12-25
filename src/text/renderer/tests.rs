@@ -3118,3 +3118,140 @@ fn generic_font_families_resolve_and_do_not_inherit_sans_features() {
         "bundled fallback must not produce .notdef glyphs"
     );
 }
+
+#[test]
+fn non_crlf_bidi_paragraph_separators_do_not_panic_on_direction_mismatch() {
+    let mut renderer = TextRenderer::new_bundled();
+
+    // Exact text payload from CI fuzz_text_shaping crash-6f2be209eeed1458bc355f9d44a102155a051718.
+    let fuzz_crash = "80410\u{FFFD}0ا 👯\u{200D}👧 👯\u{200D}\u{FFFD}\u{FFFD}\u{2029}\u{FFFD}\u{FFFD}\u{200D}\u{FFFD}";
+    let buf = renderer.create_buffer_with_width(fuzz_crash, 1.0, 1.0, 1.0);
+    let _ = renderer.get_cursor_pos(&buf, 0);
+    let _ = renderer.get_cursor_pos(&buf, fuzz_crash.len());
+    let _ = renderer.hit_test(&buf, 10.0, 10.0);
+
+    // Every non-CRLF Unicode BidiClass::B separator between RTL and LTR runs.
+    for sep in ['\u{001C}', '\u{001D}', '\u{001E}', '\u{0085}', '\u{2029}'] {
+        let rtl_then_ltr = format!("مرحبا{sep}hello");
+        let ltr_then_rtl = format!("hello{sep}مرحبا");
+        for sample in [&rtl_then_ltr, &ltr_then_rtl] {
+            let b = renderer.create_buffer(sample, 16.0, 20.0);
+            let (_, y0, _) = renderer
+                .get_cursor_pos(&b, 0)
+                .expect("cursor pos at byte 0");
+            let second_line_byte = sample.find(sep).expect("sep") + sep.len_utf8();
+            let (_, y1, _) = renderer
+                .get_cursor_pos(&b, second_line_byte)
+                .expect("cursor pos at second paragraph start");
+            let (_, y_end, _) = renderer
+                .get_cursor_pos(&b, sample.len())
+                .expect("cursor pos at end");
+            assert!(
+                y1 > y0 && (y_end - y1).abs() < 0.01,
+                "expected byte offset after {sep:?} to land on second paragraph (y0={y0}, y1={y1}, y_end={y_end})"
+            );
+
+            // EditTextLayout must reconstruct the exact original raw text and byte offsets.
+            let edit_layout =
+                crate::a11y::text_layout::EditTextLayout::from_buffer(&b, [0.0, 0.0], 1.0, None);
+            assert_eq!(edit_layout.text, *sample);
+
+            // Explicit LTR and RTL overrides plus styled spans across the separator.
+            for dir in [
+                crate::api::ResolvedDirection::Ltr,
+                crate::api::ResolvedDirection::Rtl,
+            ] {
+                let spans = [crate::api::StyledSpan::new(
+                    second_line_byte..sample.len(),
+                    crate::api::SpanStyle::new().underline(),
+                )];
+                let styled = renderer.shape_buffer(
+                    &TextRun::new(sample, 16.0, 20.0)
+                        .direction(dir)
+                        .spans(&spans),
+                );
+                assert!(renderer.get_cursor_pos(&styled, sample.len()).is_some());
+            }
+
+            let mut reusable = renderer.create_buffer("init", 16.0, 20.0);
+            renderer.set_buffer_text(&mut reusable, sample);
+            assert!(
+                renderer.get_cursor_pos(&reusable, sample.len()).is_some(),
+                "set_buffer_text cursor pos missing for {sample:?}"
+            );
+            let reusable_layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+                &reusable,
+                [0.0, 0.0],
+                1.0,
+                None,
+            );
+            assert_eq!(reusable_layout.text, *sample);
+        }
+    }
+}
+
+#[test]
+fn text_shaping_fuzz_adversarial_bidi_and_separator_combinations() {
+    const TOKENS: &[&str] = &[
+        "a",
+        "80410",
+        "ا",
+        "مرحبا",
+        "שלום",
+        " ",
+        "\t",
+        "\n",
+        "\r",
+        "\r\n",
+        "\n\r",
+        "\u{001C}",
+        "\u{001D}",
+        "\u{001E}",
+        "\u{0085}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{200D}",
+        "\u{200E}",
+        "\u{200F}",
+        "\u{202A}",
+        "\u{202B}",
+        "\u{202C}",
+        "\u{2066}",
+        "\u{2067}",
+        "\u{2068}",
+        "\u{2069}",
+        "\u{FFFD}",
+        "👯\u{200D}👧",
+    ];
+
+    let mut renderer = TextRenderer::new_bundled();
+    let mut state: u64 = 0x5EED_F022_B1D1_2029;
+    let mut next_u64 = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state
+    };
+
+    for case in 0..256 {
+        let len = (next_u64() as usize % 18) + 1;
+        let mut s = String::new();
+        for _ in 0..len {
+            let idx = (next_u64() >> 32) as usize % TOKENS.len();
+            s.push_str(TOKENS[idx]);
+        }
+        let font_size = [1.0_f32, 12.0, 16.0, 64.0][case % 4];
+        let line_height = [1.0_f32, 16.0, 24.0, 80.0][(case / 4) % 4];
+        let buf = match case % 3 {
+            0 => renderer.create_buffer(&s, font_size, line_height),
+            1 => renderer.create_buffer_with_width(&s, font_size, line_height, 1.0),
+            _ => renderer.create_buffer_with_width(&s, font_size, line_height, 120.0),
+        };
+        let _ = renderer.get_cursor_pos(&buf, 0);
+        let _ = renderer.get_cursor_pos(&buf, s.len());
+        let _ = renderer.hit_test(&buf, 10.0, 10.0);
+        let layout =
+            crate::a11y::text_layout::EditTextLayout::from_buffer(&buf, [0.0, 0.0], 1.0, None);
+        assert_eq!(layout.text, s, "raw text mismatch on case {case}");
+    }
+}

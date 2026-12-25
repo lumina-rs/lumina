@@ -1814,7 +1814,14 @@ impl TextRenderer {
     /// * `buffer` - The buffer to update
     /// * `text` - The new text content
     pub fn set_buffer_text(&mut self, buffer: &mut Buffer, text: &str) {
-        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        let prepared = super::bidi::prepare_directional_text(text, None);
+        buffer.set_text(
+            prepared.text.as_ref(),
+            &Attrs::new(),
+            Shaping::Advanced,
+            None,
+        );
+        prepared.apply_line_metadata(buffer);
         buffer.shape_until_scroll(&mut self.font_system, false);
         self.record_missing_coverage(buffer);
     }

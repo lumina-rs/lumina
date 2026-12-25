@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use cosmic_text::{Align, Buffer, BufferLine, LayoutGlyph, LayoutRun, LineEnding, LineIter};
+use cosmic_text::{Align, Buffer, BufferLine, LayoutGlyph, LayoutRun};
 
 use crate::api::text_content::{StyledSpan, TextAlign};
 use crate::api::{ResolvedDirection, detect_first_strong_direction};
@@ -38,10 +38,182 @@ const RLM: char = '\u{200F}';
 /// UTF-8 byte length of both `LRM` and `RLM`.
 pub(crate) const DIRECTION_MARK_LEN: usize = 3;
 
+/// Low 2 bits of `BufferLine::metadata` store Lumina's directional prefix tag.
+const LINE_META_PREFIX_MASK: usize = 0b11;
+/// `BufferLine::metadata` bits above `LINE_META_ENDING_SHIFT` optionally record
+/// the original paragraph separator when a line ending was normalized to `'\n'`.
+const LINE_META_ENDING_SHIFT: u32 = 2;
+
 /// `BufferLine::metadata` tag indicating Lumina prepended `U+200E LRM` to the line.
 pub(crate) const LINE_META_PREFIX_LTR: usize = 1;
 /// `BufferLine::metadata` tag indicating Lumina prepended `U+200F RLM` to the line.
 pub(crate) const LINE_META_PREFIX_RTL: usize = 2;
+
+/// Paragraph separator kinds recognized by `LineIter` (`\r`/`\n`) plus the
+/// non-CRLF Unicode `BidiClass::B` separators (`U+001C..=U+001E`, `U+0085`,
+/// `U+2029`).
+///
+/// `cosmic-text 0.19`'s `Buffer::set_text` splits lines only on `\r`/`\n`,
+/// whereas `ShapeLine::build` splits paragraphs via `unicode_bidi::BidiInfo`,
+/// which treats every `BidiClass::B` scalar as a paragraph break and panics
+/// with `assert_eq!(line_rtl, rtl)` whenever a single `BufferLine` contains
+/// multiple paragraphs with differing base directions. Splitting on all
+/// `BidiClass::B` separators before handing text to `Buffer::set_text` makes
+/// that invariant hold for arbitrary UTF-8 while preserving raw byte offsets
+/// via `BufferLine::metadata`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParagraphEnding {
+    None,
+    Lf,
+    CrLf,
+    LfCr,
+    Cr,
+    Fs,
+    Gs,
+    Rs,
+    Nel,
+    Ps,
+}
+
+impl ParagraphEnding {
+    const fn raw_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+            Self::LfCr => "\n\r",
+            Self::Cr => "\r",
+            Self::Fs => "\u{001C}",
+            Self::Gs => "\u{001D}",
+            Self::Rs => "\u{001E}",
+            Self::Nel => "\u{0085}",
+            Self::Ps => "\u{2029}",
+        }
+    }
+
+    const fn raw_len(self) -> usize {
+        self.raw_str().len()
+    }
+
+    /// Non-zero override code stored in `BufferLine::metadata >> LINE_META_ENDING_SHIFT`
+    /// whenever this ending was emitted as `'\n'` to `cosmic-text`.
+    const fn meta_override_code(self) -> usize {
+        match self {
+            Self::None | Self::Lf => 0,
+            Self::CrLf => 1,
+            Self::LfCr => 2,
+            Self::Cr => 3,
+            Self::Fs => 4,
+            Self::Gs => 5,
+            Self::Rs => 6,
+            Self::Nel => 7,
+            Self::Ps => 8,
+        }
+    }
+
+    const fn from_meta_override_code(code: usize) -> Option<&'static str> {
+        match code {
+            1 => Some("\r\n"),
+            2 => Some("\n\r"),
+            3 => Some("\r"),
+            4 => Some("\u{001C}"),
+            5 => Some("\u{001D}"),
+            6 => Some("\u{001E}"),
+            7 => Some("\u{0085}"),
+            8 => Some("\u{2029}"),
+            _ => None,
+        }
+    }
+}
+
+/// Returns `true` for Unicode `BidiClass::B` paragraph separators that
+/// `cosmic_text::LineIter` does not split on.
+#[inline]
+const fn is_non_crlf_bidi_paragraph_sep(c: char) -> bool {
+    matches!(
+        c,
+        '\u{001C}' | '\u{001D}' | '\u{001E}' | '\u{0085}' | '\u{2029}'
+    )
+}
+
+#[inline]
+fn has_non_crlf_bidi_paragraph_sep(text: &str) -> bool {
+    if text.is_ascii() {
+        text.bytes().any(|b| matches!(b, 0x1C..=0x1E))
+    } else {
+        text.chars().any(is_non_crlf_bidi_paragraph_sep)
+    }
+}
+
+/// Splits `text` on `\r\n`, `\n\r`, `\n`, `\r`, and every non-CRLF Unicode
+/// `BidiClass::B` paragraph separator (`U+001C..=U+001E`, `U+0085`, `U+2029`).
+struct ParagraphLineIter<'a> {
+    string: &'a str,
+    start: usize,
+}
+
+impl<'a> ParagraphLineIter<'a> {
+    const fn new(string: &'a str) -> Self {
+        Self { string, start: 0 }
+    }
+}
+
+impl Iterator for ParagraphLineIter<'_> {
+    type Item = (Range<usize>, ParagraphEnding);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let start = self.start;
+        let rest = &self.string[start..];
+        let sep_rel = rest.find(|c: char| {
+            matches!(
+                c,
+                '\r' | '\n' | '\u{001C}' | '\u{001D}' | '\u{001E}' | '\u{0085}' | '\u{2029}'
+            )
+        });
+        match sep_rel {
+            Some(i) => {
+                let end = start + i;
+                let after = &self.string[end..];
+                let ending = if after.starts_with("\r\n") {
+                    ParagraphEnding::CrLf
+                } else if after.starts_with("\n\r") {
+                    ParagraphEnding::LfCr
+                } else if after.starts_with('\n') {
+                    ParagraphEnding::Lf
+                } else if after.starts_with('\r') {
+                    ParagraphEnding::Cr
+                } else if after.starts_with('\u{001C}') {
+                    ParagraphEnding::Fs
+                } else if after.starts_with('\u{001D}') {
+                    ParagraphEnding::Gs
+                } else if after.starts_with('\u{001E}') {
+                    ParagraphEnding::Rs
+                } else if after.starts_with('\u{0085}') {
+                    ParagraphEnding::Nel
+                } else {
+                    ParagraphEnding::Ps
+                };
+                self.start = end + ending.raw_len();
+                Some((start..end, ending))
+            }
+            None => {
+                if self.start < self.string.len() {
+                    self.start = self.string.len();
+                    Some((start..self.string.len(), ParagraphEnding::None))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+const fn encode_line_metadata(prefix_tag: usize, ending_override_code: usize) -> Option<usize> {
+    let combined =
+        (prefix_tag & LINE_META_PREFIX_MASK) | (ending_override_code << LINE_META_ENDING_SHIFT);
+    if combined == 0 { None } else { Some(combined) }
+}
 
 /// Resolves logical [`TextAlign`] against a view's [`ResolvedDirection`] to a
 /// physical `cosmic_text::Align` (`Left`, `Center`, or `Right`).
@@ -61,7 +233,7 @@ pub(crate) fn physical_cosmic_align(align: TextAlign, direction: ResolvedDirecti
 /// Number of injected directional-prefix bytes at the start of `line` (`0` or `3`).
 #[inline]
 pub(crate) fn line_prefix_bytes(line: &BufferLine) -> usize {
-    match line.metadata() {
+    match line.metadata().map(|m| m & LINE_META_PREFIX_MASK) {
         Some(LINE_META_PREFIX_LTR | LINE_META_PREFIX_RTL) => DIRECTION_MARK_LEN,
         _ => 0,
     }
@@ -70,11 +242,24 @@ pub(crate) fn line_prefix_bytes(line: &BufferLine) -> usize {
 /// Explicit direction forced on `line` via an injected prefix, if any.
 #[inline]
 pub(crate) fn line_forced_direction(line: &BufferLine) -> Option<ResolvedDirection> {
-    match line.metadata() {
+    match line.metadata().map(|m| m & LINE_META_PREFIX_MASK) {
         Some(LINE_META_PREFIX_LTR) => Some(ResolvedDirection::Ltr),
         Some(LINE_META_PREFIX_RTL) => Some(ResolvedDirection::Rtl),
         _ => None,
     }
+}
+
+/// Original raw line ending string for `line`, recovering any non-CRLF Unicode
+/// `BidiClass::B` separator or `\r`-bearing ending that was normalized to `'\n'`
+/// before shaping.
+#[inline]
+pub(crate) fn line_raw_ending_str(line: &BufferLine) -> &'static str {
+    if let Some(meta) = line.metadata()
+        && let Some(raw) = ParagraphEnding::from_meta_override_code(meta >> LINE_META_ENDING_SHIFT)
+    {
+        return raw;
+    }
+    line.ending().as_str()
 }
 
 /// Returns `true` when `glyph` represents the invisible directional prefix mark
@@ -154,39 +339,43 @@ pub(crate) fn empty_line_cursor_x(buffer: &Buffer, line_i: usize, inv_scale: f32
 
 /// Computes the raw (prefix-stripped) absolute UTF-8 byte offset of each logical
 /// line in `buffer` plus the total raw byte length, counting each line's actual
-/// line ending (`\n`, `\r\n`, `\r`, `\n\r`, or none).
+/// raw paragraph separator (`\n`, `\r\n`, `\r`, `\n\r`, `\u{001C..=001E}`,
+/// `\u{0085}`, `\u{2029}`, or none).
 pub(crate) fn raw_line_byte_offsets(buffer: &Buffer) -> (Vec<usize>, usize) {
     let mut offsets = Vec::with_capacity(buffer.lines.len());
     let mut cumulative = 0usize;
     for line in &buffer.lines {
         offsets.push(cumulative);
         let raw_len = line.text().len().saturating_sub(line_prefix_bytes(line));
-        cumulative += raw_len + line.ending().as_str().len();
+        cumulative += raw_len + line_raw_ending_str(line).len();
     }
     (offsets, cumulative)
 }
 
-/// Line-mapping metadata for remapping raw `StyledSpan` byte ranges into a
-/// direction-prefixed buffer string.
+/// Per-line raw-to-shaped byte mapping for remapping raw `StyledSpan` ranges
+/// across injected directional marks and normalized paragraph separators.
 #[derive(Debug, Clone, Copy)]
-struct LinePrefixEntry {
+struct LineOffsetEntry {
     /// Start byte of this line in the raw input text.
     raw_start: usize,
-    /// Cumulative prefix bytes inserted strictly before this line's own prefix.
-    prefix_before: usize,
-    /// Cumulative prefix bytes inserted up to and including this line's prefix.
-    prefix_after: usize,
+    /// End byte of this line's content (excluding its paragraph separator) in raw text.
+    raw_content_end: usize,
+    /// Start byte of this line in the shaped text, strictly before its optional prefix.
+    shaped_before_prefix: usize,
+    /// Start byte of this line's content in the shaped text, after its optional prefix.
+    shaped_content_start: usize,
 }
 
-/// Input text prepared for shaping with optional per-line directional marks.
+/// Input text prepared for shaping with optional per-line directional marks and
+/// normalized non-CRLF `BidiClass::B` paragraph separators.
 pub(crate) struct PreparedDirectionalText<'a> {
     /// Text to hand to `cosmic-text` (`Cow::Borrowed` on the zero-allocation fast path).
     pub(crate) text: Cow<'a, str>,
-    /// Per-`BufferLine` metadata tags (`None` when the line was not prefixed).
-    /// Empty when no line in the buffer needed a prefix.
+    /// Per-`BufferLine` metadata tags (`None` when neither prefixed nor ending-overridden).
+    /// Empty when no line in the buffer needed metadata.
     line_tags: Vec<Option<usize>>,
-    /// Per-line raw-to-shaped byte offset entries (populated iff `!line_tags.is_empty()`).
-    entries: Vec<LinePrefixEntry>,
+    /// Per-line raw-to-shaped byte offset entries (populated iff text was rewritten).
+    entries: Vec<LineOffsetEntry>,
 }
 
 impl<'a> PreparedDirectionalText<'a> {
@@ -199,7 +388,7 @@ impl<'a> PreparedDirectionalText<'a> {
         }
     }
 
-    /// Writes Lumina's per-line directional prefix tags onto `buffer.lines`.
+    /// Writes Lumina's per-line directional prefix and raw-ending metadata onto `buffer.lines`.
     pub(crate) fn apply_line_metadata(&self, buffer: &mut Buffer) {
         if self.line_tags.is_empty() {
             return;
@@ -212,30 +401,41 @@ impl<'a> PreparedDirectionalText<'a> {
     }
 
     /// Maps raw byte-range [`StyledSpan`]s into the prepared text's byte space.
-    /// Zero-allocation passthrough when no directional prefix was injected.
+    /// Zero-allocation passthrough when the input text was not rewritten.
     pub(crate) fn remap_spans<'s>(&self, spans: &'s [StyledSpan]) -> Cow<'s, [StyledSpan]> {
         if self.entries.is_empty() || spans.is_empty() {
             return Cow::Borrowed(spans);
         }
         let remapped = spans
             .iter()
-            .map(|span| StyledSpan {
-                range: self.remap_start(span.range.start)..self.remap_end(span.range.end),
-                style: span.style.clone(),
+            .map(|span| {
+                let start = self.remap_start(span.range.start);
+                let end = if span.range.is_empty() {
+                    start
+                } else {
+                    self.remap_end(span.range.end).max(start)
+                };
+                StyledSpan {
+                    range: start..end,
+                    style: span.style.clone(),
+                }
             })
             .collect();
         Cow::Owned(remapped)
     }
 
     fn remap_start(&self, raw_offset: usize) -> usize {
-        // Find the last line whose raw_start <= raw_offset; its content starts
-        // after its own directional prefix (`prefix_after`).
         let idx = self
             .entries
             .partition_point(|entry| entry.raw_start <= raw_offset)
             .saturating_sub(1);
-        let shift = self.entries.get(idx).map_or(0, |entry| entry.prefix_after);
-        raw_offset + shift
+        let Some(entry) = self.entries.get(idx) else {
+            return raw_offset;
+        };
+        let within_line = raw_offset
+            .saturating_sub(entry.raw_start)
+            .min(entry.raw_content_end.saturating_sub(entry.raw_start));
+        entry.shaped_content_start + within_line
     }
 
     fn remap_end(&self, raw_offset: usize) -> usize {
@@ -247,14 +447,16 @@ impl<'a> PreparedDirectionalText<'a> {
         if let Some(entry) = self.entries.get(idx)
             && entry.raw_start == raw_offset
         {
-            return raw_offset + entry.prefix_before;
+            return entry.shaped_before_prefix;
         }
         let prev_idx = idx.saturating_sub(1);
-        let shift = self
-            .entries
-            .get(prev_idx)
-            .map_or(0, |entry| entry.prefix_after);
-        raw_offset + shift
+        let Some(entry) = self.entries.get(prev_idx) else {
+            return raw_offset;
+        };
+        let within_line = raw_offset
+            .saturating_sub(entry.raw_start)
+            .min(entry.raw_content_end.saturating_sub(entry.raw_start));
+        entry.shaped_content_start + within_line
     }
 }
 
@@ -281,80 +483,105 @@ pub(crate) fn effective_shaping_direction(
         return None;
     }
     let mut had_any = false;
-    let mut last_ending = LineEnding::None;
-    for (range, ending) in LineIter::new(text) {
+    let mut last_ending = ParagraphEnding::None;
+    for (range, ending) in ParagraphLineIter::new(text) {
         had_any = true;
         last_ending = ending;
         if line_needs_prefix(&text[range], target) {
             return Some(target);
         }
     }
-    if (!had_any || last_ending != LineEnding::None) && line_needs_prefix("", target) {
+    if (!had_any || last_ending != ParagraphEnding::None) && line_needs_prefix("", target) {
         return Some(target);
     }
     None
 }
 
-/// Prepares `text` for shaping under an optional explicit paragraph `direction`.
+/// Prepares `text` for shaping under an optional explicit paragraph `direction`,
+/// normalizing any non-CRLF Unicode `BidiClass::B` paragraph separators so
+/// `cosmic-text 0.19` never receives multiple bidi paragraphs inside one
+/// `BufferLine`.
 ///
 /// Matches `cosmic-text`'s `LineIter` + trailing-empty-line splitting 1-to-1 so
-/// `apply_line_metadata` tags the exact `BufferLine`s that received a mark.
+/// `apply_line_metadata` tags the exact `BufferLine`s that received a mark or
+/// normalized separator.
 pub(crate) fn prepare_directional_text<'a>(
     text: &'a str,
     direction: Option<ResolvedDirection>,
 ) -> PreparedDirectionalText<'a> {
-    let Some(target) = direction else {
-        return PreparedDirectionalText::borrowed(text);
-    };
-
-    // Fast path: pure ASCII text in LTR can never have an RTL first strong char.
-    if target == ResolvedDirection::Ltr && text.is_ascii() {
+    let has_non_crlf_sep = has_non_crlf_bidi_paragraph_sep(text);
+    if !has_non_crlf_sep
+        && (direction.is_none() || (direction == Some(ResolvedDirection::Ltr) && text.is_ascii()))
+    {
         return PreparedDirectionalText::borrowed(text);
     }
 
-    // Collect logical lines matching `cosmic_text::Buffer::set_text_impl`.
-    let mut raw_lines: Vec<(Range<usize>, LineEnding)> = LineIter::new(text).collect();
+    // Collect logical paragraphs matching `cosmic_text::Buffer::set_text_impl`
+    // plus non-CRLF `BidiClass::B` separators.
+    let mut raw_lines: Vec<(Range<usize>, ParagraphEnding)> =
+        ParagraphLineIter::new(text).collect();
     let needs_trailing_empty = raw_lines
         .last()
-        .is_none_or(|(_, ending)| *ending != LineEnding::None);
+        .is_none_or(|(_, ending)| *ending != ParagraphEnding::None);
     if needs_trailing_empty {
-        raw_lines.push((text.len()..text.len(), LineEnding::None));
+        raw_lines.push((text.len()..text.len(), ParagraphEnding::None));
     }
 
-    let any_needs_prefix = raw_lines
-        .iter()
-        .any(|(range, _)| line_needs_prefix(&text[range.clone()], target));
-    if !any_needs_prefix {
+    let any_needs_prefix = direction.is_some_and(|target| {
+        raw_lines
+            .iter()
+            .any(|(range, _)| line_needs_prefix(&text[range.clone()], target))
+    });
+    if !has_non_crlf_sep && !any_needs_prefix {
         return PreparedDirectionalText::borrowed(text);
     }
-
-    let (mark, tag) = match target {
-        ResolvedDirection::Ltr => (LRM, LINE_META_PREFIX_LTR),
-        ResolvedDirection::Rtl => (RLM, LINE_META_PREFIX_RTL),
-    };
 
     let mut out = String::with_capacity(text.len() + raw_lines.len() * DIRECTION_MARK_LEN);
     let mut line_tags = Vec::with_capacity(raw_lines.len());
     let mut entries = Vec::with_capacity(raw_lines.len());
-    let mut cumulative_prefix = 0usize;
 
     for (range, ending) in raw_lines {
         let line_slice = &text[range.clone()];
-        let prefix_before = cumulative_prefix;
-        if line_needs_prefix(line_slice, target) {
-            out.push(mark);
-            cumulative_prefix += DIRECTION_MARK_LEN;
-            line_tags.push(Some(tag));
+        let shaped_before_prefix = out.len();
+        let prefix_tag = if let Some(target) = direction
+            && line_needs_prefix(line_slice, target)
+        {
+            match target {
+                ResolvedDirection::Ltr => {
+                    out.push(LRM);
+                    LINE_META_PREFIX_LTR
+                }
+                ResolvedDirection::Rtl => {
+                    out.push(RLM);
+                    LINE_META_PREFIX_RTL
+                }
+            }
         } else {
-            line_tags.push(None);
-        }
-        entries.push(LinePrefixEntry {
+            0
+        };
+        let shaped_content_start = out.len();
+        entries.push(LineOffsetEntry {
             raw_start: range.start,
-            prefix_before,
-            prefix_after: cumulative_prefix,
+            raw_content_end: range.end,
+            shaped_before_prefix,
+            shaped_content_start,
         });
         out.push_str(line_slice);
-        out.push_str(ending.as_str());
+
+        // When normalizing non-CRLF `BidiClass::B` separators, emit every
+        // non-empty ending as `'\n'` so a normalized separator adjacent to
+        // `'\r'` cannot accidentally merge into `"\r\n"` or `"\n\r"` inside
+        // `cosmic_text::LineIter`.
+        let ending_override = if has_non_crlf_sep {
+            if ending != ParagraphEnding::None {
+                out.push('\n');
+            }
+            ending.meta_override_code()
+        } else {
+            out.push_str(ending.raw_str());
+            0
+        };
+        line_tags.push(encode_line_metadata(prefix_tag, ending_override));
     }
 
     PreparedDirectionalText {
@@ -648,5 +875,100 @@ mod tests {
         let prepared = prepare_directional_text("مرحبا\n", Some(ResolvedDirection::Rtl));
         assert_eq!(prepared.text.as_ref(), "مرحبا\n\u{200F}");
         assert_eq!(prepared.line_tags, vec![None, Some(LINE_META_PREFIX_RTL)]);
+    }
+
+    #[test]
+    fn non_crlf_bidi_paragraph_sep_matches_unicode_bidi_table_exhaustively() {
+        for c in '\u{0}'..=char::MAX {
+            let is_bidi_b = unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::B;
+            let handled = matches!(c, '\n' | '\r') || is_non_crlf_bidi_paragraph_sep(c);
+            assert_eq!(
+                is_bidi_b, handled,
+                "BidiClass::B mismatch for scalar U+{:04X}",
+                c as u32
+            );
+        }
+    }
+
+    #[test]
+    fn paragraph_separators_adjacent_to_cr_do_not_merge_and_preserve_raw_endings() {
+        let raw = "a\u{2029}\rb\r\u{2029}c\r\nd\n\re\u{0085}f";
+        let prepared = prepare_directional_text(raw, None);
+        assert_eq!(prepared.text.as_ref(), "a\n\nb\n\nc\nd\ne\nf");
+        assert_eq!(prepared.line_tags.len(), 8);
+
+        let mut buffer = Buffer::new_empty(cosmic_text::Metrics::new(16.0, 20.0));
+        buffer.set_text(
+            prepared.text.as_ref(),
+            &cosmic_text::Attrs::new(),
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+        prepared.apply_line_metadata(&mut buffer);
+        assert_eq!(buffer.lines.len(), 8);
+
+        let mut reconstructed = String::new();
+        for line in &buffer.lines {
+            reconstructed.push_str(line.text());
+            reconstructed.push_str(line_raw_ending_str(line));
+        }
+        assert_eq!(reconstructed, raw);
+
+        let (offsets, total) = raw_line_byte_offsets(&buffer);
+        assert_eq!(total, raw.len());
+        assert_eq!(offsets[0], 0);
+        assert_eq!(offsets[1], "a\u{2029}".len());
+        assert_eq!(offsets[2], "a\u{2029}\r".len());
+        assert_eq!(offsets[3], "a\u{2029}\rb\r".len());
+        assert_eq!(offsets[4], "a\u{2029}\rb\r\u{2029}".len());
+        assert_eq!(offsets[5], "a\u{2029}\rb\r\u{2029}c\r\n".len());
+        assert_eq!(offsets[6], "a\u{2029}\rb\r\u{2029}c\r\nd\n\r".len());
+        assert_eq!(
+            offsets[7],
+            "a\u{2029}\rb\r\u{2029}c\r\nd\n\re\u{0085}".len()
+        );
+    }
+
+    #[test]
+    fn span_remapping_across_multibyte_paragraph_separators_and_prefixes() {
+        let raw = "Hello\u{2029}مرحبا\u{0085}42";
+        let prepared = prepare_directional_text(raw, Some(ResolvedDirection::Rtl));
+        assert_eq!(prepared.text.as_ref(), "\u{200F}Hello\nمرحبا\n\u{200F}42");
+
+        let line1_start = "Hello\u{2029}".len();
+        let line1_end = line1_start + "مرحبا".len();
+        let line2_start = line1_end + "\u{0085}".len();
+
+        let spans = vec![
+            StyledSpan::new(0..5, crate::api::SpanStyle::new()),
+            StyledSpan::new(line1_start..line1_end, crate::api::SpanStyle::new()),
+            StyledSpan::new(line2_start..raw.len(), crate::api::SpanStyle::new()),
+            // Spanning through the separator right up to line 1's start.
+            StyledSpan::new(0..line1_start, crate::api::SpanStyle::new()),
+            // Empty span at EOF must not invert.
+            StyledSpan::new(raw.len()..raw.len(), crate::api::SpanStyle::new()),
+        ];
+        let remapped = prepared.remap_spans(&spans);
+        assert_eq!(&prepared.text[remapped[0].range.clone()], "Hello");
+        assert_eq!(&prepared.text[remapped[1].range.clone()], "مرحبا");
+        assert_eq!(&prepared.text[remapped[2].range.clone()], "42");
+        assert_eq!(&prepared.text[remapped[3].range.clone()], "Hello\n");
+        assert!(remapped[4].range.is_empty());
+    }
+
+    #[test]
+    fn effective_shaping_direction_sees_non_crlf_paragraph_breaks() {
+        assert_eq!(
+            effective_shaping_direction("مرحبا\u{2029}hello", Some(ResolvedDirection::Rtl)),
+            Some(ResolvedDirection::Rtl)
+        );
+        assert_eq!(
+            effective_shaping_direction("hello\u{2029}مرحبا", Some(ResolvedDirection::Ltr)),
+            Some(ResolvedDirection::Ltr)
+        );
+        assert_eq!(
+            effective_shaping_direction("hello\u{001E}world", Some(ResolvedDirection::Ltr)),
+            None
+        );
     }
 }
