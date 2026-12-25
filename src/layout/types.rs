@@ -1168,6 +1168,189 @@ pub enum LayoutError {
     KeyNotFound(String),
 }
 
+/// Accumulated position state threaded through recursive tree traversal.
+///
+/// Every layout traversal function accumulates parent position and scale as it
+/// descends the view tree. This struct replaces the `parent_x, parent_y, parent_z,
+/// accumulated_scale` parameter quartet that appeared in every recursive function.
+///
+/// `Copy` by design — recursive calls create modified copies cheaply:
+/// ```ignore
+/// let child_pos = TraversalPosition {
+///     parent_x: child_x,
+///     parent_y: child_y,
+///     parent_z: effective_z,
+///     accumulated_scale: child_scale,
+/// };
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct TraversalPosition {
+    /// Accumulated X position from root to current node (logical pixels, scaled).
+    pub parent_x: f32,
+    /// Accumulated Y position from root to current node (logical pixels, scaled).
+    pub parent_y: f32,
+    /// Accumulated Z-index (stacking context depth).
+    pub parent_z: f32,
+    /// Accumulated scale factor from `subtree_scale` cascade.
+    pub accumulated_scale: f32,
+    /// Accumulated planar 2D rotation in radians (clockwise in y-down screen
+    /// space) cascaded from rotated ancestors.
+    pub accumulated_rotation: f32,
+    /// Perspective camera inherited from the nearest ancestor with
+    /// [`Style::perspective`](crate::Style::perspective), resolved against
+    /// that ancestor's painted rect.
+    ///
+    /// Maintained by the quad-generating walks and consumed at quad
+    /// emission (the declaring view's own quads take the *inherited*
+    /// camera — CSS applies a container's perspective to descendants, not
+    /// itself). The text and foreign-texture walks don't project and leave
+    /// this `None`.
+    pub camera: Option<crate::api::PerspectiveCamera>,
+}
+
+impl TraversalPosition {
+    /// Camera this view's children inherit: the view's own
+    /// `Style::perspective` declaration resolved against its painted rect
+    /// (nearest ancestor wins), or the inherited camera unchanged.
+    ///
+    /// `x`/`y`/`width`/`height` are the view's painted rect and `scale`
+    /// the combined paint scale, so the camera distance stays proportional
+    /// to the scaled geometry it projects.
+    pub(super) fn child_camera(
+        &self,
+        style: &crate::api::Style,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        scale: f32,
+    ) -> Option<crate::api::PerspectiveCamera> {
+        match style.perspective_val() {
+            Some(d) => Some(crate::api::PerspectiveCamera::for_rect(
+                d * scale,
+                style.perspective_origin_val(),
+                x,
+                y,
+                width,
+                height,
+            )),
+            None => self.camera,
+        }
+    }
+}
+
+/// Full traversal context for clipped and animated scene generation.
+///
+/// Extends [`TraversalPosition`] with inherited visual state that propagates
+/// down the tree: clipping regions, alpha masks, text color, scroll tracking,
+/// and animation interpolation. Used by the complex traversal functions
+/// (`generate_clipped_scene_recursive`, `generate_clipped_text_recursive`)
+/// that need the full inherited state.
+///
+/// Output collectors (`&mut Vec<Quad>`, `&mut Vec<PositionedText>`) are intentionally
+/// kept as separate parameters — they are destinations, not traversal state.
+pub struct TraversalContext<'a> {
+    /// Core position and scale state.
+    pub pos: TraversalPosition,
+    /// Active clip rect from `Overflow::Hidden` / `Overflow::Scroll` ancestors `[x, y, width, height]`.
+    /// For children of a walked cached scroll container, this is expanded to the container's overscan
+    /// coverage window so off-viewport content renders into its RTT.
+    pub clip: Option<[f32; 4]>,
+    /// True visible viewport clip rect from all clipping ancestors `[x, y, width, height]`,
+    /// never expanded by a cached scroll container's overscan margins. Nested cached scroll
+    /// containers intersect their padding box with this rect to compute [`ScrollContainerInfo::clip`].
+    pub viewport_clip: Option<[f32; 4]>,
+    /// Stack of explicit clip shapes for stencil-based clipping.
+    pub clip_shapes: &'a [ClipRegion],
+    /// Alpha mask for antialiased rounded clipping.
+    pub alpha_mask: Option<&'a AlphaMaskRegion>,
+    /// Inherited CSS `filter` from the nearest filtered ancestor. Tags the whole
+    /// subtree so it groups into one isolation layer (see [`FilterRegion`]).
+    pub filter: Option<&'a FilterRegion>,
+    /// Inherited text color cascading through ancestors.
+    pub inherited_text_color: Option<Color>,
+    /// Inherited font family cascading through ancestors.
+    pub inherited_font_family: Option<&'a str>,
+    /// Inherited typography metrics (`font_size`, `line_height`, `font_weight`,
+    /// `letter_spacing`) cascading through ancestors to `TextTier::Body` leaves.
+    pub inherited_typography: crate::api::TextMetricOverrides,
+    /// Inherited OpenType font features cascading through ancestors.
+    pub inherited_font_features: Option<&'a crate::api::FontFeatures>,
+    /// The solid colour the ancestors' fills leave behind this view, linear
+    /// RGB, where they leave one (see [`PositionedText::paper`]).
+    pub paper: Option<[f32; 3]>,
+    /// Key of the nearest `Overflow::Scroll` ancestor.
+    pub scroll_key: Option<&'a std::sync::Arc<str>>,
+    /// Whether to apply render transforms (scale, opacity, translation).
+    pub apply_transform: bool,
+    /// Scroll offset interpolation factor (0.0–1.0 for frame-to-frame smoothing).
+    pub alpha: f32,
+    /// Accumulated per-node opacity multiplier cascading from `NodeTransform`s.
+    ///
+    /// Starts at `1.0` at the root and is multiplied by each node's
+    /// `NodeTransform::opacity` on entry, so a faded ancestor dims its whole
+    /// subtree. Folds into the emit-site `opacity_mult` alongside the whole-tree
+    /// [`RenderTransform`](super::types::RenderTransform) opacity.
+    pub accumulated_opacity: f32,
+    /// Where this node stands relative to a group-opacity capture — governs
+    /// whether a fading node lifts its opacity into a fade region
+    /// ([`FilterRegion::fade`]), premultiplies, or is the capture's own root.
+    pub fade_capture: FadeCapture,
+    /// Whether this subtree carries any animation or transform that moves its
+    /// geometry off the settled layout grid — a `NodeTransform`, an active
+    /// whole-tree render transform, a `translation`, a scroll offset, or a
+    /// non-unit accumulated scale. Set once and inherited by all descendants.
+    ///
+    /// Device-pixel snapping (for crisp 1× borders/edges) applies only where
+    /// this is `false`: there the emitted rect *is* the settled layout rect, so
+    /// snapping it can't quantise in-flight motion into judder. Animated and
+    /// scrolled subtrees stay sub-pixel-smooth.
+    pub dynamic: bool,
+    /// Whether the walk is for a frame drawn as one z-sorted list, which has
+    /// no clips, masks, filters or layers: none are applied, and a fade
+    /// folds into the opacity of what it fades.
+    pub flat: bool,
+    /// How the content of a scroll container that caches it draws.
+    pub scroll_content: ScrollContent,
+}
+
+/// How a walk draws the content of a scroll container that caches it
+/// (`cache_scroll_content`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollContent {
+    /// Into the container's content layer, which the compositor blits into
+    /// the viewport through the container's clip: the walk clips the content
+    /// to the layer's coverage window and tags it with the container's key.
+    Layered,
+    /// In place, with everything else: the walk clips the content to the
+    /// container's viewport, as any scroll container's. The walk of a tree
+    /// no content layer serves: an overlay, a transition screen, a headless
+    /// frame.
+    Inline,
+}
+
+/// Traversal state for group-opacity capture (see [`FilterRegion::fade`]).
+///
+/// Exactly one subtree level flattens: the outermost fading node becomes the
+/// layer, and everything beneath it — including further fading descendants —
+/// renders into that layer's content, premultiplying as needed. Without the
+/// [`Inside`](FadeCapture::Inside) suppression, a fading descendant would
+/// become a *sibling* layer and escape its ancestor's group fade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FadeCapture {
+    /// Not inside a capture: a fading node here starts one.
+    #[default]
+    None,
+    /// This node is the capture's root: apply its `NodeTransform` offset and
+    /// scale but treat its own opacity as `1.0` — the group fade is applied
+    /// when the flattened content is composited. Children become
+    /// [`Inside`](FadeCapture::Inside).
+    LiftRoot,
+    /// Somewhere beneath a capture root: fading nodes premultiply into the
+    /// flattened content instead of starting a nested capture.
+    Inside,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1584,187 +1767,4 @@ mod tests {
         assert_eq!(offset.y, 120.0);
         assert_eq!(offset.font_family, Some("Inter".to_string()));
     }
-}
-
-/// Accumulated position state threaded through recursive tree traversal.
-///
-/// Every layout traversal function accumulates parent position and scale as it
-/// descends the view tree. This struct replaces the `parent_x, parent_y, parent_z,
-/// accumulated_scale` parameter quartet that appeared in every recursive function.
-///
-/// `Copy` by design — recursive calls create modified copies cheaply:
-/// ```ignore
-/// let child_pos = TraversalPosition {
-///     parent_x: child_x,
-///     parent_y: child_y,
-///     parent_z: effective_z,
-///     accumulated_scale: child_scale,
-/// };
-/// ```
-#[derive(Clone, Copy, Debug)]
-pub struct TraversalPosition {
-    /// Accumulated X position from root to current node (logical pixels, scaled).
-    pub parent_x: f32,
-    /// Accumulated Y position from root to current node (logical pixels, scaled).
-    pub parent_y: f32,
-    /// Accumulated Z-index (stacking context depth).
-    pub parent_z: f32,
-    /// Accumulated scale factor from `subtree_scale` cascade.
-    pub accumulated_scale: f32,
-    /// Accumulated planar 2D rotation in radians (clockwise in y-down screen
-    /// space) cascaded from rotated ancestors.
-    pub accumulated_rotation: f32,
-    /// Perspective camera inherited from the nearest ancestor with
-    /// [`Style::perspective`](crate::Style::perspective), resolved against
-    /// that ancestor's painted rect.
-    ///
-    /// Maintained by the quad-generating walks and consumed at quad
-    /// emission (the declaring view's own quads take the *inherited*
-    /// camera — CSS applies a container's perspective to descendants, not
-    /// itself). The text and foreign-texture walks don't project and leave
-    /// this `None`.
-    pub camera: Option<crate::api::PerspectiveCamera>,
-}
-
-impl TraversalPosition {
-    /// Camera this view's children inherit: the view's own
-    /// `Style::perspective` declaration resolved against its painted rect
-    /// (nearest ancestor wins), or the inherited camera unchanged.
-    ///
-    /// `x`/`y`/`width`/`height` are the view's painted rect and `scale`
-    /// the combined paint scale, so the camera distance stays proportional
-    /// to the scaled geometry it projects.
-    pub(super) fn child_camera(
-        &self,
-        style: &crate::api::Style,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        scale: f32,
-    ) -> Option<crate::api::PerspectiveCamera> {
-        match style.perspective_val() {
-            Some(d) => Some(crate::api::PerspectiveCamera::for_rect(
-                d * scale,
-                style.perspective_origin_val(),
-                x,
-                y,
-                width,
-                height,
-            )),
-            None => self.camera,
-        }
-    }
-}
-
-/// Full traversal context for clipped and animated scene generation.
-///
-/// Extends [`TraversalPosition`] with inherited visual state that propagates
-/// down the tree: clipping regions, alpha masks, text color, scroll tracking,
-/// and animation interpolation. Used by the complex traversal functions
-/// (`generate_clipped_scene_recursive`, `generate_clipped_text_recursive`)
-/// that need the full inherited state.
-///
-/// Output collectors (`&mut Vec<Quad>`, `&mut Vec<PositionedText>`) are intentionally
-/// kept as separate parameters — they are destinations, not traversal state.
-pub struct TraversalContext<'a> {
-    /// Core position and scale state.
-    pub pos: TraversalPosition,
-    /// Active clip rect from `Overflow::Hidden` / `Overflow::Scroll` ancestors `[x, y, width, height]`.
-    /// For children of a walked cached scroll container, this is expanded to the container's overscan
-    /// coverage window so off-viewport content renders into its RTT.
-    pub clip: Option<[f32; 4]>,
-    /// True visible viewport clip rect from all clipping ancestors `[x, y, width, height]`,
-    /// never expanded by a cached scroll container's overscan margins. Nested cached scroll
-    /// containers intersect their padding box with this rect to compute [`ScrollContainerInfo::clip`].
-    pub viewport_clip: Option<[f32; 4]>,
-    /// Stack of explicit clip shapes for stencil-based clipping.
-    pub clip_shapes: &'a [ClipRegion],
-    /// Alpha mask for antialiased rounded clipping.
-    pub alpha_mask: Option<&'a AlphaMaskRegion>,
-    /// Inherited CSS `filter` from the nearest filtered ancestor. Tags the whole
-    /// subtree so it groups into one isolation layer (see [`FilterRegion`]).
-    pub filter: Option<&'a FilterRegion>,
-    /// Inherited text color cascading through ancestors.
-    pub inherited_text_color: Option<Color>,
-    /// Inherited font family cascading through ancestors.
-    pub inherited_font_family: Option<&'a str>,
-    /// Inherited typography metrics (`font_size`, `line_height`, `font_weight`,
-    /// `letter_spacing`) cascading through ancestors to `TextTier::Body` leaves.
-    pub inherited_typography: crate::api::TextMetricOverrides,
-    /// Inherited OpenType font features cascading through ancestors.
-    pub inherited_font_features: Option<&'a crate::api::FontFeatures>,
-    /// The solid colour the ancestors' fills leave behind this view, linear
-    /// RGB, where they leave one (see [`PositionedText::paper`]).
-    pub paper: Option<[f32; 3]>,
-    /// Key of the nearest `Overflow::Scroll` ancestor.
-    pub scroll_key: Option<&'a std::sync::Arc<str>>,
-    /// Whether to apply render transforms (scale, opacity, translation).
-    pub apply_transform: bool,
-    /// Scroll offset interpolation factor (0.0–1.0 for frame-to-frame smoothing).
-    pub alpha: f32,
-    /// Accumulated per-node opacity multiplier cascading from `NodeTransform`s.
-    ///
-    /// Starts at `1.0` at the root and is multiplied by each node's
-    /// `NodeTransform::opacity` on entry, so a faded ancestor dims its whole
-    /// subtree. Folds into the emit-site `opacity_mult` alongside the whole-tree
-    /// [`RenderTransform`](super::types::RenderTransform) opacity.
-    pub accumulated_opacity: f32,
-    /// Where this node stands relative to a group-opacity capture — governs
-    /// whether a fading node lifts its opacity into a fade region
-    /// ([`FilterRegion::fade`]), premultiplies, or is the capture's own root.
-    pub fade_capture: FadeCapture,
-    /// Whether this subtree carries any animation or transform that moves its
-    /// geometry off the settled layout grid — a `NodeTransform`, an active
-    /// whole-tree render transform, a `translation`, a scroll offset, or a
-    /// non-unit accumulated scale. Set once and inherited by all descendants.
-    ///
-    /// Device-pixel snapping (for crisp 1× borders/edges) applies only where
-    /// this is `false`: there the emitted rect *is* the settled layout rect, so
-    /// snapping it can't quantise in-flight motion into judder. Animated and
-    /// scrolled subtrees stay sub-pixel-smooth.
-    pub dynamic: bool,
-    /// Whether the walk is for a frame drawn as one z-sorted list, which has
-    /// no clips, masks, filters or layers: none are applied, and a fade
-    /// folds into the opacity of what it fades.
-    pub flat: bool,
-    /// How the content of a scroll container that caches it draws.
-    pub scroll_content: ScrollContent,
-}
-
-/// How a walk draws the content of a scroll container that caches it
-/// (`cache_scroll_content`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ScrollContent {
-    /// Into the container's content layer, which the compositor blits into
-    /// the viewport through the container's clip: the walk clips the content
-    /// to the layer's coverage window and tags it with the container's key.
-    Layered,
-    /// In place, with everything else: the walk clips the content to the
-    /// container's viewport, as any scroll container's. The walk of a tree
-    /// no content layer serves: an overlay, a transition screen, a headless
-    /// frame.
-    Inline,
-}
-
-/// Traversal state for group-opacity capture (see [`FilterRegion::fade`]).
-///
-/// Exactly one subtree level flattens: the outermost fading node becomes the
-/// layer, and everything beneath it — including further fading descendants —
-/// renders into that layer's content, premultiplying as needed. Without the
-/// [`Inside`](FadeCapture::Inside) suppression, a fading descendant would
-/// become a *sibling* layer and escape its ancestor's group fade.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum FadeCapture {
-    /// Not inside a capture: a fading node here starts one.
-    #[default]
-    None,
-    /// This node is the capture's root: apply its `NodeTransform` offset and
-    /// scale but treat its own opacity as `1.0` — the group fade is applied
-    /// when the flattened content is composited. Children become
-    /// [`Inside`](FadeCapture::Inside).
-    LiftRoot,
-    /// Somewhere beneath a capture root: fading nodes premultiply into the
-    /// flattened content instead of starting a nested capture.
-    Inside,
 }

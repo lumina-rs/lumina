@@ -3151,10 +3151,17 @@ fn non_crlf_bidi_paragraph_separators_do_not_panic_on_direction_mismatch() {
                 "expected byte offset after {sep:?} to land on second paragraph (y0={y0}, y1={y1}, y_end={y_end})"
             );
 
-            // EditTextLayout must reconstruct the exact original raw text and byte offsets.
-            let edit_layout =
-                crate::a11y::text_layout::EditTextLayout::from_buffer(&b, [0.0, 0.0], 1.0, None);
-            assert_eq!(edit_layout.text, *sample);
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            {
+                // EditTextLayout must reconstruct the exact original raw text and byte offsets.
+                let edit_layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+                    &b,
+                    [0.0, 0.0],
+                    1.0,
+                    None,
+                );
+                assert_eq!(edit_layout.text, *sample);
+            }
 
             // Explicit LTR and RTL overrides plus styled spans across the separator.
             for dir in [
@@ -3179,13 +3186,16 @@ fn non_crlf_bidi_paragraph_separators_do_not_panic_on_direction_mismatch() {
                 renderer.get_cursor_pos(&reusable, sample.len()).is_some(),
                 "set_buffer_text cursor pos missing for {sample:?}"
             );
-            let reusable_layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
-                &reusable,
-                [0.0, 0.0],
-                1.0,
-                None,
-            );
-            assert_eq!(reusable_layout.text, *sample);
+            #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+            {
+                let reusable_layout = crate::a11y::text_layout::EditTextLayout::from_buffer(
+                    &reusable,
+                    [0.0, 0.0],
+                    1.0,
+                    None,
+                );
+                assert_eq!(reusable_layout.text, *sample);
+            }
         }
     }
 }
@@ -3250,8 +3260,11 @@ fn text_shaping_fuzz_adversarial_bidi_and_separator_combinations() {
         let _ = renderer.get_cursor_pos(&buf, 0);
         let _ = renderer.get_cursor_pos(&buf, s.len());
         let _ = renderer.hit_test(&buf, 10.0, 10.0);
-        let layout =
-            crate::a11y::text_layout::EditTextLayout::from_buffer(&buf, [0.0, 0.0], 1.0, None);
-        assert_eq!(layout.text, s, "raw text mismatch on case {case}");
+        #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
+        {
+            let layout =
+                crate::a11y::text_layout::EditTextLayout::from_buffer(&buf, [0.0, 0.0], 1.0, None);
+            assert_eq!(layout.text, s, "raw text mismatch on case {case}");
+        }
     }
 }

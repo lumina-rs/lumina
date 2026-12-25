@@ -160,7 +160,7 @@ impl InkMap {
     pub fn density(&self) -> Option<f64> {
         let weight = self.weight();
         let squared: f64 = self.ink.iter().map(|&a| f64::from(a) * f64::from(a)).sum();
-        (weight > 0.0).then(|| squared / weight)
+        (weight > 0.0).then_some(squared / weight)
     }
 
     /// The box the line fills: its first and last inked columns and rows,
