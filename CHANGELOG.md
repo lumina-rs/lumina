@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-25
+
 ### Fixed
 - **Unicode bidi paragraph separators in text shaping (`TextRenderer`, `text::bidi`, `EditTextLayout`):**
   - Split and normalized non-CRLF Unicode `BidiClass::B` paragraph separators (`U+001C..=U+001E`, `U+0085`, `U+2029`) before passing text to `cosmic-text 0.19`'s `Buffer::set_text`, preventing `ShapeLine::build` panics (`assert_eq!(line_rtl, rtl)`) when a string mixes RTL and LTR runs across those separators while preserving exact raw UTF-8 byte offsets for `StyledSpan`s, caret/hit-testing, and accessibility `EditTextLayout`.
