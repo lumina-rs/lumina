@@ -580,6 +580,10 @@ Licensed under either of
 
 at your option.
 
+### Third-party notices
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled third-party assets. With the default `default-fonts` feature enabled, compiled binaries embed the **Inter** font family under the SIL Open Font License 1.1 ([fonts/Inter-LICENSE.txt](fonts/Inter-LICENSE.txt)), so distributed binaries should include its notice (or disable `default-fonts`).
+
 ### Contribution
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
