@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-26
+
 ### Added
 - **Third-party font license notices (`THIRD_PARTY_NOTICES.md`, `tests/fixtures/fonts/Noto-LICENSE.txt`):** added `THIRD_PARTY_NOTICES.md` covering the bundled Inter font family (SIL Open Font License 1.1) and Noto test-fixture subsets, and completed the Noto OFL copyright header in `tests/fixtures/fonts/Noto-LICENSE.txt`.
 
