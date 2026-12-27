@@ -649,3 +649,273 @@ fn sd_polyline_join(
     let d_bevel_seg = length(wa - ab * t);
     return max(d_bevel_seg, d_planes);
 }
+
+// ============================================================================
+// Vector Path Helpers (Quadratic Bézier SDF, Winding, Caps, Dashes)
+// ============================================================================
+//
+// Pure geometry helpers shared between `sdf.wgsl` and `material.wgsl` and
+// mirrored 1:1 in `lumina::math::path_sdf`.
+
+const SEG_FLAG_QUAD: u32 = 1u;
+const SEG_FLAG_CONTOUR_START: u32 = 2u;
+const SEG_FLAG_CONTOUR_END: u32 = 4u;
+const SEG_FLAG_CONTOUR_CLOSED: u32 = 8u;
+
+fn dist_sq_aabb(p: vec2<f32>, min_pt: vec2<f32>, max_pt: vec2<f32>) -> f32 {
+    let d = max(max(min_pt - p, p - max_pt), vec2<f32>(0.0));
+    return dot(d, d);
+}
+
+fn cbrt_signed(x: f32) -> f32 {
+    let ax = abs(x);
+    return select(0.0, sign(x) * pow(max(ax, 1e-30), 1.0 / 3.0), ax > 0.0);
+}
+
+// Minimum squared distance and closest parameter `t` in [0, 1] from `p` to
+// line segment `a -> b`. Mirror of `math::path_sdf::sd_segment_dist_t`.
+fn sd_segment_dist_t(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
+    let pa = p - a;
+    let ba = b - a;
+    let ba2 = dot(ba, ba);
+    let t = select(0.0, clamp(dot(pa, ba) / ba2, 0.0, 1.0), ba2 > 1e-12);
+    let r = pa - ba * t;
+    return vec2<f32>(dot(r, r), t);
+}
+
+// Minimum squared distance and closest parameter `t` in [0, 1] from `p` to
+// quadratic Bézier `(a, b, c)` via closed-form depressed cubic roots.
+// Mirror of `math::path_sdf::sd_quad_bezier_dist_t`.
+fn sd_quad_bezier_dist_t(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> vec2<f32> {
+    let av = b - a;
+    let bv = a - 2.0 * b + c;
+    let bb = dot(bv, bv);
+    let chord = c - a;
+    let chord2 = dot(chord, chord);
+    if bb < 1e-7 * max(chord2, 1.0) {
+        return sd_segment_dist_t(p, a, c);
+    }
+
+    let cv = av * 2.0;
+    let dv = a - p;
+
+    let kk = 1.0 / bb;
+    let kx = kk * dot(av, bv);
+    let ky = kk * (2.0 * dot(av, av) + dot(dv, bv)) / 3.0;
+    let kz = kk * dot(dv, av);
+
+    let p_c = ky - kx * kx;
+    let p3 = p_c * p_c * p_c;
+    let q_c = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+    let h = q_c * q_c + 4.0 * p3;
+
+    if h >= 0.0 {
+        let sh = sqrt(h);
+        let x0 = (sh - q_c) * 0.5;
+        let x1 = (-sh - q_c) * 0.5;
+        let t = clamp(cbrt_signed(x0) + cbrt_signed(x1) - kx, 0.0, 1.0);
+        let q = dv + (cv + bv * t) * t;
+        return vec2<f32>(dot(q, q), t);
+    }
+
+    let z = sqrt(max(-p_c, 0.0));
+    let denom = p_c * z * 2.0;
+    let v = select(0.0, acos(clamp(q_c / denom, -1.0, 1.0)) / 3.0, abs(denom) > 1e-12);
+    let m = cos(v);
+    let n = sin(v) * 1.7320508;
+    let t0 = clamp((m + m) * z - kx, 0.0, 1.0);
+    let t1 = clamp((-n - m) * z - kx, 0.0, 1.0);
+    let q0 = dv + (cv + bv * t0) * t0;
+    let q1 = dv + (cv + bv * t1) * t1;
+    let d0 = dot(q0, q0);
+    let d1 = dot(q1, q1);
+    return select(vec2<f32>(d1, t1), vec2<f32>(d0, t0), d0 <= d1);
+}
+
+// Exact horizontal-ray (+x) winding contribution of quadratic Bézier `(a, b, c)`
+// relative to `p` using 3-bit vertical half-space classification and Citardauq
+// root stabilization. Mirror of `math::path_sdf::quad_bezier_winding`.
+fn quad_bezier_winding(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> i32 {
+    let p0 = a - p;
+    let p1 = b - p;
+    let p2 = c - p;
+
+    let code = select(0u, 1u, p0.y > 0.0)
+        | select(0u, 2u, p1.y > 0.0)
+        | select(0u, 4u, p2.y > 0.0);
+    if code == 0u || code == 7u {
+        return 0;
+    }
+
+    let ay = p0.y - 2.0 * p1.y + p2.y;
+    let by = p0.y - p1.y;
+    let cy = p0.y;
+
+    let disc = by * by - ay * cy;
+    if disc < 0.0 {
+        return 0;
+    }
+    let s = sqrt(disc);
+
+    var t1 = 0.0;
+    var t2 = 0.0;
+    if by >= 0.0 {
+        let q = by + s;
+        t1 = select(0.0, cy / q, q > 1e-12);
+        t2 = select(0.0, q / ay, abs(ay) > 1e-12);
+    } else {
+        let q = by - s;
+        t1 = select(0.0, q / ay, abs(ay) > 1e-12);
+        t2 = select(0.0, cy / q, abs(q) > 1e-12);
+    }
+
+    let ax = p0.x - 2.0 * p1.x + p2.x;
+    let bx = p1.x - p0.x;
+
+    let use_t1 = (code == 1u) || (code == 2u) || (code == 3u) || (code == 5u);
+    let use_t2 = (code == 2u) || (code == 4u) || (code == 5u) || (code == 6u);
+
+    var w = 0;
+    if use_t1 {
+        let x1 = (ax * t1 + 2.0 * bx) * t1 + p0.x;
+        if x1 > 0.0 {
+            w = w - 1;
+        }
+    }
+    if use_t2 {
+        let x2 = (ax * t2 + 2.0 * bx) * t2 + p0.x;
+        if x2 > 0.0 {
+            w = w + 1;
+        }
+    }
+    return w;
+}
+
+// 3-point Gauss-Legendre arc length of quadratic Bézier `(a, b, c)` over [0, t_end].
+// Mirror of `math::path_sdf::quad_bezier_arc_length`.
+fn quad_bezier_arc_length(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, t_end: f32) -> f32 {
+    if t_end <= 0.0 {
+        return 0.0;
+    }
+    let ab = b - a;
+    let d2 = a - 2.0 * b + c;
+    let half = 0.5 * t_end;
+    let off = half * 0.7745967;
+    let u0 = half - off;
+    let u1 = half;
+    let u2 = half + off;
+    let s0 = length(2.0 * (ab + d2 * u0));
+    let s1 = length(2.0 * (ab + d2 * u1));
+    let s2 = length(2.0 * (ab + d2 * u2));
+    return half * ((5.0 / 9.0) * s0 + (8.0 / 9.0) * s1 + (5.0 / 9.0) * s2);
+}
+
+// Unit start (xy) and end (zw) tangents for segment `(a, b, c)`.
+fn path_segment_tangents(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, is_quad: bool) -> vec4<f32> {
+    let chord = c - a;
+    let chord_len = length(chord);
+    let fallback = select(vec2<f32>(1.0, 0.0), chord / max(chord_len, 1e-6), chord_len > 1e-6);
+    if !is_quad {
+        return vec4<f32>(fallback, fallback);
+    }
+    let s0 = b - a;
+    let l0 = length(s0);
+    let t_start = select(fallback, s0 / max(l0, 1e-6), l0 > 1e-6);
+    let s1 = c - b;
+    let l1 = length(s1);
+    let t_end = select(fallback, s1 / max(l1, 1e-6), l1 > 1e-6);
+    return vec4<f32>(t_start, t_end);
+}
+
+// Line segment stroke SDF where each end is independently flat or round.
+// Mirror of `math::path_sdf::sd_line_capped`.
+fn sd_line_capped(
+    p: vec2<f32>,
+    a: vec2<f32>,
+    b: vec2<f32>,
+    half_width: f32,
+    flat_start: bool,
+    flat_end: bool,
+) -> f32 {
+    if flat_start && flat_end {
+        return sd_polyline_segment(p, a, b, half_width);
+    }
+    if !flat_start && !flat_end {
+        return sqrt(sd_segment_dist_t(p, a, b).x) - half_width;
+    }
+    let ab = b - a;
+    let len = length(ab);
+    if len < 1e-6 {
+        return 1e10;
+    }
+    let t = ab / len;
+    let n = vec2<f32>(-t.y, t.x);
+    let w = p - a;
+    let u = dot(w, t);
+    let v = abs(dot(w, n));
+
+    if !flat_start && u < 0.0 {
+        return length(vec2<f32>(u, v)) - half_width;
+    }
+    if !flat_end && u > len {
+        return length(vec2<f32>(u - len, v)) - half_width;
+    }
+    var qx = 0.0;
+    if flat_start && u < 0.0 {
+        qx = -u;
+    } else if flat_end && u > len {
+        qx = u - len;
+    } else {
+        let ds = select(-1e10, -u, flat_start);
+        let de = select(-1e10, u - len, flat_end);
+        qx = max(ds, de);
+    }
+    let qy = v - half_width;
+    return min(max(qx, qy), 0.0) + length(max(vec2<f32>(qx, qy), vec2<f32>(0.0)));
+}
+
+// Local flat cut at a quadratic Bézier endpoint with outward tangent `out_t`.
+fn apply_quad_flat_end(
+    p: vec2<f32>,
+    endpoint: vec2<f32>,
+    out_t: vec2<f32>,
+    half_width: f32,
+    d_seg: f32,
+    at_endpoint: bool,
+    in_end_half: bool,
+) -> f32 {
+    let w = p - endpoint;
+    let dx = dot(w, out_t);
+    if at_endpoint && dx >= 0.0 {
+        let n = vec2<f32>(-out_t.y, out_t.x);
+        let dy = abs(dot(w, n)) - half_width;
+        return length(vec2<f32>(dx, max(dy, 0.0)));
+    }
+    if in_end_half && dx < 0.0 {
+        return max(d_seg, dx);
+    }
+    return d_seg;
+}
+
+// Smooth 1D repeating dash stroke SDF along arc length `s`.
+// cap: 0 = Round, 1 = Square, 2 = Flat. Mirror of `math::path_sdf::sd_dash_stroke`.
+fn sd_dash_stroke(
+    r: f32,
+    s: f32,
+    half_width: f32,
+    dash: f32,
+    gap: f32,
+    offset: f32,
+    cap: u32,
+) -> f32 {
+    let period = dash + gap;
+    let shifted = s + offset;
+    let phase = shifted - floor(shifted / period) * period;
+    let d_along = select(min(phase - dash, period - phase), max(-phase, phase - dash), phase <= dash);
+    if cap == 0u {
+        return length(vec2<f32>(r, max(d_along, 0.0))) - half_width;
+    }
+    let da = select(d_along, d_along - half_width, cap == 1u);
+    let dp = r - half_width;
+    return min(max(dp, da), 0.0) + length(max(vec2<f32>(dp, da), vec2<f32>(0.0)));
+}

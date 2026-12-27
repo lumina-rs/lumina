@@ -42,6 +42,11 @@ pub enum ClipShape {
         /// Index into the polygon storage buffer.
         id: u32,
     },
+    /// Analytical vector path whose curve segments are stored in the GPU polygon buffer at `id`.
+    Path {
+        /// Index into the polygon storage buffer.
+        id: u32,
+    },
 }
 
 impl ClipShape {
@@ -65,6 +70,9 @@ impl ClipShape {
             5 => Self::Polyline {
                 id: quad.polygon_id,
             },
+            6 => Self::Path {
+                id: quad.polygon_id,
+            },
             _ => Self::RoundedRect,
         }
     }
@@ -72,7 +80,7 @@ impl ClipShape {
     /// Lowers to the GPU triple `(shape_type, polygon_id, vertex_count)` the
     /// material composite uniform expects. Discriminants match
     /// [`Shape::shape_type_id`](crate::api::shape::Shape::shape_type_id):
-    /// 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line, 5=Polyline.
+    /// 0=RoundedRect, 1=Ellipse, 2=Polygon, 3=Line, 5=Polyline, 6=Path.
     pub(in crate::compositor) fn lower(&self) -> (u8, u32, u8) {
         match *self {
             Self::RoundedRect => (0, 0, 0),
@@ -80,6 +88,7 @@ impl ClipShape {
             Self::Polygon { id, vertices } => (2, id, vertices),
             Self::Line { id } => (3, id, 0),
             Self::Polyline { id } => (5, id, 0),
+            Self::Path { id } => (6, id, 0),
         }
     }
 }

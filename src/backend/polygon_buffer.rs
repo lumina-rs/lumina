@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{CapStyle, JoinStyle, POLYLINE_MITER_LIMIT, Shape, StrokePattern};
+use crate::{CapStyle, FillRule, JoinStyle, POLYLINE_MITER_LIMIT, PathMode, Shape, StrokePattern};
 
 use super::runs::Runs;
 use super::table_rows::{TableRow, TableRows};
@@ -77,6 +77,16 @@ pub enum PolygonError {
 ///   - `params0`: `[width_px, miter_limit, 0, 0]`
 ///   - `first_vertex`, `vertex_count`: range in `polygon_vertices` (`[x, y, 0, 0]`)
 ///   - `flags`: join style (`0` = Miter, `1` = Round, `2` = Bevel)
+/// - **Path (`shape_type == 6`):**
+///   - `params0`: `[stroke_width_px, miter_limit, dash_px, gap_px]` (`0` for fills)
+///   - `params1`: `[min_x, min_y, max_x, max_y]` (path-level normalized AABB)
+///   - `first_vertex`: start offset in `polygon_vertices`; `vertex_count`: segment
+///     count `N` (occupies `2 * N` consecutive `vec4<f32>` entries:
+///     `[p0.x, p0.y, p1.x, p1.y]` and `[p2.x, p2.y, seg_flags, 0.0]`)
+///   - `flags`: bit 0 = `is_stroke`; fill bit 1 = `even_odd`; stroke bits 1..3 =
+///     `cap` (`0`=Round, `1`=Square, `2`=Flat), bits 3..5 = `join` (`0`=Miter,
+///     `1`=Round, `2`=Bevel)
+///   - `scalar`: `dash_offset_px`
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct PolygonRecord {
@@ -232,16 +242,67 @@ impl PolygonData {
                     vertices: Arc::from(verts),
                 })
             }
+
+            Shape::Path(path) => {
+                let segs = path.segments();
+                let mut verts: Vec<[f32; 4]> = Vec::with_capacity(segs.len() * 2);
+                for seg in segs {
+                    verts.push([seg.p0[0], seg.p0[1], seg.p1[0], seg.p1[1]]);
+                    verts.push([seg.p2[0], seg.p2[1], seg.flags as f32, 0.0]);
+                }
+                let seg_count = u32::try_from(segs.len()).unwrap_or(u32::MAX);
+                let (params0, flags) = match path.mode() {
+                    PathMode::Fill(rule) => {
+                        let even_odd = u32::from(matches!(rule, FillRule::EvenOdd));
+                        ([0.0; 4], even_odd << 1)
+                    }
+                    PathMode::Stroke(stroke) => {
+                        let cap_code = match stroke.cap {
+                            CapStyle::Round => 0u32,
+                            CapStyle::Square => 1u32,
+                            CapStyle::Flat => 2u32,
+                        };
+                        let join_code = match stroke.join {
+                            JoinStyle::Miter => 0u32,
+                            JoinStyle::Round => 1u32,
+                            JoinStyle::Bevel => 2u32,
+                        };
+                        (
+                            [stroke.width, stroke.miter_limit, 0.0, 0.0],
+                            1u32 | (cap_code << 1) | (join_code << 3),
+                        )
+                    }
+                };
+                Some(Self {
+                    record: PolygonRecord {
+                        params0,
+                        params1: path.bounds(),
+                        first_vertex: 0,
+                        vertex_count: seg_count,
+                        flags,
+                        scalar: 0.0,
+                    },
+                    vertices: Arc::from(verts),
+                })
+            }
         }
     }
 
-    /// Creates polygon data from a [`Shape`] with stroke pattern (for lines).
+    /// Creates polygon data from a [`Shape`] with stroke pattern (for lines and stroked paths).
     pub fn from_shape_with_stroke(shape: &Shape, stroke: &StrokePattern) -> Option<Self> {
         let mut data = Self::from_shape(shape)?;
-        if let Shape::Line { .. } = shape {
-            data.record.params1[1] = stroke.dash;
-            data.record.params1[2] = stroke.gap;
-            data.record.params1[3] = stroke.offset;
+        match shape {
+            Shape::Line { .. } => {
+                data.record.params1[1] = stroke.dash;
+                data.record.params1[2] = stroke.gap;
+                data.record.params1[3] = stroke.offset;
+            }
+            Shape::Path(path) if matches!(path.mode(), PathMode::Stroke(_)) => {
+                data.record.params0[2] = stroke.dash;
+                data.record.params0[3] = stroke.gap;
+                data.record.scalar = stroke.offset;
+            }
+            _ => {}
         }
         Some(data)
     }
@@ -602,10 +663,15 @@ mod tests {
                 | Shape::Line { .. }
                 | Shape::Polygon(_)
                 | Shape::Polyline(_)
-                | Shape::Arc { .. } => {}
+                | Shape::Arc { .. }
+                | Shape::Path(_) => {}
             }
         }
 
+        let path_sample = crate::VectorPath::from_svg_d("M 0.1 0.1 L 0.9 0.5 L 0.1 0.9 Z")
+            .unwrap()
+            .build_fill(FillRule::NonZero)
+            .unwrap();
         let samples = [
             Shape::RoundedRect,
             Shape::Ellipse,
@@ -613,6 +679,7 @@ mod tests {
             Shape::triangle(TriangleDirection::Up),
             Shape::polyline(&[(0.0, 0.5), (1.0, 0.5)], 4.0, JoinStyle::Miter).unwrap(),
             Shape::arc(0.0, 1.0, 0.5, 1.0),
+            Shape::path(path_sample),
         ];
 
         for shape in &samples {

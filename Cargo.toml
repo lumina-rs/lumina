@@ -521,6 +521,10 @@ name = "shapes_demo"
 path = "examples/shapes/shapes_demo.rs"
 
 [[example]]
+name = "vector_paths_demo"
+path = "examples/shapes/vector_paths_demo.rs"
+
+[[example]]
 name = "texture_demo"
 path = "examples/shapes/texture_demo.rs"
 

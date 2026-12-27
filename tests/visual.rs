@@ -251,6 +251,9 @@ mod content_fit;
 #[path = "visual/display_p3.rs"]
 mod display_p3;
 
+#[path = "visual/vector_paths.rs"]
+mod vector_paths;
+
 /// Records the GPU this run renders on beside the renders a review collects,
 /// so a review reuses earlier renders only when the same renderer drew them.
 #[test]

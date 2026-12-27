@@ -157,6 +157,8 @@ All shapes use SDFs with a single instanced unit quad. Shaders in `src/backend/s
 | Polygon | 2 | Triangles, hexagons, stars |
 | Line | 3 | Capsules with configurable caps |
 | Arc | 4 | Progress rings, pie slices, gauges |
+| Polyline | 5 | Open straight-segment strokes with miter/round/bevel joins |
+| Path | 6 | Analytical quadratic-Bézier fills (`NonZero`/`EvenOdd`) & curved strokes |
 
 **Polygon Buffer:** Complex shapes store vertices in GPU storage buffer indexed by `polygon_id`. Use `Shape::triangle()`, etc., then `compositor.polygons_mut().add_shape(&shape)`.
 

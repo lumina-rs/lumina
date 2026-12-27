@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Analytical GPU vector paths (`VectorPath`, `VectorPathBuilder`, `FillRule`, `PathStroke`, `PathMode`, `PathError`, `PATH_MAX_SEGMENTS`, `Shape::{Path, path, stroked_path}`, `ClipShape::Path`, `examples/shapes/vector_paths_demo.rs`):**
+  - Added pure-Rust analytical GPU vector paths evaluated directly inside `sdf.wgsl` and `material.wgsl` via `PolygonBuffer` (`shape_type == 6`, zero new bind groups, zero `QuadInstance` growth): lowers cubic Béziers and SVG elliptical arcs to exact-within-tolerance (`PATH_CURVE_TOLERANCE = 2e-4`) quadratic Béziers with closed-form depressed-cubic distance (with per-segment AABB early-skip) and exact 3-bit Citardauq horizontal-ray winding (`FillRule::NonZero` and `FillRule::EvenOdd`) for multi-contour and holed silhouettes.
+  - Added uniform logical-pixel curved stroking (`PathStroke` with `CapStyle::{Round, Square, Flat}`, `JoinStyle::{Miter, Round, Bevel}`, and smooth Gauss-Legendre physical arc-length `StrokePattern` dashes), plus zero-dependency SVG 1.1/2.0 `d="..."` parsing (`VectorPath::from_svg_d`, `VectorPath::from_svg_d_in_viewbox`) unlocking CSS `clip-path: path(...)`, curved `alpha_mask`, curved borders/shadows, and curved translucent backdrop/glass compositing.
+
 ## [0.3.4] - 2026-12-26
 
 ### Added

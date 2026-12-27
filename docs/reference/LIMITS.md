@@ -1036,6 +1036,36 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** an outer miter past `4.0 × half_width` falls back to a flat bevel join (`JoinStyle::Bevel`)
 - **Tested by:** `polyline_miter_limit_falls_back_to_bevel_on_acute_hairpin`
 
+### `PATH_MAX_SEGMENTS`
+
+`src/math/path.rs`
+
+- **Value:** `512`
+- **Unit:** count (lowered line or quadratic Bézier segments per `VectorPath`)
+- **Bounds:** total lowered segments stored in `polygon_vertices` (`2 × 512 × 16 B = 16 KiB` per
+  path) and evaluated per fragment in `sd_vector_path_buf`
+- **Derived from:** analytical per-fragment evaluation loop ceiling: caps single-path storage at
+  `16 KiB` and keeps worst-case shader work bounded well below GPU watchdog timeouts on complex
+  inputs while accommodating UI icons, logos, connectors, charts, and `clip-path: path(...)`
+- **Past it:** `lower_commands` returns `Err(PathMathError::TooManySegments { segments, max })`
+  (surfaced as `PathError::TooManySegments`) rather than truncating or stalling the GPU
+- **Tested by:** `path_segment_budget_rejects_past_max`
+
+### `PATH_MAX_CUBIC_SUBDIVISIONS`
+
+`src/math/path.rs`
+
+- **Value:** `16`
+- **Unit:** count (uniform quadratic sub-segments per cubic Bézier)
+- **Bounds:** maximum number of quadratic Bézier pieces emitted when lowering a single cubic Bézier
+  in `lower_cubic_to_quads`
+- **Derived from:** uniform cubic-to-quadratic error scales as `1 / n³`; `16³ = 4096` reduces a
+  worst-case `0.8`-unit third derivative below `PATH_CURVE_TOLERANCE` (`2e-4` normalized units)
+  while preventing pathological cusp coordinates from exhausting `PATH_MAX_SEGMENTS` in one cubic
+- **Past it:** `lower_cubic_to_quads` clamps the subdivision count to `16` and emits `16` quadratic
+  segments
+- **Tested by:** `cubic_subdivision_caps_at_max_cubic_subdivisions`
+
 ### `CALLOUT_POSITION_MAX`
 
 `src/api/shape.rs`

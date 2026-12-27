@@ -2039,6 +2039,30 @@ fn hash_alpha_mask(mask: &crate::layout::AlphaMaskRegion) -> u64 {
             );
             (*cap as u8).hash(&mut h);
         }
+        crate::api::Shape::Path(path) => {
+            match path.mode() {
+                crate::api::PathMode::Fill(rule) => {
+                    0u8.hash(&mut h);
+                    std::mem::discriminant(&rule).hash(&mut h);
+                }
+                crate::api::PathMode::Stroke(stroke) => {
+                    1u8.hash(&mut h);
+                    hash_f32_slice(&mut h, &[stroke.width, stroke.miter_limit]);
+                    (stroke.cap as u8).hash(&mut h);
+                    (stroke.join as u8).hash(&mut h);
+                }
+            }
+            path.segment_count().hash(&mut h);
+            for seg in path.segments() {
+                hash_f32_slice(
+                    &mut h,
+                    &[
+                        seg.p0[0], seg.p0[1], seg.p1[0], seg.p1[1], seg.p2[0], seg.p2[1],
+                    ],
+                );
+                seg.flags.hash(&mut h);
+            }
+        }
     }
     h.finish()
 }

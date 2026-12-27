@@ -1,8 +1,8 @@
 # Path Generality
 
-> **Status:** Tracking — no implementation planned. Promote to a plan in
-> `docs/implementation_plans/` when a trigger below fires.
+> **Status:** Near Tier shipped (`Shape::Path` / `VectorPath` analytical quadratic-Bézier lane in `0.3.5`); Far Tier remains an ecosystem boundary (`View::svg_image` for heavy static SVGs, `foreign_viewport` / `GpuCanvas` for heavy dynamic 2D engines).
 > **Created:** 2026-07-20
+> **Updated:** 2026-12-27
 
 ## Position
 

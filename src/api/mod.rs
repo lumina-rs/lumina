@@ -32,6 +32,7 @@ pub mod ime;
 #[doc(hidden)]
 pub mod ime_driver;
 mod mask;
+mod path;
 mod perspective;
 mod platform_keys;
 mod platform_output;
@@ -90,6 +91,9 @@ pub use ime::{
 };
 pub use ime_driver::{TextEditOp, TextInputEvent};
 pub use mask::{MAX_MASK_BLUR_RADIUS, MaskFit, MaskMode, TextureMaskConfig};
+pub use path::{
+    FillRule, PATH_MAX_SEGMENTS, PathError, PathMode, PathStroke, VectorPath, VectorPathBuilder,
+};
 pub use perspective::PerspectiveCamera;
 pub use platform_output::PlatformOutput;
 pub use preferences::{

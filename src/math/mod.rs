@@ -27,6 +27,10 @@ pub mod hdr_transfer;
 pub mod keyframe;
 #[doc(hidden)]
 pub mod material;
+#[doc(hidden)]
+pub mod path;
+#[doc(hidden)]
+pub mod path_sdf;
 pub mod pixel_snap;
 pub mod projection;
 pub mod quaternion;

@@ -32,6 +32,8 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use crate::api::path::{PathError, PathStroke, VectorPath, VectorPathBuilder};
+
 // ============================================================================
 // Constants
 // ============================================================================
@@ -673,6 +675,16 @@ pub enum Shape {
         /// for semicircular end caps).
         cap: CapStyle,
     },
+
+    /// Analytical GPU vector path (curved fills with `NonZero`/`EvenOdd`
+    /// multi-contour winding, or uniform logical-pixel curved strokes with
+    /// caps, joins, and dashed [`StrokePattern`] support).
+    ///
+    /// Stored behind a `Box` so common shapes keep [`Shape`], [`crate::Style`],
+    /// and [`crate::View`] compact on the stack. Like [`Shape::Polygon`] and
+    /// [`Shape::Polyline`], coordinates live in normalized `[0, 1]²` element
+    /// space and are clipped cleanly to the element bounds.
+    Path(Box<VectorPath>),
 }
 
 impl Shape {
@@ -1576,6 +1588,24 @@ impl Shape {
     }
 
     // ========================================================================
+    // Vector Path Constructors
+    // ========================================================================
+
+    /// Creates a [`Shape::Path`] from a built [`VectorPath`].
+    #[inline]
+    pub fn path(path: VectorPath) -> Self {
+        Self::Path(Box::new(path))
+    }
+
+    /// Builds a stroked [`Shape::Path`] from a [`VectorPathBuilder`] with the
+    /// given uniform logical-pixel stroke width (round caps and joins).
+    pub fn stroked_path(builder: &VectorPathBuilder, width_px: f32) -> Result<Self, PathError> {
+        Ok(Self::Path(Box::new(
+            builder.build_stroke(PathStroke::new(width_px))?,
+        )))
+    }
+
+    // ========================================================================
     // Query Methods
     // ========================================================================
 
@@ -1586,7 +1616,11 @@ impl Shape {
         match self {
             Self::Polygon(poly) => poly.len(),
             Self::Polyline(poly) => poly.len(),
-            Self::RoundedRect | Self::Ellipse | Self::Line { .. } | Self::Arc { .. } => 0,
+            Self::RoundedRect
+            | Self::Ellipse
+            | Self::Line { .. }
+            | Self::Arc { .. }
+            | Self::Path(_) => 0,
         }
     }
 
@@ -1595,7 +1629,11 @@ impl Shape {
     pub const fn needs_polygon_buffer(&self) -> bool {
         matches!(
             self,
-            Self::Polygon(_) | Self::Polyline(_) | Self::Line { .. } | Self::Arc { .. }
+            Self::Polygon(_)
+                | Self::Polyline(_)
+                | Self::Line { .. }
+                | Self::Arc { .. }
+                | Self::Path(_)
         )
     }
 
@@ -1607,6 +1645,7 @@ impl Shape {
     /// - 3: Line
     /// - 4: Arc
     /// - 5: Polyline
+    /// - 6: Path
     #[inline]
     pub const fn shape_type_id(&self) -> u8 {
         match self {
@@ -1616,6 +1655,7 @@ impl Shape {
             Self::Line { .. } => 3,
             Self::Arc { .. } => 4,
             Self::Polyline(_) => 5,
+            Self::Path(_) => 6,
         }
     }
 

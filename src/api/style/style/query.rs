@@ -979,6 +979,31 @@ fn hash_shape(s: &Shape, hasher: &mut impl std::hash::Hasher) {
             outer_radius.to_bits().hash(hasher);
             (*cap as u8).hash(hasher);
         }
+        Shape::Path(path) => {
+            match path.mode() {
+                crate::api::PathMode::Fill(rule) => {
+                    0u8.hash(hasher);
+                    discriminant(&rule).hash(hasher);
+                }
+                crate::api::PathMode::Stroke(stroke) => {
+                    1u8.hash(hasher);
+                    stroke.width.to_bits().hash(hasher);
+                    (stroke.cap as u8).hash(hasher);
+                    (stroke.join as u8).hash(hasher);
+                    stroke.miter_limit.to_bits().hash(hasher);
+                }
+            }
+            path.segment_count().hash(hasher);
+            for seg in path.segments() {
+                seg.p0[0].to_bits().hash(hasher);
+                seg.p0[1].to_bits().hash(hasher);
+                seg.p1[0].to_bits().hash(hasher);
+                seg.p1[1].to_bits().hash(hasher);
+                seg.p2[0].to_bits().hash(hasher);
+                seg.p2[1].to_bits().hash(hasher);
+                seg.flags.hash(hasher);
+            }
+        }
     }
 }
 

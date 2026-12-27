@@ -426,6 +426,7 @@ const SHAPE_POLYGON: u32 = 2u;
 const SHAPE_LINE: u32 = 3u;
 const SHAPE_ARC: u32 = 4u;
 const SHAPE_POLYLINE: u32 = 5u;
+const SHAPE_PATH: u32 = 6u;
 
 // Line cap style constants (matches Rust CapStyle enum)
 const CAP_ROUND: i32 = 0;
@@ -1296,6 +1297,211 @@ fn sd_polyline_buf(
     return d;
 }
 
+// Filled vector path SDF reading lowered line/quadratic segments from `polygon_vertices`.
+fn sd_vector_path_fill_buf(
+    p: vec2<f32>,
+    first: u32,
+    seg_count: u32,
+    even_odd: bool,
+    size: vec2<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    if seg_count == 0u {
+        return 1e10;
+    }
+
+    var best_d2 = 1e20;
+    var winding = 0;
+
+    for (var i = 0u; i < seg_count; i++) {
+        let base = first + i * 2u;
+        let v0 = polygon_vertices[base];
+        let v1 = polygon_vertices[base + 1u];
+        let a = v0.xy * size - half_size;
+        let b = v0.zw * size - half_size;
+        let c = v1.xy * size - half_size;
+        let seg_flags = u32(v1.z);
+
+        winding = winding + quad_bezier_winding(p, a, b, c);
+
+        let is_quad = (seg_flags & SEG_FLAG_QUAD) != 0u;
+        let min_pt = select(min(a, c), min(min(a, b), c), is_quad);
+        let max_pt = select(max(a, c), max(max(a, b), c), is_quad);
+
+        if dist_sq_aabb(p, min_pt, max_pt) < best_d2 {
+            let d2 = select(
+                sd_segment_dist_t(p, a, c).x,
+                sd_quad_bezier_dist_t(p, a, b, c).x,
+                is_quad,
+            );
+            best_d2 = min(best_d2, d2);
+        }
+    }
+
+    let inside = select(winding != 0, (winding & 1) != 0, even_odd);
+    let dist = sqrt(best_d2);
+    return select(dist, -dist, inside);
+}
+
+// Stroked vector path SDF reading lowered line/quadratic segments from `polygon_vertices`.
+fn sd_vector_path_stroke_buf(
+    p: vec2<f32>,
+    first: u32,
+    seg_count: u32,
+    half_width: f32,
+    cap: u32,
+    join: u32,
+    miter_limit: f32,
+    dash: f32,
+    gap: f32,
+    offset: f32,
+    size: vec2<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    if seg_count == 0u || half_width <= 0.0 {
+        return 1e10;
+    }
+
+    let is_dashed = dash > 0.0 && gap > 0.0;
+    var d = 1e10;
+    var cum_len = 0.0;
+    var prev_t_end = vec2<f32>(1.0, 0.0);
+    var prev_len = 0.0;
+    var first_t_start = vec2<f32>(1.0, 0.0);
+    var first_len = 0.0;
+
+    for (var i = 0u; i < seg_count; i++) {
+        let base = first + i * 2u;
+        let v0 = polygon_vertices[base];
+        let v1 = polygon_vertices[base + 1u];
+        let a = v0.xy * size - half_size;
+        let b = v0.zw * size - half_size;
+        let c = v1.xy * size - half_size;
+        let seg_flags = u32(v1.z);
+
+        let is_quad = (seg_flags & SEG_FLAG_QUAD) != 0u;
+        let is_start = (seg_flags & SEG_FLAG_CONTOUR_START) != 0u;
+        let is_end = (seg_flags & SEG_FLAG_CONTOUR_END) != 0u;
+        let is_closed = (seg_flags & SEG_FLAG_CONTOUR_CLOSED) != 0u;
+
+        if is_start {
+            cum_len = 0.0;
+        }
+
+        let tangents = path_segment_tangents(a, b, c, is_quad);
+        let t_start = tangents.xy;
+        let t_end = tangents.zw;
+        var seg_len = length(c - a);
+        if is_quad {
+            if is_dashed {
+                seg_len = quad_bezier_arc_length(a, b, c, 1.0);
+            } else {
+                seg_len = length(b - a) + length(c - b);
+            }
+        }
+
+        if is_start {
+            first_t_start = t_start;
+            first_len = seg_len;
+        }
+
+        let min_pt = select(min(a, c), min(min(a, b), c), is_quad);
+        let max_pt = select(max(a, c), max(max(a, b), c), is_quad);
+        let bound_margin = max(d, 0.0) + half_width * max(miter_limit, 1.0);
+        if dist_sq_aabb(p, min_pt, max_pt) <= bound_margin * bound_margin {
+            if is_dashed {
+                let dt = select(
+                    sd_segment_dist_t(p, a, c),
+                    sd_quad_bezier_dist_t(p, a, b, c),
+                    is_quad,
+                );
+                let r = sqrt(dt.x);
+                let s_local = select(dt.y * seg_len, quad_bezier_arc_length(a, b, c, dt.y), is_quad);
+                d = min(d, sd_dash_stroke(r, cum_len + s_local, half_width, dash, gap, offset, cap));
+            } else {
+                let flat_start = (is_start && !is_closed && cap != 0u)
+                    || (!is_start && join != 1u)
+                    || (is_start && is_closed && join != 1u);
+                let flat_end = (is_end && !is_closed && cap != 0u)
+                    || (!is_end && join != 1u)
+                    || (is_end && is_closed && join != 1u);
+
+                var d_seg = 1e10;
+                if is_quad {
+                    let dt = sd_quad_bezier_dist_t(p, a, b, c);
+                    d_seg = sqrt(dt.x) - half_width;
+                    if flat_start {
+                        d_seg = apply_quad_flat_end(p, a, -t_start, half_width, d_seg, dt.y <= 1e-5, dt.y < 0.5);
+                    }
+                    if flat_end {
+                        d_seg = apply_quad_flat_end(p, c, t_end, half_width, d_seg, dt.y >= 1.0 - 1e-5, dt.y > 0.5);
+                    }
+                } else {
+                    d_seg = sd_line_capped(p, a, c, half_width, flat_start, flat_end);
+                }
+                d = min(d, d_seg);
+
+                if cap == 1u && is_start && !is_closed {
+                    d = min(d, sd_polyline_segment(p, a - t_start * half_width, a, half_width));
+                }
+                if cap == 1u && is_end && !is_closed {
+                    d = min(d, sd_polyline_segment(p, c, c + t_end * half_width, half_width));
+                }
+
+                if !is_start && join != 1u {
+                    d = min(d, sd_polyline_join(p, a, prev_t_end, prev_len, t_start, seg_len, half_width, join, miter_limit));
+                }
+                if is_end && is_closed && join != 1u {
+                    d = min(d, sd_polyline_join(p, c, t_end, seg_len, first_t_start, first_len, half_width, join, miter_limit));
+                }
+            }
+        }
+
+        if is_dashed {
+            cum_len = cum_len + seg_len;
+        }
+        prev_t_end = t_end;
+        prev_len = seg_len;
+    }
+
+    return d;
+}
+
+fn sd_vector_path_buf(
+    p: vec2<f32>,
+    rec: PolygonRecord,
+    scale: f32,
+    size: vec2<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    let is_stroke = (rec.flags & 1u) != 0u;
+    if !is_stroke {
+        let even_odd = (rec.flags & 2u) != 0u;
+        return sd_vector_path_fill_buf(p, rec.first_vertex, rec.vertex_count, even_odd, size, half_size);
+    }
+    let cap = (rec.flags >> 1u) & 3u;
+    let join = (rec.flags >> 3u) & 3u;
+    let half_width = rec.params0.x * scale * 0.5;
+    let miter_limit = rec.params0.y;
+    let dash = rec.params0.z * scale;
+    let gap = rec.params0.w * scale;
+    let offset = rec.scalar * scale;
+    return sd_vector_path_stroke_buf(
+        p,
+        rec.first_vertex,
+        rec.vertex_count,
+        half_width,
+        cap,
+        join,
+        miter_limit,
+        dash,
+        gap,
+        offset,
+        size,
+        half_size,
+    );
+}
+
 // ============================================================================
 // Shape SDF Dispatch
 // ============================================================================
@@ -1388,6 +1594,11 @@ fn calculate_shape_sdf(
                 size,
                 half_size,
             );
+            return max(d, sd_box_2d(p, half_size));
+        }
+        case 6u: { // Vector Path
+            let rec = polygons[polygon_id];
+            let d = sd_vector_path_buf(p, rec, frame.scale, size, half_size);
             return max(d, sd_box_2d(p, half_size));
         }
         default: {

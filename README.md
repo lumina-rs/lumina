@@ -51,7 +51,7 @@ Build on it and rendering stops being your problem. You build your application.
 - **Real-time background blur** with multi-pass Gaussian
 - **High-quality soft shadows** using a 32-tap Vogel Disk blur for smooth, Gaussian-like falloff
 - **Per-corner radius** for asymmetric rounded rectangles
-- **Arbitrary-vertex GPU polygons & analytical polylines** (`Shape::polygon`, `Shape::Polyline`) evaluated directly in the fragment shader with zero vertex-count cap
+- **Arbitrary-vertex GPU polygons, analytical polylines & GPU vector paths** (`Shape::polygon`, `Shape::Polyline`, `Shape::Path` / `VectorPath`) evaluated directly in the fragment shader — multi-contour `NonZero`/`EvenOdd` curved fills, uniform-px curved strokes with dashes, and zero-dependency SVG `d="..."` parsing for `clip-path: path(...)` and curved glass backdrops
 - **Full CSS `mix-blend-mode` parity + `Additive`** (`BlendMode`): all 16 W3C Compositing & Blending Level 1 separable and non-separable HSL modes plus `Additive`, with zero-copy hardware fast paths and bounded backdrop-copy batching across every render path
 - **Texture-based alpha & luminance masks** (`Style::texture_mask_config`, `View::texture_mask_image_config`): mask entire view subtrees (backgrounds, images, gradients, borders, backdrop blur, text, and child views) with any `TextureId` or declarative raster image bytes, supporting `MaskFit::{Fill, Cover, Contain, None}`, `MaskMode::{Alpha, Luminance}` (CSS Masking Level 1 Rec. 709), `offset`, `invert`, soft linear-alpha mask blur (`0–64 px`), silhouette-accurate `Filter::DropShadow` ordering, and live/animated texture invalidation
 - **Animated raster textures & procedural sequences** (`LoopMode`, `View::{image_playing, image_loop_mode}`, `TextureManager::create_animated_rgba`): off-thread GIF, APNG, and animated WebP decoding with per-view playback isolation, `prefers-reduced-motion` support, and `WaitUntil` frame pacing
@@ -426,7 +426,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 ### What's Complete
 
 - **SDF renderer** with stylized effects (skew, rotation, distortion, textures)
-- **Shape primitives** — ellipse, triangle, polygon, star, line, callout shapes with SDF rendering
+- **Shape primitives** — ellipse, triangle, polygon, polyline, star, line, callout, and analytical GPU vector path (`Shape::Path`) shapes with SDF rendering
 - **Multi-pass compositor** with real-time blur and backdrop effects
 - **Text rendering** with cosmic-text (shaping, ligatures, emoji)
 - **Flexbox/Grid layout** via Taffy

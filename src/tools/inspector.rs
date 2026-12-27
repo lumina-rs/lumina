@@ -262,6 +262,7 @@ fn shape_display_name(shape: &Shape) -> &'static str {
         Shape::Polygon(_) => "Polygon",
         Shape::Polyline(_) => "Polyline",
         Shape::Arc { .. } => "Arc",
+        Shape::Path(_) => "Path",
     }
 }
 
