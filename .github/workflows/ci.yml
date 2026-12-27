@@ -75,5 +75,6 @@ jobs:
           tool: cargo-deny,cargo-audit
       - run: cargo deny check
       # Separate --db: cargo-audit's git can't reuse the clone cargo-deny
-      # (gix) just made at the shared default path.
-      - run: cargo audit --db "$RUNNER_TEMP/advisory-db"
+      # (gix) just made at the shared default path. RUSTSEC-2026-0724 (zbus 5.x)
+      # is mirrored from deny.toml while accesskit_unix / atspi still pin zbus ^5.
+      - run: cargo audit --db "$RUNNER_TEMP/advisory-db" --ignore RUSTSEC-2026-0724
