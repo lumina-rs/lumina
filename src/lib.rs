@@ -80,6 +80,7 @@ pub use a11y::{AccessibilityAttrs, Live, Role};
 pub use api::{
     AlignContent,
     AlignItems,
+    BackfaceVisibility,
     BlendMode,
     BlurRamp,
     BoxSizing,
@@ -241,6 +242,7 @@ pub use api::{
     TimelineGeometry,
     TimelineKind,
     TrackBound,
+    TransformStyle,
     Transition,
     TransitionContent,
     TriangleDirection,

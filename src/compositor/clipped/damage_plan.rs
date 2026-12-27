@@ -33,8 +33,8 @@ use crate::compositor::damage::{
 };
 #[cfg(feature = "text")]
 use crate::compositor::damage::{
-    color_glyph_painted_item, plain_glyph_painted_item, styled_glyph_painted_item,
-    vibrant_glyph_painted_item,
+    apply_plane_3d_to_glyph_item, color_glyph_painted_item, plain_glyph_painted_item,
+    styled_glyph_painted_item, vibrant_glyph_painted_item,
 };
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, SlotPlacement};
@@ -1208,6 +1208,9 @@ impl Compositor {
                     let mut kh = FastHasher::default();
                     blur_gen.hash(&mut kh);
                     region.opacity.to_bits().hash(&mut kh);
+                    if let Some(ref plane) = region.transform_3d {
+                        plane.hash_bits(&mut kh);
+                    }
                     if let Some((clip_fp, ref clip_bounds)) = extra_clip {
                         clip_fp.hash(&mut kh);
                         bounds = bounds
@@ -1328,6 +1331,9 @@ impl Compositor {
                         let mut kh = FastHasher::default();
                         blur_gen.hash(&mut kh);
                         region.opacity.to_bits().hash(&mut kh);
+                        if let Some(ref plane) = region.transform_3d {
+                            plane.hash_bits(&mut kh);
+                        }
                         let ch = backdrop_composite_hash(
                             &region.config,
                             [0; 4],
@@ -1634,8 +1640,16 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_text_buffer.len());
                         for inst in &self.state.text.scaled_text_buffer[start..end] {
-                            let item = plain_glyph_painted_item(
-                                inst, atlas_gen, viewport, debug_mode, None,
+                            let item = apply_plane_3d_to_glyph_item(
+                                plain_glyph_painted_item(
+                                    inst, atlas_gen, viewport, debug_mode, None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
+                                viewport,
+                                None,
+                                glyphs.plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                         }
@@ -1645,12 +1659,20 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_color_text_buffer.len());
                         for inst in &self.state.text.scaled_color_text_buffer[start..end] {
-                            let item = color_glyph_painted_item(
-                                inst,
-                                color_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                color_glyph_painted_item(
+                                    inst,
+                                    color_atlas_gen,
+                                    viewport,
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 viewport,
-                                debug_mode,
                                 None,
+                                glyphs.plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                         }
@@ -1660,13 +1682,21 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_styled_text_buffer.len());
                         for inst in &self.state.text.scaled_styled_text_buffer[start..end] {
-                            let item = styled_glyph_painted_item(
-                                inst,
-                                glyph_styles,
-                                atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                styled_glyph_painted_item(
+                                    inst,
+                                    glyph_styles,
+                                    atlas_gen,
+                                    viewport,
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 viewport,
-                                debug_mode,
                                 None,
+                                glyphs.plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                         }
@@ -1677,26 +1707,42 @@ impl Compositor {
                         let end = (start + glyphs.count as usize)
                             .min(self.state.text.scaled_sdf_text_buffer.len());
                         for inst in &self.state.text.scaled_sdf_text_buffer[start..end] {
-                            let item = sdf_glyph_painted_item(
-                                inst,
-                                glyph_styles,
-                                sdf_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                sdf_glyph_painted_item(
+                                    inst,
+                                    glyph_styles,
+                                    sdf_atlas_gen,
+                                    viewport,
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 viewport,
-                                debug_mode,
                                 None,
+                                glyphs.plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                         }
                     }
                 },
                 TextRun::Vibrant(lines) => {
-                    for &(start, count, ref config) in lines {
+                    for &(start, count, ref config, plane_3d) in lines {
                         let s = start as usize;
                         let e = (s + count as usize)
                             .min(self.state.text.scaled_vibrant_text_buffer.len());
                         for inst in &self.state.text.scaled_vibrant_text_buffer[s..e] {
-                            let item = vibrant_glyph_painted_item(
-                                inst, config, atlas_gen, viewport, debug_mode, None,
+                            let item = apply_plane_3d_to_glyph_item(
+                                vibrant_glyph_painted_item(
+                                    inst, config, atlas_gen, viewport, debug_mode, None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
+                                viewport,
+                                None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                         }
@@ -1881,6 +1927,9 @@ impl Compositor {
         let glyph_styles = resources.text.glyph_styles.as_ref();
         let debug_mode = self.state.debug_mode;
 
+        if let Some(plane) = run.plane_3d {
+            bytemuck::bytes_of(&plane).hash(hasher);
+        }
         match run.lane {
             GlyphLane::Plain => {
                 let s = run.start as usize;

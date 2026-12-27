@@ -182,6 +182,7 @@ impl LayerTransform {
     /// fragments, so a fragment is only strongly visible near its own endpoint
     /// — where its rect-map is near-identity.
     pub fn apply_text(&self, text: &mut PositionedText) {
+        let old_origin = [text.x, text.y];
         let has_scale = self.has_scale();
         if has_scale {
             let dx = text.x - self.anchor[0];
@@ -193,6 +194,20 @@ impl LayerTransform {
 
         text.x += self.offset[0];
         text.y += self.offset[1];
+
+        if let Some(ref mut plane) = text.plane_3d {
+            if has_scale {
+                *plane = plane.transformed_text_plane(
+                    old_origin,
+                    [text.x, text.y],
+                    self.anchor,
+                    self.scale,
+                    self.offset,
+                );
+            } else {
+                *plane = plane.shifted_text_origin(self.offset[0], self.offset[1]);
+            }
+        }
 
         // Text routed into a layer fades with the layer's composite (see
         // `apply_group`); premultiplying it too would fade it twice.

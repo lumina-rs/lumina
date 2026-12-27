@@ -17,6 +17,7 @@ use crate::compositor::damage::physical_glyph_bounds;
 use crate::compositor::error::CompositorError;
 use crate::compositor::resources::CompositorResources;
 use crate::engine::DamageRegion;
+use crate::math::transform3d::PlaneTransform3D;
 
 /// Where a plain-glyph pass reads its atlas and vertex-instance buffer.
 pub(crate) enum PlainGlyphSource<'a> {
@@ -64,6 +65,7 @@ pub(crate) struct GlyphPassSpec<'a> {
     pub(crate) explicit_viewport: bool,
     pub(crate) scissor_rect: Option<[u32; 4]>,
     pub(crate) instances: Range<u32>,
+    pub(crate) plane_3d: Option<PlaneTransform3D>,
     pub(crate) kind: GlyphDrawKind<'a>,
 }
 
@@ -91,6 +93,7 @@ pub(crate) fn draw_glyph_pass(
 
     let viewport = [spec.width as f32, spec.height as f32];
     let blend_space = BlendSpace::of_format(resources.sdf_pipeline.surface_format());
+    let plane_3d = spec.plane_3d.unwrap_or(PlaneTransform3D::IDENTITY);
 
     match spec.kind {
         GlyphDrawKind::Plain { source } => {
@@ -170,7 +173,7 @@ pub(crate) fn draw_glyph_pass(
             let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
                 .with_blend_space(blend_space)
                 .with_glyph_contrast(resources.text.glyph_contrast);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_bg = pipeline.atlas_bind_group(device, atlas_view);
 
             let mut pass = begin_glyph_pass(
@@ -215,7 +218,7 @@ pub(crate) fn draw_glyph_pass(
 
             let uniforms =
                 TextUniforms::new(viewport, spec.viewport_offset).with_blend_space(blend_space);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
 
             let mut pass = begin_glyph_pass(
@@ -258,12 +261,20 @@ pub(crate) fn draw_glyph_pass(
                 .ok_or(CompositorError::TextNotEnabled)?;
 
             let cpu_instances = styled_instances_for_source(resources, source);
-            let segments = cpu_instances
-                .map(|slice| partition_styled_segments(slice, glyph_styles, spec.instances.clone()))
-                .filter(|segs| {
-                    segs.iter()
-                        .any(|seg| matches!(seg, StyledSegment::BlurredShadow { .. }))
-                });
+            // Multi-glyph blurred shadow R8Unorm RTT operates in 2D screen space;
+            // under 3D projection draw directly so shadows project with their plane.
+            let segments = if spec.plane_3d.is_some() {
+                None
+            } else {
+                cpu_instances
+                    .map(|slice| {
+                        partition_styled_segments(slice, glyph_styles, spec.instances.clone())
+                    })
+                    .filter(|segs| {
+                        segs.iter()
+                            .any(|seg| matches!(seg, StyledSegment::BlurredShadow { .. }))
+                    })
+            };
 
             let atlas_view = atlas.texture_view_cloned();
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
@@ -274,7 +285,8 @@ pub(crate) fn draw_glyph_pass(
                 let uniforms = TextUniforms::new(viewport, spec.viewport_offset)
                     .with_blend_space(blend_space)
                     .with_glyph_contrast(resources.text.glyph_contrast);
-                let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+                let uniform_bg =
+                    pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
 
                 let mut pass = begin_glyph_pass(
                     encoder,
@@ -479,7 +491,7 @@ pub(crate) fn draw_glyph_pass(
             .with_blend_space(blend_space)
             .with_glyph_contrast(resources.text.glyph_contrast)
             .with_viewport_offset(spec.viewport_offset);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
 
@@ -535,7 +547,7 @@ pub(crate) fn draw_glyph_pass(
                 viewport_offset: spec.viewport_offset,
                 _padding: [0.0, 0.0],
             };
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_view = atlas.texture_view_cloned();
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let backdrop_bg = pipeline.backdrop_bind_group(device, backdrop_view);
@@ -640,6 +652,7 @@ pub(crate) fn prepare_frame_glyph_run(
     let viewport = [width as f32, height as f32];
     let blend_space = BlendSpace::of_format(resources.sdf_pipeline.surface_format());
     let instances = run.start..run.start + run.count;
+    let plane_3d = run.plane_3d.unwrap_or(PlaneTransform3D::IDENTITY);
 
     match run.lane {
         GlyphLane::Plain => {
@@ -660,7 +673,7 @@ pub(crate) fn prepare_frame_glyph_run(
             let uniforms = TextUniforms::new(viewport, viewport_offset)
                 .with_blend_space(blend_space)
                 .with_glyph_contrast(resources.text.glyph_contrast);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_view = atlas.texture_view_cloned();
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             Ok(Some(PreparedGlyphDraw {
@@ -692,7 +705,7 @@ pub(crate) fn prepare_frame_glyph_run(
                 .ok_or(CompositorError::TextNotEnabled)?;
             let uniforms =
                 TextUniforms::new(viewport, viewport_offset).with_blend_space(blend_space);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             Ok(Some(PreparedGlyphDraw {
                 lane: run.lane,
@@ -726,7 +739,7 @@ pub(crate) fn prepare_frame_glyph_run(
             let uniforms = TextUniforms::new(viewport, viewport_offset)
                 .with_blend_space(blend_space)
                 .with_glyph_contrast(resources.text.glyph_contrast);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_view = atlas.texture_view_cloned();
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
@@ -775,7 +788,7 @@ pub(crate) fn prepare_frame_glyph_run(
             .with_blend_space(blend_space)
             .with_glyph_contrast(resources.text.glyph_contrast)
             .with_viewport_offset(viewport_offset);
-            let uniform_bg = pipeline.create_uniform_bind_group(device, &uniforms);
+            let uniform_bg = pipeline.create_uniform_bind_group_3d(device, &uniforms, &plane_3d);
             let atlas_bg = pipeline.atlas_bind_group(device, &atlas_view);
             let style_bg = pipeline.create_style_bind_group(device, glyph_styles.gpu_buffer());
             Ok(Some(PreparedGlyphDraw {

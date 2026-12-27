@@ -118,8 +118,8 @@ text-appearance stack (§5). The gaps are concentrated, not diffuse.
 | `transform: matrix()` | ❌ | — | composed internally, not exposed |
 | 3D rotate X/Y/Z (quaternion/Euler), per-axis 3D scale | ✅ | `rotation3d.rs`, `style.rs:243` | per-element only |
 | **`perspective` + `perspective-origin`** | ✅ | `Style::perspective` (`style.rs`), `PerspectiveCamera`, `sdf.wgsl` projective w | container declares camera; subtree shares one vanishing point; exact under perspective-correct interpolation (`PERSPECTIVE_TRANSFORM_PLAN`) |
-| **`transform-style: preserve-3d` / child 3D composition** | ❌ | camera cascades but nested 3D rotations don't compose; text/backdrop not projected | blocks card-flip *stacks*; single-level fold/flip works via `perspective` |
-| `backface-visibility` | ❌ | — | |
+| **`transform-style: preserve-3d` / child 3D composition** | ✅ | `TransformStyle::Preserve3d`, `Style::translate_z`, `transform3d.rs`, `view_tree_scene.rs`, `text*.wgsl`, `material.wgsl` | nested 3D composition, Newell 3D depth sorting, projected text (all 5 glyph shaders), and inverse-homography projected backdrop blur |
+| `backface-visibility` | ✅ | `BackfaceVisibility::{Visible, Hidden}`, `Style::backface_hidden`, `sdf.wgsl` | flat subtrees cull whole subtree; `preserve-3d` containers skip own face and still descend to counter-rotated children |
 
 ## 7. Text appearance
 
@@ -155,11 +155,7 @@ border styles, multiple `text-shadow`, text-decoration styles + overline,
 elliptical corner radii, multiple/positioned backgrounds (medium).
 
 **Architectural — real projects, real effort:**
-3D **`perspective` + `preserve-3d` + parent→child transform propagation** (the
-documented missing primitive); **wide-gamut/HDR color pipeline** (Display-P3/Rec.2020
-targets + gamut mapping; tone-mapping already exists); `clip-path: path()` / runtime
-SDF (option space + triggers tracked in `docs/analyses/PATH_GENERALITY.md`); full
-layered-background model.
+full layered-background model; Rec.2020 / extended HDR color pipelines (Display P3 SDR & HDR tone-mapping already exist); `perspective` + `preserve-3d` + `backface-visibility` + projected text/backdrop and `clip-path: path()` are now implemented.
 
 **Bug to fix regardless of features:** rounded-rect child clipping disappears on the
 **live** render path (`tests/visual/overflow_clip_corner_radius.rs:6–8`). This is a
@@ -185,8 +181,7 @@ per-span text features/styling · feathered alpha masks · arbitrary SDF clip sh
    then **group opacity** + `isolation`.
 4. **Cheap-wins batch** (blend modes, gradient borders, text decoration/transform,
    oklch values, pixelated) — high parity-per-line.
-5. **Architectural**, as roadmap calls: 3D perspective/preserve-3d; wide-gamut pipeline;
-   SVG-path clip; layered backgrounds.
+5. **Architectural**, as roadmap calls: layered backgrounds and remaining wide-gamut/HDR extensions (`perspective`/`preserve-3d`, Display P3, and `clip-path: path()` are complete).
 
 ## 11. Verify before quoting (low-confidence rows)
 

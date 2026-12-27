@@ -1388,6 +1388,56 @@ impl Style {
         self
     }
 
+    /// Sets how this view's children participate in 3D space (CSS
+    /// `transform-style`).
+    ///
+    /// [`TransformStyle::Flat`](crate::TransformStyle::Flat) (default) flattens
+    /// descendants into this view's plane.
+    /// [`TransformStyle::Preserve3d`](crate::TransformStyle::Preserve3d)
+    /// composes nested 3D transforms (`rotation_3d`, `translate_z`, pivots)
+    /// across descendants and depth-sorts overlapping planes back-to-front.
+    #[inline]
+    pub fn transform_style(mut self, style: crate::api::TransformStyle) -> Self {
+        self.effects_mut().transform_style = style;
+        self
+    }
+
+    /// Shorthand for `.transform_style(TransformStyle::Preserve3d)` (CSS
+    /// `transform-style: preserve-3d`).
+    #[inline]
+    pub fn preserve_3d(mut self) -> Self {
+        self.effects_mut().transform_style = crate::api::TransformStyle::Preserve3d;
+        self
+    }
+
+    /// Translates the view along the Z axis in logical pixels (CSS
+    /// `translateZ(<px>)`).
+    ///
+    /// Positive values move the view toward the viewer (appearing larger under
+    /// [`perspective`](Self::perspective)); negative values push it deeper into
+    /// the scene. Paint-only — does not affect layout.
+    #[inline]
+    pub fn translate_z(mut self, z: f32) -> Self {
+        self.effects_mut().translate_z = z;
+        self
+    }
+
+    /// Controls whether the back face of this view is visible when 3D-rotated
+    /// away from the viewer (CSS `backface-visibility`).
+    #[inline]
+    pub fn backface_visibility(mut self, visibility: crate::api::BackfaceVisibility) -> Self {
+        self.effects_mut().backface_visibility = visibility;
+        self
+    }
+
+    /// Shorthand for `.backface_visibility(BackfaceVisibility::Hidden)` (CSS
+    /// `backface-visibility: hidden`).
+    #[inline]
+    pub fn backface_hidden(mut self) -> Self {
+        self.effects_mut().backface_visibility = crate::api::BackfaceVisibility::Hidden;
+        self
+    }
+
     /// Sets the material ID for shared effects.
     ///
     /// Materials allow multiple elements to share the same visual effects

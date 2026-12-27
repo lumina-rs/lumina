@@ -13,7 +13,7 @@ pub struct ColorTextPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
     queue: wgpu::Queue,
-    uniform_pool: super::UniformSlotPool,
+    uniform_pool: super::PairedUniformSlotPool,
 }
 
 impl ColorTextPipeline {
@@ -30,7 +30,7 @@ impl ColorTextPipeline {
             ),
         });
 
-        let uniform_bind_group_layout = super::uniform_layout(
+        let uniform_bind_group_layout = super::uniform_with_plane3d_layout(
             device,
             "Color Text Uniform Bind Group Layout",
             wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -69,7 +69,7 @@ impl ColorTextPipeline {
             uniform_bind_group_layout,
             common,
             queue: queue.clone(),
-            uniform_pool: super::UniformSlotPool::default(),
+            uniform_pool: super::PairedUniformSlotPool::default(),
         }
     }
 
@@ -81,7 +81,7 @@ impl ColorTextPipeline {
             uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
             common: self.common.share(),
             queue: self.queue.clone(),
-            uniform_pool: super::UniformSlotPool::default(),
+            uniform_pool: super::PairedUniformSlotPool::default(),
         }
     }
 
@@ -133,21 +133,28 @@ impl ColorTextPipeline {
         device: &wgpu::Device,
         uniforms: &TextUniforms,
     ) -> wgpu::BindGroup {
+        self.create_uniform_bind_group_3d(
+            device,
+            uniforms,
+            &crate::math::transform3d::PlaneTransform3D::IDENTITY,
+        )
+    }
+
+    /// Like [`create_uniform_bind_group`](Self::create_uniform_bind_group),
+    /// binding an explicit 3D planar transform for perspective-projected text.
+    pub(crate) fn create_uniform_bind_group_3d(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &TextUniforms,
+        plane_3d: &crate::math::transform3d::PlaneTransform3D,
+    ) -> wgpu::BindGroup {
         self.uniform_pool.acquire(
             device,
             &self.queue,
+            &self.uniform_bind_group_layout,
             "ColorTextUniforms",
             uniforms,
-            |buffer| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("ColorTextUniforms"),
-                    layout: &self.uniform_bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                })
-            },
+            plane_3d,
         )
     }
 }

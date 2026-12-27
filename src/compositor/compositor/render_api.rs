@@ -286,6 +286,7 @@ impl Compositor {
                                 width,
                                 height,
                                 None,
+                                ranges.plane_3d,
                             )?;
                             first_batch = false;
                         }
@@ -302,6 +303,7 @@ impl Compositor {
                                 width,
                                 height,
                                 None,
+                                ranges.plane_3d,
                             )?;
                             first_batch = false;
                         }
@@ -318,6 +320,7 @@ impl Compositor {
                                 width,
                                 height,
                                 None,
+                                ranges.plane_3d,
                             )?;
                             first_batch = false;
                         }
@@ -333,6 +336,7 @@ impl Compositor {
                                 width,
                                 height,
                                 None,
+                                ranges.plane_3d,
                             )?;
                             first_batch = false;
                         }
@@ -354,6 +358,7 @@ impl Compositor {
                                 height,
                                 [0.0, 0.0],
                                 None,
+                                ranges.plane_3d,
                             )?;
                             first_batch = false;
                         }
@@ -369,6 +374,7 @@ impl Compositor {
                                 width,
                                 height,
                                 None,
+                                ranges.plane_3d,
                             )?;
                             first_batch = false;
                         }
@@ -589,6 +595,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scissor_rect: Option<[u32; 4]>,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::render::glyph_draw::{
             GlyphDrawKind, GlyphPassSpec, PlainGlyphSource,
@@ -612,6 +619,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect,
                 instances: start..start + count,
+                plane_3d,
                 kind: GlyphDrawKind::Plain {
                     source: PlainGlyphSource::Frame,
                 },
@@ -635,6 +643,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scissor_rect: Option<[u32; 4]>,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
         let load_op = if is_first {
@@ -656,6 +665,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect,
                 instances: start..start + count,
+                plane_3d,
                 kind: GlyphDrawKind::Color {
                     source: GlyphSource::Frame,
                 },
@@ -680,6 +690,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scissor_rect: Option<[u32; 4]>,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
         let load_op = if is_first {
@@ -701,6 +712,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect,
                 instances: start..start + count,
+                plane_3d,
                 kind: GlyphDrawKind::Scalable {
                     source: GlyphSource::Frame,
                 },
@@ -728,6 +740,7 @@ impl Compositor {
         width: u32,
         height: u32,
         scissor_rect: Option<[u32; 4]>,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
         let load_op = if is_first {
@@ -749,6 +762,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect,
                 instances: start..start + count,
+                plane_3d,
                 kind: GlyphDrawKind::Styled { source: glyphs },
             },
         )
@@ -865,6 +879,7 @@ impl Compositor {
         height: u32,
         viewport_offset: [f32; 2],
         scissor_rect: Option<[u32; 4]>,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
     ) -> Result<(), CompositorError> {
         use crate::compositor::render::glyph_draw::{GlyphDrawKind, GlyphPassSpec};
 
@@ -896,6 +911,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect,
                 instances: start..start + count,
+                plane_3d,
                 kind: GlyphDrawKind::Vibrant {
                     source: glyphs,
                     config,

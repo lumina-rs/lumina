@@ -217,6 +217,7 @@ impl Compositor {
                 paragraph_direction: item.paragraph_direction,
                 align_in_buffer: item.align_in_buffer,
                 call_order,
+                plane_3d: item.plane_3d,
             });
         }
     }
@@ -549,6 +550,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect,
                 instances: 0..count as u32,
+                plane_3d: None,
                 kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
                     source: crate::compositor::render::glyph_draw::PlainGlyphSource::External {
                         atlas_view,
@@ -612,6 +614,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect: None,
                 instances: 0..count,
+                plane_3d: None,
                 kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
                     source: crate::compositor::render::glyph_draw::PlainGlyphSource::Extra,
                 },

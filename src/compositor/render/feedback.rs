@@ -85,6 +85,7 @@ fn draw_feedback_glyphs(
     profiler_label: &'static str,
     range: InstanceRange,
     viewport: Viewport,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
     kind: GlyphDrawKind<'_>,
 ) -> Result<(), CompositorError> {
     if range.count == 0 {
@@ -109,6 +110,7 @@ fn draw_feedback_glyphs(
                     explicit_viewport: false,
                     scissor_rect: None,
                     instances: range.start..range.start + range.count,
+                    plane_3d,
                     kind,
                 },
                 timestamp_writes,
@@ -119,6 +121,7 @@ fn draw_feedback_glyphs(
 
 /// Renders plain text instances to feedback target buffer.
 #[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
@@ -127,6 +130,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
     range: InstanceRange,
     viewport: Viewport,
     gpu_timestamps: Option<&GpuTimestamps>,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -138,6 +142,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
         "feedback_text",
         range,
         viewport,
+        plane_3d,
         GlyphDrawKind::Plain {
             source: PlainGlyphSource::Frame,
         },
@@ -146,6 +151,7 @@ pub(super) fn render_text_instance_range_to_feedback_target(
 
 /// Renders RGBA color glyph instances to a feedback target buffer.
 #[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_color_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
@@ -154,6 +160,7 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
     range: InstanceRange,
     viewport: Viewport,
     gpu_timestamps: Option<&GpuTimestamps>,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -165,6 +172,7 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
         "feedback_color_text",
         range,
         viewport,
+        plane_3d,
         GlyphDrawKind::Color {
             source: GlyphSource::Frame,
         },
@@ -173,6 +181,7 @@ pub(super) fn render_color_text_instance_range_to_feedback_target(
 
 /// Renders scalable (SDF) text instances to feedback target buffer.
 #[cfg(feature = "text-sdf")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_sdf_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
@@ -181,6 +190,7 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
     range: InstanceRange,
     viewport: Viewport,
     gpu_timestamps: Option<&GpuTimestamps>,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -192,6 +202,7 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
         "feedback_sdf_text",
         range,
         viewport,
+        plane_3d,
         GlyphDrawKind::Scalable {
             source: GlyphSource::Frame,
         },
@@ -200,6 +211,7 @@ pub(super) fn render_sdf_text_instance_range_to_feedback_target(
 
 /// Renders styled text instances to feedback target buffer.
 #[cfg(feature = "text")]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_styled_text_instance_range_to_feedback_target(
     resources: &CompositorResources,
     device: &wgpu::Device,
@@ -208,6 +220,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
     range: InstanceRange,
     viewport: Viewport,
     gpu_timestamps: Option<&GpuTimestamps>,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -219,6 +232,7 @@ pub(super) fn render_styled_text_instance_range_to_feedback_target(
         "feedback_styled_text",
         range,
         viewport,
+        plane_3d,
         GlyphDrawKind::Styled {
             source: GlyphSource::Frame,
         },
@@ -242,6 +256,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
     viewport: Viewport,
     backdrop_scale: [f32; 2],
     gpu_timestamps: Option<&GpuTimestamps>,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 ) -> Result<(), CompositorError> {
     draw_feedback_glyphs(
         resources,
@@ -253,6 +268,7 @@ pub(super) fn render_vibrant_text_instance_range_to_feedback_target(
         "feedback_vibrant_text",
         range,
         viewport,
+        plane_3d,
         GlyphDrawKind::Vibrant {
             source: GlyphSource::Frame,
             config,

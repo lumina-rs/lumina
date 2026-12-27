@@ -1041,6 +1041,9 @@ pub struct PositionedText {
     /// the content box's left edge. When `false`, `x` already positions the
     /// single-line run and the buffer anchors glyphs at `x = 0`.
     pub(crate) align_in_buffer: bool,
+    /// Optional 3D planar transform + perspective camera for text rendered on
+    /// a 3D-rotated or `preserve-3d` surface (logical px; `None` = 2D flat).
+    pub(crate) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 }
 
 impl Default for PositionedText {
@@ -1082,6 +1085,7 @@ impl Default for PositionedText {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            plane_3d: None,
         }
     }
 }
@@ -1119,6 +1123,9 @@ impl PositionedText {
         if let Some(ref mut clip) = self.clip_bounds {
             clip[0] += offset_x;
             clip[1] += offset_y;
+        }
+        if let Some(ref mut plane) = self.plane_3d {
+            *plane = plane.shifted_text_origin(offset_x, offset_y);
         }
         self
     }
@@ -1206,6 +1213,16 @@ pub struct TraversalPosition {
     /// itself). The text and foreign-texture walks don't project and leave
     /// this `None`.
     pub camera: Option<crate::api::PerspectiveCamera>,
+    /// Accumulated 3D world-space transform matrix mapping this node's parent
+    /// local painted-pixel frame to 3D world space. `None` in pure 2D subtrees.
+    pub world_3d: Option<glam::Mat4>,
+    /// True when the immediate parent has [`TransformStyle::Preserve3d`](crate::TransformStyle::Preserve3d),
+    /// meaning children compose in 3D space rather than flattening onto the
+    /// parent's `z = 0` plane.
+    pub preserve_3d: bool,
+    /// True when traversing inside an active 3D rendering context established
+    /// by an ancestor `Preserve3d` container whose descendants will be depth-sorted.
+    pub in_3d_context: bool,
 }
 
 impl TraversalPosition {
@@ -1759,6 +1776,7 @@ mod tests {
             align: crate::api::TextAlign::Start,
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
+            plane_3d: None,
         };
 
         let offset = text.with_offset(50.0, 100.0);

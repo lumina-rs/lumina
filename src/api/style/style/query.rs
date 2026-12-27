@@ -134,6 +134,10 @@ impl Style {
         if let Some(trans) = override_style.translation {
             result.translation = lerp_array(result.translation, trans, t);
         }
+        if let Some(tz) = override_style.translate_z {
+            let lerped = lerp_f32(result.translate_z_val(), tz, t);
+            result.effects_mut().translate_z = lerped;
+        }
         if let Some(ss) = override_style.subtree_scale {
             result.subtree_scale = lerp_f32(result.subtree_scale, ss, t);
         }
@@ -376,6 +380,9 @@ impl Style {
                 }
                 fx.perspective_origin[0].to_bits().hash(hasher);
                 fx.perspective_origin[1].to_bits().hash(hasher);
+                fx.transform_style.hash(hasher);
+                fx.translate_z.to_bits().hash(hasher);
+                fx.backface_visibility.hash(hasher);
                 hash_color(&fx.gradient_start, hasher);
                 hash_color(&fx.gradient_end, hasher);
                 fx.gradient_angle.to_bits().hash(hasher);
@@ -1051,6 +1058,7 @@ pub(crate) struct VisualStyleSnapshot {
     rotation_3d: Rotation3D,
     skew_x: f32,
     translation: [f32; 2],
+    translate_z: f32,
     subtree_scale: f32,
     subtree_opacity: f32,
     text_color: Option<Color>,
@@ -1080,6 +1088,7 @@ impl VisualStyleSnapshot {
             rotation_3d: style.rotation_3d_val(),
             skew_x: style.skew_x,
             translation: style.translation,
+            translate_z: style.translate_z_val(),
             subtree_scale: style.subtree_scale,
             subtree_opacity: style.subtree_opacity,
             text_color: style.text_color,
@@ -1127,6 +1136,7 @@ impl VisualStyleSnapshot {
             rotation_3d: self.rotation_3d.slerp(&from.rotation_3d, tc),
             skew_x: lerp_f32(self.skew_x, from.skew_x, t),
             translation: lerp_array(self.translation, from.translation, t),
+            translate_z: lerp_f32(self.translate_z, from.translate_z, t),
             subtree_scale: lerp_f32(self.subtree_scale, from.subtree_scale, t),
             subtree_opacity: lerp_f32(self.subtree_opacity, from.subtree_opacity, tc),
             text_color: lerp_text_color(self.text_color, from.text_color, tc),
@@ -1152,6 +1162,7 @@ impl VisualStyleSnapshot {
             || self.inline_gradient.is_some()
             || self.scale_3d != [1.0, 1.0, 1.0]
             || !self.rotation_3d.is_identity()
+            || self.translate_z != 0.0
             || self.outline_width != 0.0
             || self.outline_color != Color::TRANSPARENT
             || self.outline_offset != 0.0;
@@ -1162,6 +1173,7 @@ impl VisualStyleSnapshot {
             fx.inline_gradient = self.inline_gradient.clone();
             fx.scale_3d = self.scale_3d;
             fx.rotation_3d = self.rotation_3d;
+            fx.translate_z = self.translate_z;
             fx.outline_width = self.outline_width;
             fx.outline_color = self.outline_color;
             fx.outline_offset = self.outline_offset;

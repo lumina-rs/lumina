@@ -784,6 +784,7 @@ mod tests {
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
             opacity: 1.0,
+            transform_3d: None,
         };
         // Fallbacks listed before the first region, two between the regions,
         // and one after both.
@@ -840,6 +841,7 @@ mod tests {
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
             opacity: 1.0,
+            transform_3d: None,
         }];
 
         let plan = compositor.plan_backdrop(wgpu::Color::BLACK, &data, &regions, &[], 0.0);
@@ -912,6 +914,7 @@ mod tests {
                 rotation: 0.0,
                 shape: ClipShape::RoundedRect,
                 opacity: 1.0,
+                transform_3d: None,
             },
             BackdropRegion {
                 rect: [400.0, 200.0, 150.0, 100.0],
@@ -920,6 +923,7 @@ mod tests {
                 rotation: 0.0,
                 shape: ClipShape::RoundedRect,
                 opacity: 1.0,
+                transform_3d: None,
             },
         ];
 

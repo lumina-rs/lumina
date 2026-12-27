@@ -452,6 +452,30 @@ impl Style {
             .map_or([0.5, 0.5], |e| e.perspective_origin)
     }
 
+    /// 3D transform-style (`Flat` default, or `Preserve3d`).
+    #[inline]
+    pub fn transform_style_val(&self) -> crate::api::TransformStyle {
+        self.effects
+            .as_deref()
+            .map_or(crate::api::TransformStyle::Flat, |e| e.transform_style)
+    }
+
+    /// Z-axis translation in logical pixels (positive moves toward the viewer).
+    #[inline]
+    pub fn translate_z_val(&self) -> f32 {
+        self.effects.as_deref().map_or(0.0, |e| e.translate_z)
+    }
+
+    /// Backface visibility (`Visible` default, or `Hidden`).
+    #[inline]
+    pub fn backface_visibility_val(&self) -> crate::api::BackfaceVisibility {
+        self.effects
+            .as_deref()
+            .map_or(crate::api::BackfaceVisibility::Visible, |e| {
+                e.backface_visibility
+            })
+    }
+
     /// Whether any gradient fill is enabled.
     #[inline]
     pub fn gradient_enabled_val(&self) -> bool {

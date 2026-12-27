@@ -502,3 +502,406 @@ fn perspective_projection() {
         .expect("the tree draws the quads it lays out, through its camera");
     }
 }
+
+/// Nested `preserve-3d` hierarchy with two overlapping Z-offset planes inside a
+/// rotating 3D stage. At `rotate_y(20°)` the `+Z` blue plane is closer to the
+/// viewer and paints over the `-Z` red plane; at `rotate_y(160°)` their
+/// view-space depths invert and Newell 3D depth sorting brings the red plane in
+/// front even though it was declared earlier in DOM order.
+#[test]
+#[ignore = "requires GPU backend"]
+fn preserve_3d_depth_sort_and_rotation_swap() {
+    use lumina::{Position, Style, View, ViewTree};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+
+    let render_angle = |harness: &mut CompositorTestHarness, angle_deg: f32| -> Frame {
+        let stage = View::new()
+            .style(
+                Style::new()
+                    .width(200.0)
+                    .height(160.0)
+                    .position(Position::Relative)
+                    .preserve_3d()
+                    .rotation_3d(Rotation3D::rotate_y(angle_deg)),
+            )
+            // Declared FIRST in DOM, behind at z = -50 in stage space.
+            .child(
+                View::new().style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(20.0)
+                        .top(10.0)
+                        .width(160.0)
+                        .height(140.0)
+                        .translate_z(-50.0)
+                        .background(Color::rgb(220, 40, 40)),
+                ),
+            )
+            // Declared SECOND in DOM, in front at z = +50 in stage space.
+            .child(
+                View::new().style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(20.0)
+                        .top(10.0)
+                        .width(160.0)
+                        .height(140.0)
+                        .translate_z(50.0)
+                        .background(Color::rgb(40, 80, 230)),
+                ),
+            );
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(W as f32)
+                    .height(H as f32)
+                    .perspective(800.0)
+                    .center(),
+            )
+            .child(stage);
+
+        let mut tree = ViewTree::new(root).expect("Failed to create ViewTree");
+        tree.compute_layout(W as f32, H as f32)
+            .expect("Layout failed");
+        let scene = tree.generate_clipped_scene(&lumina::layout::InteractionContext::new(), 1.0);
+        let pixels = harness
+            .render_clipped_groups(&scene.quad_groups, wgpu::Color::WHITE)
+            .expect("Render failed");
+        Frame::new(pixels, W, H)
+    };
+
+    let front = render_angle(&mut harness, 20.0);
+    front.capture("perspective/preserve3d_depth_front");
+    let center_front = front.at(W / 2, H / 2);
+    assert!(
+        center_front[2] > 180 && center_front[0] < 90,
+        "at 20° the +Z blue plane must occlude the -Z red plane at center, got {:?}",
+        center_front
+    );
+
+    let swapped = render_angle(&mut harness, 160.0);
+    swapped.capture("perspective/preserve3d_depth_swapped");
+    let center_swapped = swapped.at(W / 2, H / 2);
+    assert!(
+        center_swapped[0] > 180 && center_swapped[2] < 90,
+        "at 160° the -Z red plane rotates in front and must occlude blue at center, got {:?}",
+        center_swapped
+    );
+}
+
+/// Raster and scalable (MTSDF) text inside a perspective-tilted card must
+/// project through the card's 3D plane transform and foreshorten toward the
+/// receding edge rather than floating flat in 2D.
+#[test]
+#[ignore = "requires GPU backend"]
+fn preserve_3d_projected_text_raster_and_sdf() {
+    use lumina::{Style, View, ViewTree};
+
+    let mut harness = pollster::block_on(CompositorTestHarness::new_with_text(W, H))
+        .expect("Failed to create text harness");
+
+    // Uniform capital-H rows let us measure vertical glyph height directly on
+    // the closer (left) vs receding (right) half of the rotated card.
+    let raster_view = View::new()
+        .text("HHHHHHHHHH")
+        .font_size(26.0)
+        .line_height(34.0)
+        .text_color(Color::WHITE);
+    let sdf_view = View::new()
+        .text("HHHHHHHHHH")
+        .font_size(26.0)
+        .line_height(34.0)
+        .text_scalable()
+        .text_color(Color::WHITE);
+
+    let card = View::new()
+        .style(
+            Style::new()
+                .width(260.0)
+                .height(170.0)
+                .background(Color::rgb(20, 28, 48))
+                .corner_radius(Radius::Px(14.0))
+                .rotation_3d(Rotation3D::rotate_y(44.0))
+                .column()
+                .center()
+                .gap(Space::Px(18.0))
+                .padding(Space::Px(16.0)),
+        )
+        .child(raster_view)
+        .child(sdf_view);
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .perspective(550.0)
+                .center(),
+        )
+        .child(card);
+
+    let mut tree = ViewTree::new(root).expect("Failed to create ViewTree");
+    {
+        let text_renderer = harness
+            .compositor_mut()
+            .text_renderer_mut()
+            .expect("text renderer");
+        tree.compute_layout_with_text(W as f32, H as f32, text_renderer)
+            .expect("Layout with text failed");
+    }
+    let scene = tree.generate_clipped_scene(&lumina::layout::InteractionContext::new(), 1.0);
+    harness.compositor_mut().queue_positioned_text(scene.text);
+
+    let pixels = harness
+        .render_clipped_groups(
+            &scene.quad_groups,
+            wgpu::Color {
+                r: 0.01,
+                g: 0.015,
+                b: 0.03,
+                a: 1.0,
+            },
+        )
+        .expect("Render failed");
+    let frame = Frame::new(pixels, W, H);
+    frame.capture("perspective/preserve3d_projected_text");
+
+    // Measure vertical span of bright white text pixels in the left (closer,
+    // x < 185) vs right (receding, x > 215) bands across BOTH the upper (raster)
+    // and lower (SDF) rows. Under rotate_y(+44°) with perspective(550), the
+    // closer left glyphs must project strictly taller than the receding right glyphs.
+    let measure_band = |x_range: std::ops::Range<u32>,
+                        y_range: std::ops::Range<u32>|
+     -> Option<(u32, u32, usize)> {
+        let mut min_y = u32::MAX;
+        let mut max_y = 0u32;
+        let mut count = 0usize;
+        for y in y_range {
+            for x in x_range.clone() {
+                let px = frame.at(x, y);
+                if px[0] > 180 && px[1] > 180 && px[2] > 180 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+        }
+        (count > 0).then_some((min_y, max_y, count))
+    };
+
+    // Full card band (both rows combined).
+    let (left_min, left_max, left_count) =
+        measure_band(80..185, 0..H).expect("expected bright projected text pixels on left half");
+    let (right_min, right_max, right_count) =
+        measure_band(215..320, 0..H).expect("expected bright projected text pixels on right half");
+    let left_span = left_max - left_min;
+    let right_span = right_max - right_min;
+
+    assert!(
+        left_count > 40 && right_count > 30,
+        "expected projected text pixels on both halves, got left={left_count}, right={right_count}"
+    );
+    assert!(
+        left_span > right_span + 6,
+        "projected text must foreshorten across the tilted card: left_span={left_span}px ({left_min}..={left_max}), right_span={right_span}px ({right_min}..={right_max})"
+    );
+
+    // Individual row check: top half (raster) and bottom half (SDF) each must
+    // independently show bright text on both left & right sides and foreshorten.
+    for (label, y_range) in [("raster row", 0..(H / 2)), ("SDF row", (H / 2)..H)] {
+        let (lmin, lmax, lcnt) = measure_band(80..185, y_range.clone())
+            .unwrap_or_else(|| panic!("expected bright {label} pixels on left half"));
+        let (rmin, rmax, rcnt) = measure_band(215..320, y_range)
+            .unwrap_or_else(|| panic!("expected bright {label} pixels on right half"));
+        let lspan = lmax - lmin;
+        let rspan = rmax - rmin;
+        assert!(
+            lcnt > 15 && rcnt > 10 && lspan > rspan + 2,
+            "{label} must foreshorten: left={lspan}px ({lcnt}px), right={rspan}px ({rcnt}px)"
+        );
+    }
+}
+
+/// Frosted glass backdrop blur tilted in 3D must blur the background inside
+/// its perspective-foreshortened trapezoid while leaving pixels inside the
+/// un-tilted card rect / screen-space AABB but outside the trapezoid crisp and
+/// unblurred (proving inverse-homography SDF masking in `material.wgsl`).
+#[test]
+#[ignore = "requires GPU backend"]
+fn preserve_3d_projected_backdrop_blur() {
+    use lumina::{Position, Style, View, ViewTree};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .position(Position::Relative),
+        )
+        // Vivid red left half behind the glass.
+        .child(
+            View::new().style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left(0.0)
+                    .top(0.0)
+                    .width((W / 2) as f32)
+                    .height(H as f32)
+                    .background(Color::rgb(240, 30, 30)),
+            ),
+        )
+        // Vivid blue right half behind the glass.
+        .child(
+            View::new().style(
+                Style::new()
+                    .position(Position::Absolute)
+                    .left((W / 2) as f32)
+                    .top(0.0)
+                    .width((W / 2) as f32)
+                    .height(H as f32)
+                    .background(Color::rgb(30, 60, 240)),
+            ),
+        )
+        // Tilted frosted-glass card centered over the red/blue seam.
+        .child(
+            View::new()
+                .style(
+                    Style::new()
+                        .position(Position::Absolute)
+                        .left(0.0)
+                        .top(0.0)
+                        .width(W as f32)
+                        .height(H as f32)
+                        .perspective(550.0)
+                        .center(),
+                )
+                .child(
+                    View::new().style(
+                        Style::new()
+                            .width(220.0)
+                            .height(200.0)
+                            .corner_radius(Radius::Px(16.0))
+                            .rotation_3d(Rotation3D::rotate_y(42.0))
+                            .backdrop(14.0)
+                            .background(Color::rgba(255, 255, 255, 36))
+                            .border(1.5, Color::rgba(255, 255, 255, 72)),
+                    ),
+                ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("Failed to create ViewTree");
+    tree.compute_layout(W as f32, H as f32)
+        .expect("Layout failed");
+    let scene = tree.generate_clipped_scene(&lumina::layout::InteractionContext::new(), 1.0);
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::BLACK)
+        .expect("Render failed");
+    let frame = Frame::new(pixels, W, H);
+    frame.capture("perspective/preserve3d_projected_backdrop");
+
+    // 1. Center seam inside the frosted card must show blurred mixing of red + blue.
+    let center = frame.at(W / 2, H / 2);
+    assert!(
+        center[0] > 40 && center[2] > 40,
+        "center seam inside tilted glass must blur red and blue together, got {:?}",
+        center
+    );
+
+    // 2. At rotate_y(42°) with perspective(550), the card's left edge expands
+    //    above y = 50 (to y ≈ 35) so the projected capture AABB reaches y ≈ 35,
+    //    while the receding right edge shrinks downward to y ≈ 62 at x ≈ 272.
+    //    Pixel (260, 48) is inside BOTH the screen-space AABB and the un-tilted
+    //    card rect [90..310, 50..250], yet strictly OUTSIDE the tilted trapezoid
+    //    silhouette — it must remain pure unblurred blue!
+    let outside_trapezoid = frame.at(260, 48);
+    assert!(
+        outside_trapezoid[2] > 210 && outside_trapezoid[0] < 45 && outside_trapezoid[1] < 75,
+        "pixel (260, 48) outside the foreshortened trapezoid must stay crisp unblurred blue, got {:?}",
+        outside_trapezoid
+    );
+
+    // 3. Pixel (295, 150) is inside the un-tilted 2D rect [90..310] but past
+    //    the foreshortened right edge (~272) — must also stay crisp unblurred blue.
+    let past_right_edge = frame.at(295, 150);
+    assert!(
+        past_right_edge[2] > 210 && past_right_edge[0] < 45 && past_right_edge[1] < 75,
+        "pixel (295, 150) past the foreshortened right edge must stay crisp blue, got {:?}",
+        past_right_edge
+    );
+}
+
+/// `BackfaceVisibility::Hidden` culls a quad rotated 180° away from the viewer,
+/// while `BackfaceVisibility::Visible` renders its back face normally.
+#[test]
+#[ignore = "requires GPU backend"]
+fn preserve_3d_backface_visibility() {
+    use lumina::{BackfaceVisibility, Style, View, ViewTree};
+
+    let mut harness =
+        pollster::block_on(CompositorTestHarness::new(W, H)).expect("Failed to create harness");
+
+    let root = View::new()
+        .style(
+            Style::new()
+                .width(W as f32)
+                .height(H as f32)
+                .perspective(800.0)
+                .row()
+                .center()
+                .gap(Space::Px(40.0)),
+        )
+        // Left card: rotated 180°, backface hidden -> culled (white background shows).
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(120.0)
+                    .height(160.0)
+                    .background(Color::rgb(220, 40, 40))
+                    .rotation_3d(Rotation3D::rotate_y(180.0))
+                    .backface_hidden(),
+            ),
+        )
+        // Right card: rotated 180°, backface visible -> blue renders.
+        .child(
+            View::new().style(
+                Style::new()
+                    .width(120.0)
+                    .height(160.0)
+                    .background(Color::rgb(40, 80, 230))
+                    .rotation_3d(Rotation3D::rotate_y(180.0))
+                    .backface_visibility(BackfaceVisibility::Visible),
+            ),
+        );
+
+    let mut tree = ViewTree::new(root).expect("Failed to create ViewTree");
+    tree.compute_layout(W as f32, H as f32)
+        .expect("Layout failed");
+    let scene = tree.generate_clipped_scene(&lumina::layout::InteractionContext::new(), 1.0);
+    let pixels = harness
+        .render_clipped_groups(&scene.quad_groups, wgpu::Color::WHITE)
+        .expect("Render failed");
+    let frame = Frame::new(pixels, W, H);
+    frame.capture("perspective/preserve3d_backface_visibility");
+
+    // Left card occupies x: [60..180], center (120, 150).
+    let left = frame.at(120, 150);
+    assert!(
+        left[0] >= 250 && left[1] >= 250 && left[2] >= 250,
+        "backface-hidden card rotated 180° must be culled to white, got {:?}",
+        left
+    );
+
+    // Right card occupies x: [220..340], center (280, 150).
+    let right = frame.at(280, 150);
+    assert!(
+        right[2] > 180 && right[0] < 90,
+        "backface-visible card rotated 180° must still render blue, got {:?}",
+        right
+    );
+}

@@ -195,6 +195,169 @@ struct UniformSlotPoolState {
     cursor: usize,
 }
 
+struct PairedUniformSlot {
+    buf_a: wgpu::Buffer,
+    buf_b: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    last_a: Vec<u8>,
+    last_b: Vec<u8>,
+}
+
+#[derive(Default)]
+struct PairedUniformSlotPoolState {
+    slots: Vec<PairedUniformSlot>,
+    cursor: usize,
+}
+
+/// Per-frame pool of paired `(Buffer0, Buffer1, BindGroup)` uniform slots for
+/// pipelines whose group 0 binds both pass uniforms (binding 0) and a
+/// [`PlaneTransform3D`](crate::math::transform3d::PlaneTransform3D) (binding 1).
+#[derive(Default)]
+pub(crate) struct PairedUniformSlotPool {
+    state: std::sync::Mutex<PairedUniformSlotPoolState>,
+}
+
+impl PairedUniformSlotPool {
+    pub(crate) fn reset(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cursor = 0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn acquire<A: bytemuck::Pod, B: bytemuck::Pod>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        label: &str,
+        a: &A,
+        b: &B,
+    ) -> wgpu::BindGroup {
+        let bytes_a = bytemuck::bytes_of(a);
+        let bytes_b = bytemuck::bytes_of(b);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let idx = state.cursor;
+        state.cursor += 1;
+        if let Some(slot) = state.slots.get_mut(idx) {
+            if slot.last_a.as_slice() != bytes_a {
+                queue.write_buffer(&slot.buf_a, 0, bytes_a);
+                slot.last_a.clear();
+                slot.last_a.extend_from_slice(bytes_a);
+            }
+            if slot.last_b.as_slice() != bytes_b {
+                queue.write_buffer(&slot.buf_b, 0, bytes_b);
+                slot.last_b.clear();
+                slot.last_b.extend_from_slice(bytes_b);
+            }
+            return slot.bind_group.clone();
+        }
+        let buf_a = allocate::buffer_for::<A>(
+            device,
+            label,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let buf_b = allocate::buffer_for::<B>(
+            device,
+            "PlaneTransform3D",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        queue.write_buffer(&buf_a, 0, bytes_a);
+        queue.write_buffer(&buf_b, 0, bytes_b);
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buf_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: buf_b.as_entire_binding(),
+                },
+            ],
+        });
+        state.slots.push(PairedUniformSlot {
+            buf_a,
+            buf_b,
+            bind_group: bind_group.clone(),
+            last_a: bytes_a.to_vec(),
+            last_b: bytes_b.to_vec(),
+        });
+        bind_group
+    }
+}
+
+/// Bind group layout pairing pass uniforms (binding 0) with a
+/// [`PlaneTransform3D`](crate::math::transform3d::PlaneTransform3D) (binding 1)
+/// in `@group(0)` for text pipelines.
+pub(crate) fn uniform_with_plane3d_layout(
+    device: &wgpu::Device,
+    label: &str,
+    visibility: wgpu::ShaderStages,
+    base_min_size: Option<u64>,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: base_min_size.and_then(std::num::NonZeroU64::new),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                        crate::math::transform3d::PlaneTransform3D,
+                    >() as u64),
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// One-off bind group pairing `a` (binding 0) and `b` (binding 1) when no
+/// `Queue` is available to back a [`PairedUniformSlotPool`].
+pub(crate) fn paired_uniform_bind_group<A: bytemuck::Pod, B: bytemuck::Pod>(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    a: &A,
+    b: &B,
+) -> wgpu::BindGroup {
+    let buf_a = allocate::buffer_from(device, label, wgpu::BufferUsages::UNIFORM, a);
+    let buf_b = allocate::buffer_from(device, "PlaneTransform3D", wgpu::BufferUsages::UNIFORM, b);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buf_a.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: buf_b.as_entire_binding(),
+            },
+        ],
+    })
+}
+
 /// Per-frame pool of `(Buffer, BindGroup)` uniform slots.
 ///
 /// Each pass within a single submission acquires its own disjoint slot (so

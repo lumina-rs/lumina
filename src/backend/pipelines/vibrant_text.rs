@@ -116,7 +116,7 @@ pub struct VibrantTextPipeline {
     common: GlyphPipelineCommon,
     backdrop_bind_group: ViewBindGroup,
     queue: Option<wgpu::Queue>,
-    uniform_pool: super::UniformSlotPool,
+    uniform_pool: super::PairedUniformSlotPool,
 }
 
 impl VibrantTextPipeline {
@@ -149,7 +149,7 @@ impl VibrantTextPipeline {
             ),
         });
 
-        let uniform_bind_group_layout = super::uniform_layout(
+        let uniform_bind_group_layout = super::uniform_with_plane3d_layout(
             device,
             "Vibrant Text Uniform Bind Group Layout",
             wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -226,7 +226,7 @@ impl VibrantTextPipeline {
             common,
             backdrop_bind_group: ViewBindGroup::default(),
             queue,
-            uniform_pool: super::UniformSlotPool::default(),
+            uniform_pool: super::PairedUniformSlotPool::default(),
         }
     }
 
@@ -241,7 +241,7 @@ impl VibrantTextPipeline {
             common: self.common.share(),
             backdrop_bind_group: ViewBindGroup::default(),
             queue: self.queue.clone(),
-            uniform_pool: super::UniformSlotPool::default(),
+            uniform_pool: super::PairedUniformSlotPool::default(),
         }
     }
 
@@ -314,29 +314,37 @@ impl VibrantTextPipeline {
         device: &wgpu::Device,
         uniforms: &VibrantTextUniforms,
     ) -> wgpu::BindGroup {
+        self.create_uniform_bind_group_3d(
+            device,
+            uniforms,
+            &crate::math::transform3d::PlaneTransform3D::IDENTITY,
+        )
+    }
+
+    /// Like [`create_uniform_bind_group`](Self::create_uniform_bind_group),
+    /// binding an explicit 3D planar transform for perspective-projected text.
+    pub(crate) fn create_uniform_bind_group_3d(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &VibrantTextUniforms,
+        plane_3d: &crate::math::transform3d::PlaneTransform3D,
+    ) -> wgpu::BindGroup {
         if let Some(queue) = self.queue.as_ref() {
             return self.uniform_pool.acquire(
                 device,
                 queue,
+                &self.uniform_bind_group_layout,
                 "VibrantTextUniforms",
                 uniforms,
-                |buffer| {
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("VibrantTextUniforms"),
-                        layout: &self.uniform_bind_group_layout,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: buffer.as_entire_binding(),
-                        }],
-                    })
-                },
+                plane_3d,
             );
         }
-        super::uniform_bind_group(
+        super::paired_uniform_bind_group(
             device,
             &self.uniform_bind_group_layout,
             "VibrantTextUniforms",
             uniforms,
+            plane_3d,
         )
     }
 

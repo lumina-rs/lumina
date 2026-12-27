@@ -94,7 +94,7 @@ pub use mask::{MAX_MASK_BLUR_RADIUS, MaskFit, MaskMode, TextureMaskConfig};
 pub use path::{
     FillRule, PATH_MAX_SEGMENTS, PathError, PathMode, PathStroke, VectorPath, VectorPathBuilder,
 };
-pub use perspective::PerspectiveCamera;
+pub use perspective::{BackfaceVisibility, PerspectiveCamera, TransformStyle};
 pub use platform_output::PlatformOutput;
 pub use preferences::{
     ColorScheme, ContrastPreference, MotionPreference, PreferenceOverrides, SystemPreferences,

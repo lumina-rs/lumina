@@ -409,6 +409,8 @@ pub struct BatchRef<'a> {
     /// Range into scaled_sdf_text_buffer for scalable Text batches: (start, count).
     #[cfg(feature = "text-sdf")]
     pub sdf_range: Option<(u32, u32)>,
+    /// Physical-px 3D planar transform shared by all texts in this batch.
+    pub(crate) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 }
 
 #[cfg(feature = "text")]
@@ -445,6 +447,8 @@ pub struct TextBatchRange {
     /// Range into scaled_sdf_text_buffer: (start, count).
     #[cfg(feature = "text-sdf")]
     pub sdf: Option<(u32, u32)>,
+    /// Physical-px 3D planar transform shared by all texts in this batch.
+    pub(crate) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 }
 
 #[cfg(test)]

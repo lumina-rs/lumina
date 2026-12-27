@@ -41,6 +41,7 @@ mod spring;
 pub mod text_blend;
 pub mod timing;
 pub mod transform;
+pub(crate) mod transform3d;
 
 pub use animation_events::{
     AnimationCallbacks, AnimationEvent, AnimationSignal, WithCallbacks, animation_signal,

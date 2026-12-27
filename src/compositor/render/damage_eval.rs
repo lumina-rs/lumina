@@ -18,7 +18,8 @@ use crate::compositor::damage::{
 };
 #[cfg(feature = "text")]
 use crate::compositor::damage::{
-    plain_glyph_painted_item, styled_glyph_painted_item, vibrant_glyph_painted_item,
+    apply_plane_3d_to_glyph_item, plain_glyph_painted_item, styled_glyph_painted_item,
+    vibrant_glyph_painted_item,
 };
 use crate::compositor::error::CompositorError;
 use crate::compositor::region_blur_pool::{ExpandedRect, PlacedRegion};
@@ -413,6 +414,9 @@ impl Compositor {
                 )
                     .hash(&mut h);
                 hash_f32_slice(&mut h, &source_uv);
+                if let Some(ref plane) = region.transform_3d {
+                    plane.hash_bits(&mut h);
+                }
                 if pid != 0
                     && let Some(resources) = self.resources.as_ref()
                 {
@@ -553,16 +557,25 @@ impl Compositor {
                 }
                 #[cfg(feature = "text")]
                 RenderBatch::Text { .. } => {
+                    let plane_3d = batch_ref.plane_3d;
                     if let Some((start, count)) = batch_ref.text_range {
                         let s = start as usize;
                         let e = (s + count as usize).min(self.state.text.scaled_text_buffer.len());
                         for inst in &self.state.text.scaled_text_buffer[s..e] {
-                            let item = plain_glyph_painted_item(
-                                inst,
-                                glyph_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                plain_glyph_painted_item(
+                                    inst,
+                                    glyph_atlas_gen,
+                                    (width, height),
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 (width, height),
-                                debug_mode,
                                 None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                             if also_push_to_bg {
@@ -575,13 +588,21 @@ impl Compositor {
                         let e = (s + count as usize)
                             .min(self.state.text.scaled_styled_text_buffer.len());
                         for inst in &self.state.text.scaled_styled_text_buffer[s..e] {
-                            let item = styled_glyph_painted_item(
-                                inst,
-                                resources.text.glyph_styles.as_ref(),
-                                glyph_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                styled_glyph_painted_item(
+                                    inst,
+                                    resources.text.glyph_styles.as_ref(),
+                                    glyph_atlas_gen,
+                                    (width, height),
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 (width, height),
-                                debug_mode,
                                 None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                             if also_push_to_bg {
@@ -595,13 +616,21 @@ impl Compositor {
                         let e =
                             (s + count as usize).min(self.state.text.scaled_sdf_text_buffer.len());
                         for inst in &self.state.text.scaled_sdf_text_buffer[s..e] {
-                            let item = sdf_glyph_painted_item(
-                                inst,
-                                resources.text.glyph_styles.as_ref(),
-                                sdf_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                sdf_glyph_painted_item(
+                                    inst,
+                                    resources.text.glyph_styles.as_ref(),
+                                    sdf_atlas_gen,
+                                    (width, height),
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 (width, height),
-                                debug_mode,
                                 None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                             if also_push_to_bg {
@@ -614,12 +643,20 @@ impl Compositor {
                         let e = (s + count as usize)
                             .min(self.state.text.scaled_color_text_buffer.len());
                         for inst in &self.state.text.scaled_color_text_buffer[s..e] {
-                            let item = crate::compositor::damage::color_glyph_painted_item(
-                                inst,
-                                color_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                crate::compositor::damage::color_glyph_painted_item(
+                                    inst,
+                                    color_atlas_gen,
+                                    (width, height),
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 (width, height),
-                                debug_mode,
                                 None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                             if also_push_to_bg {
@@ -630,18 +667,27 @@ impl Compositor {
                 }
                 #[cfg(feature = "text")]
                 RenderBatch::VibrantText { config, .. } => {
+                    let plane_3d = batch_ref.plane_3d;
                     if let Some((start, count)) = batch_ref.vibrant_range {
                         let s = start as usize;
                         let e = (s + count as usize)
                             .min(self.state.text.scaled_vibrant_text_buffer.len());
                         for inst in &self.state.text.scaled_vibrant_text_buffer[s..e] {
-                            let item = vibrant_glyph_painted_item(
-                                inst,
-                                config,
-                                glyph_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                vibrant_glyph_painted_item(
+                                    inst,
+                                    config,
+                                    glyph_atlas_gen,
+                                    (width, height),
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 (width, height),
-                                debug_mode,
                                 None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                             if also_push_to_bg {
@@ -654,12 +700,20 @@ impl Compositor {
                         let e = (s + count as usize)
                             .min(self.state.text.scaled_color_text_buffer.len());
                         for inst in &self.state.text.scaled_color_text_buffer[s..e] {
-                            let item = crate::compositor::damage::color_glyph_painted_item(
-                                inst,
-                                color_atlas_gen,
+                            let item = apply_plane_3d_to_glyph_item(
+                                crate::compositor::damage::color_glyph_painted_item(
+                                    inst,
+                                    color_atlas_gen,
+                                    (width, height),
+                                    debug_mode,
+                                    None,
+                                ),
+                                inst.position,
+                                inst.size,
+                                inst.clip_rect,
                                 (width, height),
-                                debug_mode,
                                 None,
+                                plane_3d,
                             );
                             self.state.scene_damage.push_item(item);
                             if also_push_to_bg {

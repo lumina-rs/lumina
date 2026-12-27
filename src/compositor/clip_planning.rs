@@ -281,20 +281,7 @@ pub(super) fn build_backdrop_region(
     let config = material
         .map(BackdropConfig::from_material)
         .unwrap_or(default_config);
-    // The instance quaternion is a z-axis rotation (0, 0, sin θ/2, cos θ/2);
-    // recover θ from its z/w components.
-    let rotation = 2.0 * q.rotation[2].atan2(q.rotation[3]);
-    crate::compositor::backdrop::BackdropRegion::new_rounded(
-        q.position[0],
-        q.position[1],
-        q.size[0],
-        q.size[1],
-        q.radii,
-        config,
-    )
-    .with_shape(crate::compositor::backdrop::ClipShape::from_quad(q))
-    .with_rotation(rotation)
-    .with_opacity(q.opacity)
+    crate::compositor::backdrop::BackdropRegion::from_quad(q, config)
 }
 
 /// Returns true if two `AlphaMaskRegion` values describe the same mask shape.
@@ -719,11 +706,13 @@ pub(super) enum GlyphLane {
 /// `count` instances from `start` in one lane's instance buffer, drawn in
 /// one pass. Each instance carries its own clip.
 #[cfg(feature = "text")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct GlyphRun {
     pub(super) lane: GlyphLane,
     pub(super) start: u32,
     pub(super) count: u32,
+    /// Physical-px 3D planar transform for perspective-projected text (`None` = 2D).
+    pub(super) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 }
 
 /// A run of a band's text that draws in one go.
@@ -732,10 +721,17 @@ pub(super) struct GlyphRun {
 pub(super) enum TextRun {
     /// Glyphs any target can draw.
     Glyphs(GlyphRun),
-    /// Vibrant lines, each `(first instance, count, config)` in the vibrant
-    /// instance buffer. Each line adapts to a copy of what lies beneath it,
-    /// so each draws on its own after the copy.
-    Vibrant(Vec<(u32, u32, crate::api::text_content::VibrantTextConfig)>),
+    /// Vibrant lines, each `(first instance, count, config, plane_3d)` in the
+    /// vibrant instance buffer. Each line adapts to a copy of what lies beneath
+    /// it, so each draws on its own after the copy.
+    Vibrant(
+        Vec<(
+            u32,
+            u32,
+            crate::api::text_content::VibrantTextConfig,
+            Option<crate::math::transform3d::PlaneTransform3D>,
+        )>,
+    ),
 }
 
 /// A band's text as runs in draw order. Its lines arrive sorted by z
@@ -769,39 +765,70 @@ impl BandText {
         &self.runs
     }
 
-    /// The next line's `count` glyphs from `start` in `lane`'s buffer. A
-    /// line that continues the last run's lane and range joins it.
+    /// The next line's `count` glyphs from `start` in `lane`'s buffer (flat 2D).
+    #[cfg(test)]
     pub(super) fn push_glyphs(&mut self, lane: GlyphLane, start: u32, count: u32) {
+        self.push_glyphs_3d(lane, start, count, None);
+    }
+
+    /// The next line's `count` glyphs from `start` in `lane`'s buffer, tagged
+    /// with an optional physical-px 3D planar transform. Consecutive runs
+    /// coalesce only when they share the exact same `plane_3d`.
+    pub(super) fn push_glyphs_3d(
+        &mut self,
+        lane: GlyphLane,
+        start: u32,
+        count: u32,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+    ) {
         if count == 0 {
             return;
         }
         if let Some(TextRun::Glyphs(run)) = self.runs.last_mut()
             && run.lane == lane
             && run.start + run.count == start
+            && run.plane_3d == plane_3d
         {
             run.count += count;
             return;
         }
-        self.runs
-            .push(TextRun::Glyphs(GlyphRun { lane, start, count }));
+        self.runs.push(TextRun::Glyphs(GlyphRun {
+            lane,
+            start,
+            count,
+            plane_3d,
+        }));
     }
 
-    /// The next line's `count` vibrant glyphs from `start`, in `config`.
+    /// The next line's `count` vibrant glyphs from `start`, in `config` (flat 2D).
+    #[cfg(test)]
     pub(super) fn push_vibrant(
         &mut self,
         start: u32,
         count: u32,
         config: crate::api::text_content::VibrantTextConfig,
     ) {
+        self.push_vibrant_3d(start, count, config, None);
+    }
+
+    /// The next line's `count` vibrant glyphs from `start`, in `config`, tagged
+    /// with an optional physical-px 3D planar transform.
+    pub(super) fn push_vibrant_3d(
+        &mut self,
+        start: u32,
+        count: u32,
+        config: crate::api::text_content::VibrantTextConfig,
+        plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+    ) {
         if count == 0 {
             return;
         }
         if let Some(TextRun::Vibrant(lines)) = self.runs.last_mut() {
-            lines.push((start, count, config));
+            lines.push((start, count, config, plane_3d));
             return;
         }
         self.runs
-            .push(TextRun::Vibrant(vec![(start, count, config)]));
+            .push(TextRun::Vibrant(vec![(start, count, config, plane_3d)]));
     }
 
     /// The glyph runs, for a target no vibrant text reaches (a filter or
@@ -1010,6 +1037,10 @@ pub(super) fn hash_filtered_text(
     t.letter_spacing.to_bits().hash(hasher);
     t.text_scale.to_bits().hash(hasher);
     t.rotation.to_bits().hash(hasher);
+    t.plane_3d.is_some().hash(hasher);
+    if let Some(p) = &t.plane_3d {
+        p.hash_bits(hasher);
+    }
     t.scalable.hash(hasher);
     if let Some(s) = &t.style {
         let transform = &s.transform;
@@ -1786,7 +1817,12 @@ mod band_text_tests {
     use crate::api::text_content::VibrantTextConfig;
 
     fn glyphs(lane: GlyphLane, start: u32, count: u32) -> TextRun {
-        TextRun::Glyphs(GlyphRun { lane, start, count })
+        TextRun::Glyphs(GlyphRun {
+            lane,
+            start,
+            count,
+            plane_3d: None,
+        })
     }
 
     #[test]
@@ -1837,7 +1873,7 @@ mod band_text_tests {
         assert_eq!(
             band.runs(),
             [
-                TextRun::Vibrant(vec![(0, 3, config), (3, 5, config)]),
+                TextRun::Vibrant(vec![(0, 3, config, None), (3, 5, config, None)]),
                 glyphs(GlyphLane::Plain, 0, 1),
             ]
         );
@@ -1853,9 +1889,9 @@ mod band_text_tests {
         assert_eq!(
             band.runs(),
             [
-                TextRun::Vibrant(vec![(0, 3, config)]),
+                TextRun::Vibrant(vec![(0, 3, config, None)]),
                 glyphs(GlyphLane::Plain, 0, 1),
-                TextRun::Vibrant(vec![(3, 2, config)]),
+                TextRun::Vibrant(vec![(3, 2, config, None)]),
             ]
         );
     }
@@ -1881,12 +1917,14 @@ mod band_text_tests {
                 GlyphRun {
                     lane: GlyphLane::Styled,
                     start: 0,
-                    count: 2
+                    count: 2,
+                    plane_3d: None,
                 },
                 GlyphRun {
                     lane: GlyphLane::Plain,
                     start: 0,
-                    count: 4
+                    count: 4,
+                    plane_3d: None,
                 },
             ]
         );

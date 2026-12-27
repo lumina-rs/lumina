@@ -49,7 +49,12 @@ pub(super) fn composite_region_standard(
     } else {
         pool.blur_b_view(pool_index)
     };
-    let use_material_pipeline = config.has_material_effects() || (opacity - 1.0).abs() > 0.001;
+    let has_3d_plane = resources
+        .material_pipeline
+        .as_ref()
+        .is_some_and(|mp| mp.region_has_plane_3d(region_index));
+    let use_material_pipeline =
+        config.has_material_effects() || (opacity - 1.0).abs() > 0.001 || has_3d_plane;
 
     let (width, height) = physical_size;
 

@@ -171,6 +171,9 @@ impl Compositor {
                     paragraph_direction: p.paragraph_direction,
                     align_in_buffer: p.align_in_buffer,
                     call_order: 0,
+                    plane_3d: p
+                        .plane_3d
+                        .map(|pl| pl.shifted_text_origin(-offset_x, -offset_y)),
                 }
             })
             .collect();
@@ -706,6 +709,7 @@ impl Compositor {
                 explicit_viewport: false,
                 scissor_rect: None,
                 instances: rtt_instances,
+                plane_3d: None,
                 kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Color {
                     source: GlyphSource::TransformedTree,
                 },
@@ -794,6 +798,10 @@ impl Compositor {
                 .get(target_index)
                 .view
                 .clone();
+            let plane_3d = texts
+                .first()
+                .and_then(|t| t.plane_3d)
+                .map(|p| p.scaled(self.state.scale_factor));
             self.render_vibrant_text_instance_range(
                 &device,
                 &queue,
@@ -808,6 +816,7 @@ impl Compositor {
                 height,
                 [0.0, 0.0],
                 None,
+                plane_3d,
             )?;
             first = false;
         }
@@ -894,6 +903,10 @@ impl Compositor {
                 .get(target_index)
                 .view
                 .clone();
+            let plane_3d = texts
+                .first()
+                .and_then(|t| t.plane_3d)
+                .map(|p| p.scaled(self.state.scale_factor));
             self.render_styled_text_instance_range(
                 &device,
                 encoder,
@@ -906,6 +919,7 @@ impl Compositor {
                 width,
                 height,
                 None,
+                plane_3d,
             )?;
             first = false;
         }
@@ -949,6 +963,10 @@ impl Compositor {
             } else {
                 wgpu::LoadOp::Load
             };
+            let plane_3d = texts
+                .first()
+                .and_then(|t| t.plane_3d)
+                .map(|p| p.scaled(self.state.scale_factor));
             let target_view = &resources.view_tree_targets.get(target_index).view;
             crate::compositor::render::glyph_draw::draw_glyph_pass(
                 resources,
@@ -964,6 +982,7 @@ impl Compositor {
                     explicit_viewport: false,
                     scissor_rect: None,
                     instances: rtt_instances,
+                    plane_3d,
                     kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Plain {
                         source:
                             crate::compositor::render::glyph_draw::PlainGlyphSource::TransformedTree,
@@ -1067,6 +1086,10 @@ impl Compositor {
             } else {
                 wgpu::LoadOp::Load
             };
+            let plane_3d = texts
+                .first()
+                .and_then(|t| t.plane_3d)
+                .map(|p| p.scaled(scale));
             let target_view = &resources.view_tree_targets.get(target_index).view;
             crate::compositor::render::glyph_draw::draw_glyph_pass(
                 resources,
@@ -1082,6 +1105,7 @@ impl Compositor {
                     explicit_viewport: false,
                     scissor_rect: None,
                     instances: rtt_instances,
+                    plane_3d,
                     kind: crate::compositor::render::glyph_draw::GlyphDrawKind::Scalable {
                         source: GlyphSource::TransformedTree,
                     },

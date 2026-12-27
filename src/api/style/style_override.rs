@@ -116,6 +116,8 @@ pub struct StyleOverride {
     /// Translation offset override [x, y] in pixels.
     /// Useful for hover "lift" or press "push" effects.
     pub translation: Option<[f32; 2]>,
+    /// Z-axis translation override in logical pixels (positive = toward viewer).
+    pub translate_z: Option<f32>,
     /// Subtree scale override.
     /// When animated, smoothly interpolates the cascading scale factor.
     pub subtree_scale: Option<f32>,
@@ -186,6 +188,7 @@ macro_rules! with_override_fields {
             rotation_3d,
             skew_x,
             translation,
+            translate_z,
             subtree_scale,
             subtree_opacity,
             text_color,
@@ -447,6 +450,15 @@ impl StyleOverride {
         self
     }
 
+    /// Sets Z-axis translation override in logical pixels (positive moves
+    /// toward the viewer). Interpolates linearly from the base style's
+    /// `translate_z`.
+    #[inline]
+    pub const fn translate_z(mut self, z: f32) -> Self {
+        self.translate_z = Some(z);
+        self
+    }
+
     /// Sets subtree scale override.
     ///
     /// When animated, smoothly interpolates the cascading scale factor
@@ -616,6 +628,7 @@ impl StyleOverride {
             rotation_3d: Some(style.rotation_3d_val()),
             skew_x: Some(style.skew_x),
             translation: Some(style.translation),
+            translate_z: Some(style.translate_z_val()),
             subtree_scale: Some(style.subtree_scale),
             subtree_opacity: Some(style.subtree_opacity),
             text_color: style.text_color,

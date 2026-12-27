@@ -222,6 +222,7 @@ impl Compositor {
 
                 for (item_idx, text) in in_z_order.into_iter().enumerate() {
                     let phys_clip = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
+                    let phys_plane = text.plane_3d.map(|p| p.scaled(scale));
                     let color_before = state.text.scaled_color_text_buffer.len();
                     if let Some(config) = text.vibrant {
                         let before = state.text.scaled_vibrant_text_buffer.len();
@@ -232,12 +233,17 @@ impl Compositor {
                         for instance in added.iter_mut() {
                             instance.clip_rect = phys_clip;
                         }
-                        band.push_vibrant(before as u32, added.len() as u32, config);
+                        band.push_vibrant_3d(before as u32, added.len() as u32, config, phys_plane);
                         let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
                             instance.clip_rect = phys_clip;
                         }
-                        band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
+                        band.push_glyphs_3d(
+                            GlyphLane::Color,
+                            color_before as u32,
+                            color.len() as u32,
+                            phys_plane,
+                        );
                         continue;
                     }
 
@@ -256,12 +262,22 @@ impl Compositor {
                             scale,
                         )?;
                         let after = state.text.scaled_sdf_text_buffer.len() as u32;
-                        band.push_glyphs(GlyphLane::Scalable, before, after - before);
+                        band.push_glyphs_3d(
+                            GlyphLane::Scalable,
+                            before,
+                            after - before,
+                            phys_plane,
+                        );
                         let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
                             instance.clip_rect = phys_clip;
                         }
-                        band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
+                        band.push_glyphs_3d(
+                            GlyphLane::Color,
+                            color_before as u32,
+                            color.len() as u32,
+                            phys_plane,
+                        );
                         continue;
                     }
                     let _ = item_idx;
@@ -275,17 +291,32 @@ impl Compositor {
                     for instance in plain.iter_mut() {
                         instance.clip_rect = phys_clip;
                     }
-                    band.push_glyphs(GlyphLane::Plain, plain_before as u32, plain.len() as u32);
+                    band.push_glyphs_3d(
+                        GlyphLane::Plain,
+                        plain_before as u32,
+                        plain.len() as u32,
+                        phys_plane,
+                    );
                     let styled = &mut state.text.scaled_styled_text_buffer[styled_before..];
                     for instance in styled.iter_mut() {
                         instance.clip_rect = phys_clip;
                     }
-                    band.push_glyphs(GlyphLane::Styled, styled_before as u32, styled.len() as u32);
+                    band.push_glyphs_3d(
+                        GlyphLane::Styled,
+                        styled_before as u32,
+                        styled.len() as u32,
+                        phys_plane,
+                    );
                     let color = &mut state.text.scaled_color_text_buffer[color_before..];
                     for instance in color.iter_mut() {
                         instance.clip_rect = phys_clip;
                     }
-                    band.push_glyphs(GlyphLane::Color, color_before as u32, color.len() as u32);
+                    band.push_glyphs_3d(
+                        GlyphLane::Color,
+                        color_before as u32,
+                        color.len() as u32,
+                        phys_plane,
+                    );
                 }
 
                 Ok(band)
@@ -431,6 +462,9 @@ impl Compositor {
                     .map(|mut t| {
                         t.position[0] -= origin_x;
                         t.position[1] -= origin_y;
+                        if let Some(ref mut plane) = t.plane_3d {
+                            *plane = plane.shifted_text_origin(-origin_x, -origin_y);
+                        }
                         // The ancestor clip applies at the composite (filter first,
                         // ancestor clip second), exactly as it does for the layer's
                         // quads, so a run clipped by it alone renders full-bleed. A
@@ -558,6 +592,9 @@ impl Compositor {
                     .map(|mut t| {
                         t.position[0] -= origin_x;
                         t.position[1] -= origin_y;
+                        if let Some(ref mut plane) = t.plane_3d {
+                            *plane = plane.shifted_text_origin(-origin_x, -origin_y);
+                        }
                         // Full-bleed: the layer's rounded clip applies at the
                         // composite, exactly as its quads' does.
                         t.clip_bounds = None;
@@ -1007,8 +1044,9 @@ impl Compositor {
                     }
                 }
                 TextRun::Vibrant(lines) => {
-                    for &(start, count, ref config) in lines {
-                        if let Some(sc) = scissor_rect
+                    for &(start, count, ref config, plane_3d) in lines {
+                        if plane_3d.is_none()
+                            && let Some(sc) = scissor_rect
                             && viewport_offset == [0.0, 0.0]
                         {
                             let sc_region =
@@ -1048,6 +1086,7 @@ impl Compositor {
                             height,
                             viewport_offset,
                             scissor_rect,
+                            plane_3d,
                         )?;
                     }
                     idx += 1;
@@ -1088,6 +1127,7 @@ pub(super) fn prepare_leading_glyph_runs(
                 // coverage target before compositing onto the destination, so
                 // they cannot fuse into the preceding quad render pass.
                 if glyphs.lane == GlyphLane::Styled
+                    && glyphs.plane_3d.is_none()
                     && crate::compositor::render::glyph_draw::styled_run_has_multi_glyph_blurred_shadow(
                         resources,
                         glyphs.start..glyphs.start + glyphs.count,
@@ -1168,6 +1208,7 @@ fn draw_glyph_run(
             explicit_viewport: true,
             scissor_rect,
             instances: run.start..run.start + run.count,
+            plane_3d: run.plane_3d,
             kind,
         },
         timestamp_writes,

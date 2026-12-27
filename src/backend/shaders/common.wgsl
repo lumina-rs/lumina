@@ -307,6 +307,48 @@ fn pixel_to_ndc(view_pos: vec2<f32>, viewport_size: vec2<f32>) -> vec2<f32> {
     );
 }
 
+// Floor for the projective w of a perspective-transformed vertex (w = 1 - z/d).
+// Caps magnification at 20x and keeps geometry that reaches or crosses the
+// camera plane saturated instead of inverting or producing NaN.
+const MIN_PERSPECTIVE_W: f32 = 0.05;
+
+// 3D planar transform + perspective camera (64 bytes, 4 x vec4<f32>).
+// Mirrors Rust `math::transform3d::PlaneTransform3D`.
+// Maps a 2D point (lx, ly) on a planar surface (in target physical pixels) to
+// 3D world space: P = p0.xyz + lx * ux.xyz + ly * uy.xyz, then projects through
+// camera = [distance, vanishing_x, vanishing_y, enabled].
+struct PlaneTransform3D {
+    ux: vec4<f32>,
+    uy: vec4<f32>,
+    p0: vec4<f32>,
+    camera: vec4<f32>,
+}
+
+// Projects a 2D pixel position through `plane` (when `plane.camera.w > 0.5`)
+// into clip space with true projective w for perspective-correct interpolation.
+// When `plane.camera.w <= 0.5`, reduces to standard orthographic 2D NDC.
+fn project_plane_3d_clip(
+    pixel_pos: vec2<f32>,
+    z_index: f32,
+    viewport_offset: vec2<f32>,
+    viewport_size: vec2<f32>,
+    plane: PlaneTransform3D,
+) -> vec4<f32> {
+    if plane.camera.w <= 0.5 {
+        let ndc = pixel_to_ndc(pixel_pos - viewport_offset, viewport_size);
+        return vec4<f32>(ndc, z_index, 1.0);
+    }
+    let world_3d = plane.p0.xyz + pixel_pos.x * plane.ux.xyz + pixel_pos.y * plane.uy.xyz;
+    let ndc = pixel_to_ndc(world_3d.xy - viewport_offset, viewport_size);
+    var clip = vec4<f32>(ndc, z_index, 1.0);
+    if plane.camera.x > 0.0 {
+        let w = max(1.0 - world_3d.z / plane.camera.x, MIN_PERSPECTIVE_W);
+        let v = pixel_to_ndc(plane.camera.yz - viewport_offset, viewport_size);
+        clip = vec4<f32>(clip.xy + v * (w - 1.0), clip.z * w, w);
+    }
+    return clip;
+}
+
 // Whether a content-space fragment coordinate lies outside clip rect [x, y, w, h].
 fn outside_clip_rect(frag: vec2<f32>, cr: vec4<f32>) -> bool {
     return frag.x < cr.x || frag.x >= cr.x + cr.z || frag.y < cr.y || frag.y >= cr.y + cr.w;

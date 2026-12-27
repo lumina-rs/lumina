@@ -1654,3 +1654,27 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** paired with `MAX_TAFFY_LENGTH_PX` (`1e7 × 1e3 = 1e10 ≪ f32::MAX`) so percentage resolution in Taffy never overflows `f32` to `Inf`/`NaN`
 - **Past it:** finite percentages clamp to `±MAX_TAFFY_PERCENT`; non-finite (`NaN`/`Inf`) percentages fall back to `auto`
 - **Tested by:** `replay_layout_tree_corpus`
+
+## 3D Perspective & `preserve-3d`
+
+### `NEWELL_PAIRWISE_LIMIT`
+
+`src/math/transform3d.rs`
+
+- **Value:** `256`
+- **Unit:** count (participating 3D plane atoms in one `TransformStyle::Preserve3d` context)
+- **Bounds:** maximum atom count sorted with exact `O(N²)` Newell plane-side pairwise tests and Kahn's topological sort before switching to `O(N log N)` centroid-Z depth sorting
+- **Derived from:** at `N = 256`, the worst-case pairwise check budget is `256 × 255 / 2 = 32,640` 2D AABB comparisons (~30 µs on CPU, keeping 120 Hz frame pacing budgets intact) while covering every UI card deck, cube, carousel, or layered 3D hierarchy
+- **Past it:** `sort_3d_atoms` falls back to `O(N log N)` ascending `center_3d.z` (tie-broken by `dom_order`); every atom still renders in valid back-to-front centroid order
+- **Tested by:** `sort_3d_atoms_above_newell_limit_uses_centroid_depth`
+
+### `PRESERVE_3D_Z_SLOTS`
+
+`src/layout/view_tree_scene.rs`
+
+- **Value:** `4`
+- **Unit:** count (sibling `TransformStyle::Preserve3d` contexts sharing the exact same authored `base_z`)
+- **Bounds:** number of disjoint micro-z sub-bands carved inside `(base_z, base_z + 0.00045]` so sibling `preserve-3d` containers at the same `z_index` never interleave and stay strictly below `OUTLINE_Z_LIFT` (`0.001`)
+- **Derived from:** the `[base_z, base_z + 0.0005)` sub-band (half of `OUTLINE_Z_LIFT = 0.001`) fits 4 slots of width `0.00010` separated by `0.00001` gaps (`0.00001 + 4 × 0.00011 = 0.00045 < 0.0005`), leaving `base_z + 0.0005` for DOM-later flat siblings
+- **Past it:** a 5th+ sibling `preserve-3d` container sharing the exact same `base_z` reuses the 4th micro-z slot (`slot = 3`); all atoms still paint and DOM-later non-3D siblings still sort after them at `base_z + 0.0005`
+- **Tested by:** `preserve_3d_sibling_z_slots_preserve_order_past_limit`

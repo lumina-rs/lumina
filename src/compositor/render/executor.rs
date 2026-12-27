@@ -710,6 +710,7 @@ impl Compositor {
                 }
                 #[cfg(feature = "text")]
                 RenderBatch::Text { .. } => {
+                    let plane_3d = batch_ref.plane_3d;
                     if let Some(range) = &batch_ref.text_range {
                         let (start, count) = *range;
                         if count > 0 {
@@ -730,6 +731,7 @@ impl Compositor {
                                         scale,
                                     },
                                     self.gpu_timestamps.as_ref(),
+                                    plane_3d,
                                 )?;
                             } else {
                                 self.render_text_instance_range(
@@ -743,6 +745,7 @@ impl Compositor {
                                     width,
                                     height,
                                     scissor_rect,
+                                    plane_3d,
                                 )?;
                             }
                             is_first = false;
@@ -768,6 +771,7 @@ impl Compositor {
                                         scale,
                                     },
                                     self.gpu_timestamps.as_ref(),
+                                    plane_3d,
                                 )?;
                             } else {
                                 self.render_styled_text_instance_range(
@@ -782,6 +786,7 @@ impl Compositor {
                                     width,
                                     height,
                                     scissor_rect,
+                                    plane_3d,
                                 )?;
                             }
                             is_first = false;
@@ -806,6 +811,7 @@ impl Compositor {
                                     scale,
                                 },
                                 self.gpu_timestamps.as_ref(),
+                                plane_3d,
                             )?;
                         } else {
                             self.render_sdf_text_instance_range(
@@ -819,6 +825,7 @@ impl Compositor {
                                 width,
                                 height,
                                 scissor_rect,
+                                plane_3d,
                             )?;
                         }
                         is_first = false;
@@ -843,6 +850,7 @@ impl Compositor {
                                     scale,
                                 },
                                 self.gpu_timestamps.as_ref(),
+                                plane_3d,
                             )?;
                         } else {
                             self.render_color_text_instance_range(
@@ -856,6 +864,7 @@ impl Compositor {
                                 width,
                                 height,
                                 scissor_rect,
+                                plane_3d,
                             )?;
                         }
                         is_first = false;
@@ -864,6 +873,7 @@ impl Compositor {
                 }
                 #[cfg(feature = "text")]
                 RenderBatch::VibrantText { config, .. } => {
+                    let plane_3d = batch_ref.plane_3d;
                     if let Some(range) = &batch_ref.vibrant_range {
                         let (start, count) = *range;
                         if count > 0 {
@@ -890,6 +900,7 @@ impl Compositor {
                                     },
                                     backdrop_scale,
                                     self.gpu_timestamps.as_ref(),
+                                    plane_3d,
                                 )?;
                             } else {
                                 self.render_vibrant_text_instance_range(
@@ -906,6 +917,7 @@ impl Compositor {
                                     height,
                                     [0.0, 0.0],
                                     scissor_rect,
+                                    plane_3d,
                                 )?;
                             }
                             is_first = false;
@@ -931,6 +943,7 @@ impl Compositor {
                                     scale,
                                 },
                                 self.gpu_timestamps.as_ref(),
+                                plane_3d,
                             )?;
                         } else {
                             self.render_color_text_instance_range(
@@ -944,6 +957,7 @@ impl Compositor {
                                 width,
                                 height,
                                 scissor_rect,
+                                plane_3d,
                             )?;
                         }
                         is_first = false;

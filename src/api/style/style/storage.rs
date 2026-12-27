@@ -542,6 +542,12 @@ pub struct StyleEffects {
     pub perspective: Option<f32>,
     /// Normalized perspective vanishing point `[x, y]`.
     pub perspective_origin: [f32; 2],
+    /// Whether children share this view's 3D rendering space (CSS `transform-style`).
+    pub transform_style: crate::api::TransformStyle,
+    /// Translation along the Z axis in logical pixels (positive = toward viewer).
+    pub translate_z: f32,
+    /// Whether the back face is hidden when rotated away from the viewer.
+    pub backface_visibility: crate::api::BackfaceVisibility,
     /// Simple 2-stop gradient start color.
     pub gradient_start: Color,
     /// Simple 2-stop gradient end color.
@@ -619,6 +625,9 @@ impl Default for StyleEffects {
             transform_origin_z: 0.0,
             perspective: None,
             perspective_origin: [0.5, 0.5],
+            transform_style: crate::api::TransformStyle::Flat,
+            translate_z: 0.0,
+            backface_visibility: crate::api::BackfaceVisibility::Visible,
             gradient_start: Color::TRANSPARENT,
             gradient_end: Color::TRANSPARENT,
             gradient_angle: 0.0,
@@ -669,6 +678,9 @@ impl StyleEffects {
             && self.transform_origin_z == 0.0
             && self.perspective.is_none()
             && self.perspective_origin == [0.5, 0.5]
+            && self.transform_style == crate::api::TransformStyle::Flat
+            && self.translate_z == 0.0
+            && self.backface_visibility == crate::api::BackfaceVisibility::Visible
             && self.gradient_start == Color::TRANSPARENT
             && self.gradient_end == Color::TRANSPARENT
             && self.gradient_angle == 0.0

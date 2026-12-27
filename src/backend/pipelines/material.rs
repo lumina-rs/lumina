@@ -29,6 +29,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::backend::blue_noise;
 use crate::compositor::{AdaptiveVibrancyConfig, VibrancyBlendMode, clamp_scissor_rect};
+use crate::math::transform3d::MaterialPlane3D;
 
 use super::region_index::{RegionCapacityError, RegionIndex, RegionIndexAllocator};
 
@@ -411,6 +412,8 @@ pub struct MaterialPipeline {
     copy_pipeline: OnceCell<wgpu::RenderPipeline>,
     temporal_pipeline: OnceCell<wgpu::RenderPipeline>,
     uniform_buffer: wgpu::Buffer,
+    /// Inactive 3D plane uniform bound at `@group(0) @binding(1)` for single-region mode.
+    _plane_3d_uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     temporal_bind_group_layout: wgpu::BindGroupLayout,
@@ -436,7 +439,12 @@ pub struct MaterialPipeline {
     /// Dynamic uniform buffer for multi-region rendering: a
     /// [`RegionUniformSlots`] slot per region, whatever `max_regions` is.
     dynamic_uniform_buffer: wgpu::Buffer,
-    /// Bind group for dynamic uniform buffer (uses dynamic offsets).
+    /// Dynamic 3D plane uniform buffer for multi-region rendering (`@group(0) @binding(1)`),
+    /// matching [`RegionUniformSlots`] 256-byte slot stride.
+    dynamic_plane_3d_buffer: wgpu::Buffer,
+    /// Tracks which multi-region slots currently hold an active 3D plane transform.
+    region_has_3d_plane: RefCell<Vec<bool>>,
+    /// Bind group for dynamic uniform buffers (uses two dynamic offsets).
     dynamic_uniform_bind_group: wgpu::BindGroup,
     /// Maximum number of regions this pipeline supports.
     max_regions: usize,
@@ -489,34 +497,62 @@ impl MaterialPipeline {
         let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Material Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<MaterialPlane3D>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                ],
             });
 
         // Create dynamic uniform bind group layout (group 0) - for multi-region mode
         let dynamic_uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Material Dynamic Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<MaterialUniforms>() as u64
-                        ),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: true,
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<MaterialUniforms>() as u64,
+                            ),
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: true,
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<MaterialPlane3D>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                ],
             });
 
         // Create texture bind group layout (group 1)
@@ -725,19 +761,35 @@ impl MaterialPipeline {
             "Material Uniform Buffer",
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
+        let plane_3d_uniform_buffer = allocate::buffer_for::<MaterialPlane3D>(
+            device,
+            "Material Plane3D Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        queue.write_buffer(
+            &plane_3d_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&MaterialPlane3D::INACTIVE),
+        );
 
-        // Create dynamic uniform buffer for multi-region mode
+        // Create dynamic uniform buffers for multi-region mode
         let max_regions = crate::compositor::clamp_max_regions(max_regions);
-        let (dynamic_uniform_buffer, dynamic_uniform_bind_group) =
+        let (dynamic_uniform_buffer, dynamic_plane_3d_buffer, dynamic_uniform_bind_group) =
             Self::create_dynamic_uniforms(device, &dynamic_uniform_bind_group_layout);
 
         let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Uniform Bind Group"),
             layout: &uniform_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: plane_3d_uniform_buffer.as_entire_binding(),
+                },
+            ],
         });
 
         let sampler = super::linear_clamp_sampler(device, "Material Sampler");
@@ -754,6 +806,7 @@ impl MaterialPipeline {
             copy_pipeline: OnceCell::new(),
             temporal_pipeline: OnceCell::new(),
             uniform_buffer,
+            _plane_3d_uniform_buffer: plane_3d_uniform_buffer,
             uniform_bind_group,
             texture_bind_group_layout,
             temporal_bind_group_layout,
@@ -767,6 +820,8 @@ impl MaterialPipeline {
             cached_temporal_bind_groups: ViewBindGroup::default(),
             // Multi-region support
             dynamic_uniform_buffer,
+            dynamic_plane_3d_buffer,
+            region_has_3d_plane: RefCell::new(Vec::new()),
             dynamic_uniform_bind_group,
             max_regions,
             dynamic_material_pipeline: OnceCell::new(),
@@ -1083,7 +1138,7 @@ impl MaterialPipeline {
 
         render_pass.set_pipeline(pipeline);
         if let Some(offset) = dynamic_offset {
-            render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[offset]);
+            render_pass.set_bind_group(0, &self.dynamic_uniform_bind_group, &[offset, offset]);
         } else {
             render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         }
@@ -1222,32 +1277,47 @@ impl MaterialPipeline {
         self.max_regions
     }
 
-    /// Allocates the dynamic uniform buffer, a slot for every region the
-    /// pipeline can composite, and binds it.
+    /// Allocates the dynamic uniform buffers, a slot for every region the
+    /// pipeline can composite, and binds them.
     fn create_dynamic_uniforms(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup) {
         let buffer = allocate::buffer_for::<RegionUniformSlots>(
             device,
             "Material Dynamic Uniform Buffer",
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let plane_3d_buffer = allocate::buffer_for::<RegionUniformSlots>(
+            device,
+            "Material Dynamic Plane3D Buffer",
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Material Dynamic Uniform Bind Group"),
             layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &buffer,
-                    offset: 0,
-                    size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
-                }),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &buffer,
+                        offset: 0,
+                        size: NonZeroU64::new(std::mem::size_of::<MaterialUniforms>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &plane_3d_buffer,
+                        offset: 0,
+                        size: NonZeroU64::new(std::mem::size_of::<MaterialPlane3D>() as u64),
+                    }),
+                },
+            ],
         });
 
-        (buffer, bind_group)
+        (buffer, plane_3d_buffer, bind_group)
     }
 
     /// Lets the pipeline composite `max_regions` backdrop regions per frame,
@@ -1332,6 +1402,18 @@ impl MaterialPipeline {
         queue: &wgpu::Queue,
         uniforms: &[MaterialUniforms],
     ) -> Result<Vec<RegionIndex>, RegionCapacityError> {
+        let inactive = vec![MaterialPlane3D::INACTIVE; uniforms.len()];
+        self.prepare_region_uniforms_with_planes(queue, uniforms, &inactive)
+    }
+
+    /// Prepares uniform data and per-region 3D plane inverse homographies in a
+    /// single batch write.
+    pub(crate) fn prepare_region_uniforms_with_planes(
+        &self,
+        queue: &wgpu::Queue,
+        uniforms: &[MaterialUniforms],
+        planes_3d: &[MaterialPlane3D],
+    ) -> Result<Vec<RegionIndex>, RegionCapacityError> {
         // Reset allocator for new batch (invalidates previous indices)
         let mut allocator = self.region_allocator.borrow_mut();
         allocator.begin_frame();
@@ -1339,7 +1421,10 @@ impl MaterialPipeline {
         // Allocate indices for all uniforms
         let indices = allocator.allocate_batch(uniforms.len())?;
 
-        // Write uniforms to GPU buffer
+        // Write uniforms and 3D planes to GPU buffers
+        let mut flags = self.region_has_3d_plane.borrow_mut();
+        flags.clear();
+        flags.reserve(uniforms.len());
         for (i, uniform) in uniforms.iter().enumerate() {
             let offset = (i as u64) * ALIGNED_UNIFORM_SIZE;
             queue.write_buffer(
@@ -1347,9 +1432,29 @@ impl MaterialPipeline {
                 offset,
                 bytemuck::bytes_of(uniform),
             );
+            let plane = planes_3d
+                .get(i)
+                .copied()
+                .unwrap_or(MaterialPlane3D::INACTIVE);
+            queue.write_buffer(
+                &self.dynamic_plane_3d_buffer,
+                offset,
+                bytemuck::bytes_of(&plane),
+            );
+            flags.push(plane.inv_col2[3] > 0.5);
         }
 
         Ok(indices)
+    }
+
+    /// Returns whether `region_index` was prepared with an active 3D planar
+    /// transform (requiring the material shader rather than axis-aligned blit).
+    pub(crate) fn region_has_plane_3d(&self, region_index: RegionIndex) -> bool {
+        self.region_has_3d_plane
+            .borrow()
+            .get(region_index.index())
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Encodes a composite pass for a specific region using dynamic uniform offsets.

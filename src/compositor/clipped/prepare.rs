@@ -1644,6 +1644,9 @@ impl Compositor {
                     for region in &mut stratum.backdrop_regions {
                         region.rect[0] -= ox / scale;
                         region.rect[1] -= oy / scale;
+                        if let Some(ref mut plane) = region.transform_3d {
+                            *plane = plane.shifted_xy(-ox / scale, -oy / scale);
+                        }
                     }
                 }
             }
@@ -1717,7 +1720,7 @@ impl Compositor {
                 let (source_w, source_h) = self.state.physical_size;
                 let blend_space = self.blend_space();
 
-                let uniforms: Vec<_> = group_ranges
+                let (uniforms, planes_3d): (Vec<_>, Vec<_>) = group_ranges
                     .iter()
                     .flat_map(|gr| {
                         let uses_filter_rtt = gr.uses_filter_rtt_as_layer(needs_stencil);
@@ -1806,7 +1809,7 @@ impl Compositor {
                             .iter()
                             .flat_map(|s| s.backdrop_regions.iter())
                             .map(move |region| {
-                                crate::compositor::render::backdrop_subpass::build_material_uniforms(
+                                crate::compositor::render::backdrop_subpass::build_material_uniforms_and_plane(
                                     region,
                                     scale,
                                     group_source_dims,
@@ -1817,10 +1820,10 @@ impl Compositor {
                                 )
                             })
                     })
-                    .collect();
+                    .unzip();
 
                 let indices = material_pipeline
-                    .prepare_region_uniforms(queue, &uniforms)
+                    .prepare_region_uniforms_with_planes(queue, &uniforms, &planes_3d)
                     .unwrap_or_else(|e| {
                         tracing::debug!(
                             requested = e.requested,

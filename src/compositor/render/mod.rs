@@ -611,19 +611,7 @@ impl Compositor {
                 } else {
                     self.state.backdrop_config
                 };
-                // Extract Z rotation from quaternion [x, y, z, w]
-                let rotation = 2.0 * quad.rotation[2].atan2(quad.rotation[3]);
-                let region = BackdropRegion::new_rounded(
-                    quad.position[0],
-                    quad.position[1],
-                    quad.size[0],
-                    quad.size[1],
-                    quad.radii,
-                    config,
-                )
-                .with_shape(crate::compositor::backdrop::ClipShape::from_quad(quad))
-                .with_rotation(rotation)
-                .with_opacity(quad.opacity);
+                let region = BackdropRegion::from_quad(quad, config);
                 backdrop_regions.push(region);
                 foreground_quads.push(*quad);
                 if has_orders {
@@ -1199,11 +1187,11 @@ impl Compositor {
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
                 if let Some(ref material_pipeline) = resources.material_pipeline {
-                    let uniforms: Vec<_> = regions
+                    let (uniforms, planes_3d): (Vec<_>, Vec<_>) = regions
                         .iter()
                         .zip(&placed_rects)
                         .map(|(region, placed)| {
-                            backdrop_subpass::build_material_uniforms_for_placed(
+                            backdrop_subpass::build_material_uniforms_and_plane_for_placed(
                                 region,
                                 scale,
                                 (width, height),
@@ -1213,13 +1201,15 @@ impl Compositor {
                                 blend_space,
                             )
                         })
-                        .collect();
+                        .unzip();
 
                     // Store the validated region indices for use by the executor.
                     // The budget above already fit `uniforms` to the pipeline's
                     // slots, so this cannot exceed capacity; a residual error drops
                     // every region rather than the whole frame.
-                    match material_pipeline.prepare_region_uniforms(queue, &uniforms) {
+                    match material_pipeline
+                        .prepare_region_uniforms_with_planes(queue, &uniforms, &planes_3d)
+                    {
                         Ok(indices) => {
                             self.state.region_indices = indices;
                         }

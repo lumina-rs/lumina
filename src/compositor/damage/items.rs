@@ -96,7 +96,8 @@ pub(crate) fn physical_quad_bounds(
 
     let is_identity_transform = q.rotation == [0.0, 0.0, 0.0, 1.0]
         && q.scale == [1.0, 1.0, 1.0]
-        && q.perspective_distance <= 0.0;
+        && q.perspective_distance <= 0.0
+        && !q.has_world_z_translate();
 
     let raw_bounds = if is_identity_transform {
         let pad = 2.0_f32;
@@ -112,6 +113,11 @@ pub(crate) fn physical_quad_bounds(
             q.position[1] + q.transform_origin[1] * q.size[1],
         ];
         let origin_z = q.transform_origin[2];
+        let pivot_z = if q.has_world_z_translate() {
+            0.0
+        } else {
+            origin_z
+        };
         let rot = quat_to_mat3(q.rotation);
         let local_pad = 2.0_f32;
         let corners = [
@@ -129,7 +135,7 @@ pub(crate) fn physical_quad_bounds(
         for [cx, cy] in corners {
             let lx = (expanded_pos[0] + cx - origin_world[0]) * q.scale[0];
             let ly = (expanded_pos[1] + cy - origin_world[1]) * q.scale[1];
-            let lz = -origin_z;
+            let lz = -pivot_z;
 
             let rx = rot[0][0] * lx + rot[1][0] * ly + rot[2][0] * lz;
             let ry = rot[0][1] * lx + rot[1][1] * ly + rot[2][1] * lz;
@@ -605,6 +611,35 @@ pub(crate) fn sdf_glyph_painted_item(
         fingerprint: h.finish(),
         bounds,
     }
+}
+
+/// Adjusts a glyph's [`PaintedItem`] when drawn under a 3D planar transform
+/// (`plane_3d`): projects the glyph quad's 4 corners through the plane for
+/// accurate damage bounds and mixes the plane parameters into `fingerprint`.
+/// No-op when `plane_3d` is `None`.
+#[cfg(feature = "text")]
+#[inline]
+pub(crate) fn apply_plane_3d_to_glyph_item(
+    mut item: PaintedItem,
+    position: [f32; 2],
+    size: [f32; 2],
+    clip_rect: [f32; 4],
+    viewport: (u32, u32),
+    extra_scissor: Option<[u32; 4]>,
+    plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+) -> PaintedItem {
+    let Some(plane) = plane_3d else {
+        return item;
+    };
+    let [ax, ay, aw, ah] = plane.projected_rect_aabb(position[0], position[1], size[0], size[1]);
+    let pad = if plane.camera[0] > 0.0 { 4.0 } else { 2.0 };
+    let raw = DamageRegion::from_f32_bounds(ax - pad, ay - pad, ax + aw + pad, ay + ah + pad);
+    item.bounds = clip_physical_region(raw, clip_rect, extra_scissor, viewport);
+    let mut h = FastHasher::default();
+    item.fingerprint.hash(&mut h);
+    bytemuck::bytes_of(&plane).hash(&mut h);
+    item.fingerprint = h.finish();
+    item
 }
 
 /// Builds a [`PaintedItem`] for a composited offscreen region (`FilterLayer`,

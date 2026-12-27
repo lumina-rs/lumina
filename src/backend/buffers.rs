@@ -765,6 +765,16 @@ impl QuadInstance {
     /// instance never needs a backdrop composite, whatever its material says.
     pub const FLAG_OUTLINE_ONLY: u32 = 1 << 11;
 
+    /// Flag bit: cull the quad when its front face turns away from the viewer
+    /// (CSS `backface-visibility: hidden`).
+    pub const FLAG_BACKFACE_HIDDEN: u32 = 1 << 12;
+
+    /// Flag bit: `transform_origin[2]` holds a world-space Z translation
+    /// (`translate_z` / composed `preserve-3d` center Z) rather than a
+    /// pre-rotation Z pivot lift, so the vertex shader rotates around `z = 0`
+    /// and adds `transform_origin[2]` directly to `z_view`.
+    pub const FLAG_WORLD_Z_TRANSLATE: u32 = 1 << 13;
+
     /// Bit shift for [`BlendMode`](crate::api::BlendMode) code in `flags` (bits 24-31).
     pub const FLAG_BLEND_MODE_SHIFT: u32 = 24;
     /// Bit mask for [`BlendMode`](crate::api::BlendMode) code in `flags` (bits 24-31).
@@ -935,6 +945,70 @@ impl QuadInstance {
         self.perspective_distance = distance;
         self.vanishing_point = vanishing_point;
         self
+    }
+
+    /// Translates the quad along the Z axis in the same px space as `position`
+    /// (positive moves toward the viewer).
+    ///
+    /// Folds any previously set `transform_origin`, `rotation`, and `scale`
+    /// into a centered world-Z representation (`FLAG_WORLD_Z_TRANSLATE`) so
+    /// the vertex shader applies exact Z translation alongside rotation and
+    /// perspective.
+    #[inline]
+    pub fn translate_z(mut self, z: f32) -> Self {
+        if z == 0.0 && !self.has_world_z_translate() {
+            return self;
+        }
+        if self.has_world_z_translate() {
+            self.transform_origin[2] += z;
+            return self;
+        }
+        let (pos_xy, center_z) = crate::math::transform3d::fold_quad_translate_z(
+            [self.position[0], self.position[1]],
+            self.size,
+            self.transform_origin,
+            self.rotation,
+            self.scale,
+            z,
+        );
+        self.position[0] = pos_xy[0];
+        self.position[1] = pos_xy[1];
+        self.transform_origin = [0.5, 0.5, center_z];
+        self.flags |= Self::FLAG_WORLD_Z_TRANSLATE;
+        self
+    }
+
+    /// Sets backface visibility (CSS `backface-visibility`).
+    #[inline]
+    pub const fn backface_visibility(mut self, visibility: crate::api::BackfaceVisibility) -> Self {
+        match visibility {
+            crate::api::BackfaceVisibility::Visible => {
+                self.flags &= !Self::FLAG_BACKFACE_HIDDEN;
+            }
+            crate::api::BackfaceVisibility::Hidden => {
+                self.flags |= Self::FLAG_BACKFACE_HIDDEN;
+            }
+        }
+        self
+    }
+
+    /// Hides the quad when rotated away from the viewer.
+    #[inline]
+    pub const fn backface_hidden(mut self) -> Self {
+        self.flags |= Self::FLAG_BACKFACE_HIDDEN;
+        self
+    }
+
+    /// Whether [`FLAG_BACKFACE_HIDDEN`](Self::FLAG_BACKFACE_HIDDEN) is set.
+    #[inline]
+    pub const fn is_backface_hidden(&self) -> bool {
+        (self.flags & Self::FLAG_BACKFACE_HIDDEN) != 0
+    }
+
+    /// Whether [`FLAG_WORLD_Z_TRANSLATE`](Self::FLAG_WORLD_Z_TRANSLATE) is set.
+    #[inline]
+    pub const fn has_world_z_translate(&self) -> bool {
+        (self.flags & Self::FLAG_WORLD_Z_TRANSLATE) != 0
     }
 
     /// Sets uniform scale for all axes.
@@ -1301,6 +1375,7 @@ impl QuadInstance {
             && !self.has_backdrop()
             && self.rotation == [0.0, 0.0, 0.0, 1.0]
             && self.perspective_distance == 0.0
+            && !self.has_world_z_translate()
             && matches!(self.get_blend_mode(), crate::api::BlendMode::Normal)
     }
 

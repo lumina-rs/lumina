@@ -399,6 +399,11 @@ const COLORSPACE_SRGB: u32 = 2u;
 
 // QuadInstance::FLAG_OUTLINE_ONLY: the instance paints only its outline band.
 const OUTLINE_ONLY_FLAG: u32 = 0x800u;
+// QuadInstance::FLAG_BACKFACE_HIDDEN: cull when rotated away from the viewer.
+const BACKFACE_HIDDEN_FLAG: u32 = 0x1000u;
+// QuadInstance::FLAG_WORLD_Z_TRANSLATE: transform_origin_z holds a world Z offset
+// rather than a pre-rotation pivot lift.
+const WORLD_Z_TRANSLATE_FLAG: u32 = 0x2000u;
 
 // BlendMode flag codes (QuadInstance::flags bits 24..=31; matches Rust BlendMode::flag_code).
 const BLEND_NORMAL: u32 = 0u;
@@ -437,13 +442,7 @@ const CAP_FLAT: i32 = 2;
 const PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
 
-// Floor for the projective w of a perspective-transformed vertex
-// (w = 1 - z/d). Caps magnification at 20x and keeps geometry that
-// reaches or crosses the camera plane (z >= d, where w would hit 0 and
-// go negative) saturated instead of inverted — the projection has no
-// meaningful answer there, and the clamp guarantees no division
-// blow-up for any caller input.
-const MIN_PERSPECTIVE_W: f32 = 0.05;
+// MIN_PERSPECTIVE_W is defined in common.wgsl.
 
 // ============================================================================
 // Vertex Shader
@@ -482,12 +481,13 @@ fn quad_plane(
     rotation: mat3x3<f32>,
     origin_world: vec2<f32>,
     origin_z: f32,
+    pivot_z: f32,
     perspective_distance: f32,
     vanishing_point: vec2<f32>,
 ) -> mat3x3<f32> {
     let ax = rotation[0] * scale.x;
     let ay = rotation[1] * scale.y;
-    let a0 = rotation[2] * -origin_z;
+    let a0 = rotation[2] * -pivot_z;
     if perspective_distance <= 0.0 {
         return mat3x3<f32>(
             vec3<f32>(ax.xy, 0.0),
@@ -668,6 +668,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let origin_2d = vec2<f32>((*style).transform_origin_x, (*style).transform_origin_y);
     let origin_world = instance.quad_pos.xy + origin_2d * instance.quad_size;
     let origin_z = (*style).transform_origin_z;
+    let is_world_z = (flags & WORLD_Z_TRANSLATE_FLAG) != 0u;
+    let pivot_z = select(origin_z, 0.0, is_world_z);
     let rot_matrix = quat_to_mat3(instance.rotation);
 
     // The anti-aliasing margin, on top of the shadow and outline growth.
@@ -678,6 +680,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         rot_matrix,
         origin_world,
         origin_z,
+        pivot_z,
         perspective_distance,
         vanishing,
     );
@@ -696,9 +699,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     // Apply rotation via quaternion. Vertices start on the quad plane
     // (z = 0); a non-zero transform_origin_z lifts the rotation pivot off
-    // that plane (translate to the origin, rotate, translate back — the z
-    // legs of the same origin sandwich origin_2d applies in x/y).
-    let rotated_3d = rot_matrix * vec3<f32>(scaled_vertex, -origin_z);
+    // that plane (unless WORLD_Z_TRANSLATE_FLAG indicates it is already a
+    // post-rotation world Z translation).
+    let rotated_3d = rot_matrix * vec3<f32>(scaled_vertex, -pivot_z);
     let rotated_vertex = rotated_3d.xy;
     // Signed height above the quad plane; positive is toward the viewer
     // (rotate_x(+θ) sends the top edge to negative z = receding, matching
@@ -727,6 +730,20 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
             frame.viewport_size,
         );
         clip = vec4<f32>(clip.xy + v * (w - 1.0), clip.z * w, w);
+    }
+    if (flags & BACKFACE_HIDDEN_FLAG) != 0u {
+        let ax = rot_matrix[0] * instance.scale.x;
+        let ay = rot_matrix[1] * instance.scale.y;
+        let normal = cross(ax, ay);
+        let plane_pt = vec3<f32>(origin_world, origin_z) + rot_matrix[2] * -pivot_z;
+        let front = select(
+            normal.z > 0.0,
+            dot(normal, vec3<f32>(vanishing, perspective_distance) - plane_pt) > 0.0,
+            perspective_distance > 0.0,
+        );
+        if !front {
+            clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        }
     }
     out.clip_position = clip;
 

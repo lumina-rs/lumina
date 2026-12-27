@@ -27,6 +27,9 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: Uniforms;
 
+@group(0) @binding(1)
+var<uniform> plane_3d: PlaneTransform3D;
+
 // MTSDF atlas texture (RGBA8)
 @group(1) @binding(0)
 var sdf_atlas: texture_2d<f32>;
@@ -273,8 +276,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         instance.inst_origin.xy,
     );
 
-    let ndc = pixel_to_ndc(pixel_pos - uniforms.viewport_offset.xy, uniforms.viewport_atlas.xy);
-    out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
+    out.clip_position = project_plane_3d_clip(
+        pixel_pos,
+        instance.inst_z_index.x,
+        uniforms.viewport_offset.xy,
+        uniforms.viewport_atlas.xy,
+        plane_3d,
+    );
 
     // Instance UVs are atlas texels, which survive the atlas growing
     // mid-frame; normalize them by the size of the atlas bound now.
@@ -309,6 +317,11 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Take UV derivatives in uniform control flow before the clip discard so
+    // WebGPU's Tint validator accepts them unconditionally.
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
+
     // Fragment-shader clipping — replaces hardware scissor rects.
     // clip_position.xy is in render-target pixels; adding viewport_offset
     // maps it back to content space, where instance clip rects live.
@@ -319,7 +332,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // screen_px_range is how many screen pixels the field's range covers;
     // under one, the edge's anti-aliasing would be wider than a pixel.
-    let px_range = max(in.screen_px_range, 1.0);
+    // Under 3D perspective, scale by the local UV rate so foreshortened edges
+    // stay 1 screen pixel wide everywhere across the tilted plane.
+    var raw_px_range = in.screen_px_range;
+    if plane_3d.camera.w > 0.5 {
+        let inv_uv_per_px = 1.0 / max(in.uv_per_px, vec2<f32>(1e-7));
+        let texel_step = max(length(uv_dx * inv_uv_per_px), length(uv_dy * inv_uv_per_px));
+        raw_px_range = raw_px_range / max(texel_step, 1e-4);
+    }
+    let px_range = max(raw_px_range, 1.0);
     let fill_alpha = coverage_at(in.uv, in.glyph_uv_bounds, px_range, in.dilation);
 
     // The dilated glyph and the fill are nested coverages of one shape —

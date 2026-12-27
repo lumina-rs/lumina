@@ -7,6 +7,31 @@
 //! siblings foreshorten toward one shared point (CSS `perspective` +
 //! `perspective-origin` on a container).
 
+/// Controls whether a view's children share its 3D rendering space or flatten
+/// into its 2D plane (CSS `transform-style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TransformStyle {
+    /// Children are flattened into this view's 2D plane (CSS `flat`, default).
+    #[default]
+    Flat,
+    /// Children participate in the same 3D space as this view and depth-sort
+    /// back-to-front by their transformed 3D geometry (CSS `preserve-3d`).
+    Preserve3d,
+}
+
+/// Controls whether a view's back face is visible when 3D-rotated away from
+/// the viewer (CSS `backface-visibility`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BackfaceVisibility {
+    /// The back face remains visible when turned away from the viewer (default).
+    #[default]
+    Visible,
+    /// The back face is culled when turned away from the viewer (CSS `hidden`).
+    Hidden,
+}
+
 /// A resolved perspective camera: the paint-time form of a container's
 /// `perspective`/`perspective_origin` declaration.
 ///

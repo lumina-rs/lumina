@@ -37,6 +37,9 @@ struct VibrantTextUniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: VibrantTextUniforms;
 
+@group(0) @binding(1)
+var<uniform> plane_3d: PlaneTransform3D;
+
 // Text atlas texture
 @group(1) @binding(0)
 var text_atlas: texture_2d<f32>;
@@ -84,7 +87,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     let has_transform = glyph_has_transform(instance.inst_transform);
     let texels = instance.inst_uv.zw - instance.inst_uv.xy;
-    let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
+    let resampled = has_transform || (plane_3d.camera.w > 0.5) || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
     let corner = glyph_quad_corner(vertex.uv, texels, resampled);
 
     let pixel_pos = glyph_transform_pos(
@@ -96,8 +99,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     );
 
     let view_pos = pixel_pos - uniforms.viewport_offset;
-    let ndc = pixel_to_ndc(view_pos, uniforms.viewport_size);
-    out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
+    out.clip_position = project_plane_3d_clip(
+        pixel_pos,
+        instance.inst_z_index.x,
+        uniforms.viewport_offset,
+        uniforms.viewport_size,
+        plane_3d,
+    );
 
     // Instance UVs are atlas texels, which survive the atlas growing
     // mid-frame; normalize them by the size of the atlas bound now.
@@ -132,7 +140,12 @@ fn vibrant_fragment(in: VertexOutput, is_srgb: bool) -> vec4<f32> {
 
     // Sample backdrop and take its screen-space derivative before any discard
     // so both stay in uniform control flow (WebGPU) with live quad lanes.
-    let backdrop_uv = in.screen_pos * uniforms.backdrop_scale;
+    let screen_uv = select(
+        in.screen_pos,
+        in.clip_position.xy / uniforms.viewport_size,
+        plane_3d.camera.w > 0.5,
+    );
+    let backdrop_uv = screen_uv * uniforms.backdrop_scale;
     let backdrop_raw = textureSample(backdrop_texture, backdrop_sampler, backdrop_uv);
     let backdrop_linear = select(
         backdrop_raw.rgb,

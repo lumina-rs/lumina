@@ -58,10 +58,12 @@ pub(crate) fn accumulate_text_instances(
     let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
-    // Scaled text is bilinearly resampled regardless of subpixel bin, so pin
-    // its cache lookup to phase 0 (whole physical pixels) to avoid churning
-    // four quarter-pixel cache variants per run during modal/zoom animations.
-    let (cache_origin, x_phase, origin) = if has_ts {
+    let has_plane_3d = text.plane_3d.is_some();
+    // Scaled or 3D-projected text is bilinearly resampled regardless of
+    // subpixel bin, so pin its cache lookup to phase 0 (whole physical pixels)
+    // to avoid churning four quarter-pixel cache variants per run during
+    // modal/zoom/3D-tilt animations.
+    let (cache_origin, x_phase, origin) = if has_ts || has_plane_3d {
         let whole_x = (text.position[0] * scale_factor).round() / scale_factor;
         let whole_y = (text.position[1] * scale_factor).round() / scale_factor;
         ([whole_x, whole_y], 0u8, text.position)
@@ -169,6 +171,7 @@ pub(crate) fn accumulate_text_instances(
             has_text_scale: has_ts,
             origin,
             rotation: text.rotation,
+            has_plane_3d,
             compositor_scale: scale,
             opacity: post_opacity,
         };
@@ -273,6 +276,7 @@ pub(crate) fn accumulate_text_instances(
             has_text_scale: has_ts,
             origin,
             rotation: text.rotation,
+            has_plane_3d,
             compositor_scale: scale,
             opacity: post_opacity,
         };
@@ -325,6 +329,7 @@ pub(crate) fn accumulate_text_instances(
             has_text_scale: has_ts,
             origin,
             rotation: text.rotation,
+            has_plane_3d,
             compositor_scale: scale,
             opacity: post_opacity,
         };
@@ -378,7 +383,8 @@ pub(crate) fn accumulate_vibrant_text_instances(
     let clip_rect = crate::backend::buffers::physical_clip(text.clip_bounds, scale);
     let ts = text.text_scale;
     let has_ts = (ts - 1.0).abs() >= 0.001;
-    let (cache_origin, x_phase, origin) = if has_ts {
+    let has_plane_3d = text.plane_3d.is_some();
+    let (cache_origin, x_phase, origin) = if has_ts || has_plane_3d {
         let whole_x = (text.position[0] * scale_factor).round() / scale_factor;
         let whole_y = (text.position[1] * scale_factor).round() / scale_factor;
         ([whole_x, whole_y], 0u8, text.position)
@@ -451,6 +457,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
                 has_text_scale: has_ts,
                 origin,
                 rotation: text.rotation,
+                has_plane_3d,
                 compositor_scale: scale,
                 opacity: post_opacity,
             };
@@ -521,6 +528,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         has_text_scale: has_ts,
         origin,
         rotation: text.rotation,
+        has_plane_3d,
         compositor_scale: scale,
         opacity: post_opacity,
     };
@@ -665,6 +673,9 @@ struct TextTransformParams<'a> {
     has_text_scale: bool,
     origin: [f32; 2],
     rotation: f32,
+    /// When true, glyphs are projected through a 3D plane in the vertex shader,
+    /// so CPU 2D screen-space clip culling must be bypassed.
+    has_plane_3d: bool,
     compositor_scale: f32,
     /// Post-cache alpha multiplier for plain uniform-color text (`1.0` when
     /// alpha is already baked into the cached instances).
@@ -732,7 +743,9 @@ fn append_plain_instances(
         if needs_scale {
             i = i.scaled(params.compositor_scale);
         }
-        if !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect) {
+        if !params.has_plane_3d
+            && !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect)
+        {
             continue;
         }
         if has_rot {
@@ -788,7 +801,9 @@ fn append_styled_instances(
         if needs_scale {
             i = i.scaled(params.compositor_scale);
         }
-        if !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect) {
+        if !params.has_plane_3d
+            && !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect)
+        {
             continue;
         }
         if has_rot {
@@ -1741,6 +1756,10 @@ pub(crate) fn prepare_batch_text(
                 TextBatchRange {
                     sdf: filled(start, state.text.scaled_sdf_text_buffer.len()),
                     color: filled(color_start, state.text.scaled_color_text_buffer.len()),
+                    plane_3d: texts
+                        .first()
+                        .and_then(|t| t.plane_3d)
+                        .map(|p| p.scaled(scale)),
                     ..TextBatchRange::default()
                 }
             }
@@ -1755,6 +1774,10 @@ pub(crate) fn prepare_batch_text(
                     plain: filled(plain_start, state.text.scaled_text_buffer.len()),
                     styled: filled(styled_start, state.text.scaled_styled_text_buffer.len()),
                     color: filled(color_start, state.text.scaled_color_text_buffer.len()),
+                    plane_3d: texts
+                        .first()
+                        .and_then(|t| t.plane_3d)
+                        .map(|p| p.scaled(scale)),
                     ..TextBatchRange::default()
                 }
             }
@@ -1767,6 +1790,10 @@ pub(crate) fn prepare_batch_text(
                 TextBatchRange {
                     vibrant: filled(start, state.text.scaled_vibrant_text_buffer.len()),
                     color: filled(color_start, state.text.scaled_color_text_buffer.len()),
+                    plane_3d: texts
+                        .first()
+                        .and_then(|t| t.plane_3d)
+                        .map(|p| p.scaled(scale)),
                     ..TextBatchRange::default()
                 }
             }

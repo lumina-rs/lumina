@@ -687,6 +687,7 @@ impl<'c> TextBuilder<'c> {
             paragraph_direction: Some(self.direction),
             align_in_buffer: true,
             call_order: self.call_order,
+            plane_3d: None,
         });
     }
 }

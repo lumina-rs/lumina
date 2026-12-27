@@ -666,6 +666,10 @@ name = "perspective_fold"
 path = "examples/effects/perspective_fold.rs"
 
 [[example]]
+name = "perspective_3d_demo"
+path = "examples/effects/perspective_3d_demo.rs"
+
+[[example]]
 name = "ripple_demo"
 path = "examples/effects/ripple_demo.rs"
 

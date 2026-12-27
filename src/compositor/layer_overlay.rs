@@ -256,6 +256,7 @@ mod tests {
                 paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
                 align_in_buffer: false,
                 call_order: 0,
+                plane_3d: None,
             }
         }
 

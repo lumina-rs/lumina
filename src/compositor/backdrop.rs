@@ -135,6 +135,10 @@ pub struct BackdropRegion {
     /// effective opacity so fading overlays and views fade their backdrop
     /// blur in lockstep with their surface and content.
     pub opacity: f32,
+    /// Optional 3D planar transform + perspective camera (logical pixels) when
+    /// the backdrop quad carries a 3D rotation, perspective projection, or
+    /// world Z translation. `None` for standard 2D regions.
+    pub(crate) transform_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 }
 
 impl BackdropRegion {
@@ -147,6 +151,7 @@ impl BackdropRegion {
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
             opacity: 1.0,
+            transform_3d: None,
         }
     }
 
@@ -172,6 +177,7 @@ impl BackdropRegion {
             rotation: 0.0,
             shape: ClipShape::RoundedRect,
             opacity: 1.0,
+            transform_3d: None,
         }
     }
 
@@ -264,6 +270,13 @@ impl BackdropRegion {
         self.corner_radii.iter().any(|&r| r > 0.0)
     }
 
+    /// Returns true when this backdrop region carries an active 3D planar
+    /// transform or perspective projection.
+    #[inline]
+    pub(crate) fn has_3d_transform(&self) -> bool {
+        self.transform_3d.is_some()
+    }
+
     /// Returns the axis-aligned bounding box of the rotated region as (x, y, width, height).
     ///
     /// When `rotation` is zero this returns the same values as [`bounds`](Self::bounds).
@@ -282,6 +295,10 @@ impl BackdropRegion {
     #[inline]
     pub fn aabb(&self) -> (f32, f32, f32, f32) {
         let (x, y, w, h) = self.bounds();
+        if let Some(plane) = self.transform_3d {
+            let [ax, ay, aw, ah] = plane.projected_rect_aabb(0.0, 0.0, w, h);
+            return (ax - 1.0, ay - 1.0, aw + 2.0, ah + 2.0);
+        }
         if self.rotation.abs() < 1e-6 {
             return (x, y, w, h);
         }
@@ -331,6 +348,7 @@ impl BackdropRegion {
             rotation,
             shape: ClipShape::from_quad(quad),
             opacity: quad.opacity.clamp(0.0, 1.0),
+            transform_3d: crate::math::transform3d::PlaneTransform3D::from_quad_instance(quad),
         }
     }
 

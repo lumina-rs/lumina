@@ -439,7 +439,7 @@ pub(crate) fn prepare_pool_for_regions(
 /// `rtt_transform` re-expresses every coordinate-dependent field in an
 /// offscreen target's pixels when the region composites into one; it must be
 /// the transform the sub-pass's [`BackdropCompositeTarget::Rtt`] carries.
-pub(crate) fn build_material_uniforms(
+pub(crate) fn build_material_uniforms_and_plane(
     region: &BackdropRegion,
     scale: f32,
     source_dims_physical: (u32, u32),
@@ -447,18 +447,18 @@ pub(crate) fn build_material_uniforms(
     rtt_transform: Option<&RttCoordinateTransform>,
     placement: SlotPlacement,
     blend_space: crate::backend::BlendSpace,
-) -> MaterialUniforms {
+) -> (MaterialUniforms, crate::math::transform3d::MaterialPlane3D) {
     let config = &region.config;
     let (source_w, source_h) = source_dims_physical;
     let logical_size = (source_w as f32 / scale, source_h as f32 / scale);
 
-    // The AABB of the rotated rect: the blit covers the full rotated shape and
-    // the physical/scissor rects contain every fragment to composite.
+    // The AABB of the rotated/3D-projected rect: the blit covers the full
+    // projected shape and the physical/scissor rects contain every fragment.
     let aabb = region.aabb();
     let expanded =
         ExpandedRect::for_backdrop([aabb.0, aabb.1, aabb.2, aabb.3], config, logical_size);
     let placed = placement.place(&expanded, config.effective_capture_scale());
-    build_material_uniforms_for_placed(
+    build_material_uniforms_and_plane_for_placed(
         region,
         scale,
         source_dims_physical,
@@ -469,8 +469,8 @@ pub(crate) fn build_material_uniforms(
     )
 }
 
-/// Builds [`MaterialUniforms`] from an already-computed [`PlacedRegion`].
-pub(crate) fn build_material_uniforms_for_placed(
+/// Builds [`MaterialUniforms`] and [`MaterialPlane3D`] from an already-computed [`PlacedRegion`].
+pub(crate) fn build_material_uniforms_and_plane_for_placed(
     region: &BackdropRegion,
     scale: f32,
     source_dims_physical: (u32, u32),
@@ -478,21 +478,32 @@ pub(crate) fn build_material_uniforms_for_placed(
     rtt_transform: Option<&RttCoordinateTransform>,
     placed: &PlacedRegion,
     blend_space: crate::backend::BlendSpace,
-) -> MaterialUniforms {
+) -> (MaterialUniforms, crate::math::transform3d::MaterialPlane3D) {
     let config = &region.config;
     let (source_w, source_h) = source_dims_physical;
     let mut geometry = compute_composite_geometry(region, scale, source_w, source_h, placed);
 
     // clip_rect uses the UN-ROTATED rect size for correct SDF half_size,
     // centered at the region center. The shader counter-rotates frag_pos
-    // by -rotation before SDF evaluation.
+    // by -rotation before SDF evaluation (or unprojects via MaterialPlane3D).
     let (urx, ury, urw, urh) = region.bounds();
     let mut clip_rect = [urx * scale, ury * scale, urw * scale, urh * scale];
+    let aabb = region.aabb();
+    let mut aabb_rect_phys = [
+        aabb.0 * scale,
+        aabb.1 * scale,
+        aabb.2 * scale,
+        aabb.3 * scale,
+    ];
 
-    if let Some(xform) = rtt_transform {
+    let rtt_origin = if let Some(xform) = rtt_transform {
         geometry = xform.apply(geometry, placed);
         clip_rect = xform.rect_to_target(clip_rect);
-    }
+        aabb_rect_phys = xform.rect_to_target(aabb_rect_phys);
+        [xform.origin.0, xform.origin.1]
+    } else {
+        [0.0, 0.0]
+    };
 
     let composite_uv = placed.composite_uv_rect();
 
@@ -539,14 +550,57 @@ pub(crate) fn build_material_uniforms_for_placed(
     uniform.shape_type = st as f32;
     uniform.polygon_id = pid as f32;
     uniform.vertex_count = vc as f32;
-    uniform.rotation = region.rotation;
+    // When 3D inverse homography is active it already accounts for full 3D
+    // orientation including Z rotation; keep uniform.rotation = 0 so
+    // displacement helpers do not double-rotate.
+    uniform.rotation = if region.has_3d_transform() {
+        0.0
+    } else {
+        region.rotation
+    };
     uniform.scale_factor = scale;
     uniform.glass_fill_color = config.glass_fill_color.into();
     uniform.tint = config.tint.into();
     uniform.rim_fill_color = config.rim_fill_color.into();
     uniform.rim = [config.rim_width * scale, config.rim_brightness, 0.0, 0.0];
 
-    uniform
+    let plane_3d = region.transform_3d.map_or(
+        crate::math::transform3d::MaterialPlane3D::INACTIVE,
+        |plane| {
+            crate::math::transform3d::MaterialPlane3D::from_plane(
+                &plane,
+                [urw, urh],
+                scale,
+                rtt_origin,
+                aabb_rect_phys,
+            )
+        },
+    );
+
+    (uniform, plane_3d)
+}
+
+/// Builds [`MaterialUniforms`] from an already-computed [`PlacedRegion`].
+#[allow(dead_code)]
+pub(crate) fn build_material_uniforms_for_placed(
+    region: &BackdropRegion,
+    scale: f32,
+    source_dims_physical: (u32, u32),
+    time: f64,
+    rtt_transform: Option<&RttCoordinateTransform>,
+    placed: &PlacedRegion,
+    blend_space: crate::backend::BlendSpace,
+) -> MaterialUniforms {
+    build_material_uniforms_and_plane_for_placed(
+        region,
+        scale,
+        source_dims_physical,
+        time,
+        rtt_transform,
+        placed,
+        blend_space,
+    )
+    .0
 }
 
 /// Where the composite step of a backdrop sub-pass should write its output.

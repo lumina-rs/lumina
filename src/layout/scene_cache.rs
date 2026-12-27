@@ -138,6 +138,9 @@ pub(super) fn hash_traversal_context(
     accumulated_rotation: f32,
     accumulated_opacity: f32,
     camera: Option<crate::api::PerspectiveCamera>,
+    world_3d: Option<glam::Mat4>,
+    preserve_3d: bool,
+    in_3d_context: bool,
     scroll_content: super::types::ScrollContent,
     paper: Option<[f32; 3]>,
     inherited_text_color: Option<crate::api::Color>,
@@ -218,6 +221,16 @@ pub(super) fn hash_traversal_context(
         cam.vanishing_point[0].to_bits().hash(&mut hasher);
         cam.vanishing_point[1].to_bits().hash(&mut hasher);
     }
+
+    // Inherited 3D transform state (`preserve-3d` cascade & flattened 3D parents).
+    world_3d.is_some().hash(&mut hasher);
+    if let Some(mat) = world_3d {
+        for v in mat.to_cols_array() {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+    preserve_3d.hash(&mut hasher);
+    in_3d_context.hash(&mut hasher);
 
     // Inherited opacity is a cached-output input just like accumulated_scale: a
     // node's quad/text alpha is `style.alpha * opacity_mult`, and `opacity_mult`
@@ -822,6 +835,9 @@ mod tests {
             0.0,
             1.0,
             None,
+            None,
+            false,
+            false,
             Layered,
             None,
             None,
@@ -843,6 +859,9 @@ mod tests {
                 distance: 800.0,
                 vanishing_point: [200.0, 150.0],
             }),
+            None,
+            false,
+            false,
             Layered,
             None,
             None,
@@ -864,6 +883,9 @@ mod tests {
                 distance: 800.0,
                 vanishing_point: [200.0, 300.0],
             }),
+            None,
+            false,
+            false,
             Layered,
             None,
             None,
@@ -875,6 +897,51 @@ mod tests {
         // declaring, moving, or removing an ancestor camera must miss.
         assert_ne!(none, cam_a, "declaring a camera changes the context hash");
         assert_ne!(cam_a, cam_b, "moving the vanishing point changes it");
+    }
+
+    #[test]
+    fn context_hash_tracks_3d_state() {
+        use crate::layout::types::ScrollContent::Layered;
+        use glam::{Mat4, Vec3};
+
+        let hash_with = |world_3d, preserve_3d, in_3d_context| {
+            hash_traversal_context(
+                None,
+                None,
+                &[],
+                None,
+                None,
+                0.0,
+                1.0,
+                0.0,
+                1.0,
+                None,
+                world_3d,
+                preserve_3d,
+                in_3d_context,
+                Layered,
+                None,
+                None,
+                None,
+                crate::api::TextMetricOverrides::default(),
+                None,
+            )
+        };
+        let flat = hash_with(None, false, false);
+        let with_mat = hash_with(
+            Some(Mat4::from_translation(Vec3::new(0.0, 0.0, 20.0))),
+            false,
+            false,
+        );
+        let with_mat2 = hash_with(
+            Some(Mat4::from_translation(Vec3::new(0.0, 0.0, 40.0))),
+            false,
+            false,
+        );
+        let preserved = hash_with(None, true, true);
+        assert_ne!(flat, with_mat);
+        assert_ne!(with_mat, with_mat2);
+        assert_ne!(flat, preserved);
     }
 
     #[test]
@@ -896,6 +963,9 @@ mod tests {
             0.0,
             1.0,
             None,
+            None,
+            false,
+            false,
             Layered,
             None,
             None,
@@ -914,6 +984,9 @@ mod tests {
             0.0,
             1.0,
             None,
+            None,
+            false,
+            false,
             Layered,
             None,
             None,
@@ -932,6 +1005,9 @@ mod tests {
             0.0,
             1.0,
             None,
+            None,
+            false,
+            false,
             Layered,
             None,
             None,
@@ -958,6 +1034,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,
@@ -987,6 +1066,9 @@ mod tests {
             0.0,
             1.0,
             None,
+            None,
+            false,
+            false,
             ScrollContent::Layered,
             None,
             None,
@@ -1005,6 +1087,9 @@ mod tests {
             0.0,
             1.0,
             None,
+            None,
+            false,
+            false,
             ScrollContent::Inline,
             None,
             None,
@@ -1032,6 +1117,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 paper,
                 None,
@@ -1063,6 +1151,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 color,
@@ -1099,6 +1190,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,
@@ -1133,6 +1227,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,
@@ -1168,6 +1265,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,
@@ -1209,6 +1309,9 @@ mod tests {
                 rot,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,
@@ -1238,6 +1341,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,
@@ -1275,6 +1381,9 @@ mod tests {
                 0.0,
                 1.0,
                 None,
+                None,
+                false,
+                false,
                 Layered,
                 None,
                 None,

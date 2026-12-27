@@ -239,6 +239,7 @@ fn walk(
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
     let mut drops = SceneDrops::default();
+    let mut z3d_lifts: Vec<(f32, usize, usize)> = Vec::new();
 
     // A whole-tree render transform only moves content off the settled grid
     // while it can animate (non-unit scale / partial opacity / RTT-locked). A
@@ -263,6 +264,9 @@ fn walk(
                 accumulated_scale: 1.0,
                 accumulated_rotation: 0.0,
                 camera: None,
+                world_3d: None,
+                preserve_3d: false,
+                in_3d_context: false,
             },
             clip: None,
             viewport_clip: None,
@@ -290,7 +294,31 @@ fn walk(
         &mut drops,
         scene_cache,
         None,
+        None,
+        &mut z3d_lifts,
     );
+
+    // Keep DOM-later siblings that share `base_z` with an earlier `preserve-3d`
+    // container painting *after* the container's micro-z-sorted atoms
+    // (`(base_z, base_z + 0.00045]`), while staying strictly below
+    // `OUTLINE_Z_LIFT = 0.001`.
+    for &(base_z, q_end, t_end) in &z3d_lifts {
+        let lifted_z = base_z + 0.0005;
+        for q in &mut raw_quads[q_end..] {
+            if (q.0 - base_z).abs() < 1e-6 {
+                q.0 = lifted_z;
+                q.5.position[2] = lifted_z;
+                if let Some(ref mut lowered) = q.7 {
+                    lowered.position[2] = lifted_z;
+                }
+            }
+        }
+        for t in &mut text_items[t_end..] {
+            if (t.z_index - base_z).abs() < 1e-6 {
+                t.z_index = lifted_z;
+            }
+        }
+    }
 
     // Exit ghosts: frozen primitives of presence-managed views whose keys left
     // the tree, transformed by their exit springs. Appended after the live
@@ -537,6 +565,7 @@ pub(super) fn generate_scoped_fragment(
     let mut text_items = Vec::new();
     let mut scroll_containers = Vec::new();
     let mut drops = SceneDrops::default();
+    let mut z3d_lifts: Vec<(f32, usize, usize)> = Vec::new();
 
     let apply_transform = tree.effective_render_transform().is_some();
     let transform_animating = tree
@@ -555,6 +584,9 @@ pub(super) fn generate_scoped_fragment(
                 accumulated_scale: 1.0,
                 accumulated_rotation: 0.0,
                 camera: None,
+                world_3d: None,
+                preserve_3d: false,
+                in_3d_context: false,
             },
             clip: None,
             viewport_clip: None,
@@ -584,6 +616,8 @@ pub(super) fn generate_scoped_fragment(
         &mut drops,
         Some(scene_cache),
         Some(scope),
+        None,
+        &mut z3d_lifts,
     );
 }
 
@@ -622,6 +656,7 @@ fn capture_fade_subtree(
 ) -> bool {
     let mut captured_quads = Vec::new();
     let mut captured_text = Vec::new();
+    let mut captured_z3d_lifts: Vec<(f32, usize, usize)> = Vec::new();
     let skipped_cached_scroll = generate_clipped_scene_recursive(
         tree,
         state,
@@ -637,6 +672,8 @@ fn capture_fade_subtree(
         drops,
         scene_cache,
         scope,
+        None,
+        &mut captured_z3d_lifts,
     );
 
     let incoming_mask = ctx.alpha_mask.cloned();
@@ -762,6 +799,124 @@ fn tag_fade_region(region: &FilterRegion, quads: &mut [RawQuad], text: &mut [Pos
     }
 }
 
+/// Number of distinct micro-z sub-bands carved inside `(base_z, base_z + 0.00045]`
+/// for independent sibling `TransformStyle::Preserve3d` containers that share
+/// the exact same `base_z` (staying strictly below `OUTLINE_Z_LIFT = 0.001`).
+const PRESERVE_3D_Z_SLOTS: usize = 4;
+
+/// Recorded 3D atom participating in an open `TransformStyle::Preserve3d`
+/// rendering context.
+struct Atom3DEntry {
+    geom: crate::math::transform3d::Atom3D,
+    quad_range: std::ops::Range<usize>,
+    text_range: std::ops::Range<usize>,
+}
+
+/// Active 3D rendering context established by an outermost
+/// `TransformStyle::Preserve3d` container. Collects each participating 3D plane
+/// atom and depth-sorts their emitted quads/text on context exit.
+struct Context3DTracker {
+    base_z: f32,
+    quads_start: usize,
+    text_start: usize,
+    atoms: Vec<Atom3DEntry>,
+}
+
+impl Context3DTracker {
+    fn new(base_z: f32, quads_start: usize, text_start: usize) -> Self {
+        Self {
+            base_z,
+            quads_start,
+            text_start,
+            atoms: Vec::new(),
+        }
+    }
+
+    fn push_atom(
+        &mut self,
+        geom: crate::math::transform3d::Atom3D,
+        quad_range: std::ops::Range<usize>,
+        text_range: std::ops::Range<usize>,
+    ) {
+        if quad_range.is_empty() && text_range.is_empty() {
+            return;
+        }
+        self.atoms.push(Atom3DEntry {
+            geom,
+            quad_range,
+            text_range,
+        });
+    }
+
+    /// Reorders `quads[self.quads_start..]` and `text_items[self.text_start..]`
+    /// into exact back-to-front painter's order and assigns strictly ascending
+    /// micro-z values within `(base_z, base_z + 0.00045]` (strictly below
+    /// `OUTLINE_Z_LIFT = 0.001`).
+    fn finalize(
+        &self,
+        quads: &mut [RawQuad],
+        text_items: &mut [PositionedText],
+        slot_index: usize,
+    ) -> bool {
+        if self.atoms.is_empty() {
+            return false;
+        }
+        let geoms: Vec<_> = self.atoms.iter().map(|a| a.geom).collect();
+        let order = if geoms.len() >= 2 {
+            crate::math::transform3d::sort_3d_atoms(&geoms)
+        } else {
+            vec![0]
+        };
+
+        let total_q = quads.len().saturating_sub(self.quads_start);
+        let total_t = text_items.len().saturating_sub(self.text_start);
+        let mut sorted_quads: Vec<RawQuad> = Vec::with_capacity(total_q);
+        let mut sorted_text: Vec<PositionedText> = Vec::with_capacity(total_t);
+
+        let slot = slot_index.min(PRESERVE_3D_Z_SLOTS - 1) as f32;
+        let band_start = self.base_z + 0.00001 + slot * 0.00011;
+        let band_span = 0.00010;
+        let m = order.len() as f32;
+        let step = band_span / (m + 1.0);
+
+        for (rank, &atom_idx) in order.iter().enumerate() {
+            let entry = &self.atoms[atom_idx];
+            let atom_z = band_start + (rank as f32 + 1.0) * step;
+            let outline_z = atom_z + step * 0.25;
+
+            for q in &quads[entry.quad_range.clone()] {
+                let mut cloned = q.clone();
+                let z = if cloned.5.style.is_outline_only() {
+                    outline_z
+                } else {
+                    atom_z
+                };
+                cloned.0 = z;
+                cloned.5.position[2] = z;
+                if let Some(ref mut lowered) = cloned.7 {
+                    lowered.position[2] = z;
+                }
+                sorted_quads.push(cloned);
+            }
+            for t in &text_items[entry.text_range.clone()] {
+                let mut cloned = t.clone();
+                cloned.z_index = atom_z;
+                sorted_text.push(cloned);
+            }
+        }
+
+        debug_assert_eq!(sorted_quads.len(), total_q);
+        debug_assert_eq!(sorted_text.len(), total_t);
+        if sorted_quads.len() == total_q {
+            quads[self.quads_start..].clone_from_slice(&sorted_quads);
+        }
+        if sorted_text.len() == total_t {
+            text_items[self.text_start..].clone_from_slice(&sorted_text);
+        }
+        true
+    }
+}
+
 /// State kept live across child recursion in [`generate_clipped_scene_recursive`].
 ///
 /// Rare owned regions (clip shapes, alpha masks, filter layers) are boxed so the
@@ -777,6 +932,7 @@ struct EnteredSceneNode<'a> {
     y: f32,
     base_width: f32,
     base_height: f32,
+    effective_z: f32,
     accumulated_scale: f32,
     accumulated_opacity: f32,
     child_pos: TraversalPosition,
@@ -793,6 +949,13 @@ struct EnteredSceneNode<'a> {
     suppressed_overscan: bool,
     child_opacity: f32,
     child_dynamic: bool,
+    /// True when this node is the outermost `TransformStyle::Preserve3d` root
+    /// that opens and finalizes a `Context3DTracker`.
+    starts_3d_context: bool,
+    /// True when this node sets `TransformStyle::Preserve3d`.
+    is_preserve_3d: bool,
+    /// 3D plane atom geometry for this node when participating in a 3D context.
+    self_atom_3d: Option<crate::math::transform3d::Atom3D>,
 }
 
 // Transient return value of `enter_scene_node` (never stored in collections);
@@ -817,6 +980,7 @@ enum EnterOutcome<'a> {
 /// The per-node emission and cache writeback live in out-of-line helpers
 /// ([`enter_scene_node`] and [`exit_scene_node`]) so each recursive frame only
 /// carries the compact [`EnteredSceneNode`] across children.
+#[allow(clippy::too_many_arguments)]
 fn generate_clipped_scene_recursive<'a>(
     tree: &ViewTree,
     state: Option<&InteractionContext>,
@@ -829,6 +993,8 @@ fn generate_clipped_scene_recursive<'a>(
     drops: &mut SceneDrops,
     mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
     scope: Option<&'a ScopedTarget>,
+    mut tracker_3d: Option<&mut Context3DTracker>,
+    z3d_lifts: &mut Vec<(f32, usize, usize)>,
 ) -> bool {
     // A view opted out of ancestor scroll caching renders directly in the main
     // scene pass clipped to the ancestor's live visible viewport rather than
@@ -854,13 +1020,22 @@ fn generate_clipped_scene_recursive<'a>(
         drops,
         scene_cache.as_deref(),
         scope,
+        tracker_3d.as_deref().map_or(0, |t| t.atoms.len()),
     ) {
         EnterOutcome::Done {
             skipped_cached_scroll,
             cache_hit,
         } => {
-            if cache_hit && let Some(cache) = scene_cache {
-                cache.record_hit();
+            if cache_hit {
+                if let Some(cache) = scene_cache {
+                    cache.record_hit();
+                }
+                if !ctx.pos.in_3d_context
+                    && view.style.transform_style_val() == crate::api::TransformStyle::Preserve3d
+                {
+                    let base_z = ctx.pos.parent_z + view.style.z_index;
+                    z3d_lifts.push((base_z, quads.len(), text_items.len()));
+                }
             }
             return skipped_cached_scroll;
         }
@@ -927,6 +1102,8 @@ fn generate_clipped_scene_recursive<'a>(
             .or(ctx.inherited_font_family);
         for child in &view.children {
             if entered.child_pos.camera.is_none()
+                && entered.child_pos.world_3d.is_none()
+                && !entered.child_pos.in_3d_context
                 && is_child_outside_clip(tree, cull, child, frame, entered.child_viewport_clip)
             {
                 continue;
@@ -973,6 +1150,41 @@ fn generate_clipped_scene_recursive<'a>(
         return true;
     }
 
+    // 3D rendering context lifecycle:
+    // - If this node starts a 3D context (outermost `Preserve3d`), open a local
+    //   tracker, record this node's own atom before descending, and finalize
+    //   painter's order sorting before `exit_scene_node` caches the subtree.
+    // - If we are already inside an ancestor's 3D context and the parent is
+    //   `Preserve3d`:
+    //   - `Preserve3d` node: record own atom now and pass the tracker down so
+    //     each child creates its own independent atom.
+    //   - `Flat` node: pass `None` down (children flatten onto this plane) and
+    //     record ONE atom covering `[quads_start..quads.len()]` after return.
+    let mut local_tracker = entered.starts_3d_context.then(|| {
+        let mut t =
+            Context3DTracker::new(entered.effective_z, entered.quads_start, entered.text_start);
+        if let Some(atom) = entered.self_atom_3d {
+            t.push_atom(
+                atom,
+                entered.quads_start..quads.len(),
+                entered.text_start..text_items.len(),
+            );
+        }
+        t
+    });
+    if !entered.starts_3d_context
+        && ctx.pos.preserve_3d
+        && entered.is_preserve_3d
+        && let Some(t) = tracker_3d.as_deref_mut()
+        && let Some(atom) = entered.self_atom_3d
+    {
+        t.push_atom(
+            atom,
+            entered.quads_start..quads.len(),
+            entered.text_start..text_items.len(),
+        );
+    }
+
     let scroll_info_idx = entered
         .child_scroll_key
         .as_ref()
@@ -981,10 +1193,19 @@ fn generate_clipped_scene_recursive<'a>(
     let mut skipped_cached_scroll = entered.suppressed_overscan;
     for child in &view.children {
         if entered.child_pos.camera.is_none()
+            && entered.child_pos.world_3d.is_none()
+            && !entered.child_pos.in_3d_context
             && is_child_outside_clip(tree, cull, child, frame, entered.child_clip)
         {
             continue;
         }
+        let child_tracker: Option<&mut Context3DTracker> = if local_tracker.is_some() {
+            local_tracker.as_mut()
+        } else if entered.is_preserve_3d {
+            tracker_3d.as_deref_mut()
+        } else {
+            None
+        };
         skipped_cached_scroll |= generate_clipped_scene_recursive(
             tree,
             state,
@@ -1025,6 +1246,29 @@ fn generate_clipped_scene_recursive<'a>(
                 scene_cache.as_deref_mut()
             },
             entered.child_scope,
+            child_tracker,
+            z3d_lifts,
+        );
+    }
+
+    if let Some(ref tracker) = local_tracker {
+        let slot = z3d_lifts
+            .iter()
+            .filter(|&&(bz, _, _)| (bz - tracker.base_z).abs() < 1e-6)
+            .count();
+        if tracker.finalize(quads, text_items, slot) {
+            z3d_lifts.push((tracker.base_z, quads.len(), text_items.len()));
+        }
+    } else if !entered.starts_3d_context
+        && ctx.pos.preserve_3d
+        && !entered.is_preserve_3d
+        && let Some(t) = tracker_3d
+        && let Some(atom) = entered.self_atom_3d
+    {
+        t.push_atom(
+            atom,
+            entered.quads_start..quads.len(),
+            entered.text_start..text_items.len(),
         );
     }
 
@@ -1052,6 +1296,7 @@ fn generate_clipped_scene_recursive<'a>(
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn enter_scene_node<'a>(
     tree: &ViewTree,
     state: Option<&InteractionContext>,
@@ -1064,6 +1309,7 @@ fn enter_scene_node<'a>(
     drops: &mut SceneDrops,
     scene_cache: Option<&super::scene_cache::SceneCache>,
     mut scope: Option<&'a ScopedTarget>,
+    atom_dom_order: usize,
 ) -> EnterOutcome<'a> {
     // Scoped generation (see [`generate_scoped_fragment`]): at the target the
     // scope lifts and the subtree runs the normal walk; on the ancestor chain
@@ -1149,6 +1395,7 @@ fn enter_scene_node<'a>(
     // byte-identical to what the fold below would have produced — and the
     // fold is all a flat walk, which has no layers, ever does.
     if !ctx.flat
+        && !ctx.pos.in_3d_context
         && fade_capture == FadeCapture::None
         && let Some(nt) = tree.render_node_transform(view)
         && nt.opacity < FADE_OPACITY_MAX
@@ -1172,7 +1419,8 @@ fn enter_scene_node<'a>(
     // becomes the flattened layer's blit opacity), which also means any scene
     // fragment cached beneath a fading key stores full-alpha content —
     // exit-ghost capture accounts for it via the opacity captured at removal.
-    let (base_x, base_y, accumulated_scale, accumulated_opacity, node_transform_moves) =
+    let incoming_accumulated_scale = accumulated_scale;
+    let (base_x, base_y, accumulated_scale, accumulated_opacity, node_transform_moves, nt_offset) =
         if let Some(nt) = tree.render_node_transform(view) {
             let node_opacity = if fade_capture == FadeCapture::LiftRoot {
                 1.0
@@ -1193,9 +1441,17 @@ fn enter_scene_node<'a>(
                 accumulated_scale * nt.scale,
                 incoming_opacity * node_opacity,
                 moves,
+                nt.offset,
             )
         } else {
-            (base_x, base_y, accumulated_scale, incoming_opacity, false)
+            (
+                base_x,
+                base_y,
+                accumulated_scale,
+                incoming_opacity,
+                false,
+                (0.0, 0.0),
+            )
         };
     // A clipped walk's capture leaves out a fade too faint to show
     // (`fade_region`); a flat walk folds the fade in, so it leaves the
@@ -1310,6 +1566,7 @@ fn enter_scene_node<'a>(
         accumulated_scale,
         parent_rot,
         ctx.pos.camera.is_some(),
+        ctx.pos.world_3d.is_some() || ctx.pos.in_3d_context,
         &effective_style,
     );
     let (x, y, width, height) = {
@@ -1423,6 +1680,86 @@ fn enter_scene_node<'a>(
         effective_filter_owned.as_deref().or(current_filter);
 
     // ===================================================================
+    // 3D TRANSFORM CASCADE (`preserve-3d`, `translate_z`, `backface-visibility`)
+    // ===================================================================
+    let is_preserve_3d =
+        effective_style.transform_style_val() == crate::api::TransformStyle::Preserve3d;
+    let starts_3d_context = !ctx.pos.in_3d_context && is_preserve_3d;
+    let translate_z_px = effective_style.translate_z_val() * combined_scale;
+    let has_own_3d = !effective_style.rotation_3d_val().is_identity()
+        || translate_z_px.abs() > 1e-6
+        || is_preserve_3d;
+    let node_mat4: Option<glam::Mat4> =
+        if ctx.pos.world_3d.is_some() || ctx.pos.in_3d_context || has_own_3d {
+            let own_quat = if !effective_style.rotation_3d_val().is_identity() {
+                effective_style.rotation_3d_val().to_quaternion()
+            } else if effective_style.rotation.abs() > 1e-6 {
+                let (s, c) = (effective_style.rotation * 0.5).sin_cos();
+                [0.0, 0.0, s, c]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
+            let origin_px = [
+                effective_style.transform_origin[0] * width,
+                effective_style.transform_origin[1] * height,
+                effective_style.transform_origin_z_val() * combined_scale,
+            ];
+            let scale_3d = effective_style.scale_3d_val();
+            if let Some(parent_m) = ctx.pos.world_3d {
+                let rel_scale = incoming_accumulated_scale * scale;
+                let rel_pos = [
+                    (layout.location.x + nt_offset.0) * rel_scale,
+                    (layout.location.y + nt_offset.1) * rel_scale,
+                ];
+                let own_t = [
+                    effective_style.translation[0] * combined_scale,
+                    effective_style.translation[1] * combined_scale,
+                    translate_z_px,
+                ];
+                let raw_local = crate::math::transform3d::build_node_local_mat4(
+                    rel_pos, own_t, origin_px, own_quat, scale_3d,
+                );
+                let local = if ctx.pos.preserve_3d {
+                    raw_local
+                } else {
+                    crate::math::transform3d::flatten_mat4_2d(raw_local)
+                };
+                Some(parent_m * local)
+            } else {
+                let parent_2d = glam::Mat4::from_translation(glam::Vec3::new(x, y, 0.0))
+                    * glam::Mat4::from_rotation_z(parent_rot);
+                let local = crate::math::transform3d::build_node_local_mat4(
+                    [0.0, 0.0],
+                    [0.0, 0.0, translate_z_px],
+                    origin_px,
+                    own_quat,
+                    scale_3d,
+                );
+                Some(parent_2d * local)
+            }
+        } else {
+            None
+        };
+    let node_plane_3d =
+        node_mat4.map(|m| crate::math::transform3d::PlaneTransform3D::from_mat4(m, camera));
+    let backface_culled = effective_style.backface_visibility_val()
+        == crate::api::BackfaceVisibility::Hidden
+        && node_plane_3d.is_some_and(|p| p.is_back_facing());
+    if backface_culled && !is_preserve_3d {
+        return EnterOutcome::Done {
+            skipped_cached_scroll: false,
+            cache_hit: false,
+        };
+    }
+    let self_atom_3d = if starts_3d_context || (ctx.pos.in_3d_context && ctx.pos.preserve_3d) {
+        node_plane_3d.map(|p| {
+            crate::math::transform3d::Atom3D::from_plane(&p, width, height, atom_dom_order)
+        })
+    } else {
+        None
+    };
+
+    // ===================================================================
     // QUADS: interaction effects, main quad, per-edge borders, outline
     // ===================================================================
 
@@ -1430,16 +1767,27 @@ fn enter_scene_node<'a>(
     let has_interaction_effects =
         state.is_some_and(|state| inject_interaction_effects(&mut effective_style, view, state));
 
-    let paints = effective_style.paints() || has_interaction_effects;
+    let paints = !backface_culled && (effective_style.paints() || has_interaction_effects);
 
     // What this view's text and its children are drawn over. Read here, where
     // the style holds the fill as it draws and before the main quad takes it.
     let paper = super::paper::paper_over(&effective_style, paper_beneath);
 
-    // When an ancestor rotated this view's frame, place the quad centered on
-    // its rotated world center with the accumulated planar angle. Single-level
-    // (parent_rot == 0) keeps `(x, y)` and `transform_origin` untouched.
-    let (quad_x, quad_y) = if parent_rot != 0.0 {
+    // When participating in a nested 3D transform (`world_3d` inherited) or
+    // explicit `translate_z`, decompose `node_mat4` into centered quad + world Z
+    // parameters. Single-level 3D rotation without `translate_z` keeps the
+    // bit-exact original path.
+    let use_decomposed_3d_quad = ctx.pos.world_3d.is_some() || translate_z_px.abs() > 1e-6;
+    let (quad_x, quad_y) = if use_decomposed_3d_quad && let Some(node_m) = node_mat4 {
+        let dec = crate::math::transform3d::decompose_plane_for_quad(node_m, width, height);
+        effective_style.rotation = 0.0;
+        effective_style = effective_style
+            .rotation_3d(crate::api::Rotation3D::Quaternion(dec.rotation))
+            .scale_3d(dec.scale_xy[0], dec.scale_xy[1], 1.0)
+            .transform_origin_3d(0.5, 0.5, 0.0)
+            .translate_z(dec.world_z);
+        (dec.position_xy[0], dec.position_xy[1])
+    } else if parent_rot != 0.0 {
         let (hdx, hdy) = rotate_vec(width * 0.5, height * 0.5, total_rot);
         if effective_style.rotation_3d_val().is_identity() {
             effective_style.rotation = total_rot;
@@ -1455,7 +1803,7 @@ fn enter_scene_node<'a>(
             tree,
             view,
             ctx,
-            effective_filter.is_some(),
+            effective_filter.is_some() || node_mat4.is_some(),
             layout,
             (x, y, width, height),
             padding_box,
@@ -1477,6 +1825,17 @@ fn enter_scene_node<'a>(
             ),
         };
 
+    let (clip_padding_box, clip_padding_radii) = if let Some(ref plane) = node_plane_3d {
+        let [ax, ay, aw, ah] = plane.projected_rect_aabb(
+            bl,
+            bt,
+            (width - bl - br).max(0.0),
+            (height - bt - bb).max(0.0),
+        );
+        ([ax - 1.0, ay - 1.0, aw + 2.0, ah + 2.0], [0.0; 4])
+    } else {
+        (padding_box, padding_corner_radii)
+    };
     let (child_clip, child_viewport_clip, child_clip_shapes_owned, child_alpha_mask_owned) =
         build_child_clip_and_mask(
             view,
@@ -1486,8 +1845,8 @@ fn enter_scene_node<'a>(
             current_clip_shapes,
             [x, y, width, height],
             clip_corner_radii,
-            padding_box,
-            padding_corner_radii,
+            clip_padding_box,
+            clip_padding_radii,
             cached_container_overscan_margins,
         );
 
@@ -1500,10 +1859,13 @@ fn enter_scene_node<'a>(
     };
     // Emitted whether or not the element paints: an outline on an invisible
     // element is legal, as in CSS, and how hit areas get debugged.
-    let outline_quad = main_quad.outline_clone();
+    let outline_quad = (!backface_culled)
+        .then(|| main_quad.outline_clone())
+        .flatten();
 
     if paints {
         let has_auto_rounded_mask = !skipped_cached
+            && node_mat4.is_none()
             && child_alpha_mask_owned.is_some()
             && view.style.alpha_mask_ref().is_none()
             && view.style.clip_shape_ref().is_none()
@@ -1585,7 +1947,8 @@ fn enter_scene_node<'a>(
         ));
     }
 
-    if let Some(tc) = &view.text_content
+    if !backface_culled
+        && let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
         emit_node_text(
@@ -1610,6 +1973,9 @@ fn enter_scene_node<'a>(
                 effective_z,
                 opacity_mult,
                 apply_transform,
+                node_mat4,
+                node_plane_3d,
+                camera,
             },
             effective_text_color,
             inherited_text_color,
@@ -1648,11 +2014,26 @@ fn enter_scene_node<'a>(
         })
         .unwrap_or((tree_frame_x, tree_frame_y));
 
+    let child_world_3d = node_mat4.map(|m| {
+        if let Some((scroll_x, scroll_y)) = scroll_offset {
+            m * glam::Mat4::from_translation(glam::Vec3::new(
+                scroll_x * combined_scale,
+                scroll_y * combined_scale,
+                0.0,
+            ))
+        } else {
+            m
+        }
+    });
+
     // Children inherit `dynamic` if this node moves/scales them off the grid,
-    // scrolls them, rotates them, or introduces a perspective camera or non-unit scale.
+    // scrolls them, rotates them, or introduces a perspective camera, 3D
+    // transform, or non-unit scale.
     let child_dynamic = !node_static
         || scrolls_children
         || child_camera.is_some()
+        || child_world_3d.is_some()
+        || is_preserve_3d
         || (child_scale - 1.0).abs() > 1e-4
         || total_rot != 0.0;
 
@@ -1666,6 +2047,7 @@ fn enter_scene_node<'a>(
         y,
         base_width,
         base_height,
+        effective_z,
         accumulated_scale,
         accumulated_opacity,
         child_pos: TraversalPosition {
@@ -1675,6 +2057,9 @@ fn enter_scene_node<'a>(
             accumulated_scale: child_scale,
             accumulated_rotation: total_rot,
             camera: child_camera,
+            world_3d: child_world_3d,
+            preserve_3d: is_preserve_3d,
+            in_3d_context: ctx.pos.in_3d_context || starts_3d_context,
         },
         child_clip,
         child_viewport_clip,
@@ -1688,6 +2073,9 @@ fn enter_scene_node<'a>(
         suppressed_overscan,
         child_opacity,
         child_dynamic,
+        starts_3d_context,
+        is_preserve_3d,
+        self_atom_3d,
     };
     if skipped_cached {
         EnterOutcome::SkippedCachedScroll(entered)
@@ -1714,6 +2102,9 @@ struct NodeTextFrame {
     effective_z: f32,
     opacity_mult: f32,
     apply_transform: bool,
+    node_mat4: Option<glam::Mat4>,
+    node_plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+    camera: Option<crate::api::PerspectiveCamera>,
 }
 
 enum ScrollEntryOutcome {
@@ -1753,7 +2144,7 @@ fn try_replay_scene_fragment(
     let Some(ref key) = view.key else {
         return ReplayOutcome::Miss;
     };
-    if scoped_ancestor {
+    if scoped_ancestor || ctx.pos.in_3d_context {
         return ReplayOutcome::Miss;
     }
     let Some(cache) = scene_cache else {
@@ -1775,6 +2166,7 @@ fn try_replay_scene_fragment(
         accumulated_scale,
         parent_rot,
         ctx.pos.camera.is_some(),
+        ctx.pos.world_3d.is_some() || ctx.pos.in_3d_context,
         &view.style,
     );
     let cache_snap = {
@@ -1805,6 +2197,9 @@ fn try_replay_scene_fragment(
         parent_rot,
         accumulated_opacity,
         ctx.pos.camera,
+        ctx.pos.world_3d,
+        ctx.pos.preserve_3d,
+        ctx.pos.in_3d_context,
         ctx.scroll_content,
         ctx.paper,
         ctx.inherited_text_color,
@@ -2025,7 +2420,15 @@ fn emit_node_text(
         TextOverflow::Clip | TextOverflow::Ellipsis | TextOverflow::MiddleEllipsis
     )
     .then(|| {
-        if geom.total_rot != 0.0 {
+        if let Some(ref node_plane) = geom.node_plane_3d {
+            let [ax, ay, aw, ah] = node_plane.projected_rect_aabb(
+                insets_scaled[3] * geom.scale,
+                insets_scaled[0] * geom.scale,
+                content_width * geom.scale,
+                content_height * geom.scale,
+            );
+            [ax - 1.0, ay - 1.0, aw + 2.0, ah + 2.0]
+        } else if geom.total_rot != 0.0 {
             let cw = content_width * geom.scale;
             let ch = content_height * geom.scale;
             let (cdx, cdy) = rotate_vec(
@@ -2102,6 +2505,20 @@ fn emit_node_text(
             .collect()
     };
 
+    let plane_3d = geom.node_mat4.map(|m| {
+        crate::math::transform3d::PlaneTransform3D::for_text_origin(
+            m,
+            [local_text_x * geom.scale, local_text_y * geom.scale],
+            [final_text_x, final_text_y],
+            geom.camera,
+        )
+    });
+    let text_rotation = if plane_3d.is_some() {
+        0.0
+    } else {
+        geom.total_rot
+    };
+
     text_items.push(PositionedText {
         view_id: view.id(),
         text: tc.text.clone(),
@@ -2134,7 +2551,7 @@ fn emit_node_text(
         .map(std::borrow::Cow::into_owned),
         render_layer: Default::default(),
         text_scale: geom.accumulated_scale,
-        rotation: geom.total_rot,
+        rotation: text_rotation,
         scroll_container_key: current_scroll_key.cloned(),
         filter_layer: effective_filter.map(FilterRegion::identity),
         isolated_layer: None,
@@ -2146,6 +2563,7 @@ fn emit_node_text(
         align: effective_align,
         paragraph_direction,
         align_in_buffer,
+        plane_3d,
     });
 }
 
@@ -2440,6 +2858,7 @@ fn exit_scene_node(
     // ===================================================================
     if let Some(ref key) = view.key
         && !entered.scoped_ancestor
+        && !ctx.pos.in_3d_context
         && let Some(cache) = scene_cache
         && let Some(state) = state
     {
@@ -2482,6 +2901,9 @@ fn exit_scene_node(
             ctx.pos.accumulated_rotation,
             entered.accumulated_opacity,
             ctx.pos.camera,
+            ctx.pos.world_3d,
+            ctx.pos.preserve_3d,
+            ctx.pos.in_3d_context,
             ctx.scroll_content,
             ctx.paper,
             ctx.inherited_text_color,
@@ -2595,6 +3017,7 @@ fn walk_skipped_cached_scroll_subtree(
     mut scene_cache: Option<&mut super::scene_cache::SceneCache>,
 ) {
     if view.style.exclude_from_scroll_cache {
+        let mut excluded_z3d_lifts: Vec<(f32, usize, usize)> = Vec::new();
         generate_clipped_scene_recursive(
             tree,
             state,
@@ -2611,6 +3034,8 @@ fn walk_skipped_cached_scroll_subtree(
             drops,
             scene_cache,
             None,
+            None,
+            &mut excluded_z3d_lifts,
         );
         return;
     }
@@ -2825,6 +3250,9 @@ fn walk_skipped_cached_scroll_subtree(
                     accumulated_scale: child_scale,
                     accumulated_rotation: total_rot,
                     camera: child_camera,
+                    world_3d: None,
+                    preserve_3d: false,
+                    in_3d_context: false,
                 },
                 clip: child_viewport_clip,
                 viewport_clip: child_viewport_clip,
@@ -2879,6 +3307,7 @@ fn geometry_is_static(
     accumulated_scale: f32,
     parent_rot: f32,
     camera_present: bool,
+    in_3d: bool,
     style: &crate::api::Style,
 ) -> bool {
     !dynamic
@@ -2886,8 +3315,11 @@ fn geometry_is_static(
         && (accumulated_scale - 1.0).abs() < 1e-4
         && parent_rot == 0.0
         && !camera_present
+        && !in_3d
         && style.rotation == 0.0
         && style.rotation_3d_val().is_identity()
+        && style.translate_z_val() == 0.0
+        && style.transform_style_val() == crate::api::TransformStyle::Flat
         && style.translation == [0.0, 0.0]
 }
 
@@ -2966,3 +3398,290 @@ fn compute_absolute_position(
 #[cfg(test)]
 #[path = "walk_parity_tests.rs"]
 mod walk_parity_tests;
+
+#[cfg(test)]
+mod preserve_3d_tests {
+    use crate::api::{
+        BackfaceVisibility, Color, Position, Rotation3D, Style, StyleOverride, TransformStyle, View,
+    };
+    use crate::compositor::{BackdropConfig, BackdropRegion};
+    use crate::layout::ViewTree;
+
+    fn build_and_layout(root: View, w: f32, h: f32) -> ViewTree {
+        let mut tree = ViewTree::new(root).expect("ViewTree::new");
+        tree.compute_layout(w, h).expect("compute_layout");
+        tree
+    }
+
+    #[test]
+    fn style_3d_fields_affect_visual_hash_not_layout_hash() {
+        let base = Style::new().width(100.0).height(100.0);
+        let with_p3d = base.clone().preserve_3d();
+        let with_tz = base.clone().translate_z(40.0);
+        let with_bf = base.clone().backface_hidden();
+
+        assert_eq!(base.layout_hash(), with_p3d.layout_hash());
+        assert_eq!(base.layout_hash(), with_tz.layout_hash());
+        assert_eq!(base.layout_hash(), with_bf.layout_hash());
+
+        assert_ne!(base.visual_hash(), with_p3d.visual_hash());
+        assert_ne!(base.visual_hash(), with_tz.visual_hash());
+        assert_ne!(base.visual_hash(), with_bf.visual_hash());
+
+        // StyleOverride::translate_z interpolates linearly.
+        let target = StyleOverride::new().translate_z(100.0);
+        let half = base.apply_override(&target, 0.5);
+        assert!((half.translate_z_val() - 50.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn preserve_3d_depth_sorts_and_swaps_on_rotation() {
+        let make_scene = |yaw_deg: f32| {
+            let root = View::new()
+                .style(Style::new().width(400.0).height(300.0).perspective(800.0))
+                .child(
+                    View::new()
+                        .style(
+                            Style::new()
+                                .width(200.0)
+                                .height(200.0)
+                                .preserve_3d()
+                                .rotation_3d(Rotation3D::rotate_y(yaw_deg)),
+                        )
+                        .child(
+                            View::new().style(
+                                Style::new()
+                                    .position(Position::Absolute)
+                                    .left(0.0)
+                                    .top(0.0)
+                                    .width(200.0)
+                                    .height(200.0)
+                                    .background(Color::BLUE)
+                                    .translate_z(50.0),
+                            ),
+                        )
+                        .child(
+                            View::new().style(
+                                Style::new()
+                                    .position(Position::Absolute)
+                                    .left(0.0)
+                                    .top(0.0)
+                                    .width(200.0)
+                                    .height(200.0)
+                                    .background(Color::RED)
+                                    .translate_z(-50.0),
+                            ),
+                        ),
+                );
+            let tree = build_and_layout(root, 400.0, 300.0);
+            tree.generate_quads()
+        };
+
+        // At 0°: RED (z = -50) must sort BEFORE BLUE (z = +50) even though BLUE was first in DOM.
+        let q0 = make_scene(0.0);
+        assert_eq!(q0.len(), 2);
+        assert_eq!(q0[0].style.background, Color::RED);
+        assert_eq!(q0[1].style.background, Color::BLUE);
+        assert!(q0[0].position[2] < q0[1].position[2]);
+
+        // At 180°: BLUE rotates to z = -50 and RED to z = +50 -> order swaps!
+        let q180 = make_scene(180.0);
+        assert_eq!(q180.len(), 2);
+        assert_eq!(q180[0].style.background, Color::BLUE);
+        assert_eq!(q180[1].style.background, Color::RED);
+        assert!(q180[0].position[2] < q180[1].position[2]);
+    }
+
+    #[test]
+    fn flat_container_flattens_child_3d_transforms() {
+        // Parent is Flat (default) with rotate_y(30°); child sets translate_z(60).
+        // Under CSS `transform-style: flat`, child's local Z is flattened to 0 in parent's plane.
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).perspective(800.0))
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .width(200.0)
+                            .height(200.0)
+                            .transform_style(TransformStyle::Flat)
+                            .rotation_3d(Rotation3D::rotate_y(30.0)),
+                    )
+                    .child(
+                        View::new().style(
+                            Style::new()
+                                .width(200.0)
+                                .height(200.0)
+                                .background(Color::GREEN)
+                                .translate_z(60.0),
+                        ),
+                    ),
+            );
+        let tree = build_and_layout(root, 400.0, 300.0);
+        let quads = tree.generate_quads();
+        assert_eq!(quads.len(), 1);
+        // Centered on parent's center (which is at world z = 0) -> flattened world_z == 0!
+        assert!(
+            quads[0].style.translate_z_val().abs() < 1e-3,
+            "flat parent must flatten child translate_z, got {}",
+            quads[0].style.translate_z_val()
+        );
+    }
+
+    #[test]
+    fn backface_visibility_hidden_culls_flat_and_preserves_3d_back_child() {
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).perspective(800.0))
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .width(200.0)
+                            .height(200.0)
+                            .preserve_3d()
+                            .rotation_3d(Rotation3D::rotate_y(180.0)),
+                    )
+                    .child(
+                        // Front face: now facing away -> culled (including its child)!
+                        View::new()
+                            .style(
+                                Style::new()
+                                    .position(Position::Absolute)
+                                    .left(0.0)
+                                    .top(0.0)
+                                    .width(200.0)
+                                    .height(200.0)
+                                    .background(Color::RED)
+                                    .backface_visibility(BackfaceVisibility::Hidden),
+                            )
+                            .child(
+                                View::new().style(
+                                    Style::new()
+                                        .width(50.0)
+                                        .height(50.0)
+                                        .background(Color::rgb(255, 220, 40)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        // Back face rotated another 180° -> 360° front-facing -> kept!
+                        View::new().style(
+                            Style::new()
+                                .position(Position::Absolute)
+                                .left(0.0)
+                                .top(0.0)
+                                .width(200.0)
+                                .height(200.0)
+                                .background(Color::BLUE)
+                                .rotation_3d(Rotation3D::rotate_y(180.0))
+                                .backface_visibility(BackfaceVisibility::Hidden),
+                        ),
+                    ),
+            );
+        let tree = build_and_layout(root, 400.0, 300.0);
+        let quads = tree.generate_quads();
+        assert_eq!(quads.len(), 1, "only front-facing back face should survive");
+        assert_eq!(quads[0].style.background, Color::BLUE);
+    }
+
+    #[test]
+    fn projected_text_receives_plane_3d_on_tilted_card() {
+        let root = View::new()
+            .style(Style::new().width(400.0).height(300.0).perspective(700.0))
+            .child(
+                View::new()
+                    .style(
+                        Style::new()
+                            .width(200.0)
+                            .height(100.0)
+                            .background(Color::BLUE)
+                            .rotation_3d(Rotation3D::rotate_y(35.0)),
+                    )
+                    .text("Projected"),
+            );
+        let mut tree = build_and_layout(root, 400.0, 300.0);
+        let scene = tree.generate_clipped_scene(&crate::layout::InteractionContext::new(), 1.0);
+        assert_eq!(scene.text.len(), 1);
+        let plane = scene.text[0]
+            .plane_3d
+            .expect("3D-rotated view text must carry plane_3d");
+        assert!(plane.is_active());
+        assert!((plane.camera[0] - 700.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn preserve_3d_sibling_z_slots_preserve_order_past_limit() {
+        // Build PRESERVE_3D_Z_SLOTS + 2 sibling preserve-3d containers at z=0,
+        // followed by a flat sibling at z=0. All 3D containers must emit cleanly
+        // and the later flat sibling must still sort strictly AFTER all of them.
+        let mut root =
+            View::new().style(Style::new().width(400.0).height(300.0).perspective(800.0));
+        for _ in 0..(super::PRESERVE_3D_Z_SLOTS + 2) {
+            root = root.child(
+                View::new()
+                    .style(Style::new().width(50.0).height(50.0).preserve_3d())
+                    .child(
+                        View::new().style(
+                            Style::new()
+                                .width(50.0)
+                                .height(50.0)
+                                .background(Color::BLUE)
+                                .translate_z(10.0),
+                        ),
+                    ),
+            );
+        }
+        root = root.child(
+            View::new().style(
+                Style::new()
+                    .width(50.0)
+                    .height(50.0)
+                    .background(Color::GREEN),
+            ),
+        );
+        let tree = build_and_layout(root, 400.0, 300.0);
+        let quads = tree.generate_quads();
+        assert_eq!(quads.len(), super::PRESERVE_3D_Z_SLOTS + 3);
+        let last = quads.last().expect("non-empty");
+        assert_eq!(last.style.background, Color::GREEN);
+        assert!(
+            quads[..quads.len() - 1]
+                .iter()
+                .all(|q| q.position[2] < last.position[2]),
+            "DOM-later flat sibling must paint after earlier preserve-3d siblings"
+        );
+    }
+
+    #[test]
+    fn translate_z_disables_occlusion_and_backdrop_region_projects_aabb() {
+        use crate::backend::buffers::QuadInstance;
+
+        let flat = QuadInstance::new()
+            .at(100.0, 100.0)
+            .size(200.0, 100.0)
+            .color(Color::RED);
+        assert!(flat.is_opaque_for_occlusion());
+
+        let lifted = flat.translate_z(40.0);
+        assert!(lifted.has_world_z_translate());
+        assert!(!lifted.is_opaque_for_occlusion());
+
+        let tilted_glass = QuadInstance::new()
+            .at(100.0, 100.0)
+            .size(200.0, 100.0)
+            .rotation_3d(Rotation3D::rotate_y(45.0))
+            .perspective(600.0, [200.0, 150.0]);
+        let region = BackdropRegion::from_quad(&tilted_glass, BackdropConfig::frosted_glass());
+        assert!(region.has_3d_transform());
+        let (_, _, aw, ah) = region.aabb();
+        // Perspective foreshortening tilts left edge closer (height > 100) and shrinks width < 200.
+        assert!(
+            ah > 102.0,
+            "tilted AABB height should grow toward camera, got {ah}"
+        );
+        assert!(
+            aw < 195.0,
+            "tilted AABB width should narrow under rotate_y, got {aw}"
+        );
+    }
+}

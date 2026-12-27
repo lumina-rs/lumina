@@ -657,7 +657,11 @@ impl SortedRenderData {
                             Some(RenderBatch::VibrantText {
                                 config: batch_config,
                                 texts,
-                            }) if *batch_config == config => texts.push(t),
+                            }) if *batch_config == config
+                                && texts.last().map(|x| x.plane_3d) == Some(t.plane_3d) =>
+                            {
+                                texts.push(t)
+                            }
                             _ => batches.push(RenderBatch::VibrantText {
                                 config,
                                 texts: vec![t],
@@ -669,7 +673,11 @@ impl SortedRenderData {
                             Some(RenderBatch::Text {
                                 lane: batch_lane,
                                 texts,
-                            }) if *batch_lane == lane => texts.push(t),
+                            }) if *batch_lane == lane
+                                && texts.last().map(|x| x.plane_3d) == Some(t.plane_3d) =>
+                            {
+                                texts.push(t)
+                            }
                             _ => batches.push(RenderBatch::Text {
                                 lane,
                                 texts: vec![t],
@@ -862,6 +870,7 @@ impl SortedRenderData {
                     color_text_range: ranges.color,
                     #[cfg(feature = "text-sdf")]
                     sdf_range: ranges.sdf,
+                    plane_3d: ranges.plane_3d,
                 });
             }
         }
@@ -1055,6 +1064,8 @@ pub struct QueuedText {
     /// Monotone frame-submission order from `FrameScene` so equal-`z` text and
     /// quads across separate `.view_tree()` / `.quads()` calls keep call order.
     pub(crate) call_order: u32,
+    /// Optional 3D planar transform + perspective camera (logical px).
+    pub(crate) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
 }
 
 /// The pipeline a non-vibrant text draws through.
@@ -2897,6 +2908,7 @@ mod tests {
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
             call_order: 0,
+            plane_3d: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new();
@@ -2961,6 +2973,7 @@ mod tests {
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
             call_order: 0,
+            plane_3d: None,
         };
         let sorted =
             SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)], false);
@@ -3108,6 +3121,7 @@ mod tests {
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
             call_order: 0,
+            plane_3d: None,
         }
     }
 
@@ -3232,6 +3246,7 @@ mod tests {
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
             call_order: 0,
+            plane_3d: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
 
@@ -3297,6 +3312,7 @@ mod tests {
             paragraph_direction: Some(crate::api::ResolvedDirection::Ltr),
             align_in_buffer: false,
             call_order: 0,
+            plane_3d: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new(); // No ranges provided

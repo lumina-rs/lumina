@@ -121,8 +121,21 @@ struct MaterialUniforms {
     rim: vec4<f32>,
 }
 
+struct MaterialPlane3D {
+    // Columns of inverse centered homography H^-1 (mapping screen pixel -> centered local plane).
+    // inv_col2.w > 0.5 activates 3D unprojection; 0.0 selects the standard 2D path.
+    inv_col0: vec4<f32>,
+    inv_col1: vec4<f32>,
+    inv_col2: vec4<f32>,
+    // Target-space physical AABB [x, y, width, height] matching composite_uv_rect's [0, 1] domain.
+    aabb_rect: vec4<f32>,
+}
+
 @group(0) @binding(0)
 var<uniform> uniforms: MaterialUniforms;
+
+@group(0) @binding(1)
+var<uniform> plane_3d: MaterialPlane3D;
 
 @group(1) @binding(0)
 var source_texture: texture_2d<f32>;
@@ -1318,6 +1331,65 @@ fn clip_coverage_with_dist(
     return ClipMask(covered / f32(COVERAGE_CELL_COUNT), dist);
 }
 
+// Unprojects a target-space fragment pixel position through `plane_3d`'s
+// inverse homography into centered local plane coordinates (xy) and
+// homogeneous denominator (z = 1/w; <= 0 means behind the camera plane).
+fn unproject_plane_3d_h(frag_pos: vec2<f32>) -> vec3<f32> {
+    return plane_3d.inv_col0.xyz * frag_pos.x
+         + plane_3d.inv_col1.xyz * frag_pos.y
+         + plane_3d.inv_col2.xyz;
+}
+
+fn clip_mask_3d(
+    frag_pos: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+    smoothing: f32,
+    shape_type: u32,
+    width: f32,
+) -> ClipMask {
+    let h = unproject_plane_3d_h(frag_pos);
+    if h.z <= 1e-6 {
+        return ClipMask(0.0, 1e6);
+    }
+    let inv_z = 1.0 / h.z;
+    let p = h.xy * inv_z;
+    let dist = sdf_for_shape(p, half_size, radii, smoothing, shape_type);
+
+    // Exact analytical screen-to-local Jacobian (quotient rule on h.xy / h.z).
+    let jx = (plane_3d.inv_col0.xy - p * plane_3d.inv_col0.z) * inv_z;
+    let jy = (plane_3d.inv_col1.xy - p * plane_3d.inv_col1.z) * inv_z;
+    let max_step = max(max(length(jx), length(jy)), 1e-4) * width;
+
+    // Fast path away from the boundary: coverage is flat 0 or 1.
+    if abs(dist) > 2.5 * max_step {
+        return ClipMask(select(0.0, 1.0, dist < 0.0), dist);
+    }
+
+    // Directional SDF change per screen pixel along screen X and Y axes.
+    let d_sx = sdf_for_shape(p + 0.5 * jx, half_size, radii, smoothing, shape_type)
+             - sdf_for_shape(p - 0.5 * jx, half_size, radii, smoothing, shape_type);
+    let d_sy = sdf_for_shape(p + 0.5 * jy, half_size, radii, smoothing, shape_type)
+             - sdf_for_shape(p - 0.5 * jy, half_size, radii, smoothing, shape_type);
+    let px_step = max(length(vec2<f32>(d_sx, d_sy)), 1e-4) * width;
+
+    if !coverage_needs_grid(dist, px_step) {
+        return ClipMask(coverage_single(dist, px_step), dist);
+    }
+
+    var covered = 0.0;
+    for (var i = 0; i < COVERAGE_CELL_COUNT; i = i + 1) {
+        let cell_off = coverage_cell_offset(i) * width;
+        let hc = unproject_plane_3d_h(frag_pos + cell_off);
+        if hc.z > 1e-6 {
+            let pc = hc.xy / hc.z;
+            let dc = sdf_for_shape(pc, half_size, radii, smoothing, shape_type);
+            covered = covered + coverage_cell_area(dc, px_step);
+        }
+    }
+    return ClipMask(covered / f32(COVERAGE_CELL_COUNT), dist);
+}
+
 fn clip_mask(frag_pos: vec2<f32>, width: f32) -> ClipMask {
     // Check if masking is enabled (clip_rect has non-zero size)
     let clip_size = uniforms.clip_rect.zw;
@@ -1326,6 +1398,18 @@ fn clip_mask(frag_pos: vec2<f32>, width: f32) -> ClipMask {
     }
 
     let shape_type = u32(uniforms.shape_type);
+
+    if plane_3d.inv_col2.w > 0.5 {
+        return clip_mask_3d(
+            frag_pos,
+            clip_size * 0.5,
+            uniforms.corner_radii,
+            uniforms.corner_smoothing.x,
+            shape_type,
+            width,
+        );
+    }
+
     let has_rotation = abs(uniforms.rotation) > 0.001;
 
     let clip_center = uniforms.clip_rect.xy + clip_size * 0.5;
@@ -1618,19 +1702,27 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     // in.position.xy is the current fragment position in screen pixels.
     let clip_pos = uniforms.clip_rect.xy;
     let clip_size = uniforms.clip_rect.zw;
+    let time = uniforms.displacement.w;
+    let displacement_edge_strength = uniforms.corner_smoothing.y;
+    let geom_shape_type = u32(uniforms.shape_type);
 
+    let is_3d = plane_3d.inv_col2.w > 0.5;
     // Displacement works in un-rotated rect [0,1] space so magnification
-    // and refraction have consistent scale regardless of rotation.
-    // Afterwards we convert to AABB space for composite_uv_rect mapping.
+    // and refraction have consistent scale regardless of rotation or 3D tilt.
     var local_uv = vec2<f32>(0.5, 0.5);
-    if clip_size.x > 0.0 && clip_size.y > 0.0 {
+    var disp_frag_pos = in.position.xy;
+    if is_3d {
+        if clip_size.x > 0.0 && clip_size.y > 0.0 {
+            let h = unproject_plane_3d_h(in.position.xy);
+            let local_p = h.xy / max(h.z, 1e-6);
+            local_uv = local_p / clip_size + vec2<f32>(0.5, 0.5);
+            disp_frag_pos = clip_pos + clip_size * 0.5 + local_p;
+        }
+    } else if clip_size.x > 0.0 && clip_size.y > 0.0 {
         local_uv = (in.position.xy - clip_pos) / clip_size;
     }
 
     // Apply displacement in un-rotated rect space
-    let time = uniforms.displacement.w;
-    let displacement_edge_strength = uniforms.corner_smoothing.y;
-    let geom_shape_type = u32(uniforms.shape_type);
     let displaced_local = apply_displacement_sdf(
         local_uv,
         displacement_shape,
@@ -1638,7 +1730,7 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
         displacement_edge_strength,
         displacement_ior,
         time,
-        in.position.xy,
+        disp_frag_pos,
         clip_pos,
         clip_size,
         uniforms.corner_radii,
@@ -1648,10 +1740,16 @@ fn fs_material(in: VertexOutput) -> @location(0) vec4<f32> {
     );
 
     // Convert from un-rotated rect space to AABB space for composite_uv_rect.
-    // composite_uv_rect was computed from the AABB, so the UV must match.
-    // Both spaces share the same center (0.5), only the scale differs.
     var displaced_aabb = displaced_local;
-    if abs(uniforms.rotation) > 0.001 {
+    if is_3d {
+        // 3D-projected backdrop region: sample blur texture directly in
+        // target-space AABB [0, 1] coordinates plus any local displacement delta.
+        let aabb_pos = plane_3d.aabb_rect.xy;
+        let aabb_size = max(plane_3d.aabb_rect.zw, vec2<f32>(1e-5));
+        let base_aabb = (in.position.xy - aabb_pos) / aabb_size;
+        let delta_local = (displaced_local - local_uv) * clip_size;
+        displaced_aabb = base_aabb + delta_local / aabb_size;
+    } else if abs(uniforms.rotation) > 0.001 {
         let hw = clip_size.x * 0.5;
         let hh = clip_size.y * 0.5;
         let cos_r = abs(cos(uniforms.rotation));

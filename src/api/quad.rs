@@ -435,6 +435,29 @@ impl Quad {
         self
     }
 
+    /// Translates the quad along the Z axis in logical pixels (positive moves
+    /// toward the viewer).
+    #[inline]
+    pub fn translate_z(mut self, z: f32) -> Self {
+        self.style = self.style.translate_z(z);
+        self
+    }
+
+    /// Controls whether the quad's back face is visible when rotated away from
+    /// the viewer.
+    #[inline]
+    pub fn backface_visibility(mut self, visibility: crate::api::BackfaceVisibility) -> Self {
+        self.style = self.style.backface_visibility(visibility);
+        self
+    }
+
+    /// Hides this quad's back face when rotated away from the viewer.
+    #[inline]
+    pub fn backface_hidden(mut self) -> Self {
+        self.style = self.style.backface_hidden();
+        self
+    }
+
     /// Sets 2D rotation angle in radians.
     /// Alias for `rotate()` for compatibility with QuadInstance API.
     #[inline]
@@ -687,6 +710,53 @@ impl Quad {
     /// without touching any compositor table when the quad carries no
     /// auto-interned material, gradient, or polygon.
     ///
+    /// Resolves `(position, rotation, scale, transform_origin, extra_flags)`
+    /// for GPU lowering, folding `translate_z` and `transform_origin_z` into
+    /// centered world Z offset when `translate_z != 0.0`.
+    fn lower_3d_transform(&self) -> ([f32; 3], [f32; 4], [f32; 3], [f32; 3], u32) {
+        use crate::backend::buffers::QuadInstance;
+
+        let fx = self.style.effects();
+        let rotation = match fx {
+            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
+            _ => {
+                let half = self.style.rotation * 0.5;
+                [0.0, 0.0, half.sin(), half.cos()]
+            }
+        };
+        let scale = fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d);
+        let origin = [
+            self.style.transform_origin[0],
+            self.style.transform_origin[1],
+            fx.map_or(0.0, |e| e.transform_origin_z),
+        ];
+        let mut extra_flags = 0u32;
+        if fx.is_some_and(|e| e.backface_visibility == crate::api::BackfaceVisibility::Hidden) {
+            extra_flags |= QuadInstance::FLAG_BACKFACE_HIDDEN;
+        }
+        let tz = fx.map_or(0.0, |e| e.translate_z);
+        if tz != 0.0 {
+            let (pos_xy, center_z) = crate::math::transform3d::fold_quad_translate_z(
+                [self.position[0], self.position[1]],
+                self.size,
+                origin,
+                rotation,
+                scale,
+                tz,
+            );
+            extra_flags |= QuadInstance::FLAG_WORLD_Z_TRANSLATE;
+            (
+                [pos_xy[0], pos_xy[1], self.position[2]],
+                rotation,
+                scale,
+                [0.5, 0.5, center_z],
+                extra_flags,
+            )
+        } else {
+            (self.position, rotation, scale, origin, extra_flags)
+        }
+    }
+
     /// Returns `None` when compositor registration (material, gradient, or
     /// polygon interning) is required, letting `SceneCache` pre-lower pure UI
     /// quads once at cache time and replay them directly in `prepare_clipped_frame`.
@@ -702,16 +772,10 @@ impl Quad {
         }
 
         let fx = self.style.effects();
-        let rotation = match fx {
-            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
-            _ => {
-                let half = self.style.rotation * 0.5;
-                [0.0, 0.0, half.sin(), half.cos()]
-            }
-        };
+        let (position, rotation, scale, transform_origin, extra_flags) = self.lower_3d_transform();
 
         let shape = self.style.shape_ref();
-        let mut flags = shape.shape_type_id() as u32;
+        let mut flags = (shape.shape_type_id() as u32) | extra_flags;
         if fx.is_some_and(|e| e.outline_only) {
             flags |= QuadInstance::FLAG_OUTLINE_ONLY;
         }
@@ -722,15 +786,11 @@ impl Quad {
 
         Some(
             QuadInstance {
-                position: self.position,
+                position,
                 size: self.size,
                 rotation,
-                scale: fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d),
-                transform_origin: [
-                    self.style.transform_origin[0],
-                    self.style.transform_origin[1],
-                    fx.map_or(0.0, |e| e.transform_origin_z),
-                ],
+                scale,
+                transform_origin,
                 color: self.style.background,
                 radii: crate::math::normalize_corner_radii(
                     self.style
@@ -842,15 +902,7 @@ impl Quad {
         };
 
         let fx = self.style.effects();
-        // Convert rotation: defer to 2D planar `style.rotation` whenever
-        // `rotation_3d` is identity, matching `view_tree_scene` and hit-testing.
-        let rotation = match fx {
-            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
-            _ => {
-                let half = self.style.rotation * 0.5;
-                [0.0, 0.0, half.sin(), half.cos()]
-            }
-        };
+        let (position, rotation, scale, transform_origin, extra_flags) = self.lower_3d_transform();
 
         // Register polygon data if needed
         let shape = self.style.shape_ref();
@@ -873,7 +925,7 @@ impl Quad {
         };
 
         // Build flags: shape_type (bits 0-7), backdrop (bit 8), vertex_count (bits 16-23)
-        let mut flags = shape.shape_type_id() as u32;
+        let mut flags = (shape.shape_type_id() as u32) | extra_flags;
 
         // Backdrop flag: set when blur is requested OR when displacement needs
         // the composite pass (displacement runs in material.wgsl). An outline
@@ -898,15 +950,11 @@ impl Quad {
         }
 
         QuadInstance {
-            position: self.position,
+            position,
             size: self.size,
             rotation,
-            scale: fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d),
-            transform_origin: [
-                self.style.transform_origin[0],
-                self.style.transform_origin[1],
-                fx.map_or(0.0, |e| e.transform_origin_z),
-            ],
+            scale,
+            transform_origin,
             color: self.style.background,
             // CSS border-radius overlap rule: this is the lowering chokepoint
             // every Style-derived quad passes through (fill, borders, outline,
@@ -976,16 +1024,10 @@ impl Quad {
         use crate::backend::buffers::QuadInstance;
 
         let fx = self.style.effects();
-        let rotation = match fx {
-            Some(fx) if !fx.rotation_3d.is_identity() => fx.rotation_3d.to_quaternion(),
-            _ => {
-                let half = self.style.rotation * 0.5;
-                [0.0, 0.0, half.sin(), half.cos()]
-            }
-        };
+        let (position, rotation, scale, transform_origin, extra_flags) = self.lower_3d_transform();
 
         let shape = self.style.shape_ref();
-        let mut flags = shape.shape_type_id() as u32;
+        let mut flags = (shape.shape_type_id() as u32) | extra_flags;
         let has_displacement = self
             .style
             .inline_material
@@ -1002,15 +1044,11 @@ impl Quad {
         }
 
         QuadInstance {
-            position: self.position,
+            position,
             size: self.size,
             rotation,
-            scale: fx.map_or([1.0, 1.0, 1.0], |e| e.scale_3d),
-            transform_origin: [
-                self.style.transform_origin[0],
-                self.style.transform_origin[1],
-                fx.map_or(0.0, |e| e.transform_origin_z),
-            ],
+            scale,
+            transform_origin,
             color: self.style.background,
             // Keep in lockstep with to_instance: CSS border-radius overlap rule.
             radii: crate::math::normalize_corner_radii(

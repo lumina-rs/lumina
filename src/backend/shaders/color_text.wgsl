@@ -17,6 +17,9 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> uniforms: Uniforms;
 
+@group(0) @binding(1)
+var<uniform> plane_3d: PlaneTransform3D;
+
 @group(1) @binding(0)
 var color_atlas: texture_2d<f32>;
 
@@ -55,7 +58,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     let has_transform = glyph_has_transform(instance.inst_transform);
     let texels = instance.inst_uv.zw - instance.inst_uv.xy;
-    let resampled = has_transform || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
+    let resampled = has_transform || (plane_3d.camera.w > 0.5) || any(abs(instance.inst_size - texels) > vec2<f32>(0.001));
     let corner = glyph_quad_corner(vertex.uv, texels, resampled);
 
     let pixel_pos = glyph_transform_pos(
@@ -66,8 +69,13 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
         instance.inst_origin.xy,
     );
 
-    let ndc = pixel_to_ndc(pixel_pos - uniforms.viewport_offset, uniforms.viewport_size);
-    out.clip_position = vec4<f32>(ndc, instance.inst_z_index.x, 1.0);
+    out.clip_position = project_plane_3d_clip(
+        pixel_pos,
+        instance.inst_z_index.x,
+        uniforms.viewport_offset,
+        uniforms.viewport_size,
+        plane_3d,
+    );
 
     let atlas_texels = vec2<f32>(textureDimensions(color_atlas));
     out.uv = mix(instance.inst_uv.xy, instance.inst_uv.zw, corner) / atlas_texels;
