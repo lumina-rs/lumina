@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-27
+
 ### Added
 - **CSS Transforms Level 2 `preserve-3d` hierarchies, 3D depth sorting, projected text, and projected backdrop blur (`TransformStyle::{Flat, Preserve3d}`, `BackfaceVisibility::{Visible, Hidden}`, `Style::{transform_style, preserve_3d, translate_z, backface_visibility, backface_hidden}`, `StyleOverride::translate_z`, `Quad::{translate_z, backface_visibility, backface_hidden}`, `examples/effects/perspective_3d_demo.rs`):**
   - Added true nested 3D transform propagation across `TransformStyle::Preserve3d` subtrees (composing parent/child 3D rotations, scales, pivots, and `translate_z` offsets and flattening cleanly at `TransformStyle::Flat` boundaries) plus `BackfaceVisibility::Hidden` culling (for both `ViewTree` subtrees and direct `Quad` / `QuadInstance` draws), strictly SemVer-additive with zero layout changes to public instance structs.
