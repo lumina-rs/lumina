@@ -2,36 +2,66 @@
 name = "lumina-ios-platform"
 version = "0.1.0"
 edition = "2024"
-description = "Safe iOS UIKit platform bridge for Lumina (safeAreaInsets, UIScene lifecycle, and future UITraitCollection/haptics/clipboard/share/a11y)"
+description = "Safe iOS UIKit platform bridge for Lumina (safeAreaInsets, UIScene lifecycle, UITraitCollection preferences, haptics, UIPasteboard, share sheet, and native pickers)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
 rust-version = "1.94"
 
+[dependencies]
+raw-window-handle = "0.6"
+
 [target.'cfg(target_os = "ios")'.dependencies]
 dispatch2 = "0.3"
 objc2 = "0.6"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFCGTypes",
+] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
     "NSEnumerator",
     "NSNotification",
     "NSObject",
     "NSSet",
     "NSString",
+    "NSURL",
 ] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
     "objc2-core-foundation",
+    "UIAccessibility",
+    "UIActivity",
+    "UIActivityViewController",
     "UIApplication",
+    "UIColor",
+    "UIContentSizeCategory",
+    "UIDocumentPickerViewController",
+    "UIFeedbackGenerator",
     "UIGeometry",
+    "UIImage",
+    "UIImagePickerController",
+    "UIImpactFeedbackGenerator",
+    "UIInterface",
+    "UINavigationController",
+    "UINotificationFeedbackGenerator",
+    "UIPasteboard",
+    "UIPopoverPresentationController",
+    "UIPopoverSupport",
+    "UIPresentationController",
     "UIResponder",
     "UIScene",
     "UISceneOptions",
     "UISceneSession",
+    "UISelectionFeedbackGenerator",
+    "UITraitCollection",
     "UIView",
+    "UIViewController",
     "UIWindow",
     "UIWindowScene",
 ] }
-raw-window-handle = "0.6"
 tracing = "0.1"
 
 [lints.rust]

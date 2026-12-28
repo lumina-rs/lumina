@@ -95,8 +95,9 @@ pub mod winit;
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod android;
 
-// iOS soft-keyboard IME driver and UIScene bridge (translator also compiled for host tests).
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+// iOS platform services (haptics, UIPasteboard, share sheet, native pickers)
+// available cross-platform as safe no-ops on non-iOS targets; soft-keyboard
+// IME driver compiles on iOS and host tests.
 pub mod ios;
 
 // The user's display preferences, read from the system on every target.

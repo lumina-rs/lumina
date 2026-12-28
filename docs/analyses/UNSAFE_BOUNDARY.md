@@ -28,7 +28,7 @@ Versions were checked on 2026-09-21.
 | Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
 | Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
-| iOS UIKit: safe-area insets & `UIScene` lifecycle bridge | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | `ui_view` ref cast, `LuminaIosSceneDelegate` registration, main-thread dispatch |
+| iOS UIKit: safe-area insets, `UIScene` lifecycle, `UITraitCollection` preferences, haptics, `UIPasteboard`, share sheet, and native pickers | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | `ui_view` ref cast, main-thread dispatch, `UITraitCollection`/`UIColor`/`UIPasteboard`/`UIActivityViewController` UIKit calls, and ObjC delegate classes (`LuminaIosSceneDelegate`, `LuminaDocumentPickerDelegate`, `LuminaImagePickerDelegate`) |
 | Android JNI: the current Activity | nothing | 1 call each in `android-text-input` and `crates/lumina-android-platform` |
 | Killing a process group (devtools) | `nix` 0.30 `killpg` | none |
 | Persistent mapped GPU buffers | wgpu `Queue::write_buffer_with` | none |
@@ -176,6 +176,49 @@ a menu bar is part of the window, and lumina-ui's drawn `MenuBar` fills that
 role. The macOS bar is planned in lumina-ui
 `docs/implementation_plans/MACOS_NATIVE_MENU_BAR_PLAN.md`, and it needs no
 `unsafe`.
+
+## iOS
+
+`crates/lumina-ios-platform` (`unsafe_code = "deny"`, zero exported `unsafe fn`)
+owns every UIKit FFI boundary so `lumina` stays `unsafe_code = "forbid"`. All
+UIKit interactions serialize synchronously onto the main thread via
+`ios_util::run_on_main` (inline when already on the main thread, otherwise
+`DispatchQueue::main().exec_sync` with `MainThreadMarker::new_unchecked`):
+
+- **Window pointer & main-thread bridge (`src/ios_util.rs`, `src/lib.rs`):**
+  `SendUiViewPtr` (`unsafe impl Send`) transports a borrowed `UIView` pointer
+  across synchronous main-thread dispatch while `&impl HasWindowHandle` stays
+  alive on the caller's stack; `LuminaIosSceneDelegate` (`define_class!`)
+  forwards `UIScene` activation/deactivation via `NSNotificationCenter`.
+- **`UITraitCollection` & `UIAccessibility` preferences (`src/traits.rs`):**
+  reads `UITraitCollection::{currentTraitCollection, userInterfaceStyle,
+  accessibilityContrast, preferredContentSizeCategory}` (marked `unsafe` in
+  `objc2-ui-kit 0.3.2` for non-atomic property access) and resolves `UIColor`
+  components via `getRed:green:blue:alpha:` into stack-allocated `CGFloat`
+  out-pointers; `UIAccessibilityIsReduceMotionEnabled`,
+  `UIAccessibilityIsReduceTransparencyEnabled`,
+  `UIAccessibilityDarkerSystemColorsEnabled`, and
+  `UIApplication::preferredContentSizeCategory` are safe calls.
+- **Haptics (`src/haptics.rs`):** zero direct `unsafe` — calls safe
+  `UIImpactFeedbackGenerator`, `UISelectionFeedbackGenerator`, and
+  `UINotificationFeedbackGenerator` methods inside `run_on_main`.
+- **Clipboard (`src/clipboard.rs`):** reads/writes `UIPasteboard::generalPasteboard()`
+  non-atomic properties (`string`, `setString:`, `URL`, `setURL:`, `image`,
+  `setImage:`, `setItems:`) exclusively on the main thread.
+- **Share sheet (`src/share.rs`):** dereferences the borrowed `UIView` pointer
+  and calls `UIActivityViewController::initWithActivityItems_applicationActivities`
+  with validated `NSString` / `NSURL` items; iPad `UIPopoverPresentationController`
+  anchoring (`sourceView`, `sourceRect`, `permittedArrowDirections`) and
+  `presentViewController:animated:completion:` are safe calls.
+- **Document & photo pickers (`src/pickers.rs`):** registers main-thread-only
+  `LuminaDocumentPickerDelegate` (`UIDocumentPickerDelegate`) and
+  `LuminaImagePickerDelegate` (`UINavigationControllerDelegate` +
+  `UIImagePickerControllerDelegate`) via `define_class!`, initializes them via
+  `msg_send![super(this), init]`, reads immutable `UIImagePickerController*`
+  info dictionary key statics, and calls `UIImagePickerController::setDelegate:`.
+  Active delegates and `FnOnce` callbacks are retained in a main-thread map
+  keyed by delegate address and removed on first completion/cancel so they
+  cannot leak or double-fire.
 
 ## Android
 

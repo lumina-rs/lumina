@@ -2,11 +2,14 @@
 //! preferences a renderer acts on: the system's latest reading with the app's
 //! overrides over it.
 //!
-//! macOS reads in process from AppKit, Windows from WinRT's UI settings and
-//! Linux from the XDG desktop portal, each on every build; the web reads
-//! through the browser's media queries. Any other target reports every axis
-//! as its default.
+//! macOS reads in process from AppKit, iOS reads in process from UIKit
+//! (`UITraitCollection`, `UIAccessibility`, Dynamic Type, and `tintColor` via
+//! `lumina-ios-platform`), Windows reads from WinRT's UI settings and Linux
+//! from the XDG desktop portal, each on every build; the web reads through the
+//! browser's media queries. Any other target reports every axis as its default.
 
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -23,13 +26,16 @@ use crate::api::{PreferenceOverrides, SystemPreferences};
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Whether a reading is cheap enough to take on every frame, which is how a
-/// renderer notices a change the platform does not announce. macOS announces
-/// one only through an observer API that is `unsafe`, and its reads are
-/// in-process lookups of values AppKit keeps current.
-const POLLED: bool = cfg!(target_os = "macos");
+/// renderer notices a change the platform does not announce. macOS and iOS
+/// both read in-process from AppKit / UIKit values the OS keeps current.
+const POLLED: bool = cfg!(any(target_os = "macos", target_os = "ios"));
 
 /// Every axis, as the system reports it now.
 pub(crate) fn detect() -> SystemPreferences {
+    #[cfg(target_os = "ios")]
+    {
+        ios::detect()
+    }
     #[cfg(target_os = "macos")]
     {
         macos::detect()
@@ -47,6 +53,7 @@ pub(crate) fn detect() -> SystemPreferences {
         winrt::detect()
     }
     #[cfg(not(any(
+        target_os = "ios",
         target_os = "macos",
         target_os = "linux",
         target_arch = "wasm32",

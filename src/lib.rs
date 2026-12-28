@@ -464,6 +464,12 @@ pub use platform::{
     TrayMenuEntry, TrayMenuItem, reveal_in_file_manager,
 };
 
+// Mobile / iOS platform service re-exports (cross-platform-safe no-ops off iOS)
+pub use platform::ios::{
+    HapticKind, MobileDocumentPickerConfig, MobilePhotoResult, MobilePickerResult, ShareItem,
+    trigger_haptic,
+};
+
 // Developer tooling re-exports (requires devtools feature)
 #[cfg(feature = "devtools")]
 pub use tools::{

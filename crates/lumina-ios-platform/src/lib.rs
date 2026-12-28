@@ -12,9 +12,39 @@
 //!   observers.
 //! - `attach_to_window_scene` attaches `winit 0.30`'s `UIWindow` to the active
 //!   `UIWindowScene` and keeps the scene delegate's `window` property in sync.
-//! - Future UIKit platform integrations (`UITraitCollection` preferences,
-//!   haptics, clipboard, share sheets, and accessibility) live here under the
-//!   same safe boundary.
+//! - [`traits`] reads `UITraitCollection`, `UIAccessibility`, Dynamic Type
+//!   (`UIContentSizeCategory`), and resolved `tintColor` into [`IosPreferences`].
+//! - [`haptics`] triggers native Taptic Engine feedback via
+//!   `UIImpactFeedbackGenerator`, `UISelectionFeedbackGenerator`, and
+//!   `UINotificationFeedbackGenerator`.
+//! - [`clipboard`] reads and writes text, URLs, and PNG images via
+//!   `UIPasteboard::generalPasteboard()`.
+//! - [`share`] presents the native iOS share sheet (`UIActivityViewController`)
+//!   with iPad popover anchoring.
+//! - [`pickers`] presents native document (`UIDocumentPickerViewController`)
+//!   and photo (`UIImagePickerController`) pickers.
+
+pub mod clipboard;
+pub mod haptics;
+#[cfg(target_os = "ios")]
+pub(crate) mod ios_util;
+pub mod pickers;
+pub mod share;
+pub mod traits;
+
+pub use clipboard::{
+    clear_clipboard, get_clipboard_image_png, get_clipboard_text, get_clipboard_url,
+    set_clipboard_image_png, set_clipboard_text, set_clipboard_url,
+};
+pub use haptics::{HapticKind, trigger_haptic};
+pub use pickers::{
+    DEFAULT_DOCUMENT_UTI, DocumentPickerConfig, PhotoPickerResult, PickerResult,
+    normalize_content_types, present_document_picker, present_photo_picker,
+};
+pub use share::{ShareItem, present_share_sheet};
+pub use traits::{
+    IosColorScheme, IosPreferences, dynamic_type_scale_for_category, read_preferences,
+};
 
 /// Safe-area insets in UIKit logical points.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -69,35 +99,36 @@ pub fn safe_area_insets(window: &impl raw_window_handle::HasWindowHandle) -> Opt
 }
 
 #[cfg(target_os = "ios")]
-mod ios_impl {
+pub(crate) mod ios_impl {
     use std::cell::RefCell;
 
-    use dispatch2::DispatchQueue;
     use objc2::rc::Retained;
     use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class};
     use objc2_foundation::{NSNotificationCenter, NSObject, NSObjectProtocol};
     use objc2_ui_kit::{
         UIApplication, UIApplicationDidBecomeActiveNotification,
         UIApplicationWillResignActiveNotification, UICoordinateSpace, UIResponder, UIScene,
-        UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIWindow, UIWindowScene,
+        UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindow, UIWindowScene,
         UIWindowSceneDelegate,
     };
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::HasWindowHandle;
 
     use super::LogicalInsets;
-
-    /// Wraps a `*const UIView` for synchronous main-thread dispatch while
-    /// `window` stays borrowed on the caller's stack frame.
-    struct SendUiViewPtr(*const UIView);
-
-    #[allow(unsafe_code)]
-    unsafe impl Send for SendUiViewPtr {}
+    use crate::ios_util::{extract_ui_view_ptr, run_on_main};
 
     thread_local! {
         static ACTIVE_SCENE: RefCell<Option<Retained<UIWindowScene>>> =
             const { RefCell::new(None) };
         static ATTACHED_WINDOW: RefCell<Option<Retained<UIWindow>>> =
             const { RefCell::new(None) };
+    }
+
+    pub(crate) fn active_scene() -> Option<Retained<UIWindowScene>> {
+        ACTIVE_SCENE.with(|slot| slot.borrow().clone())
+    }
+
+    pub(crate) fn attached_window() -> Option<Retained<UIWindow>> {
+        ATTACHED_WINDOW.with(|slot| slot.borrow().clone())
     }
 
     define_class!(
@@ -137,6 +168,8 @@ mod ios_impl {
                 }
                 let app = UIApplication::sharedApplication(mtm);
                 let center = NSNotificationCenter::defaultCenter();
+                // SAFETY: `UIApplicationDidBecomeActiveNotification` is a UIKit constant
+                // notification name posted with the live `UIApplication` singleton.
                 #[allow(unsafe_code)]
                 unsafe {
                     center.postNotificationName_object(
@@ -151,6 +184,8 @@ mod ios_impl {
                 let mtm = MainThreadMarker::from(self);
                 let app = UIApplication::sharedApplication(mtm);
                 let center = NSNotificationCenter::defaultCenter();
+                // SAFETY: `UIApplicationWillResignActiveNotification` is a UIKit constant
+                // notification name posted with the live `UIApplication` singleton.
                 #[allow(unsafe_code)]
                 unsafe {
                     center.postNotificationName_object(
@@ -176,25 +211,6 @@ mod ios_impl {
         }
     );
 
-    fn run_on_main<R: Send>(f: impl FnOnce(MainThreadMarker) -> R + Send) -> R {
-        if let Some(mtm) = MainThreadMarker::new() {
-            return f(mtm);
-        }
-        let mut out: Option<R> = None;
-        let out_slot = &mut out;
-        let mut work = Some(f);
-        DispatchQueue::main().exec_sync(|| {
-            // SAFETY: `DispatchQueue::main()` always runs on the main thread.
-            #[allow(unsafe_code)]
-            let mtm = unsafe { MainThreadMarker::new_unchecked() };
-            if let Some(f) = work.take() {
-                *out_slot = Some(f(mtm));
-            }
-        });
-        #[allow(clippy::expect_used)]
-        out.expect("DispatchQueue::main().exec_sync must execute its closure")
-    }
-
     pub(super) fn install_scene_lifecycle_bridge() {
         // Force Objective-C runtime class registration before `UIApplicationMain`
         // resolves `UISceneDelegateClassName = "LuminaIosSceneDelegate"`.
@@ -202,14 +218,9 @@ mod ios_impl {
     }
 
     pub(super) fn attach_to_window_scene(window: &impl HasWindowHandle) -> bool {
-        let Ok(handle) = window.window_handle() else {
+        let Some(send_ptr) = extract_ui_view_ptr(window) else {
             return false;
         };
-        let ui_view_ptr = match handle.as_raw() {
-            RawWindowHandle::UiKit(uikit) => uikit.ui_view.as_ptr().cast::<UIView>(),
-            _ => return false,
-        };
-        let send_ptr = SendUiViewPtr(ui_view_ptr);
         run_on_main(move |mtm| {
             let ptr = send_ptr;
             // SAFETY: `window` stays borrowed for the duration of this
@@ -272,11 +283,13 @@ mod ios_impl {
             }
         };
         let ui_view_ptr = match handle.as_raw() {
-            RawWindowHandle::UiKit(uikit) => uikit.ui_view.as_ptr().cast::<UIView>(),
+            raw_window_handle::RawWindowHandle::UiKit(uikit) => {
+                uikit.ui_view.as_ptr().cast::<objc2_ui_kit::UIView>()
+            }
             _ => return None,
         };
 
-        let send_ptr = SendUiViewPtr(ui_view_ptr);
+        let send_ptr = crate::ios_util::SendUiViewPtr(ui_view_ptr);
         Some(run_on_main(move |_mtm| {
             let ptr = send_ptr;
             // SAFETY: `window` stays borrowed for the full duration of this

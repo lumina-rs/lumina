@@ -5,6 +5,8 @@
 //! - On desktop builds with the `clipboard` feature enabled, writes
 //!   synchronously through the system clipboard and invokes `on_result`
 //!   immediately.
+//! - On iOS, writes synchronously through `UIPasteboard::generalPasteboard()`
+//!   and invokes `on_result` immediately.
 //! - On `wasm32`, spawns the browser's async `navigator.clipboard.writeText`
 //!   promise and invokes `on_result` when it settles.
 //! - On targets without clipboard support (such as Android or desktop builds
@@ -41,6 +43,16 @@ pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), Str
         on_result(result);
     }
 
+    #[cfg(target_os = "ios")]
+    {
+        let result = if crate::platform::ios::clipboard_set_text(&text) {
+            Ok(())
+        } else {
+            Err("failed to write to iOS pasteboard".to_string())
+        };
+        on_result(result);
+    }
+
     #[cfg(target_arch = "wasm32")]
     {
         wasm_bindgen_futures::spawn_local(async move {
@@ -54,6 +66,7 @@ pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), Str
 
     #[cfg(not(any(
         target_arch = "wasm32",
+        target_os = "ios",
         all(
             not(any(target_os = "android", target_os = "ios")),
             feature = "clipboard"
