@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
 ### Breaking
 - **SemVer hygiene & public-boundary sweep (`#[non_exhaustive]`, ergonomic builders, narrowed `backend` / `compositor` plumbing):**
   - Marked public configuration, design-token, and metadata structs `#[non_exhaustive]` with ergonomic `build(impl FnOnce(&mut Self)) -> Self` (where `Default` applies) and `with(mut self, impl FnOnce(&mut Self)) -> Self` helpers: `MaterialConfig`, `MaterialGradient`, `MaterialBorder`, `HdrConfig`, `DisplayTarget`, `BloomConfig`, `DesignTokens`, `TypeScale`, `TextTierStyle`, `TextMetrics`, `SpacingScale`, `RadiusScale`, `MotionProfile`, `Density`, `EventHandlers`, `StateTransitions`, `InspectorConfig`, `TimelineConfig`, `RecorderConfig`, `SdfGeneratorConfig`, `AdaptiveVibrancyConfig`, `FeedbackConfig`, `TextureOptions` (plus `.mipmaps(...)`), `ThemeFile`, `ColorPalette`, `GpuAllocationStats`, `TextSummary`, and `FallbackFamily` (and added matching `build`/`with` helpers on already-`#[non_exhaustive]` `BackdropConfig`, `OverlayConfig`, `TextPrepareOptions`, `TextStyle`, and `TextTransform`).
