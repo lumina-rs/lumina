@@ -750,6 +750,19 @@ pub enum FontStyle {
     Oblique,
 }
 
+/// Visual stroke pattern for a text span's underline decoration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum UnderlineStyle {
+    /// Continuous straight line below the baseline (default).
+    #[default]
+    Solid,
+    /// Evenly spaced circular dots below the baseline (macOS spelling-error style).
+    Dotted,
+    /// Sinusoidal wavy squiggle below the baseline.
+    Wavy,
+}
+
 /// Style overrides for a text span within rich text.
 ///
 /// All fields are optional - `None` means inherit from the parent TextContent.
@@ -778,6 +791,8 @@ pub struct SpanStyle {
     pub underline: bool,
     /// Optional underline color override (`None` inherits the span's text color).
     pub underline_color: Option<Color>,
+    /// Visual pattern used when [`Self::underline`] is `true` (default: [`UnderlineStyle::Solid`]).
+    pub underline_style: UnderlineStyle,
     /// Strikethrough decoration.
     pub strikethrough: bool,
     /// Optional strikethrough color override (`None` inherits the span's text color).
@@ -886,6 +901,26 @@ impl SpanStyle {
         self
     }
 
+    /// Enables underline decoration with the given [`UnderlineStyle`].
+    #[inline]
+    pub fn underline_style(mut self, style: UnderlineStyle) -> Self {
+        self.underline = true;
+        self.underline_style = style;
+        self
+    }
+
+    /// Enables a dotted underline decoration (e.g., macOS spellcheck error).
+    #[inline]
+    pub fn underline_dotted(self) -> Self {
+        self.underline_style(UnderlineStyle::Dotted)
+    }
+
+    /// Enables a wavy underline decoration (e.g., spelling/grammar squiggle).
+    #[inline]
+    pub fn underline_wavy(self) -> Self {
+        self.underline_style(UnderlineStyle::Wavy)
+    }
+
     /// Enables strikethrough decoration.
     #[inline]
     pub fn strikethrough(mut self) -> Self {
@@ -914,6 +949,7 @@ impl SpanStyle {
             || self.font_variations.is_some()
             || self.underline
             || self.underline_color.is_some()
+            || self.underline_style != UnderlineStyle::Solid
             || self.strikethrough
             || self.strikethrough_color.is_some()
     }
@@ -961,6 +997,9 @@ impl SpanStyle {
         if other.underline_color.is_some() {
             self.underline_color = other.underline_color;
         }
+        if other.underline_style != UnderlineStyle::Solid {
+            self.underline_style = other.underline_style;
+        }
         if other.strikethrough {
             self.strikethrough = true;
         }
@@ -982,6 +1021,7 @@ impl SpanStyle {
         self.font_variations.hash(hasher);
         self.underline.hash(hasher);
         hash_opt_color(self.underline_color, hasher);
+        (self.underline_style as u8).hash(hasher);
         self.strikethrough.hash(hasher);
         hash_opt_color(self.strikethrough_color, hasher);
     }

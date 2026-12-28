@@ -33,6 +33,7 @@ pub mod ime;
 pub mod ime_driver;
 mod macos_chrome;
 mod mask;
+mod os_services;
 mod path;
 mod perspective;
 mod platform_keys;
@@ -94,6 +95,10 @@ pub use macos_chrome::{
     MacosVibrancyState, MacosWindowChrome, MacosWindowLevel,
 };
 pub use mask::{MAX_MASK_BLUR_RADIUS, MaskFit, MaskMode, TextureMaskConfig};
+pub use os_services::{
+    DragOperation, Notification, NotificationError, OutboundDragItem, OutboundDragPayload,
+    RichClipboardPayload, SpellChecker, SpellRange, send_notification,
+};
 pub use path::{
     FillRule, PATH_MAX_SEGMENTS, PathError, PathMode, PathStroke, VectorPath, VectorPathBuilder,
 };
@@ -135,8 +140,8 @@ pub use style::{
 pub use text_content::{
     CaretInfo, FontFeature, FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight,
     RichText, SelectionInfo, SpanStyle, StyledSpan, TextAlign, TextBody, TextContent, TextEditInfo,
-    TextMetricOverrides, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, VariationTag,
-    VibrantTextConfig,
+    TextMetricOverrides, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign,
+    UnderlineStyle, VariationTag, VibrantTextConfig,
 };
 pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};

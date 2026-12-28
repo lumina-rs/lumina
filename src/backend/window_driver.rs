@@ -523,6 +523,49 @@ impl WindowDriver {
             false
         }
     }
+
+    /// Initiates a native outbound OS drag-and-drop session from the attached window.
+    pub(crate) fn begin_outbound_drag(&self, payload: &crate::api::OutboundDragPayload) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let Self::Winit(driver) = self else {
+                return false;
+            };
+            let shell_payload = lumina_macos_shell::OutboundDragPayload::build(|p| {
+                p.items = payload
+                    .items
+                    .iter()
+                    .map(|item| match item {
+                        crate::api::OutboundDragItem::Text(s) => {
+                            lumina_macos_shell::DragItem::Text(s.clone())
+                        }
+                        crate::api::OutboundDragItem::Url(u) => {
+                            lumina_macos_shell::DragItem::Url(u.clone())
+                        }
+                        crate::api::OutboundDragItem::File(path) => {
+                            lumina_macos_shell::DragItem::File(path.clone())
+                        }
+                    })
+                    .collect();
+                p.operations = payload
+                    .operations
+                    .iter()
+                    .map(|op| match op {
+                        crate::api::DragOperation::Copy => lumina_macos_shell::DragOperation::Copy,
+                        crate::api::DragOperation::Move => lumina_macos_shell::DragOperation::Move,
+                        crate::api::DragOperation::Link => lumina_macos_shell::DragOperation::Link,
+                    })
+                    .collect();
+                p.label = payload.label.clone();
+            });
+            lumina_macos_shell::begin_dragging_session(driver.window.as_ref(), &shell_payload)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = payload;
+            false
+        }
+    }
 }
 
 /// Native winit window driver (desktop, Android, iOS).

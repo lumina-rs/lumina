@@ -1356,6 +1356,20 @@ impl<'window> Renderer<'window> {
         self.macos_chrome.as_ref()
     }
 
+    /// Starts an outbound OS drag-and-drop session carrying `payload` from the
+    /// attached window.
+    ///
+    /// On macOS invokes AppKit's `beginDraggingSessionWithItems:event:source:`
+    /// without disturbing `winit`'s view hierarchy or event handling. Returns
+    /// `true` when the OS dragging session began; returns `false` on
+    /// unsupported targets, offscreen renderers, or empty payloads.
+    pub fn begin_outbound_drag(&self, payload: &crate::api::OutboundDragPayload) -> bool {
+        if payload.items.is_empty() {
+            return false;
+        }
+        self.window_driver.begin_outbound_drag(payload)
+    }
+
     /// Synchronizes transactional presentation with the window's live-resize
     /// state and returns whether a live resize is active.
     ///

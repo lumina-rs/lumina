@@ -15,17 +15,37 @@
 //!   `NSVisualEffectView` vibrancy underlay strictly behind `WinitView`.
 //! - [`apply_utility_window`] configures floating window levels, Spaces
 //!   collection behavior, deactivation hiding, and window shadows.
+//! - [`read_rich`], [`write_rich`], [`read_html`], [`read_rtf`], [`read_png`],
+//!   and [`read_file_paths`] exchange rich `NSPasteboard` UTIs atomically.
+//! - [`begin_dragging_session`] starts native outbound AppKit drag-and-drop
+//!   sessions for text, URLs, and files.
+//! - [`check_spelling`], [`guesses_for_range`], [`learn_word`], and
+//!   [`ignore_word`] wrap macOS `NSSpellChecker` with exact UTF-8 byte offsets.
+//! - [`send_notification`] delivers native `UNUserNotificationCenter`
+//!   notifications while guarding unbundled processes safely.
 //!
-//! On non-macOS targets every function is a safe no-op returning `false`.
+//! On non-macOS targets every function is a safe no-op returning `false`
+//! (or empty / `Err(NotificationError::Unsupported)`).
 
 use raw_window_handle::HasWindowHandle;
 
 mod chrome;
+mod drag;
+mod notifications;
+mod pasteboard;
+mod spellcheck;
+
 pub use chrome::{
     TitlebarConfig, UtilityWindowConfig, VibrancyConfig, VibrancyMaterial, VibrancyState,
     WindowLevel, apply_titlebar, apply_utility_window, reposition_traffic_lights,
     set_window_vibrancy,
 };
+pub use drag::{DragItem, DragOperation, OutboundDragPayload, begin_dragging_session};
+pub use notifications::{NotificationError, NotificationPayload, send_notification};
+pub use pasteboard::{
+    RichClipboardPayload, read_file_paths, read_html, read_png, read_rich, read_rtf, write_rich,
+};
+pub use spellcheck::{MisspelledRange, check_spelling, guesses_for_range, ignore_word, learn_word};
 
 /// Returns `true` while `window` (or its backing `NSView`) is inside an
 /// interactive AppKit live-resize drag.

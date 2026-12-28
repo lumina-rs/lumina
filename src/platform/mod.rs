@@ -146,7 +146,7 @@ pub use session::{
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "clipboard"
 ))]
-pub use desktop::{Clipboard, ClipboardError, ClipboardImage};
+pub use desktop::{Clipboard, ClipboardError, ClipboardImage, RichClipboardPayload};
 #[cfg(all(
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "desktop"

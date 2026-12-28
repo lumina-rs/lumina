@@ -1580,9 +1580,53 @@ pub(crate) fn collect_item_text_decorations(
                             -0.12 * font_size_logical
                         };
                         let y = baseline_y - offset;
-                        out.over_text
-                            .push(place_quad(x, y, w, thickness, text.z_index, color));
-                        out.over_text_orders.push(text.call_order);
+                        match span_style.underline_style {
+                            crate::api::UnderlineStyle::Solid => {
+                                out.over_text.push(place_quad(
+                                    x,
+                                    y,
+                                    w,
+                                    thickness,
+                                    text.z_index,
+                                    color,
+                                ));
+                                out.over_text_orders.push(text.call_order);
+                            }
+                            crate::api::UnderlineStyle::Dotted => {
+                                // `thickness` is at least 1.0 logical px, so `dot >= 2.0`.
+                                let dot = thickness * 2.0;
+                                let pitch = dot * 1.85;
+                                let radius = dot * 0.5;
+                                let mut cursor = x;
+                                while cursor + dot * 0.5 <= x + w {
+                                    let mut quad =
+                                        place_quad(cursor, y, dot, dot, text.z_index, color);
+                                    quad.radii = [radius; 4];
+                                    out.over_text.push(quad);
+                                    out.over_text_orders.push(text.call_order);
+                                    cursor += pitch;
+                                }
+                            }
+                            crate::api::UnderlineStyle::Wavy => {
+                                let dot = thickness * 1.75;
+                                let pitch = dot * 1.15;
+                                let amplitude = dot * 0.65;
+                                let radius = dot * 0.5;
+                                let mut cursor = x;
+                                let mut idx = 0usize;
+                                while cursor + dot * 0.5 <= x + w {
+                                    let phase = (idx as f32) * std::f32::consts::FRAC_PI_2;
+                                    let dy = phase.sin() * amplitude;
+                                    let mut quad =
+                                        place_quad(cursor, y + dy, dot, dot, text.z_index, color);
+                                    quad.radii = [radius; 4];
+                                    out.over_text.push(quad);
+                                    out.over_text_orders.push(text.call_order);
+                                    cursor += pitch;
+                                    idx += 1;
+                                }
+                            }
+                        }
                     }
 
                     if span_style.strikethrough {

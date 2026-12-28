@@ -34,7 +34,11 @@
 //! - **macOS**: Uses NSPasteboard
 //! - **Linux**: Uses X11 selections or Wayland clipboard
 
+use std::path::PathBuf;
+
 use arboard::Clipboard as ArboardClipboard;
+
+pub use crate::api::RichClipboardPayload;
 
 /// Error type for clipboard operations.
 #[derive(Debug, thiserror::Error)]
@@ -343,25 +347,28 @@ impl Clipboard {
     /// }
     /// ```
     pub fn get_html(&mut self) -> Result<String, ClipboardError> {
-        self.inner.get().html().map_err(|e| match e {
-            arboard::Error::ContentNotAvailable => ClipboardError::Empty,
-            arboard::Error::Unknown { description } if description.contains("not supported") => {
-                ClipboardError::ContentType("HTML".to_string())
-            }
-            _ => ClipboardError::Access(e.to_string()),
-        })
+        #[cfg(target_os = "macos")]
+        {
+            lumina_macos_shell::read_html().ok_or(ClipboardError::Empty)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.inner.get().html().map_err(|e| match e {
+                arboard::Error::ContentNotAvailable => ClipboardError::Empty,
+                arboard::Error::Unknown { description }
+                    if description.contains("not supported") =>
+                {
+                    ClipboardError::ContentType("HTML".to_string())
+                }
+                _ => ClipboardError::Access(e.to_string()),
+            })
+        }
     }
 
-    /// Set HTML content to the clipboard with a plain text fallback.
+    /// Set HTML content to the clipboard with an optional plain text fallback.
     ///
-    /// This writes both HTML and plain text to the clipboard, allowing
-    /// applications to paste in their preferred format. The plain text
-    /// fallback is used by applications that don't support HTML.
-    ///
-    /// # Arguments
-    ///
-    /// * `html` - The HTML markup to store
-    /// * `alt_text` - Plain text fallback for applications that don't support HTML
+    /// Writes HTML (and plain text when `alt_text` is `Some`) atomically so
+    /// rich editors receive HTML while plain-text targets receive the fallback.
     ///
     /// # Errors
     ///
@@ -372,14 +379,25 @@ impl Clipboard {
     /// ```rust,ignore
     /// clipboard.set_html(
     ///     "<b>Hello</b> <i>World</i>",
-    ///     "Hello World"
+    ///     Some("Hello World"),
     /// )?;
     /// ```
-    pub fn set_html(&mut self, html: &str, alt_text: &str) -> Result<(), ClipboardError> {
-        self.inner
-            .set()
-            .html(html, Some(alt_text))
-            .map_err(|e| ClipboardError::Access(e.to_string()))
+    pub fn set_html(&mut self, html: &str, alt_text: Option<&str>) -> Result<(), ClipboardError> {
+        #[cfg(target_os = "macos")]
+        {
+            let payload = RichClipboardPayload::build(|p| {
+                p.html = Some(html.to_string());
+                p.plain_text = alt_text.map(str::to_string);
+            });
+            self.set_rich(&payload)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.inner
+                .set()
+                .html(html, alt_text)
+                .map_err(|e| ClipboardError::Access(e.to_string()))
+        }
     }
 
     /// Check if the clipboard contains HTML content.
@@ -387,6 +405,180 @@ impl Clipboard {
     /// Note: This attempts to read the HTML, which may be slow.
     pub fn has_html(&mut self) -> bool {
         self.get_html().is_ok()
+    }
+
+    /// Get RTF content from the clipboard.
+    ///
+    /// Supported natively on macOS (`NSPasteboardTypeRTF`). Returns
+    /// [`ClipboardError::ContentType`] on platforms without native RTF support.
+    pub fn get_rtf(&mut self) -> Result<String, ClipboardError> {
+        #[cfg(target_os = "macos")]
+        {
+            lumina_macos_shell::read_rtf().ok_or(ClipboardError::Empty)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(ClipboardError::ContentType("RTF".to_string()))
+        }
+    }
+
+    /// Set RTF content to the clipboard with an optional plain text fallback.
+    ///
+    /// Supported natively on macOS (`NSPasteboardTypeRTF` + optional
+    /// `NSPasteboardTypeString`). Returns [`ClipboardError::ContentType`] on
+    /// platforms without native RTF support.
+    pub fn set_rtf(&mut self, rtf: &str, alt_text: Option<&str>) -> Result<(), ClipboardError> {
+        #[cfg(target_os = "macos")]
+        {
+            let payload = RichClipboardPayload::build(|p| {
+                p.rtf = Some(rtf.to_string());
+                p.plain_text = alt_text.map(str::to_string);
+            });
+            self.set_rich(&payload)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (rtf, alt_text);
+            Err(ClipboardError::ContentType("RTF".to_string()))
+        }
+    }
+
+    /// Get local file paths from the clipboard.
+    ///
+    /// On macOS reads `NSPasteboardTypeFileURL` entries via
+    /// `lumina-macos-shell`; on Linux and Windows delegates to `arboard`.
+    pub fn get_file_paths(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
+        #[cfg(target_os = "macos")]
+        {
+            let paths = lumina_macos_shell::read_file_paths();
+            if paths.is_empty() {
+                Err(ClipboardError::Empty)
+            } else {
+                Ok(paths)
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let paths = self.inner.get().file_list().map_err(|e| match e {
+                arboard::Error::ContentNotAvailable => ClipboardError::Empty,
+                arboard::Error::Unknown { description }
+                    if description.contains("not supported") =>
+                {
+                    ClipboardError::ContentType("file list".to_string())
+                }
+                _ => ClipboardError::Access(e.to_string()),
+            })?;
+            if paths.is_empty() {
+                Err(ClipboardError::Empty)
+            } else {
+                Ok(paths)
+            }
+        }
+    }
+
+    /// Set local file paths on the clipboard.
+    ///
+    /// On macOS writes `NSURL::fileURLWithPath` objects via
+    /// `lumina-macos-shell` so Finder and file-aware apps can paste them; on
+    /// Linux and Windows delegates to `arboard`.
+    pub fn set_file_paths(&mut self, paths: &[PathBuf]) -> Result<(), ClipboardError> {
+        if paths.is_empty() {
+            return Err(ClipboardError::Empty);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let payload = RichClipboardPayload::build(|p| {
+                p.file_paths = paths.to_vec();
+            });
+            self.set_rich(&payload)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.inner
+                .set()
+                .file_list(paths)
+                .map_err(|e| ClipboardError::Access(e.to_string()))
+        }
+    }
+
+    /// Reads all supported rich representations from the clipboard into a
+    /// [`RichClipboardPayload`].
+    ///
+    /// Returns [`ClipboardError::Empty`] if none of the supported
+    /// representations are currently present on the clipboard.
+    pub fn get_rich(&mut self) -> Result<RichClipboardPayload, ClipboardError> {
+        #[cfg(target_os = "macos")]
+        {
+            let raw = lumina_macos_shell::read_rich();
+            let payload = RichClipboardPayload::build(|p| {
+                p.plain_text = raw.plain_text;
+                p.html = raw.html;
+                p.rtf = raw.rtf;
+                p.png = raw.png;
+                p.file_paths = raw.file_paths;
+            });
+            if payload.is_empty() {
+                Err(ClipboardError::Empty)
+            } else {
+                Ok(payload)
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let payload = RichClipboardPayload::build(|p| {
+                p.plain_text = self.get_text().ok();
+                p.html = self.get_html().ok();
+                p.file_paths = self.get_file_paths().unwrap_or_default();
+            });
+            if payload.is_empty() {
+                Err(ClipboardError::Empty)
+            } else {
+                Ok(payload)
+            }
+        }
+    }
+
+    /// Atomically writes all populated representations of `payload` to the
+    /// clipboard.
+    ///
+    /// On macOS publishes plain text, HTML, RTF, PNG, and file URLs together on
+    /// `NSPasteboard`. On Linux and Windows writes file paths when present,
+    /// otherwise HTML + optional plain text, otherwise plain text.
+    pub fn set_rich(&mut self, payload: &RichClipboardPayload) -> Result<(), ClipboardError> {
+        if payload.is_empty() {
+            return Err(ClipboardError::Empty);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let shell_payload = lumina_macos_shell::RichClipboardPayload::build(|p| {
+                p.plain_text = payload.plain_text.clone();
+                p.html = payload.html.clone();
+                p.rtf = payload.rtf.clone();
+                p.png = payload.png.clone();
+                p.file_paths = payload.file_paths.clone();
+            });
+            if lumina_macos_shell::write_rich(&shell_payload) {
+                Ok(())
+            } else {
+                Err(ClipboardError::Access(
+                    "macOS NSPasteboard rejected rich clipboard write".to_string(),
+                ))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if !payload.file_paths.is_empty() {
+                self.set_file_paths(&payload.file_paths)
+            } else if let Some(ref html) = payload.html {
+                self.set_html(html, payload.plain_text.as_deref())
+            } else if let Some(ref text) = payload.plain_text {
+                self.set_text(text)
+            } else if payload.rtf.is_some() {
+                Err(ClipboardError::ContentType("RTF".to_string()))
+            } else {
+                Err(ClipboardError::ContentType("PNG".to_string()))
+            }
+        }
     }
 }
 

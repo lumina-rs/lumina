@@ -10,6 +10,8 @@
 //! - On targets without clipboard support (such as Android or desktop builds
 //!   with `--no-default-features`), invokes `on_result` with a descriptive error.
 
+pub use crate::api::RichClipboardPayload;
+
 #[cfg(all(
     not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")),
     feature = "clipboard"

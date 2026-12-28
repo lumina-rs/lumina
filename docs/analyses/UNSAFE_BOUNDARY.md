@@ -20,7 +20,7 @@ Versions were checked on 2026-09-21.
 | DRM dumb buffers, PRIME, page flips, master | `drm` 0.15 | none |
 | evdev devices from session fds | `evdev` 0.13 (`Device::from_fd(OwnedFd)`) | none |
 | Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
-| macOS transactional present & window chrome | `crates/lumina-macos-shell` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 3 calls (`ns_view` ref cast + `CALayer::sublayers` + `NSView::superview`) |
+| macOS transactional present, window chrome & OS services | `crates/lumina-macos-shell` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 10 narrow AppKit/UN calls (below) |
 | Native menu bar on macOS | `muda` (`init_for_nsapp`) | none; planned, macOS only |
 | macOS display preferences | `objc2-app-kit` / `objc2-foundation` 0.3 reads, taken every frame | none; a live subscription would own 3 calls (below), not built by decision |
 | Windows display preferences | `windows` 0.62: WinRT `UISettings` and `AccessibilitySettings` reads and change events | none |
@@ -108,8 +108,35 @@ All other macOS window chrome calls (`NSWindow::setStyleMask`,
 `setBackgroundColor`, `setLevel`, `setCollectionBehavior`, `setHidesOnDeactivate`,
 `setHasShadow`, `NSVisualEffectView`, `NSView::addSubview_positioned_relativeTo`,
 `CALayer::setCornerRadius`, `CALayer::setOpaque`) are safe methods in
-`objc2-app-kit` / `objc2-quartz-core` 0.3.2. `lumina` itself remains
-`unsafe_code = "forbid"`.
+`objc2-app-kit` / `objc2-quartz-core` 0.3.2.
+
+### macOS: OS data exchange & services (`pasteboard`, `drag`, `spellcheck`, `notifications`)
+
+`crates/lumina-macos-shell` also isolates the narrow `unsafe` sites required for
+Phase 2 macOS OS services behind safe, panic-free Rust APIs (still zero
+exported `unsafe fn`, `unsafe_code = "deny"`):
+- `pasteboard.rs`: reading the immutable AppKit `extern "C"` UTI constants
+  (`NSPasteboardTypeString`, `NSPasteboardTypeHTML`, `NSPasteboardTypeRTF`,
+  `NSPasteboardTypePNG`, `NSPasteboardTypeFileURL`); all `NSPasteboard`,
+  `NSPasteboardItem`, `NSData`, and `NSURL` reads and writes are safe.
+- `drag.rs`: `define_class!` for the main-thread-only `LuminaDraggingSource`
+  (`NSObject` + `NSDraggingSource`) + `msg_send![super(this), init]`, reading
+  `NSPasteboardTypeString` / `NSPasteboardTypeURL`, and
+  `NSDraggingItem::setDraggingFrame_contents` passing a live `NSImage`;
+  `NSView::beginDraggingSessionWithItems_event_source`, `NSEvent`, and `NSImage`
+  are safe.
+- `spellcheck.rs`: `NSSpellChecker::checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount`
+  passing `word_count = std::ptr::null_mut()` (nullable per AppKit docs);
+  `guessesForWordRange_inString_language_inSpellDocumentWithTag`, `learnWord`,
+  and `ignoreWord_inSpellDocumentWithTag` are safe.
+- `notifications.rs`: dereferencing the `NonNull<UNNotificationSettings>` and
+  non-null `*mut NSError` pointers supplied by `UNUserNotificationCenter`'s
+  completion handlers inside `block2::RcBlock`; `NSBundle::bundleIdentifier`,
+  `UNUserNotificationCenter::currentNotificationCenter`,
+  `UNMutableNotificationContent`, `UNNotificationRequest`, and
+  `UNNotificationSound` are safe.
+
+`lumina` itself remains `unsafe_code = "forbid"`.
 
 ## macOS: display preferences
 

@@ -48,7 +48,7 @@ mod reveal;
 mod tray;
 
 #[cfg(feature = "clipboard")]
-pub use clipboard::{Clipboard, ClipboardError, ClipboardImage};
+pub use clipboard::{Clipboard, ClipboardError, ClipboardImage, RichClipboardPayload};
 #[cfg(feature = "desktop")]
 pub use dialogs::{FileDialog, FileDialogConfig, FileFilter};
 #[cfg(feature = "desktop")]
