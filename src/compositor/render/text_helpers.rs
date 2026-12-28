@@ -573,10 +573,10 @@ fn upload_text_instances(
         .chain(state.text.scaled_vibrant_text_buffer.iter_mut())
         .chain(state.text.scaled_color_text_buffer.iter_mut())
     {
-        inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+        inst.set_z(normalize_z(inst.z_index(), min_z, max_z));
     }
     for inst in &mut state.text.scaled_styled_text_buffer {
-        inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+        inst.set_z(normalize_z(inst.z_index(), min_z, max_z));
     }
 
     if !state.text.scaled_color_text_buffer.is_empty() {
@@ -618,7 +618,7 @@ fn upload_text_instances(
     #[cfg(feature = "text-sdf")]
     {
         for inst in &mut state.text.scaled_sdf_text_buffer {
-            inst.z_index[0] = normalize_z(inst.z_index[0], min_z, max_z);
+            inst.set_z(normalize_z(inst.z_index(), min_z, max_z));
         }
         Ok(raster
             + upload_glyphs(
@@ -736,8 +736,7 @@ fn append_plain_instances(
     for inst in instances {
         let mut i = *inst;
         if let Some(d) = params.delta {
-            i.position[0] += d[0];
-            i.position[1] += d[1];
+            i.translate(d);
         }
         if params.has_text_scale {
             i = super::text::scale_plain_glyph(&i, params.text_scale, params.origin);
@@ -746,7 +745,13 @@ fn append_plain_instances(
             i = i.scaled(params.compositor_scale);
         }
         if !params.has_plane_3d
-            && !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect)
+            && !glyph_intersects_clip(
+                i.position(),
+                i.size(),
+                i.transform(),
+                has_rot,
+                params.clip_rect,
+            )
         {
             continue;
         }
@@ -754,13 +759,13 @@ fn append_plain_instances(
             super::text::rotate_plain_glyph(&mut i, params.rotation, rot_pivot);
         }
         if has_opacity {
-            i.color[3] *= params.opacity;
+            i.scale_alpha(params.opacity);
         }
-        i.z_index[0] = params.z_index;
-        i.clip_rect = params.clip_rect;
-        i.paper = if params.per_glyph_assumed_paper {
-            let assumed =
-                crate::math::text_blend::assumed_paper([i.color[0], i.color[1], i.color[2]]);
+        i.set_z(params.z_index);
+        i.set_clip_rect(params.clip_rect);
+        let paper = if params.per_glyph_assumed_paper {
+            let color = i.color();
+            let assumed = crate::math::text_blend::assumed_paper([color[0], color[1], color[2]]);
             [
                 assumed.paper[0],
                 assumed.paper[1],
@@ -770,6 +775,7 @@ fn append_plain_instances(
         } else {
             params.paper
         };
+        i.set_paper(paper);
         buffer.push(i);
     }
 }
@@ -794,8 +800,7 @@ fn append_styled_instances(
     for inst in instances {
         let mut i = *inst;
         if let Some(d) = params.delta {
-            i.position[0] += d[0];
-            i.position[1] += d[1];
+            i.translate(d);
         }
         if params.has_text_scale {
             i = super::text::scale_styled_glyph(&i, params.text_scale, params.origin);
@@ -804,20 +809,27 @@ fn append_styled_instances(
             i = i.scaled(params.compositor_scale);
         }
         if !params.has_plane_3d
-            && !glyph_intersects_clip(i.position, i.size, i.transform, has_rot, params.clip_rect)
+            && !glyph_intersects_clip(
+                i.position(),
+                i.size(),
+                i.transform(),
+                has_rot,
+                params.clip_rect,
+            )
         {
             continue;
         }
         if has_rot {
             super::text::rotate_styled_glyph(&mut i, params.rotation, rot_pivot);
         }
-        i.z_index[0] = params.z_index;
-        i.clip_rect = params.clip_rect;
-        i.style = params
+        i.set_z(params.z_index);
+        i.set_clip_rect(params.clip_rect);
+        let style_row = params
             .style_rows
-            .get(i.style as usize)
+            .get(i.style() as usize)
             .copied()
             .unwrap_or(base_style);
+        i.set_style(style_row);
         buffer.push(i);
     }
 }
@@ -1174,11 +1186,12 @@ fn sdf_text_instances_with_buffer(
             if has_rot {
                 super::text::rotate_sdf_glyph(&mut i, text.rotation, rot_pivot);
             }
-            i.clip_rect = phys_clip;
-            i.style = style_rows
-                .get(i.style as usize)
+            i.set_clip_rect(phys_clip);
+            let style_row = style_rows
+                .get(i.style() as usize)
                 .copied()
                 .unwrap_or(base_style);
+            i.set_style(style_row);
             i
         })
         .collect();
@@ -1195,7 +1208,7 @@ fn sdf_text_instances_with_buffer(
             if has_rot {
                 super::text::rotate_plain_glyph(&mut i, text.rotation, rot_pivot);
             }
-            i.clip_rect = phys_clip;
+            i.set_clip_rect(phys_clip);
             i
         })
         .collect();
@@ -2022,10 +2035,10 @@ mod sdf_placement_tests {
                 text.position[1] + pen[1] - bounds.top * text.font_size,
             ];
             assert!(
-                (glyph.position[0] - want[0]).abs() < 0.01
-                    && (glyph.position[1] - want[1]).abs() < 0.01,
+                (glyph.position()[0] - want[0]).abs() < 0.01
+                    && (glyph.position()[1] - want[1]).abs() < 0.01,
                 "an SDF glyph's corner is at {:?}, where the raster layout puts it at {want:?}",
-                glyph.position
+                glyph.position()
             );
         }
     }
@@ -2092,12 +2105,12 @@ mod sdf_placement_tests {
             );
             for ((before, after), index) in unspaced.iter().zip(&spaced).zip(indices) {
                 assert!(
-                    (after.position[0] - before.position[0] - index as f32 * 1.5).abs() < 0.001
-                        && after.position[1] == before.position[1],
+                    (after.position()[0] - before.position()[0] - index as f32 * 1.5).abs() < 0.001
+                        && after.position()[1] == before.position()[1],
                     "{lane}: glyph {index} of the line moves {index} × 1.5 px right: from {:?} \
                      to {:?}",
-                    before.position,
-                    after.position
+                    before.position(),
+                    after.position()
                 );
             }
         }
@@ -2181,10 +2194,10 @@ mod sdf_placement_tests {
                 tracked.position[1] + pen[1] - bounds.top * tracked.font_size,
             ];
             assert!(
-                (glyph.position[0] - want[0]).abs() < 0.05
-                    && (glyph.position[1] - want[1]).abs() < 0.05,
+                (glyph.position()[0] - want[0]).abs() < 0.05
+                    && (glyph.position()[1] - want[1]).abs() < 0.05,
                 "tracked SDF glyph corner {:?} diverged from tracked raster pen {want:?}",
-                glyph.position
+                glyph.position()
             );
         }
     }
@@ -2241,9 +2254,9 @@ mod cache_animation_tests {
             );
             for inst in &compositor.state.text.scaled_text_buffer {
                 assert!(
-                    (inst.color[3] - opacity).abs() < 1e-5,
+                    (inst.color()[3] - opacity).abs() < 1e-5,
                     "step {step}: expected alpha {opacity}, got {}",
-                    inst.color[3]
+                    inst.color()[3]
                 );
             }
         }
@@ -2334,11 +2347,11 @@ mod cache_animation_tests {
             );
             for inst in &compositor.state.text.scaled_text_buffer {
                 assert!(
-                    inst.position[1] + inst.size[1] > clip[1]
-                        && inst.position[1] < clip[1] + clip[3],
+                    inst.position()[1] + inst.size()[1] > clip[1]
+                        && inst.position()[1] < clip[1] + clip[3],
                     "culled run emitted out-of-clip glyph at y={}..{}",
-                    inst.position[1],
-                    inst.position[1] + inst.size[1]
+                    inst.position()[1],
+                    inst.position()[1] + inst.size()[1]
                 );
             }
         }

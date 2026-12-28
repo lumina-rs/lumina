@@ -387,6 +387,24 @@ impl Compositor {
     /// Returns a mutable reference to the internal [`GlyphAtlas`](crate::text::GlyphAtlas)
     /// when this compositor owns its atlas exclusively.
     ///
+    /// Returns a reference to the internal glyph atlas when this compositor
+    /// owns it exclusively.
+    ///
+    /// Returns `None` when text is disabled or shared via
+    /// [`SharedGpuResources`](crate::compositor::SharedGpuResources).
+    ///
+    /// Requires the `text` feature.
+    #[cfg(feature = "text")]
+    pub fn glyph_atlas(&self) -> Option<&crate::text::GlyphAtlas> {
+        self.resources
+            .as_ref()
+            .and_then(|r| r.text.glyph_atlas.as_ref())
+            .and_then(|slot| slot.as_owned())
+    }
+
+    /// Returns a mutable reference to the internal glyph atlas when this
+    /// compositor owns it exclusively.
+    ///
     /// Returns `None` when text is disabled or when this compositor shares an
     /// atlas through [`SharedGpuResources`](crate::compositor::SharedGpuResources)
     /// (in which case use
@@ -399,6 +417,22 @@ impl Compositor {
             .as_mut()
             .and_then(|r| r.text.glyph_atlas.as_mut())
             .and_then(|slot| slot.as_owned_mut())
+    }
+
+    /// Returns a reference to the internal SDF glyph atlas when scalable text
+    /// has initialized it and this compositor owns it exclusively.
+    ///
+    /// Returns `None` when scalable text has not been initialized yet or when
+    /// the atlas is shared via
+    /// [`SharedGpuResources`](crate::compositor::SharedGpuResources).
+    ///
+    /// Requires the `text-sdf` feature.
+    #[cfg(feature = "text-sdf")]
+    pub fn sdf_atlas(&self) -> Option<&crate::text::SdfAtlas> {
+        self.resources
+            .as_ref()
+            .and_then(|r| r.text.sdf_atlas.as_ref())
+            .and_then(|slot| slot.as_owned())
     }
 
     /// Returns a mutable reference to the internal RGBA color glyph atlas when
@@ -664,7 +698,28 @@ impl Compositor {
         self.state
             .fidelity
             .note_dropped(crate::compositor::Dropped::TableFull, dropped);
-        resources.text.end_render_call(&mut self.state.fidelity);
+        let queue = self.state.stored_queue.as_deref();
+        if resources
+            .text
+            .end_render_call(queue, &mut self.state.fidelity)
+        {
+            if let Some(text) = &mut resources.text_pipeline {
+                text.clear_bind_group_cache();
+            }
+            if let Some(styled) = &mut resources.styled_text_pipeline {
+                styled.clear_bind_group_cache();
+            }
+            if let Some(color_text) = &mut resources.color_text_pipeline {
+                color_text.clear_bind_group_cache();
+            }
+            if let Some(vibrant) = &mut resources.vibrant_text_pipeline {
+                vibrant.clear_bind_group_cache();
+            }
+            #[cfg(feature = "text-sdf")]
+            if let Some(sdf) = &mut resources.text.sdf_text_pipeline {
+                sdf.clear_bind_group_cache();
+            }
+        }
         self.tick_idle_blur_pool();
         self.tick_idle_aux_targets();
     }

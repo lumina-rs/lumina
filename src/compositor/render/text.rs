@@ -19,25 +19,17 @@ pub(crate) fn scale_plain_glyph(
     text_scale: f32,
     origin: [f32; 2],
 ) -> TextInstance {
-    TextInstance {
-        position: [
-            origin[0] + (inst.position[0] - origin[0]) * text_scale,
-            origin[1] + (inst.position[1] - origin[1]) * text_scale,
-        ],
-        size: [inst.size[0] * text_scale, inst.size[1] * text_scale],
-        uv: inst.uv,
-        color: inst.color,
-        transform: inst.transform,
-        origin: [
-            inst.origin[0] * text_scale,
-            inst.origin[1] * text_scale,
-            inst.origin[2],
-            inst.origin[3],
-        ],
-        z_index: inst.z_index,
-        clip_rect: inst.clip_rect,
-        paper: inst.paper,
-    }
+    let mut out = *inst;
+    let pos = inst.position();
+    let size = inst.size();
+    let orig = inst.origin();
+    out.set_position([
+        origin[0] + (pos[0] - origin[0]) * text_scale,
+        origin[1] + (pos[1] - origin[1]) * text_scale,
+    ]);
+    out.set_size([size[0] * text_scale, size[1] * text_scale]);
+    out.set_origin_xy([orig[0] * text_scale, orig[1] * text_scale]);
+    out
 }
 
 /// Scales an SDF glyph instance's position and size relative to a text
@@ -57,14 +49,14 @@ pub(crate) fn scale_sdf_glyph(
     origin: [f32; 2],
 ) -> crate::backend::buffers::SdfTextInstance {
     let mut out = *inst;
-    out.position = [
-        origin[0] + (inst.position[0] - origin[0]) * text_scale,
-        origin[1] + (inst.position[1] - origin[1]) * text_scale,
-    ];
-    out.size = [inst.size[0] * text_scale, inst.size[1] * text_scale];
-    out.origin[0] *= text_scale;
-    out.origin[1] *= text_scale;
-    out.origin[2] *= text_scale; // screen_px_range
+    let pos = inst.position();
+    let size = inst.size();
+    out.set_position([
+        origin[0] + (pos[0] - origin[0]) * text_scale,
+        origin[1] + (pos[1] - origin[1]) * text_scale,
+    ]);
+    out.set_size([size[0] * text_scale, size[1] * text_scale]);
+    out.scale_origin_and_range(text_scale);
     out
 }
 
@@ -76,20 +68,17 @@ pub(crate) fn scale_styled_glyph(
     text_scale: f32,
     origin: [f32; 2],
 ) -> StyledTextInstance {
-    StyledTextInstance {
-        position: [
-            origin[0] + (inst.position[0] - origin[0]) * text_scale,
-            origin[1] + (inst.position[1] - origin[1]) * text_scale,
-        ],
-        size: [inst.size[0] * text_scale, inst.size[1] * text_scale],
-        origin: [
-            inst.origin[0] * text_scale,
-            inst.origin[1] * text_scale,
-            inst.origin[2],
-            inst.origin[3],
-        ],
-        ..*inst
-    }
+    let mut out = *inst;
+    let pos = inst.position();
+    let size = inst.size();
+    let orig = inst.origin();
+    out.set_position([
+        origin[0] + (pos[0] - origin[0]) * text_scale,
+        origin[1] + (pos[1] - origin[1]) * text_scale,
+    ]);
+    out.set_size([size[0] * text_scale, size[1] * text_scale]);
+    out.set_origin_xy([orig[0] * text_scale, orig[1] * text_scale]);
+    out
 }
 
 /// Rotates a plain glyph instance rigidly by `rotation` radians (clockwise in
@@ -100,18 +89,18 @@ pub(crate) fn scale_styled_glyph(
 /// about `pivot` without re-shaping or invalidating the text instance cache.
 #[inline]
 pub(crate) fn rotate_plain_glyph(inst: &mut TextInstance, rotation: f32, pivot: [f32; 2]) {
-    inst.transform[1] += rotation;
-    inst.origin[0] = pivot[0] - inst.position[0];
-    inst.origin[1] = pivot[1] - inst.position[1];
+    let pos = inst.position();
+    inst.add_rotation(rotation);
+    inst.set_origin_xy([pivot[0] - pos[0], pivot[1] - pos[1]]);
 }
 
 /// Rotates a styled glyph instance rigidly by `rotation` radians about `pivot`,
 /// mirroring [`rotate_plain_glyph`].
 #[inline]
 pub(crate) fn rotate_styled_glyph(inst: &mut StyledTextInstance, rotation: f32, pivot: [f32; 2]) {
-    inst.transform[1] += rotation;
-    inst.origin[0] = pivot[0] - inst.position[0];
-    inst.origin[1] = pivot[1] - inst.position[1];
+    let pos = inst.position();
+    inst.add_rotation(rotation);
+    inst.set_origin_xy([pivot[0] - pos[0], pivot[1] - pos[1]]);
 }
 
 /// Rotates an SDF glyph instance rigidly by `rotation` radians about `pivot`,
@@ -123,9 +112,9 @@ pub(crate) fn rotate_sdf_glyph(
     rotation: f32,
     pivot: [f32; 2],
 ) {
-    inst.transform[1] += rotation;
-    inst.origin[0] = pivot[0] - inst.position[0];
-    inst.origin[1] = pivot[1] - inst.position[1];
+    let pos = inst.position();
+    inst.add_rotation(rotation);
+    inst.set_origin_xy([pivot[0] - pos[0], pivot[1] - pos[1]]);
 }
 
 #[cfg(test)]
@@ -142,9 +131,9 @@ mod tests {
             4.0,
         );
         let result = scale_sdf_glyph(&inst, 2.0, [80.0, 190.0]);
-        assert_eq!(result.position, [120.0, 210.0]);
-        assert_eq!(result.size, [20.0, 28.0]);
-        assert_eq!(result.origin[2], 8.0, "edges stay a pixel wide");
+        assert_eq!(result.position(), [120.0, 210.0]);
+        assert_eq!(result.size(), [20.0, 28.0]);
+        assert_eq!(result.screen_px_range(), 8.0, "edges stay a pixel wide");
     }
 
     // ======================================================================
@@ -164,18 +153,18 @@ mod tests {
 
         // Offset from origin: (20, 10) → scaled: (40, 20)
         assert!(
-            (result.position[0] - 120.0).abs() < 0.001,
+            (result.position()[0] - 120.0).abs() < 0.001,
             "x={}",
-            result.position[0]
+            result.position()[0]
         );
         assert!(
-            (result.position[1] - 210.0).abs() < 0.001,
+            (result.position()[1] - 210.0).abs() < 0.001,
             "y={}",
-            result.position[1]
+            result.position()[1]
         );
         // Size doubled
-        assert!((result.size[0] - 20.0).abs() < 0.001);
-        assert!((result.size[1] - 28.0).abs() < 0.001);
+        assert!((result.size()[0] - 20.0).abs() < 0.001);
+        assert!((result.size()[1] - 28.0).abs() < 0.001);
     }
 
     #[test]
@@ -188,11 +177,11 @@ mod tests {
         );
         // Glyph is exactly at the origin — offset is zero
         let result = scale_plain_glyph(&inst, 3.0, [50.0, 50.0]);
-        assert!((result.position[0] - 50.0).abs() < 0.001);
-        assert!((result.position[1] - 50.0).abs() < 0.001);
+        assert!((result.position()[0] - 50.0).abs() < 0.001);
+        assert!((result.position()[1] - 50.0).abs() < 0.001);
         // Size still scales
-        assert!((result.size[0] - 24.0).abs() < 0.001);
-        assert!((result.size[1] - 36.0).abs() < 0.001);
+        assert!((result.size()[0] - 24.0).abs() < 0.001);
+        assert!((result.size()[1] - 36.0).abs() < 0.001);
     }
 
     #[test]
@@ -204,10 +193,10 @@ mod tests {
             [1.0, 1.0, 1.0, 1.0],
         );
         let result = scale_plain_glyph(&inst, 1.0, [0.0, 0.0]);
-        assert_eq!(result.position, inst.position);
-        assert_eq!(result.size, inst.size);
-        assert_eq!(result.uv, inst.uv);
-        assert_eq!(result.color, inst.color);
+        assert_eq!(result.position(), inst.position());
+        assert_eq!(result.size(), inst.size());
+        assert_eq!(result.uv(), inst.uv());
+        assert_eq!(result.color(), inst.color());
     }
 
     #[test]
@@ -217,32 +206,36 @@ mod tests {
             [10.0, 14.0],
             [0.1, 0.2, 0.3, 0.4],
             [0.5, 0.6, 0.7, 0.8],
-        );
+        )
+        .with_page(2);
         let result = scale_plain_glyph(&inst, 2.5, [0.0, 0.0]);
-        assert_eq!(result.uv, [0.1, 0.2, 0.3, 0.4]);
-        assert_eq!(result.color, [0.5, 0.6, 0.7, 0.8]);
+        assert_eq!(result.uv(), [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(result.color(), [0.5, 0.6, 0.7, 0.8]);
+        assert_eq!(result.page(), 2);
     }
 
     #[test]
     fn scale_styled_glyph_scales_offset_from_origin() {
-        let mut inst = StyledTextInstance::with_transform(
+        let inst = StyledTextInstance::with_transform(
             [110.0, 210.0],
             [12.0, 16.0],
             [0.0; 4],
             [0.0; 4],
             [3.0, 5.0],
-        );
-        inst.style = 9;
+        )
+        .with_style(9)
+        .with_page(1);
         let origin = [100.0, 200.0];
         let result = scale_styled_glyph(&inst, 2.0, origin);
 
         // Offset (10, 10) → (20, 20)
-        assert!((result.position[0] - 120.0).abs() < 0.001);
-        assert!((result.position[1] - 220.0).abs() < 0.001);
-        assert!((result.size[0] - 24.0).abs() < 0.001);
-        assert!((result.size[1] - 32.0).abs() < 0.001);
-        assert_eq!([result.origin[0], result.origin[1]], [6.0, 10.0]);
-        assert_eq!(result.style, 9, "its appearance is its row's");
+        assert!((result.position()[0] - 120.0).abs() < 0.001);
+        assert!((result.position()[1] - 220.0).abs() < 0.001);
+        assert!((result.size()[0] - 24.0).abs() < 0.001);
+        assert!((result.size()[1] - 32.0).abs() < 0.001);
+        assert_eq!(result.origin(), [6.0, 10.0]);
+        assert_eq!(result.style(), 9, "its appearance is its row's");
+        assert_eq!(result.page(), 1);
     }
 
     #[test]
@@ -255,9 +248,9 @@ mod tests {
         );
         let angle = std::f32::consts::FRAC_PI_2;
         rotate_plain_glyph(&mut inst, angle, [100.0, 200.0]);
-        assert!((inst.transform[1] - angle).abs() < 1e-6);
+        assert!((inst.transform()[1] - angle).abs() < 1e-6);
         // Shader evaluates: position + rot * (corner*size - origin) + origin.
         // For corner (0, 0): position + rot * (-origin) + origin = pivot + rot * (position - pivot).
-        assert_eq!([inst.origin[0], inst.origin[1]], [-40.0, -10.0]);
+        assert_eq!(inst.origin(), [-40.0, -10.0]);
     }
 }

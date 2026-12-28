@@ -92,7 +92,7 @@ pub(super) fn build_plain_instance(
     color: [f32; 4],
 ) -> TextInstance {
     if transform.is_identity() {
-        return TextInstance::new(quad.position, quad.size, quad.uv, color);
+        return TextInstance::new(quad.position, quad.size, quad.uv, color).with_page(quad.page);
     }
 
     let (scale_x, scale_y) = transform.scale;
@@ -114,6 +114,7 @@ pub(super) fn build_plain_instance(
         [transform.skew, transform.rotation, 1.0, 1.0],
         pivot,
     )
+    .with_page(quad.page)
 }
 
 impl TextRenderer {
@@ -496,15 +497,16 @@ impl TextRenderer {
                                 Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                             };
 
-                            let mut instance = StyledTextInstance::with_transform(
+                            let instance = StyledTextInstance::with_transform(
                                 [expanded_x, expanded_y],
                                 [expanded_w, expanded_h],
                                 [expanded_u0, expanded_v0, expanded_u1, expanded_v1],
                                 [transform.skew, transform.rotation, 1.0, 1.0],
                                 pivot,
-                            );
-                            instance.glyph_uv_bounds = uv;
-                            instance.style = if has_spans { metadata as u32 } else { 0 };
+                            )
+                            .with_glyph_uv_bounds(uv)
+                            .with_style(if has_spans { metadata as u32 } else { 0 })
+                            .with_page(quad.page);
                             instances.push(instance);
                         }
                     }

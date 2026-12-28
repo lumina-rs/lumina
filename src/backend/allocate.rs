@@ -367,27 +367,34 @@ pub(crate) fn instance_buffer<T>(
     (buffer, held)
 }
 
-/// Creates a glyph atlas texture: square, `side` texels wide, cut to the
-/// device's longest side.
+/// Creates a paged glyph atlas texture array: `layers` square pages, each
+/// `side` texels wide, clamped to the device's 2D texture and array-layer limits.
 ///
-/// An atlas is sized within the device when it is made, and grows only to
-/// that size (`text::atlas::atlas_extent`), so the cut never changes a side
-/// it asks for; it makes the call total, as a growth refused after the packer
-/// grew could not be undone.
+/// Sets `texture_binding_view_dimension: Some(TextureViewDimension::D2Array)` so
+/// OpenGL/GLES allocates a `GL_TEXTURE_2D_ARRAY` even when `layers == 1`, keeping
+/// every backend compatible with the `texture_2d_array<f32>` text shaders.
+///
+/// An atlas is sized within the device when it is made, and grows only within
+/// those bounds (`text::atlas::atlas_extent` / `atlas_max_pages`), so the clamp
+/// never alters a valid request; it makes the call total, as a refused resize
+/// after the packer grew could not be undone.
 #[cfg(feature = "text")]
 pub(crate) fn atlas_texture(
     device: &wgpu::Device,
     label: &str,
     side: u32,
+    layers: u32,
     format: wgpu::TextureFormat,
 ) -> wgpu::Texture {
-    let side = side.clamp(1, max_texture_side(device));
+    let limits = device.limits();
+    let side = side.clamp(1, limits.max_texture_dimension_2d);
+    let layers = layers.clamp(1, limits.max_texture_array_layers);
     let desc = wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width: side,
             height: side,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -397,7 +404,7 @@ pub(crate) fn atlas_texture(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-        texture_binding_view_dimension: None,
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
     };
     let tex = device.create_texture(&desc);
     record_texture(&desc);

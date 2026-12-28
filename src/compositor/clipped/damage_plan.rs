@@ -1644,9 +1644,9 @@ impl Compositor {
                                 plain_glyph_painted_item(
                                     inst, atlas_gen, viewport, debug_mode, None,
                                 ),
-                                inst.position,
-                                inst.size,
-                                inst.clip_rect,
+                                inst.position(),
+                                inst.size(),
+                                inst.clip_rect(),
                                 viewport,
                                 None,
                                 glyphs.plane_3d,
@@ -1667,9 +1667,9 @@ impl Compositor {
                                     debug_mode,
                                     None,
                                 ),
-                                inst.position,
-                                inst.size,
-                                inst.clip_rect,
+                                inst.position(),
+                                inst.size(),
+                                inst.clip_rect(),
                                 viewport,
                                 None,
                                 glyphs.plane_3d,
@@ -1691,9 +1691,9 @@ impl Compositor {
                                     debug_mode,
                                     None,
                                 ),
-                                inst.position,
-                                inst.size,
-                                inst.clip_rect,
+                                inst.position(),
+                                inst.size(),
+                                inst.clip_rect(),
                                 viewport,
                                 None,
                                 glyphs.plane_3d,
@@ -1716,9 +1716,9 @@ impl Compositor {
                                     debug_mode,
                                     None,
                                 ),
-                                inst.position,
-                                inst.size,
-                                inst.clip_rect,
+                                inst.position(),
+                                inst.size(),
+                                inst.clip_rect(),
                                 viewport,
                                 None,
                                 glyphs.plane_3d,
@@ -1737,9 +1737,9 @@ impl Compositor {
                                 vibrant_glyph_painted_item(
                                     inst, config, atlas_gen, viewport, debug_mode, None,
                                 ),
-                                inst.position,
-                                inst.size,
-                                inst.clip_rect,
+                                inst.position(),
+                                inst.size(),
+                                inst.clip_rect(),
                                 viewport,
                                 None,
                                 plane_3d,
@@ -1797,9 +1797,9 @@ impl Compositor {
                             .min(self.state.text.scaled_text_buffer.len());
                         for inst in &self.state.text.scaled_text_buffer[start..end] {
                             let mut shifted = *inst;
-                            shifted.position[0] -= origin[0];
-                            shifted.position[1] -= origin[1];
-                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
+                            shifted.translate([-origin[0], -origin[1]]);
+                            shifted
+                                .set_clip_rect(shift_clip_rect_to_rtt(shifted.clip_rect(), origin));
                             let mut item = plain_glyph_painted_item(
                                 &shifted, atlas_gen, viewport, debug_mode, None,
                             );
@@ -1818,9 +1818,9 @@ impl Compositor {
                             .min(self.state.text.scaled_color_text_buffer.len());
                         for inst in &self.state.text.scaled_color_text_buffer[start..end] {
                             let mut shifted = *inst;
-                            shifted.position[0] -= origin[0];
-                            shifted.position[1] -= origin[1];
-                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
+                            shifted.translate([-origin[0], -origin[1]]);
+                            shifted
+                                .set_clip_rect(shift_clip_rect_to_rtt(shifted.clip_rect(), origin));
                             let mut item = color_glyph_painted_item(
                                 &shifted,
                                 color_atlas_gen,
@@ -1843,9 +1843,9 @@ impl Compositor {
                             .min(self.state.text.scaled_styled_text_buffer.len());
                         for inst in &self.state.text.scaled_styled_text_buffer[start..end] {
                             let mut shifted = *inst;
-                            shifted.position[0] -= origin[0];
-                            shifted.position[1] -= origin[1];
-                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
+                            shifted.translate([-origin[0], -origin[1]]);
+                            shifted
+                                .set_clip_rect(shift_clip_rect_to_rtt(shifted.clip_rect(), origin));
                             let mut item = styled_glyph_painted_item(
                                 &shifted,
                                 glyph_styles,
@@ -1870,9 +1870,10 @@ impl Compositor {
                             .min(self.state.text.scaled_sdf_text_buffer.len());
                         for inst in &self.state.text.scaled_sdf_text_buffer[start..end] {
                             let mut shifted = *inst;
-                            shifted.position[0] -= origin[0];
-                            shifted.position[1] -= origin[1];
-                            shifted.clip_rect = shift_clip_rect_to_rtt(shifted.clip_rect, origin);
+                            let pos = shifted.position();
+                            shifted.set_position([pos[0] - origin[0], pos[1] - origin[1]]);
+                            shifted
+                                .set_clip_rect(shift_clip_rect_to_rtt(shifted.clip_rect(), origin));
                             let mut item = sdf_glyph_painted_item(
                                 &shifted,
                                 glyph_styles,

@@ -32,7 +32,7 @@
 //! so it is rasterized once, not for every place and frame it is missing
 //! from.
 
-use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
+use super::shelf_packer::{AtlasRows, Full, PagedShelfPacker};
 
 /// Opaque identifier for a loaded font face inside Lumina's font collection.
 ///
@@ -253,7 +253,8 @@ impl GlyphKey {
     }
 }
 
-/// Where a glyph sits in an atlas, in texels.
+/// Where a glyph sits in an atlas, in texels (and which texture array page
+/// holds it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GlyphLocation {
@@ -265,6 +266,8 @@ pub struct GlyphLocation {
     pub width: u32,
     /// Height
     pub height: u32,
+    /// Zero-based `texture_2d_array` page (layer) holding this glyph.
+    pub page: u32,
 }
 
 impl GlyphLocation {
@@ -275,6 +278,7 @@ impl GlyphLocation {
             y: 0,
             width: 0,
             height: 0,
+            page: 0,
         }
     }
 
@@ -337,21 +341,25 @@ pub(super) struct Bearing {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct AtlasStats {
-    /// Current atlas size in pixels (width = height).
+    /// Current atlas page side length in pixels (width = height).
     pub current_size: u32,
-    /// Maximum atlas size for auto-growth.
+    /// Maximum atlas page side length for auto-growth.
     pub max_size: u32,
-    /// Number of cached glyphs.
+    /// Current number of active `texture_2d_array` pages (`1..=max_pages`).
+    pub page_count: u32,
+    /// Maximum number of pages this atlas may allocate.
+    pub max_pages: u32,
+    /// Number of cached glyphs across all pages.
     pub glyph_count: usize,
-    /// Number of shelves in use.
+    /// Number of shelves in use across all pages.
     pub shelf_count: usize,
-    /// Fill percentage (0.0–100.0).
+    /// Fill percentage across all active pages (0.0–100.0).
     pub fill_percentage: f32,
-    /// Number of times the atlas has grown.
+    /// Number of times the atlas has grown (page 0 doublings + spill page allocations).
     pub growth_events: u32,
     /// Number of shelf eviction events.
     pub eviction_events: u32,
-    /// Generation counter — increments whenever an eviction frees glyphs.
+    /// Generation counter — increments whenever an eviction or idle page drop frees glyphs.
     pub generation: u64,
     /// Total number of shelves evicted over the atlas lifetime.
     pub shelves_evicted_total: u64,
@@ -408,51 +416,72 @@ pub(crate) fn grown_size(size: u32, max_size: u32) -> u32 {
     size.saturating_mul(2).min(max_size)
 }
 
-/// Replaces `texture` with one `side` texels square holding the same texels at
-/// the same positions, when the packer grew past it.
+/// Clamps a requested page count into `1..=device_max_layers`.
+pub(crate) fn atlas_max_pages(max_pages: u32, device_max_layers: u32) -> u32 {
+    max_pages.clamp(1, device_max_layers.max(1))
+}
+
+/// Creates a `D2Array` view spanning every layer of an atlas `texture`.
+pub(crate) fn atlas_texture_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        base_array_layer: 0,
+        array_layer_count: Some(texture.depth_or_array_layers()),
+        ..Default::default()
+    })
+}
+
+/// Replaces `texture` with one `side × side × layers` holding every live
+/// layer's texels at the same coordinates, whenever either `side` or `layers`
+/// changed (page 0 growth, spill-page allocation, or idle spill-page compaction).
 ///
-/// The copy is submitted at once, after the writes already queued to the old
-/// texture, so it carries every glyph placed so far.
-pub(crate) fn grow_texture(
+/// The copy is submitted at once, after any writes already queued to the old
+/// texture, so it carries every glyph placed so far with zero re-rasterization.
+pub(crate) fn resize_atlas_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     side: u32,
-    create: impl FnOnce(&wgpu::Device, u32) -> wgpu::Texture,
+    layers: u32,
+    create: impl FnOnce(&wgpu::Device, u32, u32) -> wgpu::Texture,
 ) -> Option<wgpu::Texture> {
-    let old = texture.width();
-    if old == side {
+    let old_side = texture.width();
+    let old_layers = texture.depth_or_array_layers();
+    if old_side == side && old_layers == layers {
         return None;
     }
-    let grown = create(device, side);
+    let resized = create(device, side, layers);
+    let copy_side = old_side.min(side);
+    let copy_layers = old_layers.min(layers);
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Glyph Atlas Growth Copy"),
+        label: Some("Glyph Atlas Resize Copy"),
     });
     encoder.copy_texture_to_texture(
         texture.as_image_copy(),
-        grown.as_image_copy(),
+        resized.as_image_copy(),
         wgpu::Extent3d {
-            width: old,
-            height: old,
-            depth_or_array_layers: 1,
+            width: copy_side,
+            height: copy_side,
+            depth_or_array_layers: copy_layers,
         },
     );
     queue.submit(std::iter::once(encoder.finish()));
-    Some(grown)
+    Some(resized)
 }
 
-/// Writes zeros over `rows` of a square atlas `texture` with `bytes_per_texel`
-/// bytes a texel: what an evicted shelf held, so that whatever lands there next
-/// pads onto blank texels.
+/// Writes zeros over `rows` on array layer `page` of a square atlas `texture`
+/// with `bytes_per_texel` bytes a texel: what an evicted shelf held, so that
+/// whatever lands there next pads onto blank texels.
 pub(crate) fn clear_rows(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
+    page: u32,
     rows: std::ops::Range<u32>,
     bytes_per_texel: u32,
 ) {
     let width = texture.width();
     let height = rows.end.saturating_sub(rows.start);
-    if height == 0 {
+    if height == 0 || page >= texture.depth_or_array_layers() {
         return;
     }
     let bytes_per_row = width * bytes_per_texel;
@@ -463,7 +492,7 @@ pub(crate) fn clear_rows(
             origin: wgpu::Origin3d {
                 x: 0,
                 y: rows.start,
-                z: 0,
+                z: page,
             },
             aspect: wgpu::TextureAspect::All,
         },
@@ -481,16 +510,17 @@ pub(crate) fn clear_rows(
     );
 }
 
-/// Writes zeros over `rect` of an atlas `texture` with `bytes_per_texel` bytes
-/// per texel: what an individual glyph reclaimed from a pinned shelf held, so
-/// its replacement pads onto blank texels without touching live neighbours.
+/// Writes zeros over `rect` (on layer `rect.page`) of an atlas `texture` with
+/// `bytes_per_texel` bytes per texel: what an individual glyph reclaimed from
+/// a pinned shelf held, so its replacement pads onto blank texels without
+/// touching live neighbours.
 pub(crate) fn clear_rect(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     rect: GlyphLocation,
     bytes_per_texel: u32,
 ) {
-    if rect.is_empty() {
+    if rect.is_empty() || rect.page >= texture.depth_or_array_layers() {
         return;
     }
     let bytes_per_row = rect.width * bytes_per_texel;
@@ -501,7 +531,7 @@ pub(crate) fn clear_rect(
             origin: wgpu::Origin3d {
                 x: rect.x,
                 y: rect.y,
-                z: 0,
+                z: rect.page,
             },
             aspect: wgpu::TextureAspect::All,
         },
@@ -519,41 +549,55 @@ pub(crate) fn clear_rect(
     );
 }
 
-/// Glyph atlas for caching rasterized glyphs on the GPU.
+/// Multi-page glyph atlas for caching rasterized glyphs on the GPU.
 ///
-/// Grows automatically and evicts glyphs not used by the active frame.
+/// Backed by a `texture_2d_array<f32>` (`R8Unorm`): page 0 grows automatically
+/// up to `max_size`, then spills up to `max_pages` (default 4, 64 MiB cap)
+/// when hot shelves fill page 0, and releases idle trailing spill pages after
+/// 300 idle frames.
 ///
 /// # Monitoring
 ///
-/// Use [`fill_percentage()`](Self::fill_percentage) and [`stats()`](Self::stats) to
-/// monitor atlas health.
+/// Use [`fill_percentage()`](Self::fill_percentage), [`page_count()`](Self::page_count),
+/// and [`stats()`](Self::stats) to monitor atlas health.
 pub struct GlyphAtlas {
-    /// Kept to replace the texture when the atlas grows mid-frame.
+    /// Kept to replace the texture when the atlas grows, spills, or compacts.
     device: wgpu::Device,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
-    packer: ShelfPacker<GlyphKey, Bearing>,
+    packer: PagedShelfPacker<GlyphKey, Bearing>,
 }
 
 impl GlyphAtlas {
-    /// Default initial atlas size (1024×1024 = 1MB for R8).
+    /// Default initial atlas page size (1024×1024 = 1 MiB for R8).
     pub const DEFAULT_SIZE: u32 = 1024;
 
-    /// Default maximum atlas size for auto-growth: the portable texture
-    /// limit (4096×4096 = 16MB for R8).
+    /// Default maximum atlas page size for auto-growth: the portable texture
+    /// limit (4096×4096 = 16 MiB per page for R8).
     pub const DEFAULT_MAX_SIZE: u32 = crate::backend::PORTABLE_TEXTURE_LIMIT;
+
+    /// Default maximum number of array pages (4 × 4096×4096 R8 = 64 MiB cap).
+    pub const DEFAULT_MAX_PAGES: u32 = 4;
 
     /// Texels between glyphs: bilinear sampling at a glyph's edge reads one
     /// texel beyond it.
     const PADDING: u32 = 1;
 
-    /// Creates a new glyph atlas with the given initial and maximum sizes.
+    /// Creates a new glyph atlas with the given initial and maximum page sizes
+    /// and [`DEFAULT_MAX_PAGES`](Self::DEFAULT_MAX_PAGES) maximum pages.
     ///
-    /// The atlas starts at `size` and automatically doubles when full,
-    /// up to `max_size`. Both are clamped to the device's 2D texture limit,
-    /// and a `max_size` below `size` means no growth.
+    /// Page 0 starts at `size` and automatically doubles when full up to
+    /// `max_size`, then spills to additional array layers up to `max_pages`.
+    /// Extents and layer count are clamped to the device's limits.
     pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
-        let limit = device.limits().max_texture_dimension_2d;
+        Self::with_max_pages(device, size, max_size, Self::DEFAULT_MAX_PAGES)
+    }
+
+    /// Creates a new glyph atlas with an explicit page cap `max_pages` (clamped
+    /// to `1..=device.limits().max_texture_array_layers`).
+    pub fn with_max_pages(device: &wgpu::Device, size: u32, max_size: u32, max_pages: u32) -> Self {
+        let limits = device.limits();
+        let limit = limits.max_texture_dimension_2d;
         if size.max(max_size) > limit {
             tracing::warn!(
                 size,
@@ -562,53 +606,81 @@ impl GlyphAtlas {
                 "Glyph atlas request exceeds the device's texture limit; clamping"
             );
         }
+        let max_layers = limits.max_texture_array_layers;
+        if max_pages > max_layers {
+            tracing::warn!(
+                max_pages,
+                max_layers,
+                "Glyph atlas max_pages exceeds device max_texture_array_layers; clamping"
+            );
+        }
         let (size, max_size) = atlas_extent(size, max_size, limit);
-        tracing::info!(size, max_size, "Creating glyph atlas");
-        let texture = Self::create_texture(device, size);
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let max_pages = atlas_max_pages(max_pages, max_layers);
+        tracing::info!(size, max_size, max_pages, "Creating glyph atlas");
+        let texture = Self::create_texture(device, size, 1);
+        let texture_view = atlas_texture_view(&texture);
 
         Self {
             device: device.clone(),
             texture,
             texture_view,
-            packer: ShelfPacker::new(size, max_size, Self::PADDING),
+            packer: PagedShelfPacker::new(size, max_size, Self::PADDING, max_pages),
         }
     }
 
-    /// Creates a new glyph atlas with default initial and max sizes.
+    /// Creates a new glyph atlas with default initial size, max size, and max pages.
     pub fn with_default_size(device: &wgpu::Device) -> Self {
         Self::new(device, Self::DEFAULT_SIZE, Self::DEFAULT_MAX_SIZE)
     }
 
-    /// Creates the GPU texture for the atlas.
-    fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+    /// Creates the GPU `texture_2d_array` for the atlas.
+    fn create_texture(device: &wgpu::Device, size: u32, layers: u32) -> wgpu::Texture {
         crate::backend::allocate::atlas_texture(
             device,
             "Glyph Atlas Texture",
             size,
+            layers,
             wgpu::TextureFormat::R8Unorm,
         )
     }
 
-    /// Returns the maximum atlas size.
+    /// Returns the maximum atlas page size.
     #[inline]
     pub fn max_size(&self) -> u32 {
         self.packer.max_side()
     }
 
-    /// Returns the atlas texture view.
+    /// Returns the current number of active `texture_2d_array` pages (`>= 1`).
+    #[inline]
+    pub fn page_count(&self) -> u32 {
+        self.packer.page_count()
+    }
+
+    /// Returns the configured maximum number of `texture_2d_array` pages.
+    #[inline]
+    pub fn max_pages(&self) -> u32 {
+        self.packer.max_pages()
+    }
+
+    /// Returns the atlas `D2Array` texture view.
     ///
-    /// Growth replaces the texture, so take the view when binding it, not
-    /// before the frame's text is prepared.
+    /// Growth, spilling, and compaction replace the texture, so take the view
+    /// when binding it, not before the frame's text is prepared.
     #[inline]
     pub fn texture_view(&self) -> &wgpu::TextureView {
         &self.texture_view
     }
 
-    /// Returns the atlas size.
+    /// Returns the current atlas page side length in texels.
     #[inline]
     pub fn size(&self) -> u32 {
         self.texture.width()
+    }
+
+    /// Returns the number of array layers currently allocated on the GPU texture.
+    #[inline]
+    pub fn gpu_page_count(&self) -> u32 {
+        self.texture.depth_or_array_layers()
     }
 
     /// Returns the generation counter.
@@ -646,15 +718,42 @@ impl GlyphAtlas {
         self.packer.keep(rows);
     }
 
-    /// Ends the frame: glyphs it drew may be evicted from the next one on.
+    /// Ends the frame: glyphs it drew may be evicted from the next one on, and
+    /// trailing spill pages idle for 300+ frames are dropped from the packer.
     ///
-    /// Call once per frame, after its draws are recorded and before the next
-    /// frame's text is prepared — the frame's commands must be submitted
-    /// before anything of the next frame is inserted. The compositor calls it
-    /// at the end of each render call. Without it nothing is ever evicted: a
-    /// full atlas refuses glyphs instead.
+    /// Call [`compact`](Self::compact) (which the compositor calls
+    /// automatically at frame end) to shrink the backing GPU texture array
+    /// immediately after idle spill pages are released.
     pub fn end_frame(&mut self) {
         self.packer.end_frame();
+    }
+
+    /// Compacts the backing GPU `texture_2d_array` when trailing idle spill
+    /// pages were released by [`end_frame`](Self::end_frame), copying remaining
+    /// live layers intact and dropping the larger texture. Returns `true` if
+    /// the GPU texture was replaced.
+    pub fn compact(&mut self, queue: &wgpu::Queue) -> bool {
+        let target_side = self.packer.side();
+        let target_layers = self.packer.page_count();
+        if let Some(resized) = resize_atlas_texture(
+            &self.device,
+            queue,
+            &self.texture,
+            target_side,
+            target_layers,
+            Self::create_texture,
+        ) {
+            tracing::info!(
+                side = target_side,
+                pages = target_layers,
+                cached_glyphs = self.packer.len(),
+                "Compacted glyph atlas texture array"
+            );
+            self.texture_view = atlas_texture_view(&resized);
+            self.texture = resized;
+            return true;
+        }
+        false
     }
 
     /// Inserts a glyph rasterized at `placement` into the atlas.
@@ -662,14 +761,15 @@ impl GlyphAtlas {
     /// The glyph data should be grayscale (one byte per pixel), `placement`'s
     /// width by its height. A glyph already cached returns where it is.
     ///
-    /// When nothing fits, the atlas grows, and at its maximum evicts what the
-    /// current frame does not use.
+    /// When nothing fits, page 0 grows up to `max_size`, cold shelves are
+    /// reclaimed, spill pages allocate up to `max_pages`, and at the page cap
+    /// least-recently-used unpinned shelves are evicted across all pages.
     ///
     /// # Errors
     ///
     /// Returns [`AtlasError::Full`] when the glyphs the current frame uses fill
-    /// the atlas at its maximum size, or the glyph is larger than it. The atlas
-    /// [`refuses`](Self::refuses) the glyph from then on.
+    /// all pages at `max_size`, or the glyph alone is larger than `max_size`.
+    /// The atlas [`refuses`](Self::refuses) the glyph from then on.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -688,23 +788,25 @@ impl GlyphAtlas {
         } = placement;
         let bearing = Bearing { left, top };
         let placed = self.packer.insert(key, width, height, bearing);
-        if let Some(grown) = grow_texture(
+        if let Some(resized) = resize_atlas_texture(
             &self.device,
             queue,
             &self.texture,
             self.packer.side(),
+            self.packer.page_count(),
             Self::create_texture,
         ) {
             tracing::info!(
                 new_size = self.packer.side(),
+                pages = self.packer.page_count(),
                 cached_glyphs = self.packer.len(),
-                "Grew glyph atlas"
+                "Resized glyph atlas texture array"
             );
-            self.texture_view = grown.create_view(&wgpu::TextureViewDescriptor::default());
-            self.texture = grown;
+            self.texture_view = atlas_texture_view(&resized);
+            self.texture = resized;
         }
-        for rows in self.packer.take_freed_rows() {
-            clear_rows(queue, &self.texture, rows, 1);
+        for (page, rows) in self.packer.take_freed_rows() {
+            clear_rows(queue, &self.texture, page, rows, 1);
         }
         for rect in self.packer.take_freed_rects() {
             clear_rect(queue, &self.texture, rect, 1);
@@ -722,7 +824,7 @@ impl GlyphAtlas {
                     origin: wgpu::Origin3d {
                         x: location.x,
                         y: location.y,
-                        z: 0,
+                        z: location.page,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -754,11 +856,14 @@ impl GlyphAtlas {
         self.packer.len() == 0
     }
 
-    /// Returns `(texels covered by glyphs, texels in the atlas)`.
+    /// Returns `(texels covered by glyphs, total texels across active pages)`.
     #[inline]
     pub fn usage(&self) -> (u64, u64) {
         let side = u64::from(self.size());
-        (self.packer.texels_used(), side * side)
+        (
+            self.packer.texels_used(),
+            side * side * u64::from(self.page_count()),
+        )
     }
 
     /// Returns the atlas fill percentage (0.0 to 100.0).
@@ -824,6 +929,7 @@ mod tests {
             y: 128,
             width: 64,
             height: 32,
+            page: 0,
         };
         assert_eq!(location.uv(), [256.0, 128.0, 320.0, 160.0]);
     }
@@ -836,6 +942,7 @@ mod tests {
             y: 4,
             width: 5,
             height: 0,
+            page: 0,
         };
         assert!(line.is_empty());
     }
@@ -867,6 +974,18 @@ mod tests {
         assert_eq!(grown_size(2048, 3000), 3000);
         assert_eq!(grown_size(4096, 4096), 4096);
         assert_eq!(grown_size(u32::MAX, u32::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn default_max_pages_bounds_raster_atlas_memory() {
+        assert_eq!(GlyphAtlas::DEFAULT_MAX_PAGES, 4);
+        assert_eq!(atlas_max_pages(GlyphAtlas::DEFAULT_MAX_PAGES, 256), 4);
+        assert_eq!(atlas_max_pages(8, 2), 2);
+        assert_eq!(atlas_max_pages(0, 256), 1);
+        let max_bytes = u64::from(GlyphAtlas::DEFAULT_MAX_SIZE)
+            * u64::from(GlyphAtlas::DEFAULT_MAX_SIZE)
+            * u64::from(GlyphAtlas::DEFAULT_MAX_PAGES);
+        assert_eq!(max_bytes, 64 * 1024 * 1024);
     }
 }
 

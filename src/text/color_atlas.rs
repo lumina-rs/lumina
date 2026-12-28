@@ -25,9 +25,9 @@
 
 use super::atlas::{
     AtlasError, AtlasGlyph, AtlasStats, Bearing, GlyphKey, GlyphPlacement, atlas_extent,
-    clear_rect, clear_rows, grow_texture,
+    atlas_max_pages, atlas_texture_view, clear_rect, clear_rows, resize_atlas_texture,
 };
-use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
+use super::shelf_packer::{AtlasRows, Full, PagedShelfPacker};
 
 /// Bytes per texel in an `Rgba8UnormSrgb` texture.
 const BYTES_PER_TEXEL: u32 = 4;
@@ -113,36 +113,47 @@ pub(crate) fn srgb_premul_to_linear_premul_srgb(premul_rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// GPU texture atlas for caching RGBA color glyphs.
+/// Multi-page GPU texture atlas for caching RGBA color glyphs.
 ///
-/// Allocates its backing texture lazily on first insert and stores premultiplied RGBA texels.
+/// Allocates its backing `texture_2d_array<f32>` (`Rgba8UnormSrgb`) lazily on
+/// first insert and stores premultiplied linear-encoded RGBA texels.
 pub struct ColorGlyphAtlas {
-    /// Kept to allocate the texture lazily and replace it on mid-frame growth.
+    /// Kept to allocate the texture lazily and resize it on growth/spills/compaction.
     device: wgpu::Device,
-    /// Backing GPU texture and view, created lazily on the first non-empty insert.
+    /// Backing GPU texture array and `D2Array` view, created lazily on first insert.
     texture: Option<(wgpu::Texture, wgpu::TextureView)>,
-    packer: ShelfPacker<GlyphKey, Bearing>,
+    packer: PagedShelfPacker<GlyphKey, Bearing>,
 }
 
 impl ColorGlyphAtlas {
-    /// Default initial atlas size (512×512 = 1 MiB for RGBA8).
+    /// Default initial atlas page size (512×512 = 1 MiB for RGBA8).
     pub const DEFAULT_SIZE: u32 = 512;
 
-    /// Default maximum atlas size for auto-growth (2048×2048 = 16 MiB for RGBA8,
-    /// matching the mask atlas's 16 MiB memory ceiling at 4 bytes per texel).
+    /// Default maximum atlas page size for auto-growth (2048×2048 = 16 MiB per
+    /// page for RGBA8, matching the mask atlas's 16 MiB per-page ceiling).
     pub const DEFAULT_MAX_SIZE: u32 = 2048;
+
+    /// Default maximum number of array pages (4 × 2048×2048 RGBA8 = 64 MiB cap).
+    pub const DEFAULT_MAX_PAGES: u32 = 4;
 
     /// Texels between glyphs: bilinear sampling at a glyph's edge reads one
     /// texel beyond it.
     const PADDING: u32 = 1;
 
-    /// Creates a new color glyph atlas with the given initial and maximum sizes.
+    /// Creates a new color glyph atlas with the given initial and maximum page
+    /// sizes and [`DEFAULT_MAX_PAGES`](Self::DEFAULT_MAX_PAGES) maximum pages.
     ///
-    /// Both sizes are clamped to the device's 2D texture limit, and a `max_size`
-    /// below `size` disables growth. No GPU texture is allocated until the first
-    /// color glyph is inserted.
+    /// Extents and layer count are clamped to the device's limits. No GPU
+    /// texture is allocated until the first color glyph is inserted.
     pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
-        let limit = device.limits().max_texture_dimension_2d;
+        Self::with_max_pages(device, size, max_size, Self::DEFAULT_MAX_PAGES)
+    }
+
+    /// Creates a new color glyph atlas with an explicit page cap `max_pages`
+    /// (clamped to `1..=device.limits().max_texture_array_layers`).
+    pub fn with_max_pages(device: &wgpu::Device, size: u32, max_size: u32, max_pages: u32) -> Self {
+        let limits = device.limits();
+        let limit = limits.max_texture_dimension_2d;
         if size.max(max_size) > limit {
             tracing::warn!(
                 size,
@@ -151,40 +162,53 @@ impl ColorGlyphAtlas {
                 "Color glyph atlas request exceeds the device's texture limit; clamping"
             );
         }
+        let max_layers = limits.max_texture_array_layers;
+        if max_pages > max_layers {
+            tracing::warn!(
+                max_pages,
+                max_layers,
+                "Color glyph atlas max_pages exceeds device max_texture_array_layers; clamping"
+            );
+        }
         let (size, max_size) = atlas_extent(size, max_size, limit);
+        let max_pages = atlas_max_pages(max_pages, max_layers);
         Self {
             device: device.clone(),
             texture: None,
-            packer: ShelfPacker::new(size, max_size, Self::PADDING),
+            packer: PagedShelfPacker::new(size, max_size, Self::PADDING, max_pages),
         }
     }
 
-    /// Creates a new color glyph atlas with default initial and max sizes.
+    /// Creates a new color glyph atlas with default initial size, max size, and max pages.
     pub fn with_default_size(device: &wgpu::Device) -> Self {
         Self::new(device, Self::DEFAULT_SIZE, Self::DEFAULT_MAX_SIZE)
     }
 
-    fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+    fn create_texture(device: &wgpu::Device, size: u32, layers: u32) -> wgpu::Texture {
         crate::backend::allocate::atlas_texture(
             device,
             "Color Glyph Atlas Texture",
             size,
+            layers,
             wgpu::TextureFormat::Rgba8UnormSrgb,
         )
     }
 
-    /// Ensures the backing GPU texture exists at `self.packer.side()`, returning
-    /// a reference to it.
+    /// Ensures the backing GPU texture array exists at `(packer.side(), packer.page_count())`,
+    /// returning a reference to it.
     fn ensure_texture(&mut self) -> &wgpu::Texture {
         let side = self.packer.side();
+        let pages = self.packer.page_count();
         let (texture, _) = self.texture.get_or_insert_with(|| {
             tracing::info!(
                 size = side,
                 max_size = self.packer.max_side(),
-                "Allocating color glyph atlas texture"
+                pages,
+                max_pages = self.packer.max_pages(),
+                "Allocating color glyph atlas texture array"
             );
-            let tex = Self::create_texture(&self.device, side);
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let tex = Self::create_texture(&self.device, side, pages);
+            let view = atlas_texture_view(&tex);
             (tex, view)
         });
         texture
@@ -196,10 +220,31 @@ impl ColorGlyphAtlas {
         self.texture.is_some()
     }
 
-    /// Returns the maximum atlas size.
+    /// Returns the maximum atlas page size.
     #[inline]
     pub fn max_size(&self) -> u32 {
         self.packer.max_side()
+    }
+
+    /// Returns the current number of active `texture_2d_array` pages (`>= 1`).
+    #[inline]
+    pub fn page_count(&self) -> u32 {
+        self.packer.page_count()
+    }
+
+    /// Returns the configured maximum number of `texture_2d_array` pages.
+    #[inline]
+    pub fn max_pages(&self) -> u32 {
+        self.packer.max_pages()
+    }
+
+    /// Returns the number of array layers currently allocated on the GPU texture
+    /// (`0` while lazily unallocated).
+    #[inline]
+    pub fn gpu_page_count(&self) -> u32 {
+        self.texture
+            .as_ref()
+            .map_or(0, |(tex, _)| tex.depth_or_array_layers())
     }
 
     /// Returns the atlas texture view, or `None` if no color glyph has been
@@ -246,9 +291,38 @@ impl ColorGlyphAtlas {
         self.packer.keep(rows);
     }
 
-    /// Ends the frame: glyphs it drew may be evicted from the next one on.
+    /// Ends the frame: glyphs it drew may be evicted from the next one on, and
+    /// trailing idle spill pages are released from the packer.
     pub fn end_frame(&mut self) {
         self.packer.end_frame();
+    }
+
+    /// Compacts the backing GPU `texture_2d_array` if allocated and trailing
+    /// idle spill pages were released by [`end_frame`](Self::end_frame).
+    pub fn compact(&mut self, queue: &wgpu::Queue) -> bool {
+        let target_side = self.packer.side();
+        let target_layers = self.packer.page_count();
+        if let Some((texture, texture_view)) = self.texture.as_mut()
+            && let Some(resized) = resize_atlas_texture(
+                &self.device,
+                queue,
+                texture,
+                target_side,
+                target_layers,
+                Self::create_texture,
+            )
+        {
+            tracing::info!(
+                side = target_side,
+                pages = target_layers,
+                cached_glyphs = self.packer.len(),
+                "Compacted color glyph atlas texture array"
+            );
+            *texture_view = atlas_texture_view(&resized);
+            *texture = resized;
+            return true;
+        }
+        false
     }
 
     /// Inserts a color glyph rasterized at `placement` into the atlas.
@@ -260,7 +334,7 @@ impl ColorGlyphAtlas {
     /// # Errors
     ///
     /// Returns [`AtlasError::Full`] when the current frame's color glyphs fill
-    /// the atlas at its maximum size or the glyph is larger than it.
+    /// all pages at `max_size` or the glyph alone is larger than `max_size`.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -282,24 +356,27 @@ impl ColorGlyphAtlas {
         let placed = self.packer.insert(key, width, height, bearing);
 
         let target_side = self.packer.side();
+        let target_layers = self.packer.page_count();
         if let Some((texture, texture_view)) = self.texture.as_mut() {
-            if let Some(grown) = grow_texture(
+            if let Some(resized) = resize_atlas_texture(
                 &self.device,
                 queue,
                 texture,
                 target_side,
+                target_layers,
                 Self::create_texture,
             ) {
                 tracing::info!(
                     new_size = target_side,
+                    pages = target_layers,
                     cached_glyphs = self.packer.len(),
-                    "Grew color glyph atlas"
+                    "Resized color glyph atlas texture array"
                 );
-                *texture_view = grown.create_view(&wgpu::TextureViewDescriptor::default());
-                *texture = grown;
+                *texture_view = atlas_texture_view(&resized);
+                *texture = resized;
             }
-            for rows in self.packer.take_freed_rows() {
-                clear_rows(queue, texture, rows, BYTES_PER_TEXEL);
+            for (page, rows) in self.packer.take_freed_rows() {
+                clear_rows(queue, texture, page, rows, BYTES_PER_TEXEL);
             }
             for rect in self.packer.take_freed_rects() {
                 clear_rect(queue, texture, rect, BYTES_PER_TEXEL);
@@ -328,7 +405,7 @@ impl ColorGlyphAtlas {
                         origin: wgpu::Origin3d {
                             x: location.x,
                             y: location.y,
-                            z: 0,
+                            z: location.page,
                         },
                         aspect: wgpu::TextureAspect::All,
                     },
@@ -361,11 +438,14 @@ impl ColorGlyphAtlas {
         self.packer.len() == 0
     }
 
-    /// Returns `(texels covered by glyphs, texels in the atlas)`.
+    /// Returns `(texels covered by glyphs, total texels across active pages)`.
     #[inline]
     pub fn usage(&self) -> (u64, u64) {
         let side = u64::from(self.size());
-        (self.packer.texels_used(), side * side)
+        (
+            self.packer.texels_used(),
+            side * side * u64::from(self.page_count()),
+        )
     }
 
     /// Returns the atlas fill percentage (0.0 to 100.0).
@@ -433,5 +513,6 @@ mod tests {
     fn color_atlas_constants_match_budget() {
         assert_eq!(ColorGlyphAtlas::DEFAULT_SIZE, 512);
         assert_eq!(ColorGlyphAtlas::DEFAULT_MAX_SIZE, 2048);
+        assert_eq!(ColorGlyphAtlas::DEFAULT_MAX_PAGES, 4);
     }
 }

@@ -40,9 +40,9 @@ var<uniform> uniforms: VibrantTextUniforms;
 @group(0) @binding(1)
 var<uniform> plane_3d: PlaneTransform3D;
 
-// Text atlas texture
+// Text atlas texture array
 @group(1) @binding(0)
-var text_atlas: texture_2d<f32>;
+var text_atlas: texture_2d_array<f32>;
 
 @group(1) @binding(1)
 var text_sampler: sampler;
@@ -69,6 +69,7 @@ struct InstanceInput {
     @location(6) inst_transform: vec4<f32>,    // [skew_x, rotation, scale_x, scale_y]
     @location(7) inst_origin: vec4<f32>,       // [origin_x, origin_y, _, _]
     @location(8) inst_z_index: vec4<f32>,      // [z_index, _, _, _]
+    @location(11) inst_page: u32,              // texture_2d_array page index
 }
 
 struct VertexOutput {
@@ -79,6 +80,7 @@ struct VertexOutput {
     // The sample point in texels from the glyph rect's corner (common.wgsl).
     @location(3) texel_pos: vec2<f32>,
     @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
+    @location(5) @interpolate(flat) page: u32,
 }
 
 @vertex
@@ -120,13 +122,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     // target-local, so it stays aligned with the backdrop copy when the
     // target's origin isn't the window's.
     out.screen_pos = view_pos / uniforms.viewport_size;
+    out.page = instance.inst_page;
 
     return out;
 }
 
 fn glyph_alpha_at(in: VertexOutput) -> f32 {
-    let filtered = textureSample(text_atlas, text_sampler, in.uv).r;
-    let exact = textureLoad(text_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r;
+    let filtered = textureSample(text_atlas, text_sampler, in.uv, in.page).r;
+    let exact = textureLoad(text_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), in.page, 0).r;
     return glyph_coverage(in.glyph_rect, in.texel_pos, exact, filtered);
 }
 

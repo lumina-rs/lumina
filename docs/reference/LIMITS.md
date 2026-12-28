@@ -1125,23 +1125,88 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/text/atlas.rs`
 
 - **Value:** `crate::backend::PORTABLE_TEXTURE_LIMIT`
-- **Unit:** texels (atlas side)
-- **Bounds:** how far the R8 glyph atlas grows by doubling: 4096², 16 MiB
+- **Unit:** texels (atlas side per array layer)
+- **Bounds:** how far page 0 of the R8 glyph atlas grows by doubling before spilling to additional
+  `texture_2d_array` layers: 4096², 16 MiB per page
 - **Derived from:** `PORTABLE_TEXTURE_LIMIT`, 4096: V3DV on Raspberry Pi caps 2D textures there, below
   WebGPU's default 8192. `GlyphAtlas::new` also clamps to the device's own limit, with a warning.
-- **Past it:** growth stops, and a full atlas evicts the least recently used shelves the frame does
-  not draw. Only when the glyphs one frame draws fill the atlas — packed in shelves, which are
-  evicted whole — or a glyph alone is larger than the atlas, is a glyph skipped, counted as
-  `Dropped::Glyph` every frame it is missing (audit L11). A skipped glyph is rasterized once: the
-  atlas remembers its size while frames keep asking for it, and it is rasterized again only in a
-  frame that has room for it. No glyph's raster is larger than `MAX_RASTER_PX_PER_EM`, so one is
-  larger than the atlas only where the atlas was made or clamped smaller than its default.
+- **Past it:** page 0 stops growing; cold shelves (`>= HOT_SHELF_GRACE_FRAMES` frames idle) are
+  reclaimed on existing pages first, then a new `max_size²` array layer is allocated up to
+  `GlyphAtlas::DEFAULT_MAX_PAGES`, and once all pages are full the least recently used unpinned
+  shelves across all pages are evicted. Only when the glyphs one frame draws fill every page — or a
+  glyph alone is larger than `max_size` — is a glyph skipped, counted as `Dropped::Glyph` every
+  frame it is missing (audit L11). A skipped glyph is rasterized once: the atlas remembers its size
+  while frames keep asking for it, and it is rasterized again only in a frame that has room for it.
+  No glyph's raster is larger than `MAX_RASTER_PX_PER_EM`, so one is larger than a page only where
+  the atlas was made or clamped smaller than its default.
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
   `growth_doubles_up_to_the_max`, `the_previous_frames_glyphs_make_room_for_this_frames`,
   `still_text_draws_as_itself_while_the_atlas_evicts`, `glyphs_past_the_atlas_are_reported_dropped`,
   `a_glyph_the_atlas_has_no_room_for_is_rasterized_once`,
   `a_glyph_larger_than_the_atlas_is_rasterized_once`,
   `a_refused_glyph_draws_in_the_frame_that_has_room_for_it`
+
+### `GlyphAtlas::DEFAULT_MAX_PAGES`
+
+`src/text/atlas.rs`
+
+- **Value:** `4`
+- **Unit:** `texture_2d_array` layers (pages)
+- **Bounds:** maximum number of `GlyphAtlas::DEFAULT_MAX_SIZE`² R8 pages held by the monochrome glyph
+  atlas: 4 × 4096² × 1 B = 64 MiB worst-case VRAM (starting at 1 page and spilling only on demand)
+- **Derived from:** WebGPU's minimum `maxTextureArrayLayers` (256) allows hundreds of layers, so the
+  ceiling is set by VRAM budget: a multi-script CJK + Latin + multi-weight UI burst can outgrow one
+  16 MiB 4096² page within a single frame, whereas 4 pages (64 MiB) covers 4× the glyph area while
+  staying well within integrated/mobile GPU budgets. `GlyphAtlas::with_max_pages` also clamps to the
+  device's `max_texture_array_layers` (at least 1).
+- **Past it:** no further array layers are allocated; the packer falls back to global LRU eviction
+  across all pages, and glyphs that still cannot fit alongside current-frame glyphs are skipped and
+  counted as `Dropped::Glyph`.
+- **Tested by:** `default_max_pages_bounds_raster_atlas_memory`,
+  `multi_page_plain_text_matches_single_page_in_one_draw_call`,
+  `multi_page_styled_text_matches_single_page`,
+  `multi_page_vibrant_text_matches_single_page`,
+  `page_cap_degradation_reports_dropped_glyph_without_panicking`,
+  `shared_gpu_resources_shares_multi_page_atlas_across_sibling_compositors`
+
+### `HOT_SHELF_GRACE_FRAMES`
+
+`src/text/shelf_packer.rs`
+
+- **Value:** `4`
+- **Unit:** rendered frames
+- **Bounds:** minimum idle age (in frames) a shelf must reach before `PagedShelfPacker` will reclaim
+  it in preference to spilling a new array page when page budget remains
+- **Derived from:** triple-buffered / swapchain-in-flight frame pipelines plus one frame of transient
+  view-switching overlap (3 frames in flight + 1 frame margin = 4 frames). Shelves touched within the
+  last 4 frames represent active working-set text (e.g. scrolling lists or alternating tabs) that
+  would immediately re-rasterize if evicted; shelves older than 4 frames are genuinely cold and
+  reclaiming them first avoids allocating spill pages for one-off spikes.
+- **Past it:** shelves aged `>= 4` frames are reclaimed on existing pages before allocating a spill
+  page; shelves aged `< 4` frames trigger a spill page when `page_count < max_pages`, and still yield
+  to global LRU eviction (age `>= 1`) once `page_count == max_pages`.
+- **Tested by:** `hot_shelf_grace_protects_recent_shelves_and_reclaims_cold_before_spilling`,
+  `global_lru_evicts_across_pages_at_page_cap_and_refuses_when_all_pinned`
+
+### `IDLE_ATLAS_PAGE_FRAMES`
+
+`src/text/shelf_packer.rs`
+
+- **Value:** `300`
+- **Unit:** rendered frames
+- **Bounds:** consecutive frames a trailing spill page (`page > 0`) must go completely untouched
+  before `PagedShelfPacker::end_frame` drops it and `compact` shrinks the GPU `texture_2d_array`
+- **Derived from:** 5 seconds at 60 Hz (`5 s × 60 fps = 300 frames`), matching the hysteresis window
+  used for transient UI bursts (opening a dense CJK document, emoji picker, or large-type modal and
+  closing it) without thrashing GPU texture reallocations during brief tab switches. Page 0 stays
+  permanently resident.
+- **Past it:** trailing spill pages (`page > 0`) whose `frame - last_used >= 300` are popped at
+  `end_frame()`, bumping the packer's `generation` so `TextInstanceCache` invalidates cleanly, and
+  `compact(&queue)` copies remaining live layers into a smaller `texture_2d_array` so VRAM returns to
+  the OS/driver. Non-trailing idle pages stay allocated until higher pages also become idle so live
+  page indices never shift mid-session.
+- **Tested by:** `idle_spill_pages_release_after_grace_and_keep_pins_them`,
+  `idle_spill_page_compacts_gpu_texture_and_preserves_page_zero`
 
 ### `MAX_RASTER_PX_PER_EM`
 
@@ -1203,36 +1268,74 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 `src/text/sdf_atlas.rs`
 
 - **Value:** `crate::backend::PORTABLE_TEXTURE_LIMIT`
-- **Unit:** texels (atlas side)
-- **Bounds:** how far the RGBA8 SDF glyph atlas grows by doubling: 4096², 64 MiB
+- **Unit:** texels (atlas side per array layer)
+- **Bounds:** how far page 0 of the RGBA8 SDF glyph atlas grows by doubling before spilling: 4096²,
+  64 MiB per page
 - **Derived from:** `PORTABLE_TEXTURE_LIMIT`, 4096: V3DV on Raspberry Pi caps 2D textures there, below
   WebGPU's default 8192. `SdfAtlas::new` also clamps to the device's own limit, with a warning.
-- **Past it:** as `GlyphAtlas::DEFAULT_MAX_SIZE`: both atlases evict through one shelf packer. Only
-  when the glyphs one frame draws fill the atlas is a glyph skipped, counted as `Dropped::Glyph`
-  every frame it is missing (audit L11), its distance field generated once.
+- **Past it:** as `GlyphAtlas::DEFAULT_MAX_SIZE`: both atlases page and evict through
+  `PagedShelfPacker`. Only when the glyphs one frame draws fill every page is a glyph skipped,
+  counted as `Dropped::Glyph` every frame it is missing (audit L11), its distance field generated
+  once.
 - **Tested by:** `atlases_fit_a_device_with_a_small_texture_limit`, `extent_clamps_to_the_device_limit`,
   `growth_doubles_up_to_the_max`, `a_full_square_evicts_a_shelf_only_last_frame_used`,
   `a_shelf_the_frame_uses_is_never_evicted`,
   `a_distance_field_the_atlas_has_no_room_for_is_generated_once`
+
+### `SdfAtlas::DEFAULT_MAX_PAGES`
+
+`src/text/sdf_atlas.rs`
+
+- **Value:** `2`
+- **Unit:** `texture_2d_array` layers (pages)
+- **Bounds:** maximum number of `SdfAtlas::DEFAULT_MAX_SIZE`² RGBA8 MTSDF pages: 2 × 4096² × 4 B =
+  128 MiB worst-case VRAM (starting at 1 page and spilling only on demand)
+- **Derived from:** RGBA8 MTSDF pages cost 4 bytes per texel (64 MiB at 4096²), 4× the R8 raster
+  atlas, and scalable SDF glyphs are size-independent (one glyph entry serves every font size and
+  zoom level). Capping at 2 pages (128 MiB) doubles worst-case scalable glyph capacity for dense
+  multi-script scenes while bounding VRAM on 4–8 GiB GPUs. Clamped to `max_texture_array_layers`.
+- **Past it:** no further array layers are allocated; the packer falls back to global LRU eviction
+  across both pages and reports unplaceable glyphs via `Dropped::Glyph`.
+- **Tested by:** `default_max_pages_bounds_sdf_atlas_memory`,
+  `multi_page_sdf_text_matches_single_page`
 
 ### `ColorGlyphAtlas::DEFAULT_MAX_SIZE`
 
 `src/text/color_atlas.rs`
 
 - **Value:** `2048`
-- **Unit:** texels (atlas side)
-- **Bounds:** how far the `Rgba8UnormSrgb` color glyph atlas grows by doubling: 2048², 16 MiB
-- **Derived from:** matching the R8 mask atlas's 16 MiB ceiling (`4096² × 1 B`) at 4 bytes per texel
-  (`2048² × 4 B = 16 MiB`), well within `PORTABLE_TEXTURE_LIMIT` (4096). `ColorGlyphAtlas::new` also
-  clamps to the device's 2D texture limit with a warning, and allocates no GPU texture until the
-  first color glyph is inserted.
-- **Past it:** growth stops, and a full atlas evicts the least recently used shelves the frame does
-  not draw through the shared `ShelfPacker`. Only when a single frame's color glyphs fill 2048² or a
-  glyph alone exceeds it is the glyph skipped and counted as `Dropped::Glyph`, and remembered in the
-  refusal set so it is not re-rasterized until a frame has room.
+- **Unit:** texels (atlas side per array layer)
+- **Bounds:** how far page 0 of the `Rgba8UnormSrgb` color glyph atlas grows by doubling before
+  spilling: 2048², 16 MiB per page
+- **Derived from:** matching the R8 mask atlas's 16 MiB per-page ceiling (`4096² × 1 B`) at 4 bytes
+  per texel (`2048² × 4 B = 16 MiB`), well within `PORTABLE_TEXTURE_LIMIT` (4096).
+  `ColorGlyphAtlas::new` also clamps to the device's 2D texture limit with a warning, and allocates
+  no GPU texture until the first color glyph is inserted.
+- **Past it:** page 0 stops growing; cold shelves are reclaimed first, then additional 2048² layers
+  are allocated up to `ColorGlyphAtlas::DEFAULT_MAX_PAGES`, and at the page cap global LRU eviction
+  applies through `PagedShelfPacker`. Only when a single frame's color glyphs fill every page or a
+  glyph alone exceeds 2048² is the glyph skipped and counted as `Dropped::Glyph`, and remembered in
+  the refusal set so it is not re-rasterized until a frame has room.
 - **Tested by:** `color_atlas_constants_match_budget`, `extent_clamps_to_the_device_limit`,
   `growth_doubles_up_to_the_max`, `a_full_square_evicts_a_shelf_only_last_frame_used`,
   `a_shelf_the_frame_uses_is_never_evicted`
+
+### `ColorGlyphAtlas::DEFAULT_MAX_PAGES`
+
+`src/text/color_atlas.rs`
+
+- **Value:** `4`
+- **Unit:** `texture_2d_array` layers (pages)
+- **Bounds:** maximum number of `ColorGlyphAtlas::DEFAULT_MAX_SIZE`² `Rgba8UnormSrgb` pages:
+  4 × 2048² × 4 B = 64 MiB worst-case VRAM (allocating 0 bytes until the first color glyph, then 1
+  page growing on demand)
+- **Derived from:** matching `GlyphAtlas::DEFAULT_MAX_PAGES`'s 64 MiB total VRAM ceiling at 16 MiB
+  per 2048² RGBA8 page (4 × 16 MiB = 64 MiB), enough for an emoji-heavy chat or picker across
+  multiple font sizes without dropping color glyphs. Clamped to `max_texture_array_layers`.
+- **Past it:** no further array layers are allocated; the packer falls back to global LRU eviction
+  across all pages and reports unplaceable color glyphs via `Dropped::Glyph`.
+- **Tested by:** `color_atlas_constants_match_budget`,
+  `multi_page_color_emoji_matches_single_page`
 
 ### `UNUSED_INSTANCE_BUDGET`
 
@@ -1246,8 +1349,8 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
   closed panel, the route navigated away from) draws again without regenerating:
   `SCREEN_GLYPHS` = 274 columns × 67 lines = 18,358 glyphs, a 1920 × 1080 logical viewport (4K at
   2× HiDPI or 1080p at 1×) filled with 12 px text (7 px advance, 16 px lines), at the larger cost
-  per glyph: styled, an instance of 120 bytes for each of its three layers (shadow, outline ring,
-  fill): 6.3 MiB
+  per glyph: styled, an instance of 124 bytes for each of its three layers (shadow, outline ring,
+  fill): 6.5 MiB
 - **Past it:** at the start of each frame's text, runs the previous frame did not draw are evicted,
   least recently drawn first, until their bytes fit; an evicted run regenerates its instances
   (glyph iteration and atlas lookups) when next drawn. Nothing drawn changes

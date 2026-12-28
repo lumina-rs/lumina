@@ -37,8 +37,8 @@ fn coverage_is_one_byte_per_pixel() {
 
 #[test]
 fn text_instance_size() {
-    // Eight attributes: position and size, then six vec4s.
-    assert_eq!(std::mem::size_of::<TextInstance>(), 128);
+    // Nine attributes: position and size, six vec4s, and atlas page index.
+    assert_eq!(std::mem::size_of::<TextInstance>(), 132);
 }
 
 #[test]
@@ -49,13 +49,14 @@ fn text_instance_new_defaults() {
         [0.0, 0.0, 1.0, 1.0],
         [1.0, 1.0, 1.0, 1.0],
     );
-    assert_eq!(inst.position, [10.0, 20.0]);
-    assert_eq!(inst.size, [100.0, 50.0]);
-    assert_eq!(inst.uv, [0.0, 0.0, 1.0, 1.0]);
-    assert_eq!(inst.color, [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(inst.position(), [10.0, 20.0]);
+    assert_eq!(inst.size(), [100.0, 50.0]);
+    assert_eq!(inst.uv(), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(inst.color(), [1.0, 1.0, 1.0, 1.0]);
     // Default transform: no skew, no rotation, scale 1:1
-    assert_eq!(inst.transform, [0.0, 0.0, 1.0, 1.0]);
-    assert_eq!(inst.origin, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(inst.transform(), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(inst.raw_origin(), [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(inst.page(), 0);
 }
 
 #[test]
@@ -68,8 +69,8 @@ fn text_instance_with_transform() {
         [-0.3, 0.5, 1.2, 1.0],
         [5.0, 10.0],
     );
-    assert_eq!(inst.transform, [-0.3, 0.5, 1.2, 1.0]);
-    assert_eq!(inst.origin, [5.0, 10.0, 0.0, 0.0]);
+    assert_eq!(inst.transform(), [-0.3, 0.5, 1.2, 1.0]);
+    assert_eq!(inst.raw_origin(), [5.0, 10.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -83,14 +84,16 @@ fn text_instance_builder_methods() {
     .skew(-0.25)
     .rotation(0.1)
     .scale(1.5, 2.0)
-    .transform_origin(8.0, 16.0);
+    .transform_origin(8.0, 16.0)
+    .with_page(2);
 
-    assert_eq!(inst.transform[0], -0.25); // skew
-    assert!((inst.transform[1] - 0.1).abs() < 0.001); // rotation
-    assert_eq!(inst.transform[2], 1.5); // scale_x
-    assert_eq!(inst.transform[3], 2.0); // scale_y
-    assert_eq!(inst.origin[0], 8.0);
-    assert_eq!(inst.origin[1], 16.0);
+    assert_eq!(inst.transform()[0], -0.25); // skew
+    assert!((inst.transform()[1] - 0.1).abs() < 0.001); // rotation
+    assert_eq!(inst.transform()[2], 1.5); // scale_x
+    assert_eq!(inst.transform()[3], 2.0); // scale_y
+    assert_eq!(inst.origin()[0], 8.0);
+    assert_eq!(inst.origin()[1], 16.0);
+    assert_eq!(inst.page(), 2);
 }
 
 #[test]
@@ -103,21 +106,23 @@ fn text_instance_scaled_preserves_transform() {
     )
     .skew(-0.3)
     .rotation(0.5)
-    .transform_origin(10.0, 20.0);
+    .transform_origin(10.0, 20.0)
+    .with_page(3);
 
     let scaled = inst.scaled(2.0);
 
     // Position and size should be scaled
-    assert_eq!(scaled.position, [200.0, 400.0]);
-    assert_eq!(scaled.size, [100.0, 50.0]);
-    // UV and color preserved
-    assert_eq!(scaled.uv, inst.uv);
-    assert_eq!(scaled.color, inst.color);
+    assert_eq!(scaled.position(), [200.0, 400.0]);
+    assert_eq!(scaled.size(), [100.0, 50.0]);
+    // UV, color, and page preserved
+    assert_eq!(scaled.uv(), inst.uv());
+    assert_eq!(scaled.color(), inst.color());
+    assert_eq!(scaled.page(), 3);
     // Transform angles/factors preserved (not scaled)
-    assert_eq!(scaled.transform, inst.transform);
+    assert_eq!(scaled.transform(), inst.transform());
     // Origin offset is scaled (it's a dimensional value)
-    assert_eq!(scaled.origin[0], 20.0);
-    assert_eq!(scaled.origin[1], 40.0);
+    assert_eq!(scaled.origin()[0], 20.0);
+    assert_eq!(scaled.origin()[1], 40.0);
 }
 
 // =========================================================================
@@ -780,14 +785,14 @@ fn letter_spacing_counts_the_spaces_between_words() {
             [1.0; 4],
             TextPrepareOptions::new().letter_spacing(spacing),
         );
-        plain.push(glyphs.iter().map(|g| g.position).collect::<Vec<_>>());
+        plain.push(glyphs.iter().map(|g| g.position()).collect::<Vec<_>>());
         let style = TextStyle::new()
             .outline([0.0, 0.0, 0.0, 1.0], 1.0)
             .letter_spacing(spacing);
         let layers =
             renderer.prepare_buffer_styled(&buffer, &mut atlas, ctx.queue(), position, style);
         // The rings come first, a glyph each, then the fills.
-        styled.push(layers[9..].iter().map(|g| g.position).collect::<Vec<_>>());
+        styled.push(layers[9..].iter().map(|g| g.position()).collect::<Vec<_>>());
     }
 
     for (lane, runs) in [("plain", plain), ("styled", styled)] {
@@ -857,11 +862,11 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
     let styled = renderer.prepare_buffer_styled(&buffer, &mut atlas, ctx.queue(), position, style);
     let pivots = plain
         .iter()
-        .map(|glyph| glyph.position[1] + glyph.origin[1])
+        .map(|glyph| glyph.position()[1] + glyph.origin()[1])
         .chain(
             styled
                 .iter()
-                .map(|glyph| glyph.position[1] + glyph.origin[1]),
+                .map(|glyph| glyph.position()[1] + glyph.origin()[1]),
         );
     for pivot in pivots {
         assert!(
@@ -890,7 +895,7 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
         let sdf_baseline = position[1] + line_baseline * target_size / 24.0 * scale_y;
         assert!(sdf.len() >= 6, "{} SDF glyphs drew", sdf.len());
         for glyph in &sdf {
-            let pivot = glyph.position[1] + glyph.origin[1];
+            let pivot = glyph.position()[1] + glyph.origin()[1];
             assert!(
                 (pivot - sdf_baseline).abs() < 1e-3,
                 "an SDF glyph pivots at y {pivot}, off the baseline at {sdf_baseline}"
@@ -980,7 +985,7 @@ fn a_glyph_the_atlas_holds_draws_where_its_raster_did() {
             }
         }
     }
-    let corners: Vec<[f32; 2]> = plain.iter().map(|glyph| glyph.position).collect();
+    let corners: Vec<[f32; 2]> = plain.iter().map(|glyph| glyph.position()).collect();
     assert_eq!(corners, expected);
 }
 
@@ -1042,7 +1047,7 @@ impl FrameOfGlyphs {
 #[test]
 fn a_glyph_the_atlas_has_no_room_for_is_rasterized_once() {
     let ctx = gpu();
-    let mut atlas = GlyphAtlas::new(ctx.device(), 256, 256);
+    let mut atlas = GlyphAtlas::with_max_pages(ctx.device(), 256, 256, 1);
     let mut renderer = TextRenderer::new();
     let buffer = renderer.create_buffer(CAPITALS, 100.0, 120.0);
     let mut frames = Vec::new();
@@ -1105,7 +1110,7 @@ fn a_glyph_larger_than_the_atlas_is_rasterized_once() {
 #[test]
 fn a_refused_glyph_draws_in_the_frame_that_has_room_for_it() {
     let ctx = gpu();
-    let mut atlas = GlyphAtlas::new(ctx.device(), 256, 256);
+    let mut atlas = GlyphAtlas::with_max_pages(ctx.device(), 256, 256, 1);
     let mut renderer = TextRenderer::new();
     let crowd = renderer.create_buffer("ABCDEFGHKMNOPQRSTUV", 100.0, 120.0);
     let alone = renderer.create_buffer("W", 100.0, 120.0);
@@ -1197,11 +1202,11 @@ fn a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster() {
     }
     assert_eq!(plain.len(), own.len());
     for (glyph, own) in plain.iter().zip(&own) {
-        let [u0, v0, u1, v1] = glyph.uv;
-        assert_eq!(glyph.size, [(u1 - u0) * stretch, (v1 - v0) * stretch]);
+        let [u0, v0, u1, v1] = glyph.uv();
+        assert_eq!(glyph.size(), [(u1 - u0) * stretch, (v1 - v0) * stretch]);
         let edges = |[x, y, width, height]: [f32; 4]| [x, y, x + width, y + height];
-        let [x, y] = glyph.position;
-        let [width, height] = glyph.size;
+        let [x, y] = glyph.position();
+        let [width, height] = glyph.size();
         for (drawn, own) in edges([x, y, width, height]).into_iter().zip(edges(*own)) {
             assert!(
                 (drawn - own).abs() <= stretch + 0.25,
@@ -1229,13 +1234,13 @@ fn a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster() {
     let quads = |glyphs: &[TextInstance]| -> Vec<([f32; 2], [f32; 2], [f32; 4])> {
         glyphs
             .iter()
-            .map(|glyph| (glyph.position, glyph.size, glyph.uv))
+            .map(|glyph| (glyph.position(), glyph.size(), glyph.uv()))
             .collect()
     };
     assert_eq!(quads(&unmoved), quads(&plain));
     let styled: Vec<_> = styled
         .iter()
-        .map(|glyph| (glyph.position, glyph.size, glyph.glyph_uv_bounds))
+        .map(|glyph| (glyph.position(), glyph.size(), glyph.glyph_uv_bounds()))
         .collect();
     assert_eq!(styled, quads(&plain));
     assert_eq!(renderer.take_degraded_glyphs(), 4);
@@ -1257,18 +1262,21 @@ fn the_largest_raster_is_measured_in_device_pixels() {
         let glyphs = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), [0.0; 2], [1.0; 4]);
         (glyphs[0], renderer.take_degraded_glyphs())
     };
-    let texels = |glyph: &TextInstance| [glyph.uv[2] - glyph.uv[0], glyph.uv[3] - glyph.uv[1]];
+    let texels = |glyph: &TextInstance| {
+        let uv = glyph.uv();
+        [uv[2] - uv[0], uv[3] - uv[1]]
+    };
 
     let (at_the_limit, stretched) = letter_at(MAX_RASTER_PX_PER_EM / 2.0);
     assert_eq!(stretched, 0);
     assert_eq!(
-        at_the_limit.size,
+        at_the_limit.size(),
         texels(&at_the_limit).map(|side| side / 2.0)
     );
 
     let (past_it, stretched) = letter_at(MAX_RASTER_PX_PER_EM);
     assert_eq!(stretched, 1);
-    assert_eq!(past_it.size, texels(&past_it));
+    assert_eq!(past_it.size(), texels(&past_it));
 }
 
 /// The printable ASCII characters, a weight of which is what the largest
@@ -1434,7 +1442,7 @@ fn a_distance_field_the_atlas_has_no_room_for_is_generated_once() {
     let ctx = gpu();
     let generator = SdfGenerator::new();
     for styled in [false, true] {
-        let mut atlas = SdfAtlas::new(ctx.device(), 128, 128);
+        let mut atlas = SdfAtlas::with_max_pages(ctx.device(), 128, 128, 1);
         let mut renderer = TextRenderer::new();
         let buffer = renderer.create_buffer(CAPITALS, 24.0, 30.0);
         let mut frames = Vec::new();
@@ -2583,23 +2591,26 @@ fn build_plain_instance_identity_matches_new_and_non_identity_transforms() {
         position: [30.0, 42.0],
         size: [10.0, 14.0],
         uv: [0.0, 0.0, 10.0, 14.0],
+        page: 2,
         baseline: 11.0,
     };
     let origin = [20.0, 40.0];
     let color = [0.2, 0.4, 0.6, 1.0];
 
     let plain = prepare::build_plain_instance(quad, origin, TextTransform::new(), color);
-    assert_eq!(plain.position, [30.0, 42.0]);
-    assert_eq!(plain.size, [10.0, 14.0]);
-    assert_eq!(plain.transform, [0.0, 0.0, 1.0, 1.0]);
-    assert_eq!(plain.origin, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(plain.position(), [30.0, 42.0]);
+    assert_eq!(plain.size(), [10.0, 14.0]);
+    assert_eq!(plain.transform(), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(plain.raw_origin(), [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(plain.page(), 2);
 
     let transform = TextTransform::scaled(2.0, 1.5).with_skew(-0.3);
     let transformed = prepare::build_plain_instance(quad, origin, transform, color);
-    assert_eq!(transformed.position, [40.0, 43.0]);
-    assert_eq!(transformed.size, [20.0, 21.0]);
-    assert_eq!(transformed.transform, [-0.3, 0.0, 1.0, 1.0]);
-    assert_eq!(transformed.origin, [0.0, 16.5, 0.0, 0.0]);
+    assert_eq!(transformed.position(), [40.0, 43.0]);
+    assert_eq!(transformed.size(), [20.0, 21.0]);
+    assert_eq!(transformed.transform(), [-0.3, 0.0, 1.0, 1.0]);
+    assert_eq!(transformed.raw_origin(), [0.0, 16.5, 0.0, 0.0]);
+    assert_eq!(transformed.page(), 2);
 }
 
 /// `prepare_buffer_with_options` composes `letter_spacing` with affine
@@ -2654,14 +2665,14 @@ fn prepare_buffer_with_options_composes_letter_spacing_and_transform() {
     for ((base, both), idx) in unspaced_transformed.iter().zip(&composed).zip(indices) {
         let expected_dx = idx as f32 * spacing * scale_x;
         assert!(
-            (both.position[0] - base.position[0] - expected_dx).abs() < 1e-3,
+            (both.position()[0] - base.position()[0] - expected_dx).abs() < 1e-3,
             "glyph {idx}: expected dx {expected_dx}, got {}",
-            both.position[0] - base.position[0]
+            both.position()[0] - base.position()[0]
         );
-        assert_eq!(both.position[1], base.position[1]);
-        assert_eq!(both.size, base.size);
-        assert_eq!(both.transform, [skew, 0.0, 1.0, 1.0]);
-        assert_eq!(both.origin, base.origin);
+        assert_eq!(both.position()[1], base.position()[1]);
+        assert_eq!(both.size(), base.size());
+        assert_eq!(both.transform(), [skew, 0.0, 1.0, 1.0]);
+        assert_eq!(both.raw_origin(), base.raw_origin());
     }
 }
 

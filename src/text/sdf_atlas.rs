@@ -27,8 +27,11 @@
 //! at any size without blur. The `screen_px_range` parameter in the shader
 //! ensures consistent anti-aliasing thickness regardless of render scale.
 
-use super::atlas::{FontId, GlyphLocation, atlas_extent, clear_rect, clear_rows, grow_texture};
-use super::shelf_packer::{Full, ShelfPacker};
+use super::atlas::{
+    FontId, GlyphLocation, atlas_extent, atlas_max_pages, atlas_texture_view, clear_rect,
+    clear_rows, resize_atlas_texture,
+};
+use super::shelf_packer::{Full, PagedShelfPacker};
 
 /// Metrics for an SDF glyph, used to properly position and scale during rendering.
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +65,8 @@ pub struct SdfGlyphLocation {
     pub x: u32,
     /// Y position in atlas (pixels)
     pub y: u32,
+    /// Zero-based `texture_2d_array` page (layer) holding this glyph.
+    pub page: u32,
     /// Glyph metrics
     pub metrics: SdfGlyphMetrics,
 }
@@ -71,6 +76,7 @@ impl SdfGlyphLocation {
         Self {
             x: location.x,
             y: location.y,
+            page: location.page,
             metrics,
         }
     }
@@ -83,6 +89,7 @@ impl SdfGlyphLocation {
             y: self.y,
             width: self.metrics.width,
             height: self.metrics.height,
+            page: self.page,
         }
         .uv()
     }
@@ -185,31 +192,38 @@ impl SdfCacheKey {
 /// let uv = location.uv();
 /// ```
 pub struct SdfAtlas {
-    /// Kept to replace the texture when the atlas grows mid-frame.
+    /// Kept to replace the texture when the atlas grows, spills, or compacts.
     device: wgpu::Device,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
-    packer: ShelfPacker<SdfCacheKey, SdfGlyphMetrics>,
+    packer: PagedShelfPacker<SdfCacheKey, SdfGlyphMetrics>,
 }
 
 impl SdfAtlas {
-    /// Default initial atlas size (2048×2048 = 16MB for RGBA8).
+    /// Default initial atlas page size (2048×2048 = 16 MiB for RGBA8).
     pub const DEFAULT_SIZE: u32 = 2048;
 
-    /// Default maximum atlas size for auto-growth: the portable texture
-    /// limit (4096×4096 = 64MB for RGBA8).
+    /// Default maximum atlas page size for auto-growth: the portable texture
+    /// limit (4096×4096 = 64 MiB per page for RGBA8).
     pub const DEFAULT_MAX_SIZE: u32 = crate::backend::PORTABLE_TEXTURE_LIMIT;
+
+    /// Default maximum number of array pages (2 × 4096×4096 RGBA8 = 128 MiB cap).
+    pub const DEFAULT_MAX_PAGES: u32 = 2;
 
     /// Default padding between glyphs (accounts for SDF spread).
     pub const DEFAULT_PADDING: u32 = 2;
 
-    /// Creates a new SDF atlas with the given initial and maximum sizes.
-    ///
-    /// The atlas starts at `size` and automatically doubles when full,
-    /// up to `max_size`. Both are clamped to the device's 2D texture limit,
-    /// and a `max_size` below `size` means no growth.
+    /// Creates a new SDF atlas with the given initial and maximum page sizes
+    /// and [`DEFAULT_MAX_PAGES`](Self::DEFAULT_MAX_PAGES) maximum pages.
     pub fn new(device: &wgpu::Device, size: u32, max_size: u32) -> Self {
-        let limit = device.limits().max_texture_dimension_2d;
+        Self::with_max_pages(device, size, max_size, Self::DEFAULT_MAX_PAGES)
+    }
+
+    /// Creates a new SDF atlas with an explicit page cap `max_pages` (clamped
+    /// to `1..=device.limits().max_texture_array_layers`).
+    pub fn with_max_pages(device: &wgpu::Device, size: u32, max_size: u32, max_pages: u32) -> Self {
+        let limits = device.limits();
+        let limit = limits.max_texture_dimension_2d;
         if size.max(max_size) > limit {
             tracing::warn!(
                 size,
@@ -218,50 +232,78 @@ impl SdfAtlas {
                 "SDF atlas request exceeds the device's texture limit; clamping"
             );
         }
+        let max_layers = limits.max_texture_array_layers;
+        if max_pages > max_layers {
+            tracing::warn!(
+                max_pages,
+                max_layers,
+                "SDF atlas max_pages exceeds device max_texture_array_layers; clamping"
+            );
+        }
         let (size, max_size) = atlas_extent(size, max_size, limit);
-        tracing::info!(size, max_size, "Creating SDF atlas");
-        let texture = Self::create_texture(device, size);
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let max_pages = atlas_max_pages(max_pages, max_layers);
+        tracing::info!(size, max_size, max_pages, "Creating SDF atlas");
+        let texture = Self::create_texture(device, size, 1);
+        let texture_view = atlas_texture_view(&texture);
 
         Self {
             device: device.clone(),
             texture,
             texture_view,
-            packer: ShelfPacker::new(size, max_size, Self::DEFAULT_PADDING),
+            packer: PagedShelfPacker::new(size, max_size, Self::DEFAULT_PADDING, max_pages),
         }
     }
 
-    /// Creates a new SDF atlas with default initial and max sizes.
+    /// Creates a new SDF atlas with default initial size, max size, and max pages.
     pub fn with_default_size(device: &wgpu::Device) -> Self {
         Self::new(device, Self::DEFAULT_SIZE, Self::DEFAULT_MAX_SIZE)
     }
 
-    /// Creates the GPU texture for the atlas.
-    fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+    /// Creates the GPU `texture_2d_array` for the atlas.
+    fn create_texture(device: &wgpu::Device, size: u32, layers: u32) -> wgpu::Texture {
         crate::backend::allocate::atlas_texture(
             device,
             "SDF Glyph Atlas Texture",
             size,
+            layers,
             wgpu::TextureFormat::Rgba8Unorm,
         )
     }
 
-    /// Returns the maximum atlas size.
+    /// Returns the maximum atlas page size.
     #[inline]
     pub fn max_size(&self) -> u32 {
         self.packer.max_side()
     }
 
-    /// Returns the atlas texture view.
+    /// Returns the current number of active `texture_2d_array` pages (`>= 1`).
+    #[inline]
+    pub fn page_count(&self) -> u32 {
+        self.packer.page_count()
+    }
+
+    /// Returns the configured maximum number of `texture_2d_array` pages.
+    #[inline]
+    pub fn max_pages(&self) -> u32 {
+        self.packer.max_pages()
+    }
+
+    /// Returns the number of array layers currently allocated on the GPU texture.
+    #[inline]
+    pub fn gpu_page_count(&self) -> u32 {
+        self.texture.depth_or_array_layers()
+    }
+
+    /// Returns the atlas `D2Array` texture view.
     ///
-    /// Growth replaces the texture, so take the view when binding it, not
-    /// before the frame's text is prepared.
+    /// Growth, spilling, and compaction replace the texture, so take the view
+    /// when binding it, not before the frame's text is prepared.
     #[inline]
     pub fn texture_view(&self) -> &wgpu::TextureView {
         &self.texture_view
     }
 
-    /// Returns the atlas size.
+    /// Returns the current atlas page side length in texels.
     #[inline]
     pub fn size(&self) -> u32 {
         self.texture.width()
@@ -281,13 +323,42 @@ impl SdfAtlas {
         self.packer.refuses(key)
     }
 
-    /// Ends the frame: glyphs it drew may be evicted from the next one on.
+    /// Ends the frame: glyphs it drew may be evicted from the next one on, and
+    /// trailing idle spill pages are released from the packer.
     /// See [`GlyphAtlas::end_frame`](super::GlyphAtlas::end_frame).
     pub fn end_frame(&mut self) {
         self.packer.end_frame();
     }
 
-    /// Generation counter incremented whenever shelf eviction frees cached glyphs.
+    /// Compacts the backing GPU `texture_2d_array` when trailing idle spill
+    /// pages were released by [`end_frame`](Self::end_frame). Returns `true`
+    /// if the GPU texture was replaced.
+    pub fn compact(&mut self, queue: &wgpu::Queue) -> bool {
+        let target_side = self.packer.side();
+        let target_layers = self.packer.page_count();
+        if let Some(resized) = resize_atlas_texture(
+            &self.device,
+            queue,
+            &self.texture,
+            target_side,
+            target_layers,
+            Self::create_texture,
+        ) {
+            tracing::info!(
+                side = target_side,
+                pages = target_layers,
+                cached_glyphs = self.packer.len(),
+                "Compacted SDF atlas texture array"
+            );
+            self.texture_view = atlas_texture_view(&resized);
+            self.texture = resized;
+            return true;
+        }
+        false
+    }
+
+    /// Generation counter incremented whenever shelf eviction or idle page drop
+    /// frees cached glyphs.
     pub fn generation(&self) -> u64 {
         self.packer.generation()
     }
@@ -297,14 +368,15 @@ impl SdfAtlas {
     /// The glyph data should be RGBA8 format (4 bytes per pixel). A glyph
     /// already cached returns its location.
     ///
-    /// When nothing fits, the atlas grows, and at its maximum evicts what the
-    /// current frame does not use.
+    /// When nothing fits, page 0 grows up to `max_size`, cold shelves are
+    /// reclaimed, spill pages allocate up to `max_pages`, and at the page cap
+    /// least-recently-used unpinned shelves are evicted across all pages.
     ///
     /// # Errors
     ///
     /// Returns [`SdfAtlasError::Full`] when the glyphs the current frame uses
-    /// fill the atlas at its maximum size. The atlas
-    /// [`refuses`](Self::refuses) the glyph from then on.
+    /// fill all pages at `max_size`. The atlas [`refuses`](Self::refuses) the
+    /// glyph from then on.
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
@@ -318,23 +390,25 @@ impl SdfAtlas {
             return Ok(location);
         }
         let placed = self.packer.insert(key, width, height, metrics);
-        if let Some(grown) = grow_texture(
+        if let Some(resized) = resize_atlas_texture(
             &self.device,
             queue,
             &self.texture,
             self.packer.side(),
+            self.packer.page_count(),
             Self::create_texture,
         ) {
             tracing::info!(
                 new_size = self.packer.side(),
+                pages = self.packer.page_count(),
                 cached_glyphs = self.packer.len(),
-                "Grew SDF atlas"
+                "Resized SDF atlas texture array"
             );
-            self.texture_view = grown.create_view(&wgpu::TextureViewDescriptor::default());
-            self.texture = grown;
+            self.texture_view = atlas_texture_view(&resized);
+            self.texture = resized;
         }
-        for rows in self.packer.take_freed_rows() {
-            clear_rows(queue, &self.texture, rows, 4);
+        for (page, rows) in self.packer.take_freed_rows() {
+            clear_rows(queue, &self.texture, page, rows, 4);
         }
         for rect in self.packer.take_freed_rects() {
             clear_rect(queue, &self.texture, rect, 4);
@@ -352,7 +426,7 @@ impl SdfAtlas {
                     origin: wgpu::Origin3d {
                         x: location.x,
                         y: location.y,
-                        z: 0,
+                        z: location.page,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -384,11 +458,14 @@ impl SdfAtlas {
         self.packer.len() == 0
     }
 
-    /// Returns `(texels covered by glyphs, texels in the atlas)`.
+    /// Returns `(texels covered by glyphs, total texels across active pages)`.
     #[inline]
     pub fn usage(&self) -> (u64, u64) {
         let side = u64::from(self.size());
-        (self.packer.texels_used(), side * side)
+        (
+            self.packer.texels_used(),
+            side * side * u64::from(self.page_count()),
+        )
     }
 
     /// Returns the atlas fill percentage (0.0 to 100.0).
@@ -418,6 +495,7 @@ mod tests {
         let location = SdfGlyphLocation {
             x: 512,
             y: 256,
+            page: 0,
             metrics: SdfGlyphMetrics {
                 width: 256,
                 height: 128,
@@ -444,5 +522,15 @@ mod tests {
 
         assert_eq!(key1, key2);
         assert_ne!(key1, key3);
+    }
+
+    #[test]
+    fn default_max_pages_bounds_sdf_atlas_memory() {
+        assert_eq!(SdfAtlas::DEFAULT_MAX_PAGES, 2);
+        let max_bytes = u64::from(SdfAtlas::DEFAULT_MAX_SIZE)
+            * u64::from(SdfAtlas::DEFAULT_MAX_SIZE)
+            * 4
+            * u64::from(SdfAtlas::DEFAULT_MAX_PAGES);
+        assert_eq!(max_bytes, 128 * 1024 * 1024);
     }
 }

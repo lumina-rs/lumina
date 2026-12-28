@@ -245,13 +245,15 @@ impl TextRenderer {
                         let base_w = quad.glyph.location.width as f32 * logical_scale;
                         let base_h = quad.glyph.location.height as f32 * logical_scale;
                         let uv = quad.glyph.location.uv();
+                        let page = quad.glyph.location.page;
                         let instance = match mode {
                             SdfPrepareMode::Plain { alpha, .. } => TextInstance::new(
                                 [position[0] + base_x, position[1] + base_y],
                                 [base_w, base_h],
                                 uv,
                                 [1.0, 1.0, 1.0, alpha],
-                            ),
+                            )
+                            .with_page(page),
                             SdfPrepareMode::Styled(style) => {
                                 let transform = style.transform;
                                 let (scale_x, scale_y) = transform.scale;
@@ -270,6 +272,7 @@ impl TextRenderer {
                                     [transform.skew, transform.rotation, 1.0, 1.0],
                                     pivot,
                                 )
+                                .with_page(page)
                             }
                         };
                         color_instances.push(instance);
@@ -292,13 +295,14 @@ impl TextRenderer {
                         continue;
                     };
                     let (uv, metrics) = (location.uv(), location.metrics);
+                    let page = location.page;
                     let pb = &metrics.plane_bounds;
                     let base_x = pen_x + pb.left * glyph_size;
                     let base_y = baseline_y - pb.top * glyph_size;
                     let base_w = pb.width() * glyph_size;
                     let base_h = pb.height() * glyph_size;
 
-                    let mut instance = match mode {
+                    let instance = match mode {
                         SdfPrepareMode::Plain { .. } => {
                             let screen_px_range = (glyph_size / sdf_size) * sdf_range * 2.0;
                             SdfTextInstance::new(
@@ -336,7 +340,7 @@ impl TextRenderer {
                                 Some((x, y)) => [x * scale_x + pad_x, y * scale_y + pad_y],
                             };
 
-                            let mut inst = SdfTextInstance::with_transform(
+                            SdfTextInstance::with_transform(
                                 [glyph_x - pad_x, glyph_y - pad_y],
                                 [glyph_w + pad_x * 2.0, glyph_h + pad_y * 2.0],
                                 [
@@ -348,12 +352,12 @@ impl TextRenderer {
                                 screen_px_range,
                                 [transform.skew, transform.rotation, 1.0, 1.0],
                                 pivot,
-                            );
-                            inst.glyph_uv_bounds = uv;
-                            inst
+                            )
+                            .with_glyph_uv_bounds(uv)
                         }
-                    };
-                    instance.style = metadata as u32;
+                    }
+                    .with_style(metadata as u32)
+                    .with_page(page);
                     instances.push(instance);
                 }
             }

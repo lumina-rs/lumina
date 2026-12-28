@@ -200,10 +200,14 @@ struct SharedTextConfig {
     locale: Option<String>,
     glyph_atlas_size: u32,
     glyph_atlas_max_size: u32,
+    glyph_atlas_max_pages: u32,
     color_glyph_atlas_size: u32,
     color_glyph_atlas_max_size: u32,
+    color_glyph_atlas_max_pages: u32,
     #[cfg(feature = "text-sdf")]
     sdf_atlas_max_size: u32,
+    #[cfg(feature = "text-sdf")]
+    sdf_atlas_max_pages: u32,
 }
 
 #[cfg(feature = "text")]
@@ -229,21 +233,25 @@ impl SharedTextState {
         let (font_cx, locale) =
             TextRenderer::create_shared_font_context(cfg.bundled_fonts_only, cfg.locale.as_deref());
 
-        let glyph_atlas = Arc::new(Mutex::new(GlyphAtlas::new(
+        let glyph_atlas = Arc::new(Mutex::new(GlyphAtlas::with_max_pages(
             device,
-            cfg.glyph_atlas_size,
+            cfg.glyph_atlas_size.min(cfg.glyph_atlas_max_size),
             cfg.glyph_atlas_max_size,
+            cfg.glyph_atlas_max_pages,
         )));
-        let color_glyph_atlas = Arc::new(Mutex::new(ColorGlyphAtlas::new(
+        let color_glyph_atlas = Arc::new(Mutex::new(ColorGlyphAtlas::with_max_pages(
             device,
-            cfg.color_glyph_atlas_size,
+            cfg.color_glyph_atlas_size
+                .min(cfg.color_glyph_atlas_max_size),
             cfg.color_glyph_atlas_max_size,
+            cfg.color_glyph_atlas_max_pages,
         )));
         #[cfg(feature = "text-sdf")]
-        let sdf_atlas = Arc::new(Mutex::new(SdfAtlas::new(
+        let sdf_atlas = Arc::new(Mutex::new(SdfAtlas::with_max_pages(
             device,
-            SdfAtlas::DEFAULT_SIZE,
+            SdfAtlas::DEFAULT_SIZE.min(cfg.sdf_atlas_max_size),
             cfg.sdf_atlas_max_size,
+            cfg.sdf_atlas_max_pages,
         )));
 
         Self {
@@ -345,9 +353,12 @@ pub struct SharedGpuResourcesBuilder {
     locale: Option<String>,
     glyph_atlas_size: u32,
     glyph_atlas_max_size: u32,
+    glyph_atlas_max_pages: u32,
     color_glyph_atlas_size: u32,
     color_glyph_atlas_max_size: u32,
+    color_glyph_atlas_max_pages: u32,
     sdf_atlas_max_size: u32,
+    sdf_atlas_max_pages: u32,
 }
 
 impl Default for SharedGpuResourcesBuilder {
@@ -375,6 +386,16 @@ impl SharedGpuResourcesBuilder {
             locale: None,
             glyph_atlas_size: 1024,
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
+            glyph_atlas_max_pages: {
+                #[cfg(feature = "text")]
+                {
+                    GlyphAtlas::DEFAULT_MAX_PAGES
+                }
+                #[cfg(not(feature = "text"))]
+                {
+                    1
+                }
+            },
             color_glyph_atlas_size: {
                 #[cfg(feature = "text")]
                 {
@@ -395,7 +416,27 @@ impl SharedGpuResourcesBuilder {
                     MIN_ATLAS_SIZE
                 }
             },
+            color_glyph_atlas_max_pages: {
+                #[cfg(feature = "text")]
+                {
+                    ColorGlyphAtlas::DEFAULT_MAX_PAGES
+                }
+                #[cfg(not(feature = "text"))]
+                {
+                    1
+                }
+            },
             sdf_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
+            sdf_atlas_max_pages: {
+                #[cfg(feature = "text-sdf")]
+                {
+                    SdfAtlas::DEFAULT_MAX_PAGES
+                }
+                #[cfg(not(feature = "text-sdf"))]
+                {
+                    1
+                }
+            },
         }
     }
 
@@ -451,6 +492,13 @@ impl SharedGpuResourcesBuilder {
         self
     }
 
+    /// Sets the maximum array pages of the shared monochrome glyph atlas.
+    #[must_use]
+    pub fn glyph_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.glyph_atlas_max_pages = max_pages.max(1);
+        self
+    }
+
     /// Sets the initial side length of the shared RGBA color glyph atlas.
     #[must_use]
     pub fn color_glyph_atlas_size(mut self, size: u32) -> Self {
@@ -465,10 +513,24 @@ impl SharedGpuResourcesBuilder {
         self
     }
 
+    /// Sets the maximum array pages of the shared RGBA color glyph atlas.
+    #[must_use]
+    pub fn color_glyph_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.color_glyph_atlas_max_pages = max_pages.max(1);
+        self
+    }
+
     /// Sets the maximum side length of the shared MTSDF glyph atlas.
     #[must_use]
     pub fn sdf_atlas_max_size(mut self, max_size: u32) -> Self {
         self.sdf_atlas_max_size = max_size.max(MIN_ATLAS_SIZE);
+        self
+    }
+
+    /// Sets the maximum array pages of the shared MTSDF glyph atlas.
+    #[must_use]
+    pub fn sdf_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.sdf_atlas_max_pages = max_pages.max(1);
         self
     }
 
@@ -505,10 +567,14 @@ impl SharedGpuResourcesBuilder {
             locale: self.locale,
             glyph_atlas_size: self.glyph_atlas_size,
             glyph_atlas_max_size: self.glyph_atlas_max_size,
+            glyph_atlas_max_pages: self.glyph_atlas_max_pages,
             color_glyph_atlas_size: self.color_glyph_atlas_size,
             color_glyph_atlas_max_size: self.color_glyph_atlas_max_size,
+            color_glyph_atlas_max_pages: self.color_glyph_atlas_max_pages,
             #[cfg(feature = "text-sdf")]
             sdf_atlas_max_size: self.sdf_atlas_max_size,
+            #[cfg(feature = "text-sdf")]
+            sdf_atlas_max_pages: self.sdf_atlas_max_pages,
         };
         #[cfg(feature = "text")]
         let text = if self.enable_text {
@@ -914,22 +980,32 @@ impl SharedGpuResources {
                 })
             };
             if let Some(atlases) = atlases {
-                atlases
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .end_frame();
-                atlases
-                    .1
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .end_frame();
+                let queue = &self.inner.queue;
+                {
+                    let mut atlas = atlases
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    atlas.end_frame();
+                    atlas.compact(queue);
+                }
+                {
+                    let mut atlas = atlases
+                        .1
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    atlas.end_frame();
+                    atlas.compact(queue);
+                }
                 #[cfg(feature = "text-sdf")]
-                atlases
-                    .2
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .end_frame();
+                {
+                    let mut atlas = atlases
+                        .2
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    atlas.end_frame();
+                    atlas.compact(queue);
+                }
             }
         }
     }

@@ -684,3 +684,146 @@ fn shared_font_loading_stays_synchronized_across_compositors() {
     assert_eq!(faces_c1_after, faces_c2_after);
     assert!(faces_c1_after > faces_c1);
 }
+
+#[test]
+#[ignore = "requires GPU backend"]
+fn shared_gpu_resources_shares_multi_page_atlas_across_sibling_compositors() {
+    let ctx = pollster::block_on(HeadlessContext::new(HeadlessConfig::new(400, 300)))
+        .expect("headless context");
+    let device = ctx.device_arc();
+    let queue = ctx.queue_arc();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let width = 400;
+    let height = 300;
+
+    // One shared multi-page atlas capped at 256×256 per page so a single burst
+    // spills onto page 1.
+    let shared = SharedGpuResources::builder()
+        .prewarm(PipelineSet::core())
+        .with_text()
+        .glyph_atlas_size(256)
+        .glyph_atlas_max_size(256)
+        .glyph_atlas_max_pages(4)
+        .bundled_fonts_only()
+        .build(device.clone(), queue.clone(), format);
+
+    let mut comp_a = Compositor::builder()
+        .size(width, height)
+        .scale(1.0)
+        .prewarm(PipelineSet::core())
+        .with_text()
+        .bundled_fonts_only()
+        .shared(&shared)
+        .build(device.clone(), queue.clone(), format)
+        .expect("comp_a");
+    let mut comp_b = Compositor::builder()
+        .size(width, height)
+        .scale(1.0)
+        .prewarm(PipelineSet::core())
+        .with_text()
+        .bundled_fonts_only()
+        .shared(&shared)
+        .build(device.clone(), queue.clone(), format)
+        .expect("comp_b");
+    let mut reference = Compositor::builder()
+        .size(width, height)
+        .scale(1.0)
+        .prewarm(PipelineSet::core())
+        .with_text()
+        .glyph_atlas_size(1024)
+        .glyph_atlas_max_size(1024)
+        .glyph_atlas_max_pages(1)
+        .bundled_fonts_only()
+        .build(device.clone(), queue.clone(), format)
+        .expect("reference");
+
+    let render_text = |comp: &mut Compositor, text: &str| -> Vec<u8> {
+        let target = RenderTarget::new(&device, width, height, format, Some("Shared Multi-Page"))
+            .expect("render target");
+        let root = View::new()
+            .style(
+                Style::new()
+                    .width(width as f32)
+                    .height(height as f32)
+                    .background(CLEAR),
+            )
+            .child(
+                View::new()
+                    .text(text)
+                    .font_size(84.0)
+                    .text_color(Color::WHITE)
+                    .style(Style::new().position(Position::Absolute).left(4.0).top(4.0)),
+            );
+        let mut tree = ViewTree::new(root).expect("tree");
+        let measurer = comp.text_renderer_mut().expect("text");
+        tree.compute_layout_with_text(width as f32, height as f32, measurer)
+            .expect("layout");
+        let interaction = InteractionContext::new();
+        let scene = tree.generate_clipped_scene_uncached(&interaction, 1.0);
+        comp.queue_positioned_text(scene.text);
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Shared Multi-Page Encoder"),
+        });
+        comp.render_clipped_quads(
+            &mut encoder,
+            &target.view,
+            &scene.quad_groups,
+            Some(CLEAR),
+            0.0,
+            None,
+            tree.rebuild_counter(),
+            &scene.scroll_containers,
+            &[],
+            false,
+            None,
+        )
+        .expect("render clipped quads");
+
+        let readback = TextureReadback::new(&device, width, height).expect("readback");
+        readback.copy_texture_to_buffer(&mut encoder, &target.texture);
+        queue.submit([encoder.finish()]);
+        readback.read_pixels_blocking(&device).expect("read pixels")
+    };
+
+    let burst = "ABCDEFGH\nIJKLMNOP\nQRSTUVWX";
+    let pixels_a = render_text(&mut comp_a, burst);
+    let pages_after_a = shared
+        .with_glyph_atlas(|a| a.page_count())
+        .expect("shared atlas");
+    let glyphs_after_a = shared
+        .with_glyph_atlas(|a| a.glyph_count())
+        .expect("shared atlas");
+    assert!(
+        pages_after_a >= 2,
+        "compositor A must spill shared atlas to >= 2 pages, got {pages_after_a}"
+    );
+
+    // Compositor B renders the same multi-page string from the shared atlas
+    // (sampling both page 0 and page 1 without allocating more glyphs/pages).
+    let pixels_b = render_text(&mut comp_b, burst);
+    let pages_after_b = shared
+        .with_glyph_atlas(|a| a.page_count())
+        .expect("shared atlas");
+    let glyphs_after_b = shared
+        .with_glyph_atlas(|a| a.glyph_count())
+        .expect("shared atlas");
+    assert_eq!(pages_after_b, pages_after_a);
+    assert_eq!(glyphs_after_b, glyphs_after_a);
+
+    let ref_pixels = render_text(&mut reference, burst);
+    assert_renders_match(
+        "shared multi-page compositor A vs single-page reference",
+        width,
+        height,
+        &pixels_a,
+        &ref_pixels,
+    );
+    assert_renders_match(
+        "shared multi-page compositor B vs single-page reference",
+        width,
+        height,
+        &pixels_b,
+        &ref_pixels,
+    );
+}

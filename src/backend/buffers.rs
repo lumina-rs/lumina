@@ -101,43 +101,34 @@ pub(crate) fn physical_clip(clip: Option<[f32; 4]>, scale: f32) -> [f32; 4] {
 
 /// Instance data for a single text glyph quad.
 ///
-/// Used for rendering glyphs from the texture atlas with optional affine
-/// transforms for stylized text effects (italic/skew, rotation, scale).
+/// Used for rendering glyphs from the `texture_2d_array<f32>` glyph atlas with
+/// optional affine transforms for stylized text effects (italic/skew, rotation,
+/// scale). Fields are private so the GPU vertex layout can evolve without
+/// breaking callers; use the constructors, builders, and accessors instead.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct TextInstance {
     /// Position [x, y] in pixels (top-left corner)
-    pub position: [f32; 2],
+    position: [f32; 2],
     /// Size [width, height] in pixels
-    pub size: [f32; 2],
+    size: [f32; 2],
     /// UV rectangle [u0, v0, u1, v1] in glyph atlas texels; the shader
     /// divides by the atlas's size, so it survives the atlas growing
-    pub uv: [f32; 4],
+    uv: [f32; 4],
     /// Text color [r, g, b, a]
-    pub color: [f32; 4],
+    color: [f32; 4],
     /// Transform parameters [skew_x, rotation, scale_x, scale_y]
-    /// - skew_x: Horizontal shear factor (e.g., -0.3 for italic)
-    /// - rotation: Rotation in radians
-    /// - scale_x: Horizontal scale (1.0 = normal)
-    /// - scale_y: Vertical scale (1.0 = normal)
-    pub transform: [f32; 4],
+    transform: [f32; 4],
     /// Transform origin offset [offset_x, offset_y, _, _]
-    /// Allows transforms around text baseline or center.
-    /// Padded to vec4 for GPU alignment.
-    pub origin: [f32; 4],
+    origin: [f32; 4],
     /// Z-index for depth ordering [z_index, _, _, _]
-    /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
-    /// Padded to vec4 for GPU alignment.
-    pub z_index: [f32; 4],
-    /// Clip rectangle [x, y, width, height] in physical pixels.
-    /// Fragments outside this rect are discarded in the fragment shader.
-    /// [`NO_CLIP`] clips nothing.
-    pub clip_rect: [f32; 4],
-    /// The paper under the glyph [r, g, b, strength]: the linear colour it is
-    /// drawn over, and how much of the correction a target that blends in
-    /// linear light applies to its coverage (`math::text_blend`). All zero,
-    /// as an instance starts, applies none.
-    pub paper: [f32; 4],
+    z_index: [f32; 4],
+    /// Clip rectangle [x, y, width, height] in physical pixels (`NO_CLIP` clips nothing)
+    clip_rect: [f32; 4],
+    /// The paper under the glyph [r, g, b, strength] in linear light
+    paper: [f32; 4],
+    /// Zero-based `texture_2d_array` page index holding this glyph
+    page: u32,
 }
 
 /// Which layer of its glyph a styled glyph instance paints.
@@ -172,39 +163,33 @@ impl GlyphLayer {
 /// - Drop shadows with offset and blur
 /// - All the affine transforms from TextInstance (skew, rotation, scale)
 ///
-/// Use this for stylized menu text, titles, and other effects where plain text
-/// isn't sufficient. For regular text rendering, use [`TextInstance`] which
-/// has lower memory overhead.
+/// Fields are private so the GPU vertex layout can evolve without breaking
+/// callers; use the constructors, builders, and accessors instead.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct StyledTextInstance {
     /// Position [x, y] in pixels (top-left corner)
-    pub position: [f32; 2],
+    position: [f32; 2],
     /// Size [width, height] in pixels
-    pub size: [f32; 2],
+    size: [f32; 2],
     /// UV rectangle [u0, v0, u1, v1] in glyph atlas texels (may be expanded for outline/shadow)
-    pub uv: [f32; 4],
+    uv: [f32; 4],
     /// Transform parameters [skew_x, rotation, scale_x, scale_y]
-    pub transform: [f32; 4],
+    transform: [f32; 4],
     /// Transform origin offset [offset_x, offset_y, _, _]
-    pub origin: [f32; 4],
+    origin: [f32; 4],
     /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
-    /// This is the actual glyph region in the atlas (before any expansion for outline/shadow).
-    pub glyph_uv_bounds: [f32; 4],
+    glyph_uv_bounds: [f32; 4],
     /// Z-index for depth ordering [z_index, _, _, _]
-    /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
-    /// Padded to vec4 for GPU alignment.
-    pub z_index: [f32; 4],
-    /// Clip rectangle [x, y, width, height] in physical pixels.
-    /// Fragments outside this rect are discarded in the fragment shader.
-    /// [`NO_CLIP`] clips nothing.
-    pub clip_rect: [f32; 4],
+    z_index: [f32; 4],
+    /// Clip rectangle [x, y, width, height] in physical pixels (`NO_CLIP` clips nothing)
+    clip_rect: [f32; 4],
     /// The [`GlyphLayer`] this instance paints, as its number.
-    pub layer: u32,
-    /// The row of the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer)
-    /// holding the appearance its run shares: colours, outline, shadow and
-    /// paper.
-    pub style: u32,
+    layer: u32,
+    /// The row of the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer).
+    style: u32,
+    /// Zero-based `texture_2d_array` page index holding this glyph.
+    page: u32,
 }
 
 impl StyledTextInstance {
@@ -268,17 +253,23 @@ impl StyledTextInstance {
                 offset: 116,
                 shader_location: 10,
             },
+            // page - location 11
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 120,
+                shader_location: 11,
+            },
         ],
     };
 
     /// Creates a new StyledTextInstance with no transform, painting its
-    /// glyph's fill in the appearance of row 0.
+    /// glyph's fill in the appearance of row 0 on atlas page 0.
     pub const fn new(position: [f32; 2], size: [f32; 2], uv: [f32; 4]) -> Self {
         Self::with_transform(position, size, uv, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0])
     }
 
     /// Creates a StyledTextInstance with transform parameters
-    /// [skew_x, rotation, scale_x, scale_y] about `origin`.
+    /// `[skew_x, rotation, scale_x, scale_y]` about `origin` on atlas page 0.
     pub const fn with_transform(
         position: [f32; 2],
         size: [f32; 2],
@@ -292,16 +283,124 @@ impl StyledTextInstance {
             uv,
             transform,
             origin: [origin[0], origin[1], 0.0, 0.0],
-            glyph_uv_bounds: uv, // Same as uv initially, prepare_buffer_styled will expand
+            glyph_uv_bounds: uv,
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
             style: 0,
+            page: 0,
         }
+    }
+
+    // =========================================================================
+    // Read Accessors
+    // =========================================================================
+
+    /// Top-left quad position `[x, y]` in pixels.
+    #[inline]
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
+
+    /// Quad dimensions `[width, height]` in pixels.
+    #[inline]
+    pub const fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
+    /// UV rectangle `[u0, v0, u1, v1]` in atlas texels (may be expanded for outline/shadow).
+    #[inline]
+    pub const fn uv(&self) -> [f32; 4] {
+        self.uv
+    }
+
+    /// Unexpanded glyph UV rectangle `[u0, v0, u1, v1]` in atlas texels.
+    #[inline]
+    pub const fn glyph_uv_bounds(&self) -> [f32; 4] {
+        self.glyph_uv_bounds
+    }
+
+    /// Zero-based `texture_2d_array` page holding this glyph.
+    #[inline]
+    pub const fn page(&self) -> u32 {
+        self.page
+    }
+
+    /// Affine transform `[skew_x, rotation, scale_x, scale_y]`.
+    #[inline]
+    pub const fn transform(&self) -> [f32; 4] {
+        self.transform
+    }
+
+    /// Transform pivot `[offset_x, offset_y]` relative to `position`.
+    #[inline]
+    pub const fn origin(&self) -> [f32; 2] {
+        [self.origin[0], self.origin[1]]
+    }
+
+    /// Depth ordering z-index.
+    #[inline]
+    pub const fn z_index(&self) -> f32 {
+        self.z_index[0]
+    }
+
+    /// Physical-pixel clip rectangle `[x, y, width, height]` (`NO_CLIP` clips nothing).
+    #[inline]
+    pub const fn clip_rect(&self) -> [f32; 4] {
+        self.clip_rect
+    }
+
+    /// Numeric [`GlyphLayer`] tag this instance paints.
+    #[inline]
+    pub const fn layer(&self) -> u32 {
+        self.layer
+    }
+
+    /// Row index into the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer).
+    #[inline]
+    pub const fn style(&self) -> u32 {
+        self.style
+    }
+
+    // =========================================================================
+    // Builder Methods
+    // =========================================================================
+
+    /// Sets the `texture_2d_array` page holding this glyph.
+    #[inline]
+    #[must_use]
+    pub const fn with_page(mut self, page: u32) -> Self {
+        self.page = page;
+        self
+    }
+
+    /// Sets the unexpanded glyph UV bounds `[u0, v0, u1, v1]` in atlas texels.
+    #[inline]
+    #[must_use]
+    pub const fn with_glyph_uv_bounds(mut self, bounds: [f32; 4]) -> Self {
+        self.glyph_uv_bounds = bounds;
+        self
+    }
+
+    /// Sets the physical-pixel clip rectangle `[x, y, width, height]`.
+    #[inline]
+    #[must_use]
+    pub const fn with_clip_rect(mut self, clip_rect: [f32; 4]) -> Self {
+        self.clip_rect = clip_rect;
+        self
+    }
+
+    /// Sets the glyph style row index.
+    #[inline]
+    #[must_use]
+    pub const fn with_style(mut self, style: u32) -> Self {
+        self.style = style;
+        self
     }
 
     /// Sets the z-index for depth ordering.
     #[inline]
+    #[must_use]
     pub const fn z(mut self, z: f32) -> Self {
         self.z_index[0] = z;
         self
@@ -315,12 +414,9 @@ impl StyledTextInstance {
         self
     }
 
-    // =========================================================================
-    // Builder Methods
-    // =========================================================================
-
     /// Sets the skew/shear factor for italic effect.
     #[inline]
+    #[must_use]
     pub const fn skew(mut self, skew_x: f32) -> Self {
         self.transform[0] = skew_x;
         self
@@ -328,6 +424,7 @@ impl StyledTextInstance {
 
     /// Sets rotation in radians.
     #[inline]
+    #[must_use]
     pub const fn rotation(mut self, radians: f32) -> Self {
         self.transform[1] = radians;
         self
@@ -335,6 +432,7 @@ impl StyledTextInstance {
 
     /// Sets scale factors.
     #[inline]
+    #[must_use]
     pub const fn scale(mut self, scale_x: f32, scale_y: f32) -> Self {
         self.transform[2] = scale_x;
         self.transform[3] = scale_y;
@@ -343,10 +441,71 @@ impl StyledTextInstance {
 
     /// Sets the transform origin offset from position.
     #[inline]
+    #[must_use]
     pub const fn transform_origin(mut self, offset_x: f32, offset_y: f32) -> Self {
         self.origin[0] = offset_x;
         self.origin[1] = offset_y;
         self
+    }
+
+    // =========================================================================
+    // Crate-internal Mutators
+    // =========================================================================
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn translate(&mut self, delta: [f32; 2]) {
+        self.position[0] += delta[0];
+        self.position[1] += delta[1];
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_position(&mut self, position: [f32; 2]) {
+        self.position = position;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_size(&mut self, size: [f32; 2]) {
+        self.size = size;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_z(&mut self, z: f32) {
+        self.z_index[0] = z;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_clip_rect(&mut self, clip_rect: [f32; 4]) {
+        self.clip_rect = clip_rect;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_style(&mut self, style: u32) {
+        self.style = style;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_origin_xy(&mut self, origin: [f32; 2]) {
+        self.origin[0] = origin[0];
+        self.origin[1] = origin[1];
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn add_rotation(&mut self, radians: f32) {
+        self.transform[1] += radians;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) const fn raw_origin(&self) -> [f32; 4] {
+        self.origin
     }
 
     // =========================================================================
@@ -426,25 +585,32 @@ impl TextInstance {
                 offset: 112,
                 shader_location: 10,
             },
+            // page - location 11
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 128,
+                shader_location: 11,
+            },
         ],
     };
 
-    /// Creates a new TextInstance with no transform (identity).
+    /// Creates a new TextInstance with no transform (identity) on atlas page 0.
     pub const fn new(position: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [f32; 4]) -> Self {
         Self {
             position,
             size,
             uv,
             color,
-            transform: [0.0, 0.0, 1.0, 1.0], // no skew, no rotation, scale 1:1
+            transform: [0.0, 0.0, 1.0, 1.0],
             origin: [0.0, 0.0, 0.0, 0.0],
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             paper: [0.0; 4],
+            page: 0,
         }
     }
 
-    /// Creates a new TextInstance with transform parameters.
+    /// Creates a new TextInstance with transform parameters on atlas page 0.
     pub const fn with_transform(
         position: [f32; 2],
         size: [f32; 2],
@@ -463,31 +629,114 @@ impl TextInstance {
             z_index: [0.0, 0.0, 0.0, 0.0],
             clip_rect: NO_CLIP,
             paper: [0.0; 4],
+            page: 0,
         }
     }
 
-    /// Sets the z-index for depth ordering.
+    // =========================================================================
+    // Read Accessors
+    // =========================================================================
+
+    /// Top-left quad position `[x, y]` in pixels.
     #[inline]
-    pub const fn z(mut self, z: f32) -> Self {
-        self.z_index[0] = z;
-        self
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
     }
 
-    /// Sets the paper under the glyph, [r, g, b, strength] (see
-    /// [`TextInstance::paper`]).
+    /// Quad dimensions `[width, height]` in pixels.
     #[inline]
-    pub const fn paper(mut self, paper: [f32; 4]) -> Self {
-        self.paper = paper;
-        self
+    pub const fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
+    /// UV rectangle `[u0, v0, u1, v1]` in atlas texels.
+    #[inline]
+    pub const fn uv(&self) -> [f32; 4] {
+        self.uv
+    }
+
+    /// Zero-based `texture_2d_array` page holding this glyph.
+    #[inline]
+    pub const fn page(&self) -> u32 {
+        self.page
+    }
+
+    /// Text color `[r, g, b, a]`.
+    #[inline]
+    pub const fn color(&self) -> [f32; 4] {
+        self.color
+    }
+
+    /// Affine transform `[skew_x, rotation, scale_x, scale_y]`.
+    #[inline]
+    pub const fn transform(&self) -> [f32; 4] {
+        self.transform
+    }
+
+    /// Transform pivot `[offset_x, offset_y]` relative to `position`.
+    #[inline]
+    pub const fn origin(&self) -> [f32; 2] {
+        [self.origin[0], self.origin[1]]
+    }
+
+    /// Depth ordering z-index.
+    #[inline]
+    pub const fn z_index(&self) -> f32 {
+        self.z_index[0]
+    }
+
+    /// Physical-pixel clip rectangle `[x, y, width, height]` (`NO_CLIP` clips nothing).
+    #[inline]
+    pub const fn clip_rect(&self) -> [f32; 4] {
+        self.clip_rect
+    }
+
+    /// Paper color and blend-correction strength `[r, g, b, strength]` in linear light.
+    #[inline]
+    pub const fn paper_color(&self) -> [f32; 4] {
+        self.paper
     }
 
     // =========================================================================
     // Builder Methods
     // =========================================================================
 
+    /// Sets the `texture_2d_array` page holding this glyph.
+    #[inline]
+    #[must_use]
+    pub const fn with_page(mut self, page: u32) -> Self {
+        self.page = page;
+        self
+    }
+
+    /// Sets the physical-pixel clip rectangle `[x, y, width, height]`.
+    #[inline]
+    #[must_use]
+    pub const fn with_clip_rect(mut self, clip_rect: [f32; 4]) -> Self {
+        self.clip_rect = clip_rect;
+        self
+    }
+
+    /// Sets the z-index for depth ordering.
+    #[inline]
+    #[must_use]
+    pub const fn z(mut self, z: f32) -> Self {
+        self.z_index[0] = z;
+        self
+    }
+
+    /// Sets the paper under the glyph, `[r, g, b, strength]` in linear light.
+    #[inline]
+    #[must_use]
+    pub const fn paper(mut self, paper: [f32; 4]) -> Self {
+        self.paper = paper;
+        self
+    }
+
     /// Sets the skew/shear factor for italic effect.
     /// Negative values skew left (standard italic), positive skew right.
     #[inline]
+    #[must_use]
     pub const fn skew(mut self, skew_x: f32) -> Self {
         self.transform[0] = skew_x;
         self
@@ -495,6 +744,7 @@ impl TextInstance {
 
     /// Sets rotation in radians.
     #[inline]
+    #[must_use]
     pub const fn rotation(mut self, radians: f32) -> Self {
         self.transform[1] = radians;
         self
@@ -502,6 +752,7 @@ impl TextInstance {
 
     /// Sets scale factors.
     #[inline]
+    #[must_use]
     pub const fn scale(mut self, scale_x: f32, scale_y: f32) -> Self {
         self.transform[2] = scale_x;
         self.transform[3] = scale_y;
@@ -511,10 +762,77 @@ impl TextInstance {
     /// Sets the transform origin offset from position.
     /// Use (0, line_height) to transform around baseline.
     #[inline]
+    #[must_use]
     pub const fn transform_origin(mut self, offset_x: f32, offset_y: f32) -> Self {
         self.origin[0] = offset_x;
         self.origin[1] = offset_y;
         self
+    }
+
+    // =========================================================================
+    // Crate-internal Mutators
+    // =========================================================================
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn translate(&mut self, delta: [f32; 2]) {
+        self.position[0] += delta[0];
+        self.position[1] += delta[1];
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_position(&mut self, position: [f32; 2]) {
+        self.position = position;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_size(&mut self, size: [f32; 2]) {
+        self.size = size;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_z(&mut self, z: f32) {
+        self.z_index[0] = z;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_clip_rect(&mut self, clip_rect: [f32; 4]) {
+        self.clip_rect = clip_rect;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_paper(&mut self, paper: [f32; 4]) {
+        self.paper = paper;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn scale_alpha(&mut self, factor: f32) {
+        self.color[3] *= factor;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn set_origin_xy(&mut self, origin: [f32; 2]) {
+        self.origin[0] = origin[0];
+        self.origin[1] = origin[1];
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) fn add_rotation(&mut self, radians: f32) {
+        self.transform[1] += radians;
+    }
+
+    #[cfg(feature = "text")]
+    #[inline]
+    pub(crate) const fn raw_origin(&self) -> [f32; 4] {
+        self.origin
     }
 
     // =========================================================================
@@ -525,7 +843,7 @@ impl TextInstance {
     ///
     /// Used internally by the compositor for HiDPI rendering. Scales position,
     /// size, and transform origin from logical to physical coordinates.
-    /// UV coordinates, color, transform angles/factors, and z_index are preserved.
+    /// UV coordinates, page, color, transform angles/factors, and z_index are preserved.
     #[inline]
     pub fn scaled(&self, scale: f32) -> Self {
         Self {
@@ -533,11 +851,12 @@ impl TextInstance {
             size: [self.size[0] * scale, self.size[1] * scale],
             uv: self.uv,
             color: self.color,
-            transform: self.transform, // angles and scale factors don't change
+            transform: self.transform,
             origin: [self.origin[0] * scale, self.origin[1] * scale, 0.0, 0.0],
-            z_index: self.z_index, // z_index doesn't scale (depth ordering, not pixels)
-            clip_rect: self.clip_rect, // Already in physical pixels
+            z_index: self.z_index,
+            clip_rect: self.clip_rect,
             paper: self.paper,
+            page: self.page,
         }
     }
 }
@@ -1675,52 +1994,37 @@ impl CompactInstance {
     }
 }
 
-/// Instance data for SDF text rendering with MTSDF atlas.
+/// Instance data for SDF text rendering with MTSDF `texture_2d_array<f32>` atlas.
 ///
 /// Similar to [`StyledTextInstance`] but designed for resolution-independent
-/// SDF text rendering. The key difference is the `screen_px_range` parameter
-/// which controls anti-aliasing based on the ratio of screen pixels to SDF
-/// atlas pixels.
-///
-/// # SDF Rendering
-///
-/// Unlike rasterized text, SDF text is rendered at any scale without blur.
-/// `screen_px_range` is the number of target pixels the field's whole
-/// distance span (`2 * sdf_range` atlas texels at the generation size)
-/// covers, `target_size / sdf_size * sdf_range * 2`: the shader turns
-/// distances into target pixels with it, so every edge ramps over one target
-/// pixel whatever the glyph's size.
+/// SDF text rendering. Fields are private so the GPU vertex layout can evolve
+/// without breaking callers; use the constructors, builders, and accessors
+/// instead.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct SdfTextInstance {
     /// Position [x, y] in pixels (top-left corner)
-    pub position: [f32; 2],
+    position: [f32; 2],
     /// Size [width, height] in pixels
-    pub size: [f32; 2],
+    size: [f32; 2],
     /// UV rectangle [u0, v0, u1, v1] in MTSDF atlas texels
-    pub uv: [f32; 4],
+    uv: [f32; 4],
     /// Transform parameters [skew_x, rotation, scale_x, scale_y]
-    pub transform: [f32; 4],
+    transform: [f32; 4],
     /// [origin_x, origin_y, screen_px_range, _]
-    /// - origin_x/y: Transform origin offset
-    /// - screen_px_range: Screen pixels per SDF range (for AA)
-    pub origin: [f32; 4],
+    origin: [f32; 4],
     /// Original glyph UV bounds [u0, v0, u1, v1] in atlas texels, for sampling bounds
-    pub glyph_uv_bounds: [f32; 4],
+    glyph_uv_bounds: [f32; 4],
     /// Z-index for depth ordering [z_index, _, _, _]
-    /// Used with depth buffer to ensure text respects z-ordering of overlapping UI layers.
-    /// Padded to vec4 for GPU alignment.
-    pub z_index: [f32; 4],
-    /// Clip rectangle [x, y, width, height] in physical pixels for
-    /// fragment-shader clipping (scroll views, Overflow::Hidden). The default,
-    /// [`NO_CLIP`], clips nothing.
-    pub clip_rect: [f32; 4],
+    z_index: [f32; 4],
+    /// Clip rectangle [x, y, width, height] in physical pixels (`NO_CLIP` clips nothing)
+    clip_rect: [f32; 4],
     /// The [`GlyphLayer`] this instance paints, as its number.
-    pub layer: u32,
-    /// The row of the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer)
-    /// holding the appearance its run shares: colours, outline, shadow and
-    /// paper.
-    pub style: u32,
+    layer: u32,
+    /// The row of the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer).
+    style: u32,
+    /// Zero-based `texture_2d_array` page index holding this glyph.
+    page: u32,
 }
 
 impl SdfTextInstance {
@@ -1784,11 +2088,17 @@ impl SdfTextInstance {
                 offset: 116,
                 shader_location: 10,
             },
+            // page - location 11
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 120,
+                shader_location: 11,
+            },
         ],
     };
 
     /// Creates a new SdfTextInstance with no transform, painting its glyph's
-    /// fill in the appearance of row 0.
+    /// fill in the appearance of row 0 on atlas page 0.
     pub const fn new(
         position: [f32; 2],
         size: [f32; 2],
@@ -1806,7 +2116,7 @@ impl SdfTextInstance {
     }
 
     /// Creates an SdfTextInstance with transform parameters
-    /// [skew_x, rotation, scale_x, scale_y] about `origin`.
+    /// `[skew_x, rotation, scale_x, scale_y]` about `origin` on atlas page 0.
     pub const fn with_transform(
         position: [f32; 2],
         size: [f32; 2],
@@ -1826,11 +2136,125 @@ impl SdfTextInstance {
             clip_rect: NO_CLIP,
             layer: GlyphLayer::Fill as u32,
             style: 0,
+            page: 0,
         }
+    }
+
+    // =========================================================================
+    // Read Accessors
+    // =========================================================================
+
+    /// Top-left quad position `[x, y]` in pixels.
+    #[inline]
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
+
+    /// Quad dimensions `[width, height]` in pixels.
+    #[inline]
+    pub const fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
+    /// UV rectangle `[u0, v0, u1, v1]` in MTSDF atlas texels.
+    #[inline]
+    pub const fn uv(&self) -> [f32; 4] {
+        self.uv
+    }
+
+    /// Unexpanded glyph UV bounds `[u0, v0, u1, v1]` in MTSDF atlas texels.
+    #[inline]
+    pub const fn glyph_uv_bounds(&self) -> [f32; 4] {
+        self.glyph_uv_bounds
+    }
+
+    /// Zero-based `texture_2d_array` page holding this glyph.
+    #[inline]
+    pub const fn page(&self) -> u32 {
+        self.page
+    }
+
+    /// Screen pixels covered by the distance field's full spread range.
+    #[inline]
+    pub const fn screen_px_range(&self) -> f32 {
+        self.origin[2]
+    }
+
+    /// Affine transform `[skew_x, rotation, scale_x, scale_y]`.
+    #[inline]
+    pub const fn transform(&self) -> [f32; 4] {
+        self.transform
+    }
+
+    /// Transform pivot `[offset_x, offset_y]` relative to `position`.
+    #[inline]
+    pub const fn origin(&self) -> [f32; 2] {
+        [self.origin[0], self.origin[1]]
+    }
+
+    /// Depth ordering z-index.
+    #[inline]
+    pub const fn z_index(&self) -> f32 {
+        self.z_index[0]
+    }
+
+    /// Physical-pixel clip rectangle `[x, y, width, height]` (`NO_CLIP` clips nothing).
+    #[inline]
+    pub const fn clip_rect(&self) -> [f32; 4] {
+        self.clip_rect
+    }
+
+    /// Numeric [`GlyphLayer`] tag this instance paints.
+    #[inline]
+    pub const fn layer(&self) -> u32 {
+        self.layer
+    }
+
+    /// Row index into the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer).
+    #[inline]
+    pub const fn style(&self) -> u32 {
+        self.style
+    }
+
+    // =========================================================================
+    // Builder Methods
+    // =========================================================================
+
+    /// Sets the `texture_2d_array` page holding this glyph.
+    #[inline]
+    #[must_use]
+    pub const fn with_page(mut self, page: u32) -> Self {
+        self.page = page;
+        self
+    }
+
+    /// Sets the unexpanded glyph UV bounds `[u0, v0, u1, v1]` in atlas texels.
+    #[inline]
+    #[must_use]
+    pub const fn with_glyph_uv_bounds(mut self, bounds: [f32; 4]) -> Self {
+        self.glyph_uv_bounds = bounds;
+        self
+    }
+
+    /// Sets the physical-pixel clip rectangle `[x, y, width, height]`.
+    #[inline]
+    #[must_use]
+    pub const fn with_clip_rect(mut self, clip_rect: [f32; 4]) -> Self {
+        self.clip_rect = clip_rect;
+        self
+    }
+
+    /// Sets the glyph style row index.
+    #[inline]
+    #[must_use]
+    pub const fn with_style(mut self, style: u32) -> Self {
+        self.style = style;
+        self
     }
 
     /// Sets the z-index for depth ordering.
     #[inline]
+    #[must_use]
     pub const fn z(mut self, z: f32) -> Self {
         self.z_index[0] = z;
         self
@@ -1846,6 +2270,7 @@ impl SdfTextInstance {
 
     /// Sets the skew/shear factor for italic effect.
     #[inline]
+    #[must_use]
     pub const fn skew(mut self, skew_x: f32) -> Self {
         self.transform[0] = skew_x;
         self
@@ -1853,6 +2278,7 @@ impl SdfTextInstance {
 
     /// Sets rotation in radians.
     #[inline]
+    #[must_use]
     pub const fn rotation(mut self, radians: f32) -> Self {
         self.transform[1] = radians;
         self
@@ -1860,6 +2286,7 @@ impl SdfTextInstance {
 
     /// Sets scale factors.
     #[inline]
+    #[must_use]
     pub const fn scale(mut self, scale_x: f32, scale_y: f32) -> Self {
         self.transform[2] = scale_x;
         self.transform[3] = scale_y;
@@ -1868,10 +2295,72 @@ impl SdfTextInstance {
 
     /// Sets the transform origin offset from position.
     #[inline]
+    #[must_use]
     pub const fn transform_origin(mut self, offset_x: f32, offset_y: f32) -> Self {
         self.origin[0] = offset_x;
         self.origin[1] = offset_y;
         self
+    }
+
+    // =========================================================================
+    // Crate-internal Mutators
+    // =========================================================================
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn set_position(&mut self, position: [f32; 2]) {
+        self.position = position;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn set_size(&mut self, size: [f32; 2]) {
+        self.size = size;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn set_z(&mut self, z: f32) {
+        self.z_index[0] = z;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn set_clip_rect(&mut self, clip_rect: [f32; 4]) {
+        self.clip_rect = clip_rect;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn set_style(&mut self, style: u32) {
+        self.style = style;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn set_origin_xy(&mut self, origin: [f32; 2]) {
+        self.origin[0] = origin[0];
+        self.origin[1] = origin[1];
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn scale_origin_and_range(&mut self, factor: f32) {
+        self.origin[0] *= factor;
+        self.origin[1] *= factor;
+        self.origin[2] *= factor;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) fn add_rotation(&mut self, radians: f32) {
+        self.transform[1] += radians;
+    }
+
+    #[cfg(feature = "text-sdf")]
+    #[inline]
+    pub(crate) const fn raw_origin(&self) -> [f32; 4] {
+        self.origin
     }
 
     /// This instance in physical pixels at display `scale`: its quad, its
@@ -2227,21 +2716,25 @@ mod tests {
     #[test]
     fn text_instance_size_matches_expected() {
         // position(2) + size(2) + uv, color, transform, origin, z_index,
-        // clip_rect and paper (4 each) = 32 f32.
-        assert_eq!(std::mem::size_of::<TextInstance>(), 128);
+        // clip_rect and paper (4 each) = 32 f32 (128 B) + page (u32, 4 B) = 132 B.
+        assert_eq!(std::mem::size_of::<TextInstance>(), 132);
     }
 
     #[test]
     fn text_instance_default_z_index() {
         let instance = TextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]);
         assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(instance.page(), 0);
     }
 
     #[test]
     fn text_instance_z_builder() {
-        let instance = TextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4]).z(500.0);
+        let instance = TextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], [1.0; 4])
+            .z(500.0)
+            .with_page(3);
         assert_eq!(instance.z_index[0], 500.0);
         assert_eq!(instance.z_index[1], 0.0); // padding unchanged
+        assert_eq!(instance.page(), 3);
     }
 
     #[test]
@@ -2250,29 +2743,34 @@ mod tests {
             TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0, 0.0, 0.0, 1.0])
                 .skew(-0.3)
                 .z(1000.0)
-                .rotation(0.1);
+                .rotation(0.1)
+                .with_page(2);
 
-        assert_eq!(instance.z_index[0], 1000.0);
-        assert_eq!(instance.position, [100.0, 200.0]);
-        assert_eq!(instance.transform[0], -0.3); // skew
-        assert_eq!(instance.transform[1], 0.1); // rotation
+        assert_eq!(instance.z_index(), 1000.0);
+        assert_eq!(instance.position(), [100.0, 200.0]);
+        assert_eq!(instance.transform()[0], -0.3); // skew
+        assert_eq!(instance.transform()[1], 0.1); // rotation
+        assert_eq!(instance.page(), 2);
     }
 
     #[test]
     fn text_instance_scaled_preserves_z_index() {
-        let instance = TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4]).z(500.0);
+        let instance = TextInstance::new([100.0, 200.0], [50.0, 50.0], [0.0; 4], [1.0; 4])
+            .z(500.0)
+            .with_page(2);
         let scaled = instance.scaled(2.0);
 
         // Position and size should scale
-        assert_eq!(scaled.position, [200.0, 400.0]);
-        assert_eq!(scaled.size, [100.0, 100.0]);
-        // z_index should NOT scale (depth ordering, not pixels)
-        assert_eq!(scaled.z_index[0], 500.0);
+        assert_eq!(scaled.position(), [200.0, 400.0]);
+        assert_eq!(scaled.size(), [100.0, 100.0]);
+        // z_index and page should NOT scale
+        assert_eq!(scaled.z_index(), 500.0);
+        assert_eq!(scaled.page(), 2);
     }
 
     #[test]
     fn text_instance_layout_z_index_offset() {
-        // z_index is at offset 80 (after origin at 64 + vec4 = 80)
+        // z_index is at offset 80 (after origin at 64 + vec4 = 80), page at 128
         let layout = &TextInstance::LAYOUT;
         let z_attr = layout
             .attributes
@@ -2281,6 +2779,14 @@ mod tests {
             .unwrap();
         assert_eq!(z_attr.offset, 80);
         assert_eq!(z_attr.format, wgpu::VertexFormat::Float32x4);
+        let page_attr = layout
+            .attributes
+            .iter()
+            .find(|a| a.shader_location == 11)
+            .unwrap();
+        assert_eq!(page_attr.offset, 128);
+        assert_eq!(page_attr.format, wgpu::VertexFormat::Uint32);
+        assert_eq!(std::mem::offset_of!(TextInstance, page), 128);
     }
 
     // ==========================================================================
@@ -2290,9 +2796,9 @@ mod tests {
     #[test]
     fn styled_text_instance_size_matches_expected() {
         // position(2) + size(2) + uv, transform, origin, glyph_uv_bounds,
-        // z_index and clip_rect (4 each) = 28 f32 = 112 bytes, + layer and
-        // style (u32 each) = 120 bytes.
-        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 120);
+        // z_index and clip_rect (4 each) = 28 f32 = 112 bytes, + layer,
+        // style, and page (u32 each) = 124 bytes.
+        assert_eq!(std::mem::size_of::<StyledTextInstance>(), 124);
     }
 
     #[test]
@@ -2303,8 +2809,8 @@ mod tests {
         assert_eq!(instance.glyph_uv_bounds, [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(instance.clip_rect, NO_CLIP);
         assert_eq!(
-            (instance.layer, instance.style),
-            (GlyphLayer::Fill as u32, 0)
+            (instance.layer(), instance.style(), instance.page()),
+            (GlyphLayer::Fill as u32, 0, 0)
         );
     }
 
@@ -2313,36 +2819,40 @@ mod tests {
         let instance = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4])
             .z(1000.0)
             .skew(-0.2)
-            .on_layer(GlyphLayer::Outline);
-        assert_eq!(instance.z_index[0], 1000.0);
-        assert_eq!(instance.transform[0], -0.2);
-        assert_eq!(instance.layer, GlyphLayer::Outline as u32);
+            .on_layer(GlyphLayer::Outline)
+            .with_page(2);
+        assert_eq!(instance.z_index(), 1000.0);
+        assert_eq!(instance.transform()[0], -0.2);
+        assert_eq!(instance.layer(), GlyphLayer::Outline as u32);
+        assert_eq!(instance.page(), 2);
     }
 
     #[test]
     fn styled_text_instance_scaled_scales_its_quad_and_pivot_only() {
-        let mut instance = StyledTextInstance::with_transform(
+        let instance = StyledTextInstance::with_transform(
             [100.0, 200.0],
             [50.0, 50.0],
             [0.0; 4],
             [0.1, 0.2, 1.0, 1.0],
             [4.0, 6.0],
         )
-        .z(500.0);
-        instance.style = 7;
+        .z(500.0)
+        .with_style(7)
+        .with_page(3);
         let scaled = instance.scaled(2.0);
 
-        assert_eq!(scaled.position, [200.0, 400.0]);
-        assert_eq!(scaled.size, [100.0, 100.0]);
-        assert_eq!([scaled.origin[0], scaled.origin[1]], [8.0, 12.0]);
-        assert_eq!(scaled.transform, [0.1, 0.2, 1.0, 1.0]);
-        assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
-        assert_eq!(scaled.style, 7);
+        assert_eq!(scaled.position(), [200.0, 400.0]);
+        assert_eq!(scaled.size(), [100.0, 100.0]);
+        assert_eq!(scaled.origin(), [8.0, 12.0]);
+        assert_eq!(scaled.transform(), [0.1, 0.2, 1.0, 1.0]);
+        assert_eq!(scaled.z_index(), 500.0); // NOT scaled
+        assert_eq!(scaled.style(), 7);
+        assert_eq!(scaled.page(), 3);
     }
 
     /// Both glyph instance types hand the shaders the same attributes: a
-    /// rectangle over `position` and `size`, six more vectors, and the layer
-    /// and the style row as integers at the end.
+    /// rectangle over `position` and `size`, six more vectors, and the layer,
+    /// style row, and atlas page as integers at the end.
     #[test]
     fn styled_and_sdf_layouts_declare_the_same_attributes() {
         for layout in [&StyledTextInstance::LAYOUT, &SdfTextInstance::LAYOUT] {
@@ -2364,16 +2874,19 @@ mod tests {
                     (8, 96, Float32x4),
                     (9, 112, Uint32),
                     (10, 116, Uint32),
+                    (11, 120, Uint32),
                 ]
             );
-            assert_eq!(layout.array_stride, 120);
+            assert_eq!(layout.array_stride, 124);
         }
         assert_eq!(std::mem::offset_of!(StyledTextInstance, z_index), 80);
         assert_eq!(std::mem::offset_of!(StyledTextInstance, layer), 112);
         assert_eq!(std::mem::offset_of!(StyledTextInstance, style), 116);
+        assert_eq!(std::mem::offset_of!(StyledTextInstance, page), 120);
         assert_eq!(std::mem::offset_of!(SdfTextInstance, z_index), 80);
         assert_eq!(std::mem::offset_of!(SdfTextInstance, layer), 112);
         assert_eq!(std::mem::offset_of!(SdfTextInstance, style), 116);
+        assert_eq!(std::mem::offset_of!(SdfTextInstance, page), 120);
     }
 
     // ==========================================================================
@@ -2383,7 +2896,7 @@ mod tests {
     #[test]
     fn sdf_text_instance_size_matches_expected() {
         // SdfTextInstance: StyledTextInstance's layout, field for field
-        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 120);
+        assert_eq!(std::mem::size_of::<SdfTextInstance>(), 124);
     }
 
     #[test]
@@ -2392,8 +2905,8 @@ mod tests {
         assert_eq!(instance.z_index, [0.0, 0.0, 0.0, 0.0]);
         assert_eq!(instance.origin, [0.0, 0.0, 2.0, 0.0]);
         assert_eq!(
-            (instance.layer, instance.style),
-            (GlyphLayer::Fill as u32, 0)
+            (instance.layer(), instance.style(), instance.page()),
+            (GlyphLayer::Fill as u32, 0, 0)
         );
     }
 
@@ -2401,14 +2914,16 @@ mod tests {
     fn sdf_text_instance_builders_chain() {
         let instance = SdfTextInstance::new([0.0, 0.0], [10.0, 10.0], [0.0; 4], 2.0)
             .z(1000.0)
-            .skew(-0.2);
-        assert_eq!(instance.z_index[0], 1000.0);
-        assert_eq!(instance.transform[0], -0.2); // skew
+            .skew(-0.2)
+            .with_page(1);
+        assert_eq!(instance.z_index(), 1000.0);
+        assert_eq!(instance.transform()[0], -0.2); // skew
+        assert_eq!(instance.page(), 1);
     }
 
     #[test]
     fn sdf_text_instance_scaled_scales_its_quad_pivot_and_field_span() {
-        let mut instance = SdfTextInstance::with_transform(
+        let instance = SdfTextInstance::with_transform(
             [100.0, 200.0],
             [50.0, 50.0],
             [0.0; 4],
@@ -2416,15 +2931,18 @@ mod tests {
             [0.0, 0.0, 1.0, 1.0],
             [3.0, 5.0],
         )
-        .z(500.0);
-        instance.style = 3;
+        .z(500.0)
+        .with_style(3)
+        .with_page(1);
         let scaled = instance.scaled(2.0);
 
-        assert_eq!(scaled.position, [200.0, 400.0]);
-        assert_eq!(scaled.size, [100.0, 100.0]);
-        assert_eq!(scaled.origin, [6.0, 10.0, 8.0, 0.0]);
-        assert_eq!(scaled.z_index[0], 500.0); // NOT scaled
-        assert_eq!(scaled.style, 3);
+        assert_eq!(scaled.position(), [200.0, 400.0]);
+        assert_eq!(scaled.size(), [100.0, 100.0]);
+        assert_eq!(scaled.origin(), [6.0, 10.0]);
+        assert_eq!(scaled.screen_px_range(), 8.0);
+        assert_eq!(scaled.z_index(), 500.0); // NOT scaled
+        assert_eq!(scaled.style(), 3);
+        assert_eq!(scaled.page(), 1);
     }
 
     // ==========================================================================

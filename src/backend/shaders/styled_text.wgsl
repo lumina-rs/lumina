@@ -27,9 +27,9 @@ var<uniform> uniforms: Uniforms;
 @group(0) @binding(1)
 var<uniform> plane_3d: PlaneTransform3D;
 
-// Glyph atlas texture (grayscale)
+// Glyph atlas texture array (grayscale)
 @group(1) @binding(0)
-var glyph_atlas: texture_2d<f32>;
+var glyph_atlas: texture_2d_array<f32>;
 
 @group(1) @binding(1)
 var glyph_sampler: sampler;
@@ -56,6 +56,7 @@ struct InstanceInput {
     @location(8) inst_clip_rect: vec4<f32>,       // [x, y, w, h] physical pixels
     @location(9) inst_layer: u32,                 // GlyphLayer
     @location(10) inst_style: u32,                // row of glyph_styles
+    @location(11) inst_page: u32,                 // texture_2d_array page index
 }
 
 // GlyphLayer: which layer of its glyph an instance paints. A run's instances
@@ -85,6 +86,7 @@ struct VertexOutput {
     // The colour the glyph is drawn over and how much to correct for it
     // (common.wgsl, text on a target that blends in linear light).
     @location(13) @interpolate(flat) paper: vec4<f32>,
+    @location(14) @interpolate(flat) page: u32,
 }
 
 // Precomputed 32-tap Vogel Disk offsets (Golden Angle Spiral)
@@ -180,6 +182,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.texel_pos = (instance.inst_uv.xy - instance.inst_glyph_uv_bounds.xy) + corner * texels;
     out.glyph_rect = instance.inst_glyph_uv_bounds;
     out.layer = instance.inst_layer;
+    out.page = instance.inst_page;
 
     return out;
 }
@@ -188,14 +191,14 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 // glyph's reach.
 // The level is explicit, which WebGPU allows in non-uniform control flow, so
 // only the layer an instance paints takes its taps; the atlas has one level.
-fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>, uv_bounds: vec4<f32>, page: u32) -> f32 {
     let offset_uv = offset_px * uv_scale;
     let sample_uv = uv + offset_uv;
 
     // Clamp to bounds to ensure we don't sample neighbors in the atlas
     let clamped_uv = clamp(sample_uv, uv_bounds.xy, uv_bounds.zw);
 
-    let alpha = textureSampleLevel(glyph_atlas, glyph_sampler, clamped_uv, 0.0).r;
+    let alpha = textureSampleLevel(glyph_atlas, glyph_sampler, clamped_uv, page, 0.0).r;
 
     // Mask to zero if outside bounds
     let epsilon = 0.0001;
@@ -209,19 +212,19 @@ fn sample_alpha_bounded(uv: vec2<f32>, offset_px: vec2<f32>, uv_scale: vec2<f32>
 
 // 16-tap outline kernel - samples at cardinal, diagonal, and intermediate angles
 // This provides better coverage than 8-tap, reducing gaps in the outline
-fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>, page: u32) -> f32 {
     // Sample at 4 cardinal directions (0°, 90°, 180°, 270°)
-    let a0 = sample_alpha_bounded(uv, vec2<f32>(-width, 0.0), uv_scale, uv_bounds);
-    let a1 = sample_alpha_bounded(uv, vec2<f32>(width, 0.0), uv_scale, uv_bounds);
-    let a2 = sample_alpha_bounded(uv, vec2<f32>(0.0, -width), uv_scale, uv_bounds);
-    let a3 = sample_alpha_bounded(uv, vec2<f32>(0.0, width), uv_scale, uv_bounds);
+    let a0 = sample_alpha_bounded(uv, vec2<f32>(-width, 0.0), uv_scale, uv_bounds, page);
+    let a1 = sample_alpha_bounded(uv, vec2<f32>(width, 0.0), uv_scale, uv_bounds, page);
+    let a2 = sample_alpha_bounded(uv, vec2<f32>(0.0, -width), uv_scale, uv_bounds, page);
+    let a3 = sample_alpha_bounded(uv, vec2<f32>(0.0, width), uv_scale, uv_bounds, page);
 
     // Sample at 4 diagonal directions (45°, 135°, 225°, 315°)
     let diag = width * 0.7071; // 1/sqrt(2)
-    let a4 = sample_alpha_bounded(uv, vec2<f32>(-diag, -diag), uv_scale, uv_bounds);
-    let a5 = sample_alpha_bounded(uv, vec2<f32>(diag, -diag), uv_scale, uv_bounds);
-    let a6 = sample_alpha_bounded(uv, vec2<f32>(-diag, diag), uv_scale, uv_bounds);
-    let a7 = sample_alpha_bounded(uv, vec2<f32>(diag, diag), uv_scale, uv_bounds);
+    let a4 = sample_alpha_bounded(uv, vec2<f32>(-diag, -diag), uv_scale, uv_bounds, page);
+    let a5 = sample_alpha_bounded(uv, vec2<f32>(diag, -diag), uv_scale, uv_bounds, page);
+    let a6 = sample_alpha_bounded(uv, vec2<f32>(-diag, diag), uv_scale, uv_bounds, page);
+    let a7 = sample_alpha_bounded(uv, vec2<f32>(diag, diag), uv_scale, uv_bounds, page);
 
     // Sample at 8 intermediate angles (22.5°, 67.5°, etc.) for smoother coverage
     let sin_22 = 0.3827; // sin(22.5°)
@@ -231,14 +234,14 @@ fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4
     let dx2 = width * sin_22;
     let dy2 = width * cos_22;
 
-    let a8  = sample_alpha_bounded(uv, vec2<f32>(-dx1, -dy1), uv_scale, uv_bounds);
-    let a9  = sample_alpha_bounded(uv, vec2<f32>(dx1, -dy1), uv_scale, uv_bounds);
-    let a10 = sample_alpha_bounded(uv, vec2<f32>(-dx1, dy1), uv_scale, uv_bounds);
-    let a11 = sample_alpha_bounded(uv, vec2<f32>(dx1, dy1), uv_scale, uv_bounds);
-    let a12 = sample_alpha_bounded(uv, vec2<f32>(-dx2, -dy2), uv_scale, uv_bounds);
-    let a13 = sample_alpha_bounded(uv, vec2<f32>(dx2, -dy2), uv_scale, uv_bounds);
-    let a14 = sample_alpha_bounded(uv, vec2<f32>(-dx2, dy2), uv_scale, uv_bounds);
-    let a15 = sample_alpha_bounded(uv, vec2<f32>(dx2, dy2), uv_scale, uv_bounds);
+    let a8  = sample_alpha_bounded(uv, vec2<f32>(-dx1, -dy1), uv_scale, uv_bounds, page);
+    let a9  = sample_alpha_bounded(uv, vec2<f32>(dx1, -dy1), uv_scale, uv_bounds, page);
+    let a10 = sample_alpha_bounded(uv, vec2<f32>(-dx1, dy1), uv_scale, uv_bounds, page);
+    let a11 = sample_alpha_bounded(uv, vec2<f32>(dx1, dy1), uv_scale, uv_bounds, page);
+    let a12 = sample_alpha_bounded(uv, vec2<f32>(-dx2, -dy2), uv_scale, uv_bounds, page);
+    let a13 = sample_alpha_bounded(uv, vec2<f32>(dx2, -dy2), uv_scale, uv_bounds, page);
+    let a14 = sample_alpha_bounded(uv, vec2<f32>(-dx2, dy2), uv_scale, uv_bounds, page);
+    let a15 = sample_alpha_bounded(uv, vec2<f32>(dx2, dy2), uv_scale, uv_bounds, page);
 
     // Union of all samples (max for outline coverage)
     let cardinal = max(max(a0, a1), max(a2, a3));
@@ -250,15 +253,15 @@ fn outline_alpha(uv: vec2<f32>, width: f32, uv_scale: vec2<f32>, uv_bounds: vec4
 }
 
 // Shadow with optional blur (multi-sample for soft shadows).
-fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>, uv_bounds: vec4<f32>, page: u32) -> f32 {
     // Hard shadow - single sample
-    let hard = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds);
+    let hard = sample_alpha_bounded(uv, -offset, uv_scale, uv_bounds, page);
 
     // Soft shadow - 32-tap Vogel Disk blur kernel (Golden Angle Spiral)
     var accum: f32 = 0.0;
     for (var i = 0; i < 32; i = i + 1) {
         let tap_offset = vogel_offsets[i] * blur;
-        accum += sample_alpha_bounded(uv, -offset + tap_offset, uv_scale, uv_bounds);
+        accum += sample_alpha_bounded(uv, -offset + tap_offset, uv_scale, uv_bounds, page);
     }
     let soft = accum * 0.03125; // 1.0/32.0
 
@@ -268,12 +271,12 @@ fn shadow_alpha(uv: vec2<f32>, offset: vec2<f32>, blur: f32, uv_scale: vec2<f32>
 
 // Sample glyph alpha with bounds check - returns 0 past the glyph's reach.
 // Always samples to satisfy WebGPU's uniform control flow requirement for textureSample.
-fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
+fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>, page: u32) -> f32 {
     // Clamp to the reach so we never sample adjacent glyphs in the atlas
     let clamped_uv = clamp(uv, uv_bounds.xy, uv_bounds.zw);
 
     // Always sample (WebGPU requires textureSample in uniform control flow)
-    let alpha = textureSample(glyph_atlas, glyph_sampler, clamped_uv).r;
+    let alpha = textureSample(glyph_atlas, glyph_sampler, clamped_uv, page).r;
 
     // Mask to zero if outside bounds
     let epsilon = 0.0001;
@@ -287,27 +290,22 @@ fn sample_alpha_at(uv: vec2<f32>, uv_bounds: vec4<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Sample in uniform control flow before the clip discard so WebGPU's Tint
+    // validator accepts the implicit-derivative textureSample unconditionally.
+    let sampled_fill = sample_alpha_at(in.uv, in.uv_bounds, in.page);
+
     // Fragment-shader clipping — replaces hardware scissor rects.
-    // clip_position.xy is in render-target pixels; adding viewport_offset
-    // maps it back to content space, where instance clip rects live. A no-op
-    // for the main pass (offset 0,0); required inside content-space RTTs
-    // (scroll content layers), or every glyph with a real clip rect would be
-    // discarded — the clip rect sits at window coordinates the texture-local
-    // fragment position never reaches. Mirrors the same mapping in sdf.wgsl.
     if outside_clip_rect(in.clip_position.xy + uniforms.viewport_offset, in.clip_rect) {
         discard;
     }
 
-    // Sample the base glyph alpha WITH bounds check
-    // This prevents sampling adjacent glyphs when we're in the expanded padding region
-    // The outline and shadow taps sit at fractional offsets by design and keep
-    // the filter; only the fill can land on a texel centre.
-    let exact = textureLoad(glyph_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0).r;
+    // Exact texel-center read when drawn 1:1 on the pixel grid.
+    let exact = textureLoad(glyph_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), in.page, 0).r;
     let fill_alpha = glyph_coverage(
         in.glyph_rect,
         in.texel_pos,
         exact,
-        sample_alpha_at(in.uv, in.uv_bounds),
+        sampled_fill,
     );
 
     // Colours in the target's encoding: on a raw target the hardware blends
@@ -330,7 +328,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     );
 
     if in.layer == LAYER_SHADOW {
-        let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
+        let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds, in.page);
         return vec4<f32>(shadow, in.shadow_color.a * shadow_a);
     }
 
@@ -347,7 +345,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // inside the dilation against tap-estimate noise.
     var ring = 0.0;
     if in.outline_width > 0.0 {
-        let dilated = outline_alpha(in.uv, in.outline_width, in.uv_scale, in.uv_bounds);
+        let dilated = outline_alpha(in.uv, in.outline_width, in.uv_scale, in.uv_bounds, in.page);
         ring = max(dilated, fill_alpha) - fill_alpha;
     }
     let dw = uniforms.glyph_contrast == 1u;
@@ -387,6 +385,6 @@ fn fs_shadow_coverage(in: VertexOutput) -> @location(0) vec4<f32> {
     if outside_clip_rect(in.clip_position.xy + uniforms.viewport_offset, in.clip_rect) {
         discard;
     }
-    let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds);
+    let shadow_a = shadow_alpha(in.uv, in.shadow_offset, in.shadow_blur, in.uv_scale, in.uv_bounds, in.page);
     return vec4<f32>(shadow_a, 0.0, 0.0, 0.0);
 }

@@ -61,7 +61,7 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
             "expected a glyph per visible character"
         );
         for i in &instances {
-            assert_on_grid(i.position[0], i.position[1], "plain 1x");
+            assert_on_grid(i.position()[0], i.position()[1], "plain 1x");
         }
 
         // 2. Styled glyphs snap (the quad is padded by the whole-pixel shadow offset).
@@ -72,7 +72,7 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
         let styled = renderer.prepare_buffer_styled(&buffer, atlas, &queue, [16.3, 256.35], style);
         assert!(styled.len() > 20, "expected a glyph per visible character");
         for i in &styled {
-            assert_on_grid(i.position[0], i.position[1], "styled");
+            assert_on_grid(i.position()[0], i.position()[1], "styled");
         }
 
         // 3. Transformed glyphs snap under identity.
@@ -89,7 +89,7 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
             "expected a glyph per visible character"
         );
         for i in &transformed {
-            assert_on_grid(i.position[0], i.position[1], "transformed");
+            assert_on_grid(i.position()[0], i.position()[1], "transformed");
         }
 
         // 4. Two origins a whole number of pixels apart produce identical quads
@@ -105,9 +105,9 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
         );
         assert_eq!(instances.len(), b.len());
         for (ga, gb) in instances.iter().zip(&b) {
-            assert_eq!(ga.uv, gb.uv, "same phase must sample the same raster");
-            assert!(((gb.position[0] - ga.position[0]) - 12.0).abs() < 1e-3);
-            assert!(((gb.position[1] - ga.position[1]) - 44.0).abs() < 1e-3);
+            assert_eq!(ga.uv(), gb.uv(), "same phase must sample the same raster");
+            assert!(((gb.position()[0] - ga.position()[0]) - 12.0).abs() < 1e-3);
+            assert!(((gb.position()[1] - ga.position()[1]) - 44.0).abs() < 1e-3);
         }
     }
 
@@ -137,7 +137,11 @@ fn raster_glyphs_snap_to_device_pixel_grid() {
             "expected a glyph per visible character"
         );
         for i in &instances {
-            assert_on_grid(i.position[0] * scale, i.position[1] * scale, "plain 1.5x");
+            assert_on_grid(
+                i.position()[0] * scale,
+                i.position()[1] * scale,
+                "plain 1.5x",
+            );
         }
     }
 }

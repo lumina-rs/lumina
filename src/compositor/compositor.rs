@@ -481,9 +481,12 @@ impl Compositor {
         text_locale: Option<&str>,
         glyph_atlas_size: u32,
         glyph_atlas_max_size: u32,
+        glyph_atlas_max_pages: u32,
         color_glyph_atlas_size: u32,
         color_glyph_atlas_max_size: u32,
+        color_glyph_atlas_max_pages: u32,
         sdf_atlas_max_size: u32,
+        sdf_atlas_max_pages: u32,
         enable_feedback: bool,
         shared: Option<super::SharedGpuResources>,
         #[cfg(feature = "text")] prebuilt_text_renderer: Option<TextRenderer>,
@@ -806,14 +809,21 @@ impl Compositor {
 
                 resources.text.text_renderer = Some(tr);
                 resources.text.glyph_atlas = Some(super::resources::AtlasSlot::Owned(
-                    GlyphAtlas::new(&device, glyph_atlas_size, glyph_atlas_max_size),
-                ));
-                resources.text.color_glyph_atlas =
-                    Some(super::resources::AtlasSlot::Owned(ColorGlyphAtlas::new(
+                    GlyphAtlas::with_max_pages(
                         &device,
-                        color_glyph_atlas_size,
+                        glyph_atlas_size.min(glyph_atlas_max_size),
+                        glyph_atlas_max_size,
+                        glyph_atlas_max_pages,
+                    ),
+                ));
+                resources.text.color_glyph_atlas = Some(super::resources::AtlasSlot::Owned(
+                    ColorGlyphAtlas::with_max_pages(
+                        &device,
+                        color_glyph_atlas_size.min(color_glyph_atlas_max_size),
                         color_glyph_atlas_max_size,
-                    )));
+                        color_glyph_atlas_max_pages,
+                    ),
+                ));
 
                 // Text buffers start at the quad buffers' capacity and grow
                 // within the frame that outgrows them.
@@ -866,11 +876,14 @@ impl Compositor {
             if enable_text {
                 resources.text.sdf_text_pipeline =
                     Some(SdfTextPipeline::new(&device, &queue, surface_format));
-                resources.text.sdf_atlas = Some(super::resources::AtlasSlot::Owned(SdfAtlas::new(
-                    &device,
-                    SdfAtlas::DEFAULT_SIZE,
-                    sdf_atlas_max_size,
-                )));
+                resources.text.sdf_atlas = Some(super::resources::AtlasSlot::Owned(
+                    SdfAtlas::with_max_pages(
+                        &device,
+                        SdfAtlas::DEFAULT_SIZE.min(sdf_atlas_max_size),
+                        sdf_atlas_max_size,
+                        sdf_atlas_max_pages,
+                    ),
+                ));
                 resources.text.sdf_generator = Some(SdfGenerator::new());
                 #[cfg(feature = "default-fonts")]
                 if let (Some(tr), Some(atlas_slot), Some(sdf_gen)) = (

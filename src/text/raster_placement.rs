@@ -165,6 +165,7 @@ impl RasterPlacement {
             ],
             baseline,
             uv: glyph.location.uv(),
+            page: glyph.location.page,
         }
     }
 }
@@ -180,6 +181,8 @@ pub(super) struct RasterQuad {
     pub(super) baseline: f32,
     /// The glyph's rectangle in the atlas, in texels.
     pub(super) uv: [f32; 4],
+    /// The atlas texture array page holding this glyph.
+    pub(super) page: u32,
 }
 
 impl RasterQuad {
@@ -191,6 +194,7 @@ impl RasterQuad {
             size: self.size.map(|length| length * factor),
             baseline: self.baseline * factor,
             uv: self.uv,
+            page: self.page,
         }
     }
 }
@@ -219,6 +223,7 @@ mod tests {
                 y: 80,
                 width,
                 height,
+                page: 0,
             },
             left,
             top,
@@ -361,6 +366,7 @@ mod tests {
             size: [30.0, 40.0],
             baseline: 36.0,
             uv: [1.0, 2.0, 31.0, 42.0],
+            page: 2,
         };
         assert_eq!(
             quad.scaled(0.5),
@@ -369,6 +375,7 @@ mod tests {
                 size: [15.0, 20.0],
                 baseline: 18.0,
                 uv: [1.0, 2.0, 31.0, 42.0],
+                page: 2,
             }
         );
     }

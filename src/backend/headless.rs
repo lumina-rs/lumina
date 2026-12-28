@@ -110,6 +110,17 @@ pub struct HeadlessConfig {
     /// The glyph atlas's starting and largest side, in texels; `None` keeps
     /// [`CompositorBuilder`]'s. See [`glyph_atlas`](Self::glyph_atlas).
     pub glyph_atlas: Option<(u32, u32)>,
+    /// Maximum array pages for the monochrome glyph atlas; `None` keeps the
+    /// default (`GlyphAtlas::DEFAULT_MAX_PAGES`).
+    pub glyph_atlas_max_pages: Option<u32>,
+    /// The color glyph atlas's starting and largest side, in texels.
+    pub color_glyph_atlas: Option<(u32, u32)>,
+    /// Maximum array pages for the RGBA color glyph atlas.
+    pub color_glyph_atlas_max_pages: Option<u32>,
+    /// Maximum page side length for the SDF glyph atlas, in texels.
+    pub sdf_atlas_max_size: Option<u32>,
+    /// Maximum array pages for the SDF glyph atlas.
+    pub sdf_atlas_max_pages: Option<u32>,
     /// The pipelines the compositor builds before its first frame; a frame
     /// builds any other it needs. See [`prewarm`](Self::prewarm).
     pub prewarm: PipelineSet,
@@ -176,6 +187,11 @@ impl Default for HeadlessConfig {
             bundled_fonts_only: false,
             with_vibrant_text: false,
             glyph_atlas: None,
+            glyph_atlas_max_pages: None,
+            color_glyph_atlas: None,
+            color_glyph_atlas_max_pages: None,
+            sdf_atlas_max_size: None,
+            sdf_atlas_max_pages: None,
             prewarm: PipelineSet::minimal(),
             max_backdrop_regions: None,
             #[cfg(feature = "text")]
@@ -375,6 +391,38 @@ impl HeadlessConfig {
     /// text.
     pub fn glyph_atlas(mut self, size: u32, max_size: u32) -> Self {
         self.glyph_atlas = Some((size, max_size));
+        self
+    }
+
+    /// Sets the maximum array pages for the monochrome glyph atlas, as
+    /// [`CompositorBuilder::glyph_atlas_max_pages`] does.
+    pub fn glyph_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.glyph_atlas_max_pages = Some(max_pages);
+        self
+    }
+
+    /// Sets the starting and maximum side length for the RGBA color glyph
+    /// atlas.
+    pub fn color_glyph_atlas(mut self, size: u32, max_size: u32) -> Self {
+        self.color_glyph_atlas = Some((size, max_size));
+        self
+    }
+
+    /// Sets the maximum array pages for the RGBA color glyph atlas.
+    pub fn color_glyph_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.color_glyph_atlas_max_pages = Some(max_pages);
+        self
+    }
+
+    /// Sets the maximum page side length for the SDF glyph atlas.
+    pub fn sdf_atlas_max_size(mut self, max_size: u32) -> Self {
+        self.sdf_atlas_max_size = Some(max_size);
+        self
+    }
+
+    /// Sets the maximum array pages for the SDF glyph atlas.
+    pub fn sdf_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.sdf_atlas_max_pages = Some(max_pages);
         self
     }
 
@@ -754,6 +802,23 @@ impl HeadlessContext {
             builder = builder
                 .glyph_atlas_size(size)
                 .glyph_atlas_max_size(max_size);
+        }
+        if let Some(max_pages) = config.glyph_atlas_max_pages {
+            builder = builder.glyph_atlas_max_pages(max_pages);
+        }
+        if let Some((size, max_size)) = config.color_glyph_atlas {
+            builder = builder
+                .color_glyph_atlas_size(size)
+                .color_glyph_atlas_max_size(max_size);
+        }
+        if let Some(max_pages) = config.color_glyph_atlas_max_pages {
+            builder = builder.color_glyph_atlas_max_pages(max_pages);
+        }
+        if let Some(max_size) = config.sdf_atlas_max_size {
+            builder = builder.sdf_atlas_max_size(max_size);
+        }
+        if let Some(max_pages) = config.sdf_atlas_max_pages {
+            builder = builder.sdf_atlas_max_pages(max_pages);
         }
 
         builder = builder.prewarm(if config.with_vibrant_text {

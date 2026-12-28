@@ -85,12 +85,18 @@ pub struct CompositorBuilder {
     glyph_atlas_size_explicit: bool,
     /// Maximum glyph atlas size for auto-growth (default 4096).
     glyph_atlas_max_size: u32,
+    /// Maximum glyph atlas array pages (default 4).
+    glyph_atlas_max_pages: u32,
     /// Initial size of the RGBA color glyph atlas (default 512).
     color_glyph_atlas_size: u32,
     /// Maximum RGBA color glyph atlas size for auto-growth (default 2048).
     color_glyph_atlas_max_size: u32,
+    /// Maximum RGBA color glyph atlas array pages (default 4).
+    color_glyph_atlas_max_pages: u32,
     /// Maximum SDF atlas size for auto-growth (default 4096).
     sdf_atlas_max_size: u32,
+    /// Maximum SDF atlas array pages (default 2).
+    sdf_atlas_max_pages: u32,
     /// Whether to enable feedback effects (trails, tunnels, warp).
     enable_feedback: bool,
     /// Optional device-shared pipelines and glyph atlases.
@@ -137,6 +143,16 @@ impl CompositorBuilder {
             glyph_atlas_size: 1024,
             glyph_atlas_size_explicit: false,
             glyph_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
+            glyph_atlas_max_pages: {
+                #[cfg(feature = "text")]
+                {
+                    crate::text::GlyphAtlas::DEFAULT_MAX_PAGES
+                }
+                #[cfg(not(feature = "text"))]
+                {
+                    1
+                }
+            },
             color_glyph_atlas_size: {
                 #[cfg(feature = "text")]
                 {
@@ -157,7 +173,27 @@ impl CompositorBuilder {
                     MIN_ATLAS_SIZE
                 }
             },
+            color_glyph_atlas_max_pages: {
+                #[cfg(feature = "text")]
+                {
+                    crate::text::ColorGlyphAtlas::DEFAULT_MAX_PAGES
+                }
+                #[cfg(not(feature = "text"))]
+                {
+                    1
+                }
+            },
             sdf_atlas_max_size: crate::backend::PORTABLE_TEXTURE_LIMIT,
+            sdf_atlas_max_pages: {
+                #[cfg(feature = "text-sdf")]
+                {
+                    crate::text::SdfAtlas::DEFAULT_MAX_PAGES
+                }
+                #[cfg(not(feature = "text-sdf"))]
+                {
+                    1
+                }
+            },
             enable_feedback: false,
             shared: None,
         }
@@ -426,6 +462,14 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the maximum glyph atlas array pages (default 4, clamped to at least
+    /// 1 and at most `device.limits().max_texture_array_layers`).
+    #[must_use]
+    pub fn glyph_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.glyph_atlas_max_pages = max_pages.max(1);
+        self
+    }
+
     /// Sets the initial size of the RGBA color glyph atlas (default 512).
     ///
     /// The backing texture allocates lazily on the first color glyph.
@@ -442,6 +486,14 @@ impl CompositorBuilder {
         self
     }
 
+    /// Sets the maximum RGBA color glyph atlas array pages (default 4, clamped
+    /// to `1..=device.limits().max_texture_array_layers`).
+    #[must_use]
+    pub fn color_glyph_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.color_glyph_atlas_max_pages = max_pages.max(1);
+        self
+    }
+
     /// Sets the maximum SDF atlas size for auto-growth.
     ///
     /// Same as [`glyph_atlas_max_size()`](Self::glyph_atlas_max_size) but for
@@ -449,6 +501,14 @@ impl CompositorBuilder {
     #[must_use]
     pub fn sdf_atlas_max_size(mut self, max_size: u32) -> Self {
         self.sdf_atlas_max_size = max_size.max(MIN_ATLAS_SIZE);
+        self
+    }
+
+    /// Sets the maximum SDF atlas array pages (default 2, clamped to
+    /// `1..=device.limits().max_texture_array_layers`).
+    #[must_use]
+    pub fn sdf_atlas_max_pages(mut self, max_pages: u32) -> Self {
+        self.sdf_atlas_max_pages = max_pages.max(1);
         self
     }
 
@@ -595,9 +655,12 @@ impl CompositorBuilder {
             self.locale.as_deref(),
             glyph_atlas_size,
             self.glyph_atlas_max_size,
+            self.glyph_atlas_max_pages,
             self.color_glyph_atlas_size,
             self.color_glyph_atlas_max_size,
+            self.color_glyph_atlas_max_pages,
             self.sdf_atlas_max_size,
+            self.sdf_atlas_max_pages,
             self.enable_feedback,
             self.shared,
             #[cfg(feature = "text")]

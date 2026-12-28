@@ -231,12 +231,12 @@ impl Compositor {
                         )?;
                         let added = &mut state.text.scaled_vibrant_text_buffer[before..];
                         for instance in added.iter_mut() {
-                            instance.clip_rect = phys_clip;
+                            instance.set_clip_rect(phys_clip);
                         }
                         band.push_vibrant_3d(before as u32, added.len() as u32, config, phys_plane);
                         let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
-                            instance.clip_rect = phys_clip;
+                            instance.set_clip_rect(phys_clip);
                         }
                         band.push_glyphs_3d(
                             GlyphLane::Color,
@@ -270,7 +270,7 @@ impl Compositor {
                         );
                         let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
-                            instance.clip_rect = phys_clip;
+                            instance.set_clip_rect(phys_clip);
                         }
                         band.push_glyphs_3d(
                             GlyphLane::Color,
@@ -289,7 +289,7 @@ impl Compositor {
                     )?;
                     let plain = &mut state.text.scaled_text_buffer[plain_before..];
                     for instance in plain.iter_mut() {
-                        instance.clip_rect = phys_clip;
+                        instance.set_clip_rect(phys_clip);
                     }
                     band.push_glyphs_3d(
                         GlyphLane::Plain,
@@ -299,7 +299,7 @@ impl Compositor {
                     );
                     let styled = &mut state.text.scaled_styled_text_buffer[styled_before..];
                     for instance in styled.iter_mut() {
-                        instance.clip_rect = phys_clip;
+                        instance.set_clip_rect(phys_clip);
                     }
                     band.push_glyphs_3d(
                         GlyphLane::Styled,
@@ -309,7 +309,7 @@ impl Compositor {
                     );
                     let color = &mut state.text.scaled_color_text_buffer[color_before..];
                     for instance in color.iter_mut() {
-                        instance.clip_rect = phys_clip;
+                        instance.set_clip_rect(phys_clip);
                     }
                     band.push_glyphs_3d(
                         GlyphLane::Color,
@@ -717,21 +717,21 @@ impl Compositor {
                 .text
                 .scaled_text_buffer
                 .iter()
-                .map(|i| i.z_index[0])
+                .map(|i| i.z_index())
                 .fold(1.0_f32, f32::max);
             let styled_max = self
                 .state
                 .text
                 .scaled_styled_text_buffer
                 .iter()
-                .map(|i| i.z_index[0])
+                .map(|i| i.z_index())
                 .fold(1.0_f32, f32::max);
             let color_max = self
                 .state
                 .text
                 .scaled_color_text_buffer
                 .iter()
-                .map(|i| i.z_index[0])
+                .map(|i| i.z_index())
                 .fold(1.0_f32, f32::max);
             #[cfg(feature = "text-sdf")]
             let sdf_max = self
@@ -739,7 +739,7 @@ impl Compositor {
                 .text
                 .scaled_sdf_text_buffer
                 .iter()
-                .map(|i| i.z_index[0])
+                .map(|i| i.z_index())
                 .fold(1.0_f32, f32::max);
             #[cfg(not(feature = "text-sdf"))]
             let sdf_max = 1.0_f32;
@@ -749,20 +749,20 @@ impl Compositor {
         if global_max_z > 0.0 {
             let z_scale = 0.999 / global_max_z;
             for inst in &mut self.state.text.scaled_text_buffer {
-                inst.z_index[0] *= z_scale;
+                inst.set_z(inst.z_index() * z_scale);
             }
             for inst in &mut self.state.text.scaled_styled_text_buffer {
-                inst.z_index[0] *= z_scale;
+                inst.set_z(inst.z_index() * z_scale);
             }
             for inst in &mut self.state.text.scaled_vibrant_text_buffer {
-                inst.z_index[0] *= z_scale;
+                inst.set_z(inst.z_index() * z_scale);
             }
             for inst in &mut self.state.text.scaled_color_text_buffer {
-                inst.z_index[0] *= z_scale;
+                inst.set_z(inst.z_index() * z_scale);
             }
             #[cfg(feature = "text-sdf")]
             for inst in &mut self.state.text.scaled_sdf_text_buffer {
-                inst.z_index[0] *= z_scale;
+                inst.set_z(inst.z_index() * z_scale);
             }
         }
 
@@ -1058,11 +1058,11 @@ impl Compositor {
                                 .iter()
                                 .any(|inst| {
                                     crate::compositor::damage::physical_glyph_bounds(
-                                        inst.position,
-                                        inst.size,
-                                        inst.transform,
-                                        inst.origin,
-                                        inst.clip_rect,
+                                        inst.position(),
+                                        inst.size(),
+                                        inst.transform(),
+                                        inst.raw_origin(),
+                                        inst.clip_rect(),
                                         (width, height),
                                         None,
                                     )

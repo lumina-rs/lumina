@@ -1679,30 +1679,47 @@ impl TextResources {
     }
 
     /// Ends a render call for text atlases, shaper cache, and glyph styles.
-    pub(crate) fn end_render_call(&mut self, fidelity: &mut super::FidelityReport) {
+    /// Returns `true` if any atlas compacted its GPU texture array so callers
+    /// can drop cached bind-group references to the old larger texture.
+    pub(crate) fn end_render_call(
+        &mut self,
+        queue: Option<&wgpu::Queue>,
+        fidelity: &mut super::FidelityReport,
+    ) -> bool {
         if let Some(glyph_styles) = self.glyph_styles.as_mut() {
             fidelity.note_dropped(
                 crate::compositor::Dropped::TableFull,
                 glyph_styles.take_dropped(),
             );
         }
+        let mut compacted = false;
         if let Some(shared) = &self.shared_resources {
             shared.end_compositor_frame();
         } else {
             if let Some(AtlasSlot::Owned(atlas)) = self.glyph_atlas.as_mut() {
                 atlas.end_frame();
+                if let Some(q) = queue {
+                    compacted |= atlas.compact(q);
+                }
             }
             if let Some(AtlasSlot::Owned(atlas)) = self.color_glyph_atlas.as_mut() {
                 atlas.end_frame();
+                if let Some(q) = queue {
+                    compacted |= atlas.compact(q);
+                }
             }
             #[cfg(feature = "text-sdf")]
             if let Some(AtlasSlot::Owned(atlas)) = self.sdf_atlas.as_mut() {
                 atlas.end_frame();
+                if let Some(q) = queue {
+                    compacted |= atlas.compact(q);
+                }
             }
         }
         if let Some(text_renderer) = self.text_renderer.as_mut() {
             text_renderer.end_frame();
         }
+        compacted
     }
 
     /// Drains skipped and degraded glyph counts into `fidelity`.
@@ -1760,7 +1777,13 @@ impl TextResources {
     pub(crate) fn begin_glyph_styles(&mut self) {}
 
     #[inline]
-    pub(crate) fn end_render_call(&mut self, _fidelity: &mut super::FidelityReport) {}
+    pub(crate) fn end_render_call(
+        &mut self,
+        _queue: Option<&wgpu::Queue>,
+        _fidelity: &mut super::FidelityReport,
+    ) -> bool {
+        false
+    }
 
     #[inline]
     pub(crate) fn drain_fidelity(&mut self, _fidelity: &mut super::FidelityReport) {}

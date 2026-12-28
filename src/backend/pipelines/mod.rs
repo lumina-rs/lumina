@@ -621,6 +621,36 @@ pub(crate) fn sampled_texture_layout(
     })
 }
 
+/// Bind group layout for a filterable 2D texture array (binding 0) + filtering
+/// sampler (binding 1, fragment stage), used by every paged glyph atlas pipeline.
+pub(crate) fn sampled_texture_array_layout(
+    device: &wgpu::Device,
+    label: &str,
+    texture_visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: texture_visibility,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
 /// Bind group pairing a texture view (binding 0) with a sampler (binding 1).
 pub(crate) fn sampled_texture_bind_group(
     device: &wgpu::Device,
@@ -810,7 +840,7 @@ impl GlyphPipelineCommon {
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             &crate::backend::buffers::QuadVertex::UNIT_QUAD,
         );
-        let atlas_bind_group_layout = sampled_texture_layout(
+        let atlas_bind_group_layout = sampled_texture_array_layout(
             device,
             atlas_layout_label,
             wgpu::ShaderStages::VERTEX_FRAGMENT,

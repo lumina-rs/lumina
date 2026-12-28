@@ -410,27 +410,28 @@ pub(crate) fn plain_glyph_painted_item(
     extra_scissor: Option<[u32; 4]>,
 ) -> PaintedItem {
     let bounds = physical_glyph_bounds(
-        inst.position,
-        inst.size,
-        inst.transform,
-        inst.origin,
-        inst.clip_rect,
+        inst.position(),
+        inst.size(),
+        inst.transform(),
+        inst.raw_origin(),
+        inst.clip_rect(),
         viewport,
         extra_scissor,
     );
     let mut h = FastHasher::default();
     0x10_u8.hash(&mut h);
-    hash_f32_slice(&mut h, &inst.position);
-    hash_f32_slice(&mut h, &inst.size);
-    hash_f32_slice(&mut h, &inst.uv);
-    hash_f32_slice(&mut h, &inst.color);
-    hash_f32_slice(&mut h, &inst.transform);
-    hash_f32_slice(&mut h, &[inst.origin[0], inst.origin[1]]);
+    hash_f32_slice(&mut h, &inst.position());
+    hash_f32_slice(&mut h, &inst.size());
+    hash_f32_slice(&mut h, &inst.uv());
+    inst.page().hash(&mut h);
+    hash_f32_slice(&mut h, &inst.color());
+    hash_f32_slice(&mut h, &inst.transform());
+    hash_f32_slice(&mut h, &inst.origin());
     if debug_mode == 1 {
-        inst.z_index[0].to_bits().hash(&mut h);
+        inst.z_index().to_bits().hash(&mut h);
     }
-    hash_f32_slice(&mut h, &inst.clip_rect);
-    hash_f32_slice(&mut h, &inst.paper);
+    hash_f32_slice(&mut h, &inst.clip_rect());
+    hash_f32_slice(&mut h, &inst.paper_color());
     atlas_generation.hash(&mut h);
     extra_scissor.hash(&mut h);
     PaintedItem {
@@ -451,31 +452,32 @@ pub(crate) fn styled_glyph_painted_item(
     extra_scissor: Option<[u32; 4]>,
 ) -> PaintedItem {
     let bounds = physical_glyph_bounds(
-        inst.position,
-        inst.size,
-        inst.transform,
-        inst.origin,
-        inst.clip_rect,
+        inst.position(),
+        inst.size(),
+        inst.transform(),
+        inst.raw_origin(),
+        inst.clip_rect(),
         viewport,
         extra_scissor,
     );
     let mut h = FastHasher::default();
     0x11_u8.hash(&mut h);
-    hash_f32_slice(&mut h, &inst.position);
-    hash_f32_slice(&mut h, &inst.size);
-    hash_f32_slice(&mut h, &inst.uv);
-    hash_f32_slice(&mut h, &inst.transform);
-    hash_f32_slice(&mut h, &[inst.origin[0], inst.origin[1]]);
-    hash_f32_slice(&mut h, &inst.glyph_uv_bounds);
+    hash_f32_slice(&mut h, &inst.position());
+    hash_f32_slice(&mut h, &inst.size());
+    hash_f32_slice(&mut h, &inst.uv());
+    inst.page().hash(&mut h);
+    hash_f32_slice(&mut h, &inst.transform());
+    hash_f32_slice(&mut h, &inst.origin());
+    hash_f32_slice(&mut h, &inst.glyph_uv_bounds());
     if debug_mode == 1 {
-        inst.z_index[0].to_bits().hash(&mut h);
+        inst.z_index().to_bits().hash(&mut h);
     }
-    hash_f32_slice(&mut h, &inst.clip_rect);
-    inst.layer.hash(&mut h);
-    if let Some(style) = glyph_styles.and_then(|gs| gs.get(inst.style)) {
+    hash_f32_slice(&mut h, &inst.clip_rect());
+    inst.layer().hash(&mut h);
+    if let Some(style) = glyph_styles.and_then(|gs| gs.get(inst.style())) {
         bytemuck::bytes_of(style).hash(&mut h);
     } else {
-        inst.style.hash(&mut h);
+        inst.style().hash(&mut h);
     }
     atlas_generation.hash(&mut h);
     extra_scissor.hash(&mut h);
@@ -496,26 +498,27 @@ pub(crate) fn vibrant_glyph_painted_item(
     extra_scissor: Option<[u32; 4]>,
 ) -> PaintedItem {
     let bounds = physical_glyph_bounds(
-        inst.position,
-        inst.size,
-        inst.transform,
-        inst.origin,
-        inst.clip_rect,
+        inst.position(),
+        inst.size(),
+        inst.transform(),
+        inst.raw_origin(),
+        inst.clip_rect(),
         viewport,
         extra_scissor,
     );
     let mut h = FastHasher::default();
     0x12_u8.hash(&mut h);
-    hash_f32_slice(&mut h, &inst.position);
-    hash_f32_slice(&mut h, &inst.size);
-    hash_f32_slice(&mut h, &inst.uv);
-    hash_f32_slice(&mut h, &inst.color);
-    hash_f32_slice(&mut h, &inst.transform);
-    hash_f32_slice(&mut h, &[inst.origin[0], inst.origin[1]]);
+    hash_f32_slice(&mut h, &inst.position());
+    hash_f32_slice(&mut h, &inst.size());
+    hash_f32_slice(&mut h, &inst.uv());
+    inst.page().hash(&mut h);
+    hash_f32_slice(&mut h, &inst.color());
+    hash_f32_slice(&mut h, &inst.transform());
+    hash_f32_slice(&mut h, &inst.origin());
     if debug_mode == 1 {
-        inst.z_index[0].to_bits().hash(&mut h);
+        inst.z_index().to_bits().hash(&mut h);
     }
-    hash_f32_slice(&mut h, &inst.clip_rect);
+    hash_f32_slice(&mut h, &inst.clip_rect());
     hash_f32_slice(&mut h, &config.primary_color);
     hash_f32_slice(&mut h, &config.secondary_color);
     hash_f32_slice(
@@ -540,26 +543,27 @@ pub(crate) fn color_glyph_painted_item(
     extra_scissor: Option<[u32; 4]>,
 ) -> PaintedItem {
     let bounds = physical_glyph_bounds(
-        inst.position,
-        inst.size,
-        inst.transform,
-        inst.origin,
-        inst.clip_rect,
+        inst.position(),
+        inst.size(),
+        inst.transform(),
+        inst.raw_origin(),
+        inst.clip_rect(),
         viewport,
         extra_scissor,
     );
     let mut h = FastHasher::default();
     0x14_u8.hash(&mut h);
-    hash_f32_slice(&mut h, &inst.position);
-    hash_f32_slice(&mut h, &inst.size);
-    hash_f32_slice(&mut h, &inst.uv);
-    inst.color[3].to_bits().hash(&mut h);
-    hash_f32_slice(&mut h, &inst.transform);
-    hash_f32_slice(&mut h, &[inst.origin[0], inst.origin[1]]);
+    hash_f32_slice(&mut h, &inst.position());
+    hash_f32_slice(&mut h, &inst.size());
+    hash_f32_slice(&mut h, &inst.uv());
+    inst.page().hash(&mut h);
+    inst.color()[3].to_bits().hash(&mut h);
+    hash_f32_slice(&mut h, &inst.transform());
+    hash_f32_slice(&mut h, &inst.origin());
     if debug_mode == 1 {
-        inst.z_index[0].to_bits().hash(&mut h);
+        inst.z_index().to_bits().hash(&mut h);
     }
-    hash_f32_slice(&mut h, &inst.clip_rect);
+    hash_f32_slice(&mut h, &inst.clip_rect());
     color_atlas_generation.hash(&mut h);
     extra_scissor.hash(&mut h);
     PaintedItem {
@@ -579,31 +583,33 @@ pub(crate) fn sdf_glyph_painted_item(
     extra_scissor: Option<[u32; 4]>,
 ) -> PaintedItem {
     let bounds = physical_glyph_bounds(
-        inst.position,
-        inst.size,
-        inst.transform,
-        inst.origin,
-        inst.clip_rect,
+        inst.position(),
+        inst.size(),
+        inst.transform(),
+        inst.raw_origin(),
+        inst.clip_rect(),
         viewport,
         extra_scissor,
     );
     let mut h = FastHasher::default();
     0x13_u8.hash(&mut h);
-    hash_f32_slice(&mut h, &inst.position);
-    hash_f32_slice(&mut h, &inst.size);
-    hash_f32_slice(&mut h, &inst.uv);
-    hash_f32_slice(&mut h, &inst.transform);
-    hash_f32_slice(&mut h, &[inst.origin[0], inst.origin[1], inst.origin[2]]);
-    hash_f32_slice(&mut h, &inst.glyph_uv_bounds);
+    hash_f32_slice(&mut h, &inst.position());
+    hash_f32_slice(&mut h, &inst.size());
+    hash_f32_slice(&mut h, &inst.uv());
+    inst.page().hash(&mut h);
+    hash_f32_slice(&mut h, &inst.transform());
+    let orig = inst.origin();
+    hash_f32_slice(&mut h, &[orig[0], orig[1], inst.screen_px_range()]);
+    hash_f32_slice(&mut h, &inst.glyph_uv_bounds());
     if debug_mode == 1 {
-        inst.z_index[0].to_bits().hash(&mut h);
+        inst.z_index().to_bits().hash(&mut h);
     }
-    hash_f32_slice(&mut h, &inst.clip_rect);
-    inst.layer.hash(&mut h);
-    if let Some(style) = glyph_styles.and_then(|gs| gs.get(inst.style)) {
+    hash_f32_slice(&mut h, &inst.clip_rect());
+    inst.layer().hash(&mut h);
+    if let Some(style) = glyph_styles.and_then(|gs| gs.get(inst.style())) {
         bytemuck::bytes_of(style).hash(&mut h);
     } else {
-        inst.style.hash(&mut h);
+        inst.style().hash(&mut h);
     }
     atlas_generation.hash(&mut h);
     extra_scissor.hash(&mut h);
@@ -1094,24 +1100,23 @@ mod tests {
         use crate::backend::glyph_style_buffer::{GlyphStyle, GlyphStyleBuffer};
 
         let viewport = (400, 300);
-        let base_text = TextInstance {
-            position: [40.0, 50.0],
-            size: [12.0, 18.0],
-            uv: [0.0, 0.0, 12.0, 18.0],
-            color: [1.0, 0.5, 0.25, 0.8],
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0; 4],
-            z_index: [1.0, 0.0, 0.0, 0.0],
-            clip_rect: NO_CLIP,
-            paper: [0.0; 4],
-        };
+        let base_text = TextInstance::new(
+            [40.0, 50.0],
+            [12.0, 18.0],
+            [0.0, 0.0, 12.0, 18.0],
+            [1.0, 0.5, 0.25, 0.8],
+        )
+        .z(1.0);
 
         // Plain glyph: debug_mode == 0 ignores z_index, debug_mode == 1 hashes z_index.
-        let mut z_changed = base_text;
-        z_changed.z_index[0] = 5.0;
+        let z_changed = base_text.z(5.0);
         let p0 = plain_glyph_painted_item(&base_text, 1, viewport, 0, None);
         let p0_z = plain_glyph_painted_item(&z_changed, 1, viewport, 0, None);
         assert_eq!(p0.fingerprint, p0_z.fingerprint);
+
+        // Page change alters fingerprint.
+        let p_page1 = plain_glyph_painted_item(&base_text.with_page(1), 1, viewport, 0, None);
+        assert_ne!(p0.fingerprint, p_page1.fingerprint);
 
         let p1 = plain_glyph_painted_item(&base_text, 1, viewport, 1, None);
         let p1_z = plain_glyph_painted_item(&z_changed, 1, viewport, 1, None);
@@ -1125,10 +1130,15 @@ mod tests {
         assert_eq!(p_sc.bounds, DamageRegion::new(42, 52, 8, 10));
 
         // Color glyph hashes alpha only (not RGB) and uses a distinct domain tag from plain.
-        let mut rgb_changed = base_text;
-        rgb_changed.color = [0.0, 0.0, 0.0, base_text.color[3]];
+        let rgb_changed = TextInstance::new(
+            base_text.position(),
+            base_text.size(),
+            base_text.uv(),
+            [0.0, 0.0, 0.0, base_text.color()[3]],
+        )
+        .z(1.0);
         let mut alpha_changed = base_text;
-        alpha_changed.color[3] = 0.4;
+        alpha_changed.scale_alpha(0.5);
         let c_base = color_glyph_painted_item(&base_text, 1, viewport, 0, None);
         let c_rgb = color_glyph_painted_item(&rgb_changed, 1, viewport, 0, None);
         let c_alpha = color_glyph_painted_item(&alpha_changed, 1, viewport, 0, None);
@@ -1158,21 +1168,17 @@ mod tests {
         let idx_b = style_buf.intern(style_b);
         assert_ne!(idx_a, idx_b);
 
-        let mut styled = StyledTextInstance {
-            position: [40.0, 50.0],
-            size: [14.0, 20.0],
-            uv: [0.0, 0.0, 14.0, 20.0],
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0; 4],
-            glyph_uv_bounds: [0.0, 0.0, 14.0, 20.0],
-            z_index: [0.0; 4],
-            clip_rect: NO_CLIP,
-            layer: 0,
-            style: idx_a,
-        };
+        let styled = StyledTextInstance::new([40.0, 50.0], [14.0, 20.0], [0.0, 0.0, 14.0, 20.0])
+            .with_style(idx_a);
         let s_a = styled_glyph_painted_item(&styled, Some(&style_buf), 1, viewport, 0, None);
-        styled.style = idx_b;
-        let s_b = styled_glyph_painted_item(&styled, Some(&style_buf), 1, viewport, 0, None);
+        let s_b = styled_glyph_painted_item(
+            &styled.with_style(idx_b),
+            Some(&style_buf),
+            1,
+            viewport,
+            0,
+            None,
+        );
         assert_ne!(s_a.fingerprint, s_b.fingerprint);
         assert_eq!(s_a.bounds, DamageRegion::new(39, 49, 16, 22));
     }
@@ -1194,26 +1200,19 @@ mod tests {
         let idx0 = style_buf.intern(base_style);
         let idx1 = style_buf.intern(dilated_style);
 
-        let mut inst = SdfTextInstance {
-            position: [10.0, 20.0],
-            size: [24.0, 24.0],
-            uv: [0.0, 0.0, 32.0, 32.0],
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0, 0.0, 4.0, 0.0],
-            glyph_uv_bounds: [0.0, 0.0, 32.0, 32.0],
-            z_index: [1.0, 0.0, 0.0, 0.0],
-            clip_rect: NO_CLIP,
-            layer: 0,
-            style: idx0,
-        };
+        let inst = SdfTextInstance::new([10.0, 20.0], [24.0, 24.0], [0.0, 0.0, 32.0, 32.0], 4.0)
+            .z(1.0)
+            .with_style(idx0);
         let viewport = (300, 300);
         let a = sdf_glyph_painted_item(&inst, Some(&style_buf), 1, viewport, 0, None);
         let a_gen2 = sdf_glyph_painted_item(&inst, Some(&style_buf), 2, viewport, 0, None);
         assert_ne!(a.fingerprint, a_gen2.fingerprint);
+        let a_page1 =
+            sdf_glyph_painted_item(&inst.with_page(1), Some(&style_buf), 1, viewport, 0, None);
+        assert_ne!(a.fingerprint, a_page1.fingerprint);
 
         // debug_mode == 1 hashes z_index.
-        let mut z_inst = inst;
-        z_inst.z_index[0] = 9.0;
+        let z_inst = inst.z(9.0);
         assert_eq!(
             sdf_glyph_painted_item(&inst, Some(&style_buf), 1, viewport, 0, None).fingerprint,
             sdf_glyph_painted_item(&z_inst, Some(&style_buf), 1, viewport, 0, None).fingerprint
@@ -1223,8 +1222,14 @@ mod tests {
             sdf_glyph_painted_item(&z_inst, Some(&style_buf), 1, viewport, 1, None).fingerprint
         );
 
-        inst.style = idx1;
-        let b = sdf_glyph_painted_item(&inst, Some(&style_buf), 1, viewport, 0, None);
+        let b = sdf_glyph_painted_item(
+            &inst.with_style(idx1),
+            Some(&style_buf),
+            1,
+            viewport,
+            0,
+            None,
+        );
         assert_ne!(a.fingerprint, b.fingerprint);
         assert_eq!(a.bounds, DamageRegion::new(9, 19, 26, 26));
     }

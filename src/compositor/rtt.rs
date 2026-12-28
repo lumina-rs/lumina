@@ -489,11 +489,10 @@ impl Compositor {
                         rot_pivot,
                     );
                 }
-                i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.paper = if per_glyph_assumed_paper {
-                    let assumed = crate::math::text_blend::assumed_paper([
-                        i.color[0], i.color[1], i.color[2],
-                    ]);
+                i.set_z(rtt_glyph_z(text.z_index, max_z));
+                let paper = if per_glyph_assumed_paper {
+                    let c = i.color();
+                    let assumed = crate::math::text_blend::assumed_paper([c[0], c[1], c[2]]);
                     [
                         assumed.paper[0],
                         assumed.paper[1],
@@ -503,6 +502,7 @@ impl Compositor {
                 } else {
                     default_paper
                 };
+                i.set_paper(paper);
                 i
             }));
             color_instances.extend(prepared.color.into_iter().map(|mut i| {
@@ -517,7 +517,7 @@ impl Compositor {
                         rot_pivot,
                     );
                 }
-                i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i.set_z(rtt_glyph_z(text.z_index, max_z));
                 i
             }));
         }
@@ -624,11 +624,12 @@ impl Compositor {
                         rot_pivot,
                     );
                 }
-                i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
-                i.style = style_rows
-                    .get(i.style as usize)
+                i.set_z(rtt_glyph_z(text.z_index, max_z));
+                let style_row = style_rows
+                    .get(i.style() as usize)
                     .copied()
                     .unwrap_or(base_style);
+                i.set_style(style_row);
                 i
             }));
             color_glyphs.extend(prepared.color.into_iter().map(|mut i| {
@@ -643,7 +644,7 @@ impl Compositor {
                         rot_pivot,
                     );
                 }
-                i.z_index[0] = rtt_glyph_z(text.z_index, max_z);
+                i.set_z(rtt_glyph_z(text.z_index, max_z));
                 i
             }));
         }

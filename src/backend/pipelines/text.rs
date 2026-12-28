@@ -324,6 +324,8 @@ pub struct StyledTextPipeline {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     #[cfg(feature = "text")]
     shadow_composite_uniform_layout: wgpu::BindGroupLayout,
+    #[cfg(feature = "text")]
+    shadow_coverage_layout: wgpu::BindGroupLayout,
     style_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
     queue: wgpu::Queue,
@@ -432,7 +434,7 @@ impl StyledTextPipeline {
             });
 
         #[cfg(feature = "text")]
-        let (shadow_composite_uniform_layout, shadow_composite_pipeline) = {
+        let (shadow_composite_uniform_layout, shadow_coverage_layout, shadow_composite_pipeline) = {
             let shadow_composite_shader =
                 device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Styled Text Shadow Composite Shader"),
@@ -449,12 +451,17 @@ impl StyledTextPipeline {
                 wgpu::ShaderStages::VERTEX_FRAGMENT,
                 Some(std::mem::size_of::<ShadowCompositeUniforms>() as u64),
             );
+            let shadow_coverage_layout = super::sampled_texture_layout(
+                device,
+                "Shadow Coverage Texture Bind Group Layout",
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+            );
             let shadow_composite_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Styled Text Shadow Composite Pipeline Layout"),
                     bind_group_layouts: &[
                         Some(&shadow_composite_uniform_layout),
-                        Some(common.atlas_layout()),
+                        Some(&shadow_coverage_layout),
                     ],
                     immediate_size: 0,
                 });
@@ -492,7 +499,11 @@ impl StyledTextPipeline {
                     multiview_mask: None,
                     cache: None,
                 });
-            (shadow_composite_uniform_layout, shadow_composite_pipeline)
+            (
+                shadow_composite_uniform_layout,
+                shadow_coverage_layout,
+                shadow_composite_pipeline,
+            )
         };
 
         Self {
@@ -504,6 +515,8 @@ impl StyledTextPipeline {
             uniform_bind_group_layout,
             #[cfg(feature = "text")]
             shadow_composite_uniform_layout,
+            #[cfg(feature = "text")]
+            shadow_coverage_layout,
             style_bind_group_layout,
             common,
             queue: queue.clone(),
@@ -527,6 +540,8 @@ impl StyledTextPipeline {
             uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
             #[cfg(feature = "text")]
             shadow_composite_uniform_layout: self.shadow_composite_uniform_layout.clone(),
+            #[cfg(feature = "text")]
+            shadow_coverage_layout: self.shadow_coverage_layout.clone(),
             style_bind_group_layout: self.style_bind_group_layout.clone(),
             common: self.common.share(),
             queue: self.queue.clone(),
@@ -635,7 +650,13 @@ impl StyledTextPipeline {
             },
         )?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.common.create_atlas_bind_group(device, &view);
+        let bind_group = super::sampled_texture_bind_group(
+            device,
+            &self.shadow_coverage_layout,
+            "Shadow Coverage Bind Group",
+            &view,
+            self.common.sampler(),
+        );
         let target = slot.insert(ShadowCoverageTarget {
             _texture: texture,
             view,

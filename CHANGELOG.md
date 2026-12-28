@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking
+- **Privatized raw GPU vertex fields on `TextInstance`, `StyledTextInstance`, and `SdfTextInstance` (`@location(11)` `page: u32` + `texture_2d_array<f32>` text atlases):**
+  - Made all raw GPU fields on `TextInstance` (132 B), `StyledTextInstance` (124 B), and `SdfTextInstance` (124 B) private so vertex layouts are no longer SemVer-bearing public fields; use constructors, fluent builders (`with_page`, `with_clip_rect`, `with_glyph_uv_bounds`, `with_style`, etc.), and read accessors (`position()`, `size()`, `uv()`, `page()`, `color()`, `transform()`, `origin()`, `z_index()`, `clip_rect()`, `paper_color()`, `glyph_uv_bounds()`, `layer()`, `style()`, `screen_px_range()`).
+  - Added `pub page: u32` to `GlyphLocation` and `SdfGlyphLocation`, and `pub page_count: u32` / `pub max_pages: u32` to `AtlasStats`.
+  - Switched all five text shaders (`text.wgsl`, `color_text.wgsl`, `styled_text.wgsl`, `sdf_text.wgsl`, `vibrant_text.wgsl`) and their bind group layouts to bind glyph atlases as `texture_2d_array<f32>` with `@location(11)` `page: u32` vertex input.
 - **Bumped MSRV from Rust `1.94` to `1.96`** (required by `parley 0.14` / `fontique 0.14` / `harfrust 0.16` / `skrifa 0.50`).
 - **Opaque Lumina-owned text-shaping API (removed `cosmic-text` & `fontdb` from public signatures):**
   - Replaced `cosmic_text::Buffer` with opaque `TextBuffer`, `fontdb::ID` with opaque `FontId`, `cosmic_text::CacheKey` with opaque `GlyphKey`, and `cosmic_text::Placement` with `#[non_exhaustive]` `GlyphPlacement` across `lumina::text` (`TextRenderer`, `GlyphAtlas`, `ColorGlyphAtlas`, `SdfAtlas`, `SdfCacheKey`).
@@ -18,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Removed `Eq` and `Hash` derives on `SystemPreferences` and `PreferenceOverrides` (`PartialEq` retained with NaN-free sanitization so change detection stays deterministic); construct externally with `new()` / `default()` and fluent `const fn` builders (`with_color_scheme`, `with_motion`, `with_transparency`, `with_contrast`, `with_text_scale`, `with_accent_color`, and `PreferenceOverrides::clear_accent_color`).
 
 ### Added
+- **Multi-page `texture_2d_array<f32>` raster, color & SDF glyph atlases (`PagedShelfPacker`, `HOT_SHELF_GRACE_FRAMES`, `IDLE_ATLAS_PAGE_FRAMES`, `GlyphAtlas::DEFAULT_MAX_PAGES`, `ColorGlyphAtlas::DEFAULT_MAX_PAGES`, `SdfAtlas::DEFAULT_MAX_PAGES`):**
+  - Backed `GlyphAtlas` (default 4 pages, 64 MiB cap), `ColorGlyphAtlas` (default 4 pages, 64 MiB cap), and `SdfAtlas` (default 2 pages, 128 MiB cap) with a shared `PagedShelfPacker` over GLES/WebGPU-safe `texture_2d_array<f32>` textures (`texture_binding_view_dimension: Some(D2Array)`), letting a single draw call span multiple atlas pages with zero re-rasterization on page growth or spill.
+  - Added 4-frame hot-shelf eviction protection (`HOT_SHELF_GRACE_FRAMES = 4`, reclaiming cold shelves before spilling a new page) and automatic trailing idle spill-page release and GPU texture compaction (`IDLE_ATLAS_PAGE_FRAMES = 300`, keeping page 0 resident).
+  - Added `with_max_pages`, `page_count()`, `max_pages()`, `gpu_page_count()`, and `compact(&queue)` on `GlyphAtlas`, `ColorGlyphAtlas`, and `SdfAtlas`, plus `glyph_atlas_max_pages`, `color_glyph_atlas_max_pages`, and `sdf_atlas_max_pages` on `CompositorBuilder`, `SharedGpuResourcesBuilder`, and `HeadlessConfig`, and `Compositor::{glyph_atlas, sdf_atlas}` read accessors.
 - **Variable font axes & automatic optical sizing (`VariationTag`, `FontVariation`, `FontVariations`, `TextContent::font_variations`, `SpanStyle::font_variations`, `View::font_variations`, `TextBuilder::font_variations`, `TextRun::font_variations`):**
   - Added full variable font axis overrides (`wght`, `opsz`, `wdth`, `slnt`, `GRAD`, and custom 4-byte tags) plumbed through shaping (`harfrust`), rasterization (`swash`), MTSDF outline generation (`skrifa`), buffer caching, and text instance caching.
   - Enabled automatic `opsz = logical_font_size` optical sizing (overridable via explicit `FontVariations::optical_size`) alongside `parley`'s AAT `trak` point-size shaping, resolving the ~10% macOS SF Pro width residual without manual tracking workarounds.

@@ -68,15 +68,19 @@ impl CachedInstances {
         }
     }
 
-    /// The atlas rows the glyphs sit on: a plain glyph's own UV rectangle, a
-    /// styled glyph's bounds (its UV rectangle is widened for the outline and
-    /// shadow).
+    /// The atlas `(page, row)` shelves the glyphs sit on: a plain glyph's own
+    /// UV rectangle, a styled glyph's bounds (its UV rectangle is widened for
+    /// the outline and shadow).
     fn atlas_rows(&self) -> AtlasRows {
         match self {
-            Self::Plain(instances) => AtlasRows::of(instances.iter().map(|glyph| glyph.uv)),
-            Self::Styled(instances) => {
-                AtlasRows::of(instances.iter().map(|glyph| glyph.glyph_uv_bounds))
+            Self::Plain(instances) => {
+                AtlasRows::of(instances.iter().map(|glyph| (glyph.page(), glyph.uv())))
             }
+            Self::Styled(instances) => AtlasRows::of(
+                instances
+                    .iter()
+                    .map(|glyph| (glyph.page(), glyph.glyph_uv_bounds())),
+            ),
         }
     }
 }
@@ -272,7 +276,11 @@ impl TextInstanceCache {
         font_generation: u64,
         degraded_glyphs: usize,
     ) {
-        let color_rows = AtlasRows::of(color_instances.iter().map(|glyph| glyph.uv));
+        let color_rows = AtlasRows::of(
+            color_instances
+                .iter()
+                .map(|glyph| (glyph.page(), glyph.uv())),
+        );
         self.entries.insert(
             content_hash,
             TextInstanceCacheEntry {
@@ -435,17 +443,7 @@ mod tests {
     use crate::backend::buffers::TextInstance;
 
     fn make_test_instance(x: f32, y: f32) -> TextInstance {
-        TextInstance {
-            position: [x, y],
-            size: [10.0, 12.0],
-            uv: [0.1, 0.2, 0.3, 0.4],
-            color: [1.0, 1.0, 1.0, 1.0],
-            transform: [0.0, 0.0, 1.0, 1.0],
-            origin: [0.0; 4],
-            z_index: [0.0; 4],
-            clip_rect: crate::backend::buffers::NO_CLIP,
-            paper: [0.0; 4],
-        }
+        TextInstance::new([x, y], [10.0, 12.0], [0.1, 0.2, 0.3, 0.4], [1.0; 4])
     }
 
     fn base_params() -> ContentHashParams<'static> {
@@ -780,16 +778,15 @@ mod tests {
                     .iter()
                     .map(|inst| {
                         let mut out = *inst;
-                        out.position[0] += delta[0];
-                        out.position[1] += delta[1];
+                        out.translate(delta);
                         out
                     })
                     .collect();
                 // Original was at (110, 205), delta is (50, 100)
-                assert!((adjusted[0].position[0] - 160.0).abs() < f32::EPSILON);
-                assert!((adjusted[0].position[1] - 305.0).abs() < f32::EPSILON);
-                assert!((adjusted[1].position[0] - 170.0).abs() < f32::EPSILON);
-                assert!((adjusted[1].position[1] - 305.0).abs() < f32::EPSILON);
+                assert!((adjusted[0].position()[0] - 160.0).abs() < f32::EPSILON);
+                assert!((adjusted[0].position()[1] - 305.0).abs() < f32::EPSILON);
+                assert!((adjusted[1].position()[0] - 170.0).abs() < f32::EPSILON);
+                assert!((adjusted[1].position()[1] - 305.0).abs() < f32::EPSILON);
             }
             CachedInstances::Styled(_) => panic!("Expected plain instances"),
         }
@@ -871,12 +868,15 @@ mod tests {
     #[test]
     fn a_hit_names_the_rows_its_glyphs_sit_on() {
         let mut cache = TextInstanceCache::new();
-        let mut low = make_test_instance(0.0, 0.0);
-        low.uv = [40.0, 64.0, 52.0, 80.0];
-        let mut high = make_test_instance(12.0, 0.0);
-        high.uv = [0.0, 0.0, 9.0, 14.0];
-        let mut beside = make_test_instance(24.0, 0.0);
-        beside.uv = [53.0, 64.0, 60.0, 79.0];
+        let low = TextInstance::new([0.0, 0.0], [10.0, 12.0], [40.0, 64.0, 52.0, 80.0], [1.0; 4]);
+        let high = TextInstance::new([12.0, 0.0], [10.0, 12.0], [0.0, 0.0, 9.0, 14.0], [1.0; 4]);
+        let beside = TextInstance::new(
+            [24.0, 0.0],
+            [10.0, 12.0],
+            [53.0, 64.0, 60.0, 79.0],
+            [1.0; 4],
+        )
+        .with_page(1);
         cache.insert(
             42,
             CachedInstances::Plain(vec![low, high, beside]),
@@ -890,7 +890,11 @@ mod tests {
         let rows = cache.get(42, 0, 0, 0).expect("hit").rows;
         assert_eq!(
             *rows,
-            AtlasRows::of([[0.0, 0.0, 0.0, 0.0], [0.0, 64.0, 0.0, 0.0]])
+            AtlasRows::of([
+                (0, [0.0, 0.0, 0.0, 0.0]),
+                (0, [0.0, 64.0, 0.0, 0.0]),
+                (1, [0.0, 64.0, 0.0, 0.0]),
+            ])
         );
     }
 
@@ -921,8 +925,9 @@ mod tests {
     #[test]
     fn a_styled_hit_names_its_glyph_bounds_rows_not_its_widened_uv() {
         let mut cache = TextInstanceCache::new();
-        let mut glyph = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [8.0, 28.0, 30.0, 50.0]);
-        glyph.glyph_uv_bounds = [10.0, 32.0, 28.0, 46.0];
+        let glyph = StyledTextInstance::new([0.0, 0.0], [10.0, 10.0], [8.0, 28.0, 30.0, 50.0])
+            .with_glyph_uv_bounds([10.0, 32.0, 28.0, 46.0])
+            .with_page(2);
         cache.insert(
             42,
             CachedInstances::Styled(vec![glyph]),
@@ -934,7 +939,7 @@ mod tests {
             0,
         );
         let rows = cache.get(42, 0, 0, 0).expect("hit").rows;
-        assert_eq!(*rows, AtlasRows::of([[0.0, 32.0, 0.0, 0.0]]));
+        assert_eq!(*rows, AtlasRows::of([(2, [0.0, 32.0, 0.0, 0.0])]));
     }
 
     #[test]

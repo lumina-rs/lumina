@@ -924,10 +924,10 @@ fn blurred_shadow_color_with(
     inst: &StyledTextInstance,
     style_at: &impl Fn(u32) -> Option<crate::backend::glyph_style_buffer::GlyphStyle>,
 ) -> Option<[f32; 4]> {
-    if inst.layer != GlyphLayer::Shadow as u32 {
+    if inst.layer() != GlyphLayer::Shadow as u32 {
         return None;
     }
-    let style = style_at(inst.style)?;
+    let style = style_at(inst.style())?;
     (style.shadow_blur >= BLURRED_SHADOW_MIN_RADIUS && style.shadow_color[3] > 0.0)
         .then_some(style.shadow_color)
 }
@@ -1038,25 +1038,24 @@ fn shadow_run_rt_bounds(
     let mut max_y = 0u32;
 
     for inst in instances {
-        let pos_rt = [
-            inst.position[0] - viewport_offset[0],
-            inst.position[1] - viewport_offset[1],
-        ];
-        let clip_rt = if inst.clip_rect == NO_CLIP {
+        let pos = inst.position();
+        let pos_rt = [pos[0] - viewport_offset[0], pos[1] - viewport_offset[1]];
+        let cr = inst.clip_rect();
+        let clip_rt = if cr == NO_CLIP {
             NO_CLIP
         } else {
             [
-                inst.clip_rect[0] - viewport_offset[0],
-                inst.clip_rect[1] - viewport_offset[1],
-                inst.clip_rect[2],
-                inst.clip_rect[3],
+                cr[0] - viewport_offset[0],
+                cr[1] - viewport_offset[1],
+                cr[2],
+                cr[3],
             ]
         };
         let rect = physical_glyph_bounds(
             pos_rt,
-            inst.size,
-            inst.transform,
-            inst.origin,
+            inst.size(),
+            inst.transform(),
+            inst.raw_origin(),
             clip_rt,
             viewport,
             extra_scissor,
@@ -1083,10 +1082,9 @@ mod tests {
     use crate::backend::glyph_style_buffer::GlyphStyle;
 
     fn inst(layer: GlyphLayer, style: u32, pos: [f32; 2], size: [f32; 2]) -> StyledTextInstance {
-        let mut s = StyledTextInstance::new(pos, size, [0.0, 0.0, 10.0, 10.0]);
-        s.layer = layer as u32;
-        s.style = style;
-        s
+        StyledTextInstance::new(pos, size, [0.0, 0.0, 10.0, 10.0])
+            .on_layer(layer)
+            .with_style(style)
     }
 
     fn style(blur: f32, shadow_color: [f32; 4]) -> GlyphStyle {
@@ -1175,10 +1173,10 @@ mod tests {
 
     #[test]
     fn shadow_run_rt_bounds_applies_viewport_offset_and_clip() {
-        let mut a = inst(GlyphLayer::Shadow, 0, [110.0, 220.0], [20.0, 30.0]);
-        let mut b = inst(GlyphLayer::Shadow, 0, [130.0, 225.0], [25.0, 30.0]);
-        a.clip_rect = [100.0, 200.0, 45.0, 100.0];
-        b.clip_rect = [100.0, 200.0, 45.0, 100.0];
+        let a = inst(GlyphLayer::Shadow, 0, [110.0, 220.0], [20.0, 30.0])
+            .with_clip_rect([100.0, 200.0, 45.0, 100.0]);
+        let b = inst(GlyphLayer::Shadow, 0, [130.0, 225.0], [25.0, 30.0])
+            .with_clip_rect([100.0, 200.0, 45.0, 100.0]);
 
         let bounds = shadow_run_rt_bounds(&[a, b], [100.0, 200.0], (200, 200), None);
         // x: [10 - 1, min(55 + 1, 45)] = [9, 45] => width 36

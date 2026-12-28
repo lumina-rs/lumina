@@ -21,7 +21,7 @@ var<uniform> uniforms: Uniforms;
 var<uniform> plane_3d: PlaneTransform3D;
 
 @group(1) @binding(0)
-var color_atlas: texture_2d<f32>;
+var color_atlas: texture_2d_array<f32>;
 
 @group(1) @binding(1)
 var color_sampler: sampler;
@@ -41,6 +41,7 @@ struct InstanceInput {
     @location(8) inst_z_index: vec4<f32>,    // [z_index, _, _, _]
     @location(9) inst_clip_rect: vec4<f32>,  // [x, y, w, h] physical pixels
     @location(10) inst_paper: vec4<f32>,     // unused for color glyphs
+    @location(11) inst_page: u32,            // texture_2d_array page index
 }
 
 struct VertexOutput {
@@ -50,6 +51,7 @@ struct VertexOutput {
     @location(2) @interpolate(flat) clip_rect: vec4<f32>,
     @location(3) texel_pos: vec2<f32>,
     @location(4) @interpolate(flat) glyph_rect: vec4<f32>,
+    @location(5) @interpolate(flat) page: u32,
 }
 
 @vertex
@@ -84,6 +86,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.opacity = instance.inst_color.a;
     out.clip_rect = instance.inst_clip_rect;
+    out.page = instance.inst_page;
 
     return out;
 }
@@ -92,7 +95,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Sample in uniform control flow before the clip discard so WebGPU's Tint
     // validator accepts the implicit-derivative textureSample unconditionally.
-    let filtered = textureSample(color_atlas, color_sampler, in.uv);
+    let filtered = textureSample(color_atlas, color_sampler, in.uv, in.page);
 
     if outside_clip_rect(in.clip_position.xy + uniforms.viewport_offset, in.clip_rect) {
         discard;
@@ -100,7 +103,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Exact texel-center read when drawn 1:1 on the pixel grid (matches
     // glyph_coverage in common.wgsl so backends agree across GPUs).
-    let exact = textureLoad(color_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), 0);
+    let exact = textureLoad(color_atlas, glyph_texel_coord(in.glyph_rect, in.texel_pos), in.page, 0);
     let tex = glyph_coverage_rgba(in.glyph_rect, in.texel_pos, exact, filtered);
 
     // Atlas texels are linear premultiplied; scale all four channels by opacity.
