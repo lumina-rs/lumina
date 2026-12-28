@@ -3,9 +3,13 @@
 //!
 //! All types and functions in this module are compiled unconditionally on every
 //! target (including `wasm32`, Linux, Windows, Android, and iOS) so applications
-//! can integrate OS services without target-specific `#[cfg]` boilerplate. On
-//! macOS these delegate to `lumina-macos-shell`; on unsupported targets they
-//! return clean no-op / `Err(NotificationError::Unsupported)` results.
+//! can integrate OS services without target-specific `#[cfg]` boilerplate.
+//! [`send_notification`] delivers natively on macOS (`UNUserNotificationCenter`),
+//! Linux (`org.freedesktop.Notifications` over D-Bus), and Windows (WinRT
+//! `ToastNotificationManager`) while keeping `lumina` `unsafe_code = "forbid"`;
+//! rich clipboard, outbound drag, and spell checking delegate to
+//! `lumina-macos-shell` on macOS and return clean no-op /
+//! `Err(NotificationError::Unsupported)` results on unsupported targets.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -259,6 +263,12 @@ impl SpellChecker {
 }
 
 /// Payload for a native OS user notification delivered via [`send_notification`].
+///
+/// Supported natively across desktop targets while keeping `lumina`
+/// `unsafe_code = "forbid"`:
+/// - **macOS**: `UNUserNotificationCenter` (via `lumina-macos-shell`)
+/// - **Linux**: FreeDesktop `org.freedesktop.Notifications` over D-Bus (`zbus`)
+/// - **Windows**: WinRT `ToastNotificationManager` (`ToastGeneric` XML)
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Notification {
@@ -349,37 +359,24 @@ pub enum NotificationError {
 
 /// Sends a native OS user notification.
 ///
-/// On macOS, delegates to `UNUserNotificationCenter` via `lumina-macos-shell`
-/// and cleanly returns `Err(NotificationError::UnbundledApp)` when the process
-/// is not launched from a `.app` bundle. On unsupported targets returns
-/// `Err(NotificationError::Unsupported)`.
+/// Delivered natively on desktop platforms with zero `unsafe` in `lumina`
+/// (`unsafe_code = "forbid"`):
+/// - **macOS**: delegates to `UNUserNotificationCenter` via
+///   `lumina-macos-shell` and cleanly returns
+///   `Err(NotificationError::UnbundledApp)` when the process is not launched
+///   from a `.app` bundle.
+/// - **Linux**: sends an `org.freedesktop.Notifications.Notify` D-Bus call via
+///   `zbus` on a dedicated bounded-timeout worker thread (safe to call from
+///   inside an active Tokio runtime), mapping `identifier` to a deterministic
+///   non-zero `replaces_id` and `sound = false` to the `"suppress-sound"` hint.
+/// - **Windows**: builds an XML-escaped `ToastGeneric` payload and delivers it
+///   through WinRT `XmlDocument` and `ToastNotificationManager` (setting
+///   `ToastNotification::SetTag` when `identifier` is provided and
+///   `<audio silent="true"/>` when `sound` is `false`).
+/// - **Other targets** (`wasm32`, iOS, Android, etc.): returns
+///   `Err(NotificationError::Unsupported)`.
 pub fn send_notification(notification: &Notification) -> Result<(), NotificationError> {
-    #[cfg(target_os = "macos")]
-    {
-        let payload = lumina_macos_shell::NotificationPayload::build(|p| {
-            p.title = notification.title.clone();
-            p.subtitle = notification.subtitle.clone();
-            p.body = notification.body.clone();
-            p.sound = notification.sound;
-            p.identifier = notification.identifier.clone();
-        });
-        lumina_macos_shell::send_notification(&payload).map_err(|err| match err {
-            lumina_macos_shell::NotificationError::Unsupported => NotificationError::Unsupported,
-            lumina_macos_shell::NotificationError::UnbundledApp => NotificationError::UnbundledApp,
-            lumina_macos_shell::NotificationError::PermissionDenied => {
-                NotificationError::PermissionDenied
-            }
-            lumina_macos_shell::NotificationError::DeliveryFailed(msg) => {
-                NotificationError::DeliveryFailed(msg)
-            }
-            _ => NotificationError::DeliveryFailed(err.to_string()),
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = notification;
-        Err(NotificationError::Unsupported)
-    }
+    crate::platform::notifications::send(notification)
 }
 
 #[cfg(test)]

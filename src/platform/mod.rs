@@ -104,6 +104,10 @@ pub mod ios;
 // The user's display preferences, read from the system on every target.
 pub(crate) mod preferences;
 
+// Native desktop notification backends (macOS UserNotifications, Linux D-Bus,
+// Windows WinRT ToastNotificationManager).
+pub(crate) mod notifications;
+
 // DRM/KMS module (Linux only with platform-drm feature)
 #[cfg(all(target_os = "linux", feature = "platform-drm"))]
 pub mod drm;

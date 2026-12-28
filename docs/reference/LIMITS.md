@@ -1797,3 +1797,27 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Past it:** finite scale factors above `4.0` clamp to `4.0` (and below `MIN_TEXT_SCALE` = `0.5` clamp to `0.5`); non-finite or non-positive values fall back to `1.0`
 - **Tested by:** `text_scale_clamps_to_bounds_and_sanitizes_invalid_values`,
   `text_tier_style_and_type_scale_scaled_preserve_identity_and_sanitize`
+
+## Desktop notifications
+
+### `DBUS_NOTIFY_TIMEOUT`
+
+`src/platform/notifications/linux.rs`
+
+- **Value:** `Duration::from_secs(2)`
+- **Unit:** seconds (wall-clock wait for a single D-Bus `org.freedesktop.Notifications.Notify` round-trip)
+- **Bounds:** maximum time `send_notification` waits for the Linux session notification daemon before cancelling the worker and returning `NotificationError::DeliveryFailed`
+- **Derived from:** matches `crates/lumina-macos-shell/src/notifications.rs`'s 2 s `UNUserNotificationCenter` delivery wait, covering cold D-Bus service activation (~50–500 ms) while bounding caller stall when no session daemon answers
+- **Past it:** the caller receives `Err(NotificationError::DeliveryFailed(_))` and the cancel callback closes the worker's `async_channel`, cancelling the pending D-Bus future so the worker thread exits cleanly
+- **Tested by:** `dbus_notify_timeout_cancels_worker_and_returns_delivery_failed`
+
+### `MAX_TOAST_TAG_UTF16_UNITS`
+
+`src/platform/notifications/windows.rs`
+
+- **Value:** `64`
+- **Unit:** UTF-16 code units (WinRT `HSTRING` length)
+- **Bounds:** maximum length passed to `ToastNotification::SetTag` when mapping `Notification::identifier` to a Windows toast replacement tag
+- **Derived from:** Windows 10/11 WinRT `ToastNotification.Tag` contract, which enforces a hard 64-character (UTF-16 code unit) ceiling and rejects longer tags with `E_INVALIDARG`
+- **Past it:** `truncate_toast_tag` trims the identifier on a Unicode scalar boundary at or below 64 UTF-16 code units (never splitting a UTF-16 surrogate pair) so replacement delivery succeeds instead of failing WinRT validation
+- **Tested by:** `truncate_toast_tag_respects_utf16_limit_and_surrogate_pairs`
