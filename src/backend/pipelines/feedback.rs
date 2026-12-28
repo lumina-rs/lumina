@@ -355,18 +355,6 @@ impl FeedbackPipeline {
         })
     }
 
-    /// Clears the bind group cache.
-    ///
-    /// Call this when feedback textures are resized or recreated.
-    pub fn clear_bind_group_cache(&self) {
-        self.source_bind_group.clear();
-    }
-
-    /// Returns the number of cached bind groups.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.source_bind_group.len()
-    }
-
     /// Encodes a feedback pass.
     ///
     /// This reads from `source` (previous frame's feedback), applies transforms

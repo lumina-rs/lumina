@@ -53,6 +53,21 @@ impl TextPrepareOptions {
         self.transform.skew = skew;
         self
     }
+
+    /// Builds text preparation options by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of these options by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
 }
 
 /// Result of preparing a plain raster text run: monochrome mask glyphs and

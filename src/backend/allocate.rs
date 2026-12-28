@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// and call [`GpuAllocationStats::delta_since`] to assert steady-state
 /// zero-allocation rendering or bound VRAM growth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GpuAllocationStats {
     /// Total GPU buffers created since process start.
     pub buffers_created: u64,

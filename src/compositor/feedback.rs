@@ -88,6 +88,7 @@ pub enum WarpMode {
 ///
 /// These are approximate values for 1080p at 60fps.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct FeedbackConfig {
     /// Alpha decay per frame.
     ///
@@ -158,6 +159,21 @@ impl Default for FeedbackConfig {
 }
 
 impl FeedbackConfig {
+    /// Builds a feedback configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this feedback configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Creates a classic tunnel effect.
     ///
     /// Zoom in with rotation creates the iconic infinite tunnel visualization.

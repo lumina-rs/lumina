@@ -1075,7 +1075,7 @@ impl Compositor {
     ///     // Skip wallpaper rendering - it's fully occluded
     /// }
     /// ```
-    pub fn enable_occlusion_culling(&mut self) {
+    pub(crate) fn enable_occlusion_culling(&mut self) {
         if self.state.occlusion_tracker.is_none() {
             let (w, h) = self.logical_size();
             self.state.occlusion_tracker = Some(OcclusionTracker::new(w, h));
@@ -1083,13 +1083,14 @@ impl Compositor {
     }
 
     /// Disables occlusion culling and frees the tracker.
-    pub fn disable_occlusion_culling(&mut self) {
+    #[cfg(test)]
+    pub(crate) fn disable_occlusion_culling(&mut self) {
         self.state.occlusion_tracker = None;
     }
 
     /// Returns true if occlusion culling is enabled.
     #[inline]
-    pub fn occlusion_culling_enabled(&self) -> bool {
+    pub(crate) fn occlusion_culling_enabled(&self) -> bool {
         self.state.occlusion_tracker.is_some()
     }
 
@@ -1097,7 +1098,8 @@ impl Compositor {
     ///
     /// Use this for read-only queries like visibility checks.
     #[inline]
-    pub fn occlusion_tracker(&self) -> Option<&OcclusionTracker> {
+    #[cfg(test)]
+    pub(crate) fn occlusion_tracker(&self) -> Option<&OcclusionTracker> {
         self.state.occlusion_tracker.as_ref()
     }
 
@@ -1105,7 +1107,7 @@ impl Compositor {
     ///
     /// Use this to add opaque regions and clear per-frame.
     #[inline]
-    pub fn occlusion_tracker_mut(&mut self) -> Option<&mut OcclusionTracker> {
+    pub(crate) fn occlusion_tracker_mut(&mut self) -> Option<&mut OcclusionTracker> {
         self.state.occlusion_tracker.as_mut()
     }
 
@@ -1120,7 +1122,7 @@ impl Compositor {
     ///
     /// * `bounds` - The layer's bounds in logical pixels
     /// * `z_index` - The layer's z-index (lower = further back)
-    pub fn is_layer_visible(&mut self, bounds: &crate::layout::Rect, z_index: i32) -> bool {
+    pub(crate) fn is_layer_visible(&mut self, bounds: &crate::layout::Rect, z_index: i32) -> bool {
         match self.state.occlusion_tracker.as_mut() {
             Some(tracker) => !tracker.is_fully_occluded(bounds, z_index),
             None => true, // Culling disabled = always visible
@@ -1131,7 +1133,7 @@ impl Compositor {
     ///
     /// Call this at the start of each frame before adding new opaque regions.
     /// If occlusion culling is disabled, this is a no-op.
-    pub fn clear_occlusion(&mut self) {
+    pub(crate) fn clear_occlusion(&mut self) {
         if let Some(tracker) = &mut self.state.occlusion_tracker {
             tracker.clear();
         }

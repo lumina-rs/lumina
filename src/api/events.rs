@@ -225,6 +225,7 @@ pub enum PointerType {
 /// View::new().on_pointer_up(|_| EventResult::Release)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum EventResult {
     /// Event was not handled, continue propagation.
     #[default]

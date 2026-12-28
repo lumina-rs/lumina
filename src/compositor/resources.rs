@@ -205,6 +205,7 @@ impl IdleLimit {
 
 /// Why a pool handed out no target.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AcquireError {
     /// Every target the pool may lend at once is out.
     #[error("all {0} of the pool's targets are in use")]

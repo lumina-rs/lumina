@@ -67,6 +67,7 @@ use crate::backend::materials::Shadow;
 /// Theme files are TOML documents with a `[colors]` section for the palette
 /// and `[styles.<name>]` sections for each named style.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[non_exhaustive]
 pub struct ThemeFile {
     /// Color palette for the theme.
     #[serde(default)]
@@ -81,6 +82,21 @@ impl ThemeFile {
     /// Creates a new empty theme file.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Builds a theme file by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this theme file by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 
     /// Parses a theme file from TOML content.
@@ -119,6 +135,7 @@ impl ThemeFile {
 /// Standard color names are provided as fields, with additional custom colors
 /// available through the `custom` field.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct ColorPalette {
     /// Primary brand color.
     #[serde(default = "default_primary")]
@@ -186,6 +203,21 @@ impl ColorPalette {
     /// Creates a new color palette with default values.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Builds a color palette by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this color palette by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 
     /// Resolves a color reference to a hex string.
@@ -792,6 +824,7 @@ fn parse_hex_color(hex: &str) -> Color {
 /// written in steps follows a density or scale change; a number is fixed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ScaleValue {
     /// An exact measure in logical pixels.
     Px(f32),

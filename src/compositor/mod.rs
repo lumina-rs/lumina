@@ -76,12 +76,13 @@ pub(crate) mod texture_batching;
 pub(crate) mod transformed_tree;
 mod z_band;
 
-// Re-export all public types
+// Re-export public types
 pub use crate::api::text_content::VibrantTextConfig;
 pub use crate::engine::DamageStats;
-pub use backdrop::{
-    BackdropRegion, ClipShape, PartitionedQuads, partition_quads, regions_from_quads,
-};
+#[cfg(test)]
+pub(crate) use backdrop::regions_from_quads;
+#[doc(hidden)]
+pub use backdrop::{BackdropRegion, ClipShape};
 pub use builder::CompositorBuilder;
 pub use compositor::{Compositor, RenderStats};
 pub use config::{
@@ -90,7 +91,7 @@ pub use config::{
 };
 #[cfg(feature = "debug-overlay")]
 pub use debug_overlay::DebugOverlayMode;
-pub use diagnostics::{QuadUploadSummary, TextUploadSummary, trace_quad_upload, trace_text_upload};
+pub use diagnostics::{QuadUploadSummary, TextUploadSummary};
 pub use error::CompositorError;
 pub use feedback::{FeedbackConfig, WarpMode};
 pub use fidelity::{Degraded, Dropped, FidelityReport};
@@ -98,17 +99,20 @@ pub(crate) use fidelity::{DropPolicy, warn_on_start};
 pub use frame_capture::{CapturePhase, FrameCapture, FrameCaptureCallback, FrameCaptureTracker};
 #[cfg(feature = "gpu-profiler")]
 pub use gpu_timestamps::{GpuFrameTiming, GpuPassTiming, GpuTimestamps, GpuTimestampsError};
-pub use occlusion::{OcclusionResult, OcclusionTracker, OpaqueRegion};
+pub(crate) use occlusion::OpaqueRegion;
+#[doc(hidden)]
 pub use overlay::OverlayCompositor;
 pub use profiler::{
     CpuSpan, FrameProfile, FrameSnapshot, ProfileHistory, ProfileSummary, Profiler, RollingStat,
 };
-pub use region_blur_pool::{
-    DEFAULT_MAX_REGIONS, ExpandedRect, MAX_REGIONS_LIMIT, RegionBlurPool, clamp_max_regions,
-};
+#[doc(hidden)]
+pub use region_blur_pool::{DEFAULT_MAX_REGIONS, MAX_REGIONS_LIMIT};
+pub(crate) use region_blur_pool::{RegionBlurPool, clamp_max_regions};
+pub use request::RenderRequest;
+pub(crate) use request::ScreenComposite;
+#[doc(hidden)]
 pub use request::{
     AutoBackdropRequest, BackdropRequest, InstanceBackdropRequest, InstanceRenderRequest,
-    RenderRequest, ScreenComposite,
 };
 pub use shared::{
     SharedFrameBatch, SharedGpuResources, SharedGpuResourcesBuilder, SharedGpuResourcesStats,
@@ -130,7 +134,7 @@ pub use text_builder::TextBuilder;
 /// * `w, h` - Size in physical pixels
 /// * `viewport_width, viewport_height` - Render target dimensions
 #[inline]
-pub fn clamp_scissor_rect(
+pub(crate) fn clamp_scissor_rect(
     x: u32,
     y: u32,
     w: u32,
@@ -165,7 +169,7 @@ pub fn clamp_scissor_rect(
 /// `ceil(edge + extent − 0.5)`; both floor at zero, so a clip reaching past
 /// the target's top-left keeps the pixels that exist. Clamp the result to the
 /// viewport with [`clamp_scissor_rect`].
-pub fn pixel_centre_scissor(clip: [f32; 4], scale: f32) -> [u32; 4] {
+pub(crate) fn pixel_centre_scissor(clip: [f32; 4], scale: f32) -> [u32; 4] {
     pixel_centre_scissor_with_origin(clip, scale, [0.0, 0.0])
 }
 
@@ -174,7 +178,11 @@ pub fn pixel_centre_scissor(clip: [f32; 4], scale: f32) -> [u32; 4] {
 ///
 /// Shifting into target space before clamping to zero preserves overscanned
 /// scroll-target regions whose logical coordinates are negative in window space.
-pub fn pixel_centre_scissor_with_origin(clip: [f32; 4], scale: f32, origin: [f32; 2]) -> [u32; 4] {
+pub(crate) fn pixel_centre_scissor_with_origin(
+    clip: [f32; 4],
+    scale: f32,
+    origin: [f32; 2],
+) -> [u32; 4] {
     let span = |edge: f32, extent: f32, axis_origin: f32| {
         let first = (edge * scale - axis_origin - 0.5).ceil().max(0.0);
         let end = ((edge + extent) * scale - axis_origin - 0.5)

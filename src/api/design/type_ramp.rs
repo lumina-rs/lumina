@@ -100,6 +100,7 @@ pub enum TextWeightRole {
 /// One tier of the ramp as a design writes it, before density is applied.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextTierStyle {
     /// Font size in logical pixels at standard text density.
     pub size: f32,
@@ -151,6 +152,13 @@ impl TextTierStyle {
         self.density_step(0.0)
     }
 
+    /// Returns a modified copy of this tier style by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Returns this tier with its pixel metrics (`size`, `letter_spacing`, and
     /// `density_step`) multiplied by `factor`.
     ///
@@ -176,6 +184,7 @@ impl TextTierStyle {
 /// a text [`View`] is given.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextMetrics {
     /// Font size in logical pixels.
     pub size: f32,
@@ -213,6 +222,13 @@ impl TextMetrics {
             line_height: size * ratio,
             ..self
         }
+    }
+
+    /// Returns a modified copy of these text metrics by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 
@@ -384,6 +400,7 @@ impl std::ops::IndexMut<TextTier> for TypeRamp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct TypeScale {
     /// Font weight for body text (400 = regular, 500 = medium).
     pub body_weight: u16,
@@ -407,6 +424,21 @@ impl Default for TypeScale {
 }
 
 impl TypeScale {
+    /// Builds a type scale by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this type scale by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// The numeric weight a role maps to in this scale.
     pub fn weight(&self, role: TextWeightRole) -> u16 {
         match role {

@@ -18,6 +18,7 @@ use super::locale_has_prefix;
 
 /// A Google Fonts family responsible for a set of Unicode blocks.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct FallbackFamily {
     /// css2 family name, e.g. `"Noto Sans JP"`.
     pub name: &'static str,

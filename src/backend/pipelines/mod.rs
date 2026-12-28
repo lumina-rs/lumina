@@ -64,55 +64,70 @@ mod tonemap;
 #[cfg(feature = "text-sdf")]
 mod sdf_text;
 
+pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
+
+pub(crate) use blit::{BlitCopyParams, BlitPositionedParams, MaskedBlitParams};
+#[doc(hidden)]
 pub use blit::{
-    BlitCopyParams, BlitPipeline, BlitPositionedParams, BlitUniforms, MaskedBlitParams,
-    MaskedBlitPipeline, PremultCompositeParams, PremultCompositePipeline,
+    BlitPipeline, MaskedBlitPipeline, PremultCompositeParams, PremultCompositePipeline,
 };
-pub use blur::{BlurPassParams, BlurPipeline, BlurUniforms};
+#[doc(hidden)]
+pub use blur::{BlurPassParams, BlurPipeline};
+pub(crate) use blur_plan::{BlurPlan, dual_filter_reaches, plan};
+#[doc(hidden)]
 pub use blur_plan::{
-    BlurPlan, DUAL_FILTER_MAX_LEVELS, DUAL_FILTER_VARIANCE_SCALE, DualFilterPlan,
-    KAWASE_MAX_ITERATIONS, KAWASE_VARIANCE_SCALE, KawasePlan, dual_filter_model_variance,
-    dual_filter_plan, dual_filter_reaches, dual_filter_variance, kawase_model_variance,
-    kawase_plan, kawase_variance, plan,
+    DUAL_FILTER_MAX_LEVELS, DUAL_FILTER_VARIANCE_SCALE, DualFilterPlan, KAWASE_MAX_ITERATIONS,
+    KAWASE_VARIANCE_SCALE, KawasePlan, dual_filter_model_variance, dual_filter_plan,
+    kawase_model_variance, kawase_plan,
 };
-pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline, ColorMatrixUniforms};
-pub use color_text::ColorTextPipeline;
-pub use drop_shadow::{DropShadowParams, DropShadowPipeline, DropShadowUniforms};
-pub use dual_filter::{DualFilterPipeline, DualFilterUniforms};
-pub use feedback::{FeedbackPassParams, FeedbackPipeline, FeedbackUniforms};
-pub use gamut_resolve::{
-    GamutOutputEncoding, GamutResolveParams, GamutResolvePipeline, GamutResolveUniforms,
+#[doc(hidden)]
+pub use color_matrix::{ColorMatrixParams, ColorMatrixPipeline};
+pub(crate) use color_text::ColorTextPipeline;
+#[doc(hidden)]
+pub use drop_shadow::{DropShadowParams, DropShadowPipeline};
+#[doc(hidden)]
+pub use dual_filter::DualFilterPipeline;
+pub(crate) use feedback::{FeedbackPassParams, FeedbackPipeline};
+#[doc(hidden)]
+pub use gamut_resolve::{GamutOutputEncoding, GamutResolveParams, GamutResolvePipeline};
+#[doc(hidden)]
+pub use kawase::KawasePipeline;
+pub(crate) use material::{
+    MaterialCompositeParams, MaterialPipeline, MaterialUniforms, StencilCompositeParams,
+    TemporalCompositeParams,
 };
-pub use kawase::{KawaseBlurParams, KawasePipeline, KawaseUniforms};
-pub use material::{
-    AdaptiveUniforms, MaterialCompositeParams, MaterialPipeline, MaterialUniforms,
-    StencilCompositeParams, TemporalCompositeParams,
-};
+#[doc(hidden)]
 pub use mip_pyramid::{
     MAX_PROGRESSIVE_LEVELS, MipPyramidPipeline, PYRAMID_VARIANCE_SCALE, PyramidResolveParams,
     PyramidTarget, pyramid_levels,
 };
-pub use region_index::{
-    RegionCapacityError, RegionIndex, RegionIndexAllocator, StaleRegionIndexError,
+pub(crate) use region_index::RegionIndex;
+#[cfg(test)]
+pub(crate) use region_index::RegionIndexAllocator;
+#[doc(hidden)]
+pub use sdf::StencilCompare;
+pub(crate) use sdf::{
+    SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilMode,
 };
-pub use registry::{Pipeline, PipelineSet, PipelineSetBuilder};
-pub use sdf::{
-    SdfFrameUniforms, SdfMaskWritePipeline, SdfPipeline, SdfStencilPipeline, StencilCompare,
-    StencilMode, Uniforms,
-};
+pub(crate) use text::StyledTextPipeline;
+#[doc(hidden)]
+pub use text::TextPipeline;
 #[cfg(feature = "text")]
-pub(crate) use text::ShadowCompositeUniforms;
-pub use text::{StyledTextPipeline, TextPipeline, TextUniforms};
-pub use texture_mask::{ApplyMaskParams, EvalMaskParams, TextureMaskPipeline, TextureMaskUniforms};
-pub use vibrant_text::{VibrantTextPipeline, VibrantTextUniforms};
+pub(crate) use text::{ShadowCompositeUniforms, TextUniforms};
+pub(crate) use texture_mask::{
+    ApplyMaskParams, EvalMaskParams, TextureMaskPipeline, TextureMaskUniforms,
+};
+pub(crate) use vibrant_text::VibrantTextPipeline;
+#[cfg(feature = "text")]
+pub(crate) use vibrant_text::VibrantTextUniforms;
 
 #[cfg(feature = "hdr")]
-pub use bloom::{BloomChain, BloomParams, BloomPipeline, BloomUniforms, chain_depth};
+pub(crate) use bloom::{BloomChain, BloomParams, BloomPipeline, chain_depth};
 #[cfg(feature = "hdr")]
-pub use tonemap::{TonemapParams, TonemapPipeline, TonemapUniforms};
+pub(crate) use tonemap::{TonemapParams, TonemapPipeline, TonemapUniforms};
 
 #[cfg(feature = "text-sdf")]
-pub use sdf_text::{SdfTextPipeline, SdfTextUniforms};
+pub(crate) use sdf_text::{SdfTextPipeline, SdfTextUniforms};
 
 /// The period, in seconds, at which the time shaders read starts again at 0.
 ///
@@ -155,6 +170,7 @@ pub(crate) fn glyph_style_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout
 /// [`glyph_style_layout`]. Made for each pass: the table is replaced when it
 /// grows, and a group made earlier goes on reading the buffer it was made
 /// over.
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
 pub(crate) fn glyph_style_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -326,33 +342,6 @@ pub(crate) fn uniform_with_plane3d_layout(
                     >() as u64),
                 },
                 count: None,
-            },
-        ],
-    })
-}
-
-/// One-off bind group pairing `a` (binding 0) and `b` (binding 1) when no
-/// `Queue` is available to back a [`PairedUniformSlotPool`].
-pub(crate) fn paired_uniform_bind_group<A: bytemuck::Pod, B: bytemuck::Pod>(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    label: &str,
-    a: &A,
-    b: &B,
-) -> wgpu::BindGroup {
-    let buf_a = allocate::buffer_from(device, label, wgpu::BufferUsages::UNIFORM, a);
-    let buf_b = allocate::buffer_from(device, "PlaneTransform3D", wgpu::BufferUsages::UNIFORM, b);
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buf_a.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: buf_b.as_entire_binding(),
             },
         ],
     })
@@ -863,6 +852,7 @@ impl GlyphPipelineCommon {
         &self.atlas_bind_group_layout
     }
 
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
     pub(crate) fn sampler(&self) -> &wgpu::Sampler {
         &self.sampler
     }

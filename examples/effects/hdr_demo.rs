@@ -440,12 +440,11 @@ fn format_display_encoding(enc: DisplayEncoding) -> &'static str {
 
 impl HdrApp {
     fn new() -> Self {
-        let tuning = BloomConfig {
-            threshold: 1.85,
-            intensity: 0.08,
-            max_mip_levels: 3,
-            ..BloomConfig::default()
-        };
+        let tuning = BloomConfig::build(|b| {
+            b.threshold = 1.85;
+            b.intensity = 0.08;
+            b.max_mip_levels = 3;
+        });
         Self {
             hdr_config: HdrConfig::default(),
             bloom: Some(tuning),

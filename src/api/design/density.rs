@@ -22,6 +22,7 @@
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct Density {
     /// Multiplier applied to padding, gap, and min-height (1.0 = default).
     pub scale: f32,
@@ -38,6 +39,21 @@ impl Density {
         min_target_size: 24.0,
         text: TextDensity::Standard,
     };
+
+    /// Builds a density configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this density configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
 }
 
 impl Default for Density {

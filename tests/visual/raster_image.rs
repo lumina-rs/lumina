@@ -96,6 +96,7 @@ fn fitted(fit: ImageFit, [x, y, width, height]: [f32; 4], texture: &Texture) -> 
         ImageFit::Contain => (sx.min(sy), sx.min(sy)),
         ImageFit::Fill => (sx, sy),
         ImageFit::ScaleDown => (sx.min(sy).min(1.0), sx.min(sy).min(1.0)),
+        _ => unreachable!("unhandled ImageFit variant: {fit:?}"),
     };
     let (iw, ih) = (tw * sx, th * sy);
     [x + (width - iw) / 2.0, y + (height - ih) / 2.0, iw, ih]

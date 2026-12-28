@@ -54,21 +54,6 @@ impl Default for KawaseUniforms {
     }
 }
 
-/// Parameters for a Kawase blur operation.
-pub struct KawaseBlurParams<'a> {
-    /// Source texture view to read from.
-    pub source: &'a wgpu::TextureView,
-    /// Target texture view to write to.
-    pub target: &'a wgpu::TextureView,
-    /// Width of the textures in pixels.
-    pub width: u32,
-    /// Height of the textures in pixels.
-    pub height: u32,
-    /// Number of blur iterations. More iterations = larger blur radius.
-    /// Recommended: 2-6. Default: 4.
-    pub iterations: u32,
-}
-
 /// Pipeline for Kawase blur rendering.
 ///
 /// All blurring goes through [`encode_blur_isolated`](Self::encode_blur_isolated),

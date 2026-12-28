@@ -90,6 +90,7 @@ pub struct FitStats {
 
 /// Why two frames could not be compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum FitError {
     /// The frames differ in size.
     #[error(

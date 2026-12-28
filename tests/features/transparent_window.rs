@@ -157,10 +157,7 @@ fn hdr_tonemap_preserves_alpha_and_chromaticity_on_transparent_targets() {
             device,
             wgpu::TextureFormat::Rgba8UnormSrgb,
             DisplayTarget::sdr(),
-            HdrConfig {
-                operator: ToneMapOperator::AcesFilmic,
-                ..Default::default()
-            },
+            HdrConfig::build(|c| c.operator = ToneMapOperator::AcesFilmic),
         );
         resolve.set_alpha_mode(mode);
 

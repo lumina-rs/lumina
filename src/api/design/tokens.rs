@@ -12,6 +12,7 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct DesignTokens {
     /// Weights and the per-tier type ramp.
     pub type_scale: TypeScale,
@@ -26,6 +27,21 @@ pub struct DesignTokens {
 }
 
 impl DesignTokens {
+    /// Builds a token bundle by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this token bundle by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// A spacing step in logical pixels, at this density.
     pub fn space(&self, step: Space) -> f32 {
         step.resolve(&self.spacing, &self.density)

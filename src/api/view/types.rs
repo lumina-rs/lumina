@@ -412,6 +412,7 @@ pub type EventFilterHandler = Box<dyn for<'a> Fn(&Event<'a>) -> FilterResult>;
 ///     .on_mouse_enter(|_| { is_hovered.set(true); EventResult::Propagate })
 /// ```
 #[derive(Default)]
+#[non_exhaustive]
 pub struct EventHandlers {
     // Pointer events
     /// Handler called when a press this view owns is released inside it, or a
@@ -483,6 +484,23 @@ pub struct EventHandlers {
     /// is skipped entirely. Useful for intercepting events before built-in
     /// widget handlers process them (e.g., modifier+scroll → zoom).
     pub event_filter: Option<EventFilterHandler>,
+}
+
+impl EventHandlers {
+    /// Builds an event handler set by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this event handler set by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
 }
 
 impl std::fmt::Debug for EventHandlers {

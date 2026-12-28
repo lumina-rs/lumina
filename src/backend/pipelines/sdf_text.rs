@@ -184,15 +184,6 @@ impl SdfTextPipeline {
         self.uniform_pool.reset();
     }
 
-    /// Creates a bind group for an SDF atlas texture.
-    pub fn create_atlas_bind_group(
-        &self,
-        device: &wgpu::Device,
-        atlas_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        self.common.create_atlas_bind_group(device, atlas_view)
-    }
-
     /// The bind group for an atlas view, cached until a different view is
     /// asked for — as when the atlas grows into a new texture.
     pub fn atlas_bind_group(
@@ -208,11 +199,6 @@ impl SdfTextPipeline {
         self.common.clear_cache();
     }
 
-    /// Returns the number of cached bind groups: one or none.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.common.cached_count()
-    }
-
     /// Returns a reference to the render pipeline.
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
@@ -225,22 +211,8 @@ impl SdfTextPipeline {
         self.common.vertex_buffer()
     }
 
-    /// A uniform bind group (group 0) over `uniforms` from the per-frame
-    /// uniform slot pool.
-    pub fn create_uniform_bind_group(
-        &self,
-        device: &wgpu::Device,
-        uniforms: &SdfTextUniforms,
-    ) -> wgpu::BindGroup {
-        self.create_uniform_bind_group_3d(
-            device,
-            uniforms,
-            &crate::math::transform3d::PlaneTransform3D::IDENTITY,
-        )
-    }
-
-    /// Like [`create_uniform_bind_group`](Self::create_uniform_bind_group),
-    /// binding an explicit 3D planar transform for perspective-projected text.
+    /// Creates a uniform bind group (group 0) over `uniforms` and `plane_3d`
+    /// from the per-frame uniform slot pool.
     pub(crate) fn create_uniform_bind_group_3d(
         &self,
         device: &wgpu::Device,

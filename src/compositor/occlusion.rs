@@ -54,6 +54,7 @@ impl OpaqueRegion {
     }
 
     /// Creates an opaque region from a Rect and z-index.
+    #[cfg(test)]
     pub fn from_rect(bounds: Rect, z_index: i32) -> Self {
         Self { bounds, z_index }
     }
@@ -155,6 +156,7 @@ pub enum OcclusionResult {
 /// tracker.clear();
 /// ```
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct OcclusionTracker {
     /// Opaque regions (sorted front-to-back when dirty flag is cleared).
     regions: Vec<OpaqueRegion>,
@@ -164,6 +166,7 @@ pub struct OcclusionTracker {
     dirty: bool,
 }
 
+#[allow(dead_code)]
 impl OcclusionTracker {
     /// Creates a new occlusion tracker for the given viewport.
     ///

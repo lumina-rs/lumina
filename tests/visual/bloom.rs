@@ -121,10 +121,7 @@ fn halo_surrounds_an_hdr_emitter_and_decays_radially() {
     let render_at = |harness: &mut CompositorTestHarness, intensity: f32| {
         set_bloom(
             harness,
-            Some(BloomConfig {
-                intensity,
-                ..Default::default()
-            }),
+            Some(BloomConfig::build(|b| b.intensity = intensity)),
         );
         Frame::new(
             harness.render_quads(&emitter(), BLACK).expect("render"),
@@ -268,10 +265,7 @@ fn bloom_preserves_sub_threshold_scene_and_veils_text_over_glow() {
         harness.render_quads(&glow_scene, BLACK).expect("render")
     };
     let unveiled = render(None);
-    let pixels = render(Some(BloomConfig {
-        intensity: 0.25,
-        ..Default::default()
-    }));
+    let pixels = render(Some(BloomConfig::build(|b| b.intensity = 0.25)));
     Frame::new(pixels.clone(), W, H).capture("bloom/text_over_glow");
 
     let field = brightness(&pixels, 4, 4);
@@ -324,10 +318,7 @@ fn chain_depth_follows_the_viewport_cap_and_resize() {
 
     set_bloom(
         &mut harness,
-        Some(BloomConfig {
-            max_mip_levels: 2,
-            ..Default::default()
-        }),
+        Some(BloomConfig::build(|b| b.max_mip_levels = 2)),
     );
     harness.render_quads(&emitter(), BLACK).expect("render");
     assert_eq!(chain_depth(&mut harness), 2, "capped by the config");

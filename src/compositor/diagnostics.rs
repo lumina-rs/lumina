@@ -128,6 +128,7 @@ pub fn trace_quad_upload(instances: &[QuadInstance], batch_count: u32, buffer_na
 /// Traces a text buffer upload. Only computes summary when tracing is active.
 ///
 /// Call this at each `queue.write_buffer()` site for text instance data.
+#[cfg(any(feature = "text", test))]
 pub fn trace_text_upload(glyph_count: u32, pipeline_name: &'static str) {
     if !tracing::enabled!(tracing::Level::TRACE) {
         return;

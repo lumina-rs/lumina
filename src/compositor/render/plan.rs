@@ -32,6 +32,7 @@ use crate::compositor::state::RenderBatch;
 /// Each target maps to a specific GPU texture view that the compositor manages.
 /// The executor resolves these to actual `wgpu::TextureView` references at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RenderTarget {
     /// Final output texture (swapchain surface).
     Output,
@@ -99,6 +100,7 @@ impl RenderTarget {
 // `SortedRenderData::batch_selected` and exercised by tests; production plans
 // currently construct only All / *ContentBoundary / SolidRegions.
 #[allow(dead_code)]
+#[non_exhaustive]
 pub enum ContentSelector {
     /// All batches.
     All,
@@ -241,6 +243,7 @@ impl ContentSelector {
 /// Effects are applied AFTER content rendering for a step. If a step has both
 /// content and an effect, the content is rendered first, then the effect is applied.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Effect {
     /// Apply blur algorithm to a source texture.
     ///

@@ -85,6 +85,7 @@ impl LoweredSegment {
 
 /// High-level path command recorded before lowering.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum PathCommand {
     /// Start a new contour at `(x, y)`.
     MoveTo([f32; 2]),
@@ -125,6 +126,7 @@ pub enum PathCommand {
 
 /// Error returned by [`parse_svg_path_commands`] or [`lower_commands`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PathMathError {
     /// Path contains zero drawable segments.
     Empty,

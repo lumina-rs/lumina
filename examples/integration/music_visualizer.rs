@@ -450,47 +450,39 @@ impl FeedbackMode {
 
         match self {
             Self::Off => None,
-            Self::Tunnel => Some(FeedbackConfig {
-                decay: 0.83_f32.powf(dt_scale),
-                zoom: 1.0 + (0.016 + audio.bass * 0.028 + audio.beat_pulse * 0.014) * dt_scale,
-                rotation: (0.004 + audio.mids * 0.010) * dt_scale,
-                translation: [0.0, 0.0],
-                warp: WarpMode::Radial {
+            Self::Tunnel => Some(FeedbackConfig::build(|c| {
+                c.decay = 0.83_f32.powf(dt_scale);
+                c.zoom = 1.0 + (0.016 + audio.bass * 0.028 + audio.beat_pulse * 0.014) * dt_scale;
+                c.rotation = (0.004 + audio.mids * 0.010) * dt_scale;
+                c.warp = WarpMode::Radial {
                     strength: 0.008 + audio.bass * 0.016,
-                },
-                additive_blend: true,
-            }),
-            Self::Trails => Some(FeedbackConfig {
-                decay: 0.85_f32.powf(dt_scale),
-                zoom: 1.0 + (0.003 + audio.energy * 0.005) * dt_scale,
-                rotation: 0.0,
-                translation: [0.0, 0.0],
-                warp: WarpMode::None,
-                additive_blend: true,
-            }),
-            Self::Psychedelic => Some(FeedbackConfig {
-                decay: 0.84_f32.powf(dt_scale),
-                zoom: 1.0 + (0.007 + audio.energy * 0.012) * dt_scale,
-                rotation: (0.006 + audio.mids * 0.014) * dt_scale,
-                translation: [0.0, 0.0],
-                warp: WarpMode::Swirl {
+                };
+                c.additive_blend = true;
+            })),
+            Self::Trails => Some(FeedbackConfig::build(|c| {
+                c.decay = 0.85_f32.powf(dt_scale);
+                c.zoom = 1.0 + (0.003 + audio.energy * 0.005) * dt_scale;
+                c.additive_blend = true;
+            })),
+            Self::Psychedelic => Some(FeedbackConfig::build(|c| {
+                c.decay = 0.84_f32.powf(dt_scale);
+                c.zoom = 1.0 + (0.007 + audio.energy * 0.012) * dt_scale;
+                c.rotation = (0.006 + audio.mids * 0.014) * dt_scale;
+                c.warp = WarpMode::Swirl {
                     strength: 0.055 + audio.energy * 0.085,
                     center: [0.5, 0.5],
-                },
-                additive_blend: true,
-            }),
-            Self::Ripple => Some(FeedbackConfig {
-                decay: 0.89_f32.powf(dt_scale),
-                zoom: 1.0 + 0.002 * dt_scale,
-                rotation: 0.0,
-                translation: [0.0, 0.0],
-                warp: WarpMode::Wave {
+                };
+                c.additive_blend = true;
+            })),
+            Self::Ripple => Some(FeedbackConfig::build(|c| {
+                c.decay = 0.89_f32.powf(dt_scale);
+                c.zoom = 1.0 + 0.002 * dt_scale;
+                c.warp = WarpMode::Wave {
                     amplitude: 0.004 + audio.bass * 0.009,
                     frequency: 5.5,
                     phase,
-                },
-                additive_blend: false,
-            }),
+                };
+            })),
         }
     }
 }

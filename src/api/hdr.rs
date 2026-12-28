@@ -140,6 +140,7 @@ impl DisplayEncoding {
 /// A PQ surface needs it to encode at all; the Reinhard operator uses it to
 /// turn [`HdrConfig::max_nits`] into a white point in scene units.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct DisplayTarget {
     /// How the surface expects its pixels encoded.
     pub encoding: DisplayEncoding,
@@ -159,6 +160,21 @@ impl DisplayTarget {
     /// A standard dynamic range target: sRGB at 80 nits.
     pub fn sdr() -> Self {
         Self::new(DisplayEncoding::Srgb)
+    }
+
+    /// Builds a display target by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this display target by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 
     /// Whether values above 1.0 can reach the display brighter than SDR white.
@@ -189,19 +205,18 @@ impl Default for DisplayTarget {
 /// let config = HdrConfig::default();
 ///
 /// // Brighten by 1 EV stop
-/// let config = HdrConfig {
-///     exposure_ev: 1.0,
-///     ..Default::default()
-/// };
+/// let config = HdrConfig::build(|c| {
+///     c.exposure_ev = 1.0;
+/// });
 ///
 /// // Use Reinhard with custom peak luminance
-/// let config = HdrConfig {
-///     operator: ToneMapOperator::Reinhard,
-///     max_nits: 400.0,
-///     ..Default::default()
-/// };
+/// let config = HdrConfig::build(|c| {
+///     c.operator = ToneMapOperator::Reinhard;
+///     c.max_nits = 400.0;
+/// });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct HdrConfig {
     /// Tone mapping operator. Default: [`ToneMapOperator::AcesFilmic`].
     pub operator: ToneMapOperator,
@@ -227,6 +242,23 @@ impl Default for HdrConfig {
             exposure_ev: 0.0,
             max_nits: 80.0,
         }
+    }
+}
+
+impl HdrConfig {
+    /// Builds an HDR configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this HDR configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

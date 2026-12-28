@@ -170,6 +170,7 @@ impl VibrancyBlendMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct AdaptiveVibrancyConfig {
     // === Sampling ===
     /// Sample radius for neighborhood analysis.
@@ -235,6 +236,21 @@ impl Default for AdaptiveVibrancyConfig {
 }
 
 impl AdaptiveVibrancyConfig {
+    /// Builds an adaptive vibrancy configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this adaptive vibrancy configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Scale configuration based on quality preset.
     ///
     /// This clamps `sample_radius` for performance but **never** touches
@@ -576,6 +592,21 @@ impl Default for BackdropConfig {
 }
 
 impl BackdropConfig {
+    /// Builds a backdrop configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this backdrop configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Create configuration from a quality preset.
     ///
     /// Quality presets provide sensible defaults for different performance targets:
@@ -1021,7 +1052,7 @@ impl BackdropConfig {
 
     /// Logical px the backdrop may be pulled in from beyond the region by
     /// its displacement, or `None` when nothing is displaced. Capture rects
-    /// ([`ExpandedRect::for_backdrop`](crate::compositor::region_blur_pool::ExpandedRect::for_backdrop))
+    /// (`ExpandedRect::for_backdrop`)
     /// expand by this so the pulled-in pixels are present in the blur slot;
     /// composite scissors stay bounded by the region itself.
     pub fn displacement_padding(&self, region_w: f32, region_h: f32) -> Option<f32> {
@@ -1421,6 +1452,21 @@ impl Default for OverlayConfig {
 }
 
 impl OverlayConfig {
+    /// Builds an overlay configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this overlay configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Creates a new overlay configuration with the specified texture format.
     pub fn with_format(format: wgpu::TextureFormat) -> Self {
         Self {

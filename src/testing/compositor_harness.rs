@@ -38,6 +38,7 @@ const DEFAULT_HARNESS_REGIONS: usize = crate::compositor::MAX_REGIONS_LIMIT;
 
 /// Error type for compositor test harness operations.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CompositorHarnessError {
     /// Headless context creation failed
     Headless(HeadlessError),

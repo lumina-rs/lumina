@@ -178,7 +178,7 @@ pub fn dual_filter_reaches(sigma: f32) -> bool {
 
 /// The DualFilter passes for `sigma` slot texels: the shallowest chain that
 /// reaches it at unit offset, with the offset shrunk to land on it. Past the
-/// deepest chain ([`dual_filter_reaches`]) the plan clamps there.
+/// deepest chain (`dual_filter_reaches`) the plan clamps there.
 pub fn dual_filter_plan(sigma: f32) -> DualFilterPlan {
     let target = sigma.max(0.0) * sigma.max(0.0);
     let Some(levels) =

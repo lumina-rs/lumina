@@ -30,6 +30,7 @@
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SyncResult {
     /// No changes were made (buffer was already up-to-date).
     NoChanges,
@@ -164,32 +165,35 @@ pub(crate) fn select_surface_usage(
 }
 
 pub(crate) mod allocate;
-pub mod blend_space;
+pub(crate) mod blend_space;
 pub(crate) mod blue_noise;
 pub mod buffers;
-pub mod cursors;
+pub(crate) mod cursors;
 mod frame_scene;
-pub mod glyph_style_buffer;
+pub(crate) mod glyph_style_buffer;
 pub mod gradients;
 #[cfg(feature = "hdr")]
+#[doc(hidden)]
 pub mod hdr_resolve;
 pub mod headless;
 mod image_resolve;
-pub mod material_config;
+pub(crate) mod material_config;
 pub mod materials;
 pub mod pipelines;
 pub mod platform_backend;
 pub mod polygon_buffer;
 #[cfg(feature = "raster-images")]
 mod raster_decode;
+#[doc(hidden)]
 pub mod readback;
+#[doc(hidden)]
 pub mod render_targets;
 mod runs;
-pub mod screenshot;
+pub(crate) mod screenshot;
 #[doc(hidden)]
 pub mod shaders;
 pub(crate) mod staging;
-pub mod style_buffer;
+pub(crate) mod style_buffer;
 mod table_rows;
 pub mod textures;
 pub(crate) mod window_driver;
@@ -203,12 +207,15 @@ pub mod web;
 pub use allocate::{DeviceLimit, GpuAllocationStats, OverDeviceLimit, gpu_allocation_stats};
 pub use blend_space::BlendSpace;
 pub use cursors::{CursorPosition, LateUniforms, SmoothedCursor};
-pub use glyph_style_buffer::{GlyphStyle, GlyphStyleBuffer};
+pub(crate) use glyph_style_buffer::GlyphStyle;
+#[cfg(feature = "text")]
+pub(crate) use glyph_style_buffer::GlyphStyleBuffer;
 pub use gradients::{
     ColorSpace, Gradient, GradientBuffer, GradientDefinition, GradientError, GradientStop,
     GradientTile, GradientType,
 };
 #[cfg(feature = "hdr")]
+#[doc(hidden)]
 pub use hdr_resolve::HdrResolve;
 pub use headless::{
     HeadlessAdapter, HeadlessConfig, HeadlessContext, HeadlessError, HeadlessFrame,
@@ -216,7 +223,7 @@ pub use headless::{
 pub use material_config::{MaterialBorder, MaterialConfig, MaterialGradient, MaterialGradientKind};
 pub use materials::{
     DisplacementShape, GlassVariant, LightingMode, Material, MaterialCache, MaterialError,
-    QuadMaterial, Shadow, ShadowInstance, ShadowMode, SurfaceEffect,
+    QuadMaterial, Shadow, ShadowMode, SurfaceEffect,
 };
 pub use platform_backend::{
     PlatformBackend, PlatformCapabilities, PlatformError, PlatformOutputReport,
@@ -224,7 +231,9 @@ pub use platform_backend::{
 pub use polygon_buffer::{PolygonBuffer, PolygonData, PolygonError};
 #[cfg(feature = "raster-images")]
 pub use raster_decode::image_dimensions;
+#[doc(hidden)]
 pub use readback::{ReadbackError, TextureReadback};
+#[doc(hidden)]
 pub use render_targets::{
     DepthStencilBuffer, DepthStencilError, DepthStencilMode, RenderTarget, RenderTargetManager,
 };
@@ -232,7 +241,6 @@ pub use renderer::{
     Frame, PresentationMode, RenderError, Renderer, RendererConfig, SurfaceFailure,
 };
 pub use screenshot::{Screenshot, ScreenshotError};
-pub use style_buffer::{StyleBuffer, StyleError};
 #[doc(hidden)]
 pub use textures::fuzz_downsample_rgba8_half;
 #[cfg(feature = "svg")]

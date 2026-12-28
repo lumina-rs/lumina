@@ -83,11 +83,6 @@ impl RegionIndexAllocator {
         }
     }
 
-    /// Returns the maximum number of regions this allocator supports.
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
     /// Resizes the allocator to match a resized uniform buffer.
     ///
     /// The generation is preserved, so indices handed out this frame stay
@@ -99,11 +94,13 @@ impl RegionIndexAllocator {
     }
 
     /// Returns the number of indices allocated in the current frame.
+    #[cfg(test)]
     pub fn allocated_count(&self) -> usize {
         self.count
     }
 
     /// Returns the current generation number.
+    #[cfg(test)]
     pub fn generation(&self) -> u32 {
         self.generation
     }
@@ -121,6 +118,7 @@ impl RegionIndexAllocator {
     /// # Errors
     ///
     /// Returns [`RegionCapacityError`] if the capacity has been exceeded.
+    #[cfg(test)]
     pub fn allocate(&mut self) -> Result<RegionIndex, RegionCapacityError> {
         if self.count >= self.capacity {
             return Err(RegionCapacityError {
@@ -171,6 +169,7 @@ impl RegionIndexAllocator {
     /// # Errors
     ///
     /// Returns [`StaleRegionIndexError`] if the index is from a previous frame.
+    #[cfg(test)]
     pub fn validate(&self, idx: RegionIndex) -> Result<usize, StaleRegionIndexError> {
         if idx.generation() != self.generation {
             return Err(StaleRegionIndexError {
@@ -202,6 +201,7 @@ impl RegionIndexAllocator {
 
 /// Error returned when region buffer capacity is exceeded.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RegionCapacityError {
     /// Number of regions requested (or total after allocation).
     pub requested: usize,
@@ -222,7 +222,9 @@ impl std::fmt::Display for RegionCapacityError {
 impl std::error::Error for RegionCapacityError {}
 
 /// Error returned when using a stale region index from a previous frame.
+#[cfg(test)]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StaleRegionIndexError {
     /// The generation expected (current frame).
     pub expected_generation: u32,
@@ -232,6 +234,7 @@ pub struct StaleRegionIndexError {
     pub index: usize,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for StaleRegionIndexError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -242,6 +245,7 @@ impl std::fmt::Display for StaleRegionIndexError {
     }
 }
 
+#[cfg(test)]
 impl std::error::Error for StaleRegionIndexError {}
 
 #[cfg(test)]

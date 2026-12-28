@@ -6,6 +6,7 @@ use super::Density;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct SpacingScale {
     /// Extra small spacing (2px).
     pub xs: f32,
@@ -33,6 +34,21 @@ impl SpacingScale {
         xl: 24.0,
         xxl: 32.0,
     };
+
+    /// Builds a spacing scale by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this spacing scale by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
 }
 
 impl Default for SpacingScale {

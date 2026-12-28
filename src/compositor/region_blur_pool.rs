@@ -37,7 +37,7 @@ use crate::backend::render_targets::round_to_bucket;
 /// at `~310 MiB` at 4K (`~77 MiB` at 1080p).
 pub const DEFAULT_MAX_REGIONS: usize = 8;
 
-/// Maximum backdrop regions any caller may configure via [`clamp_max_regions`].
+/// Maximum backdrop regions any caller may configure via `clamp_max_regions`.
 ///
 /// Caps opt-in half-resolution 4K `Rgba16Float` blur pool memory at `~620 MiB`
 /// (`16 × ~38.7 MiB`) and keeps the material dynamic uniform table at
@@ -463,6 +463,7 @@ impl RegionBlurPool {
 
     /// Mip levels on array A.
     #[inline]
+    #[cfg(test)]
     pub fn mip_levels(&self) -> u32 {
         self.mip_levels
     }
@@ -613,23 +614,6 @@ impl RegionBlurPool {
         Ok(true)
     }
 
-    /// Returns the history texture view for a region, if it exists and has valid data.
-    ///
-    /// Returns `None` if:
-    /// - The region doesn't have a history texture (never called ensure_history_texture)
-    /// - The history hasn't been written to yet (first frame)
-    /// - The history was invalidated by a resize
-    #[inline]
-    pub fn history_view(&self, region_index: usize) -> Option<&wgpu::TextureView> {
-        if region_index >= self.capacity {
-            return None;
-        }
-        if !self.history_valid[region_index] {
-            return None;
-        }
-        self.history_views[region_index].as_ref()
-    }
-
     /// Returns the history texture view even if not yet valid.
     ///
     /// Use this when you need the texture view to bind for the first frame
@@ -642,89 +626,6 @@ impl RegionBlurPool {
         self.history_views[region_index].as_ref()
     }
 
-    /// Copies the current composited output to the history texture for a region.
-    ///
-    /// Call this after compositing a region to store its output for the next frame's
-    /// temporal blending. This also marks the history as valid.
-    ///
-    /// Returns `false` if:
-    /// - `region_index >= capacity`
-    /// - History texture doesn't exist (call `ensure_history_texture` first)
-    /// - Copy size is zero
-    ///
-    /// Returns `true` if the copy was successfully encoded.
-    pub fn store_history(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        region_index: usize,
-        source: &wgpu::Texture,
-        source_origin: (u32, u32),
-        copy_size: (u32, u32),
-    ) -> bool {
-        if region_index >= self.capacity {
-            return false;
-        }
-
-        let Some(history_texture) = self.history_textures[region_index].as_ref() else {
-            return false;
-        };
-
-        // Clamp copy size to history texture dimensions
-        let copy_width = copy_size.0.min(self.width);
-        let copy_height = copy_size.1.min(self.height);
-
-        if copy_width == 0 || copy_height == 0 {
-            return false;
-        }
-
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: source,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: source_origin.0,
-                    y: source_origin.1,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: history_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: copy_width,
-                height: copy_height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        self.history_valid[region_index] = true;
-        true
-    }
-
-    /// Invalidates the history for a specific region.
-    ///
-    /// Call this when a region's content changes significantly (e.g., region moved,
-    /// backdrop content changed dramatically). The next frame will render without
-    /// temporal blending for this region.
-    #[inline]
-    pub fn invalidate_history(&mut self, region_index: usize) {
-        if region_index < self.capacity {
-            self.history_valid[region_index] = false;
-        }
-    }
-
-    /// Invalidates history for all regions.
-    ///
-    /// Call this on scene changes that affect all regions.
-    #[inline]
-    pub fn invalidate_all_history(&mut self) {
-        self.history_valid.fill(false);
-    }
-
     /// Returns whether the history for a region is valid.
     #[inline]
     pub fn is_history_valid(&self, region_index: usize) -> bool {
@@ -734,19 +635,11 @@ impl RegionBlurPool {
     /// Marks the history for a region as valid.
     ///
     /// Call this after copying content to the history texture via blit.
-    /// This is an alternative to `store_history` when using a render pass
-    /// (like blit) instead of a texture copy.
     #[inline]
     pub fn mark_history_valid(&mut self, region_index: usize) {
         if region_index < self.capacity {
             self.history_valid[region_index] = true;
         }
-    }
-
-    /// Returns whether a history texture has been allocated for a region.
-    #[inline]
-    pub fn has_history_texture(&self, region_index: usize) -> bool {
-        region_index < self.capacity && self.history_textures[region_index].is_some()
     }
 }
 
@@ -771,6 +664,7 @@ impl ExpandedRect {
     /// * `rect` - Original region rect in logical pixels: (x, y, width, height)
     /// * `blur_radius` - Blur radius in logical pixels
     /// * `viewport_size` - Full viewport size for clamping: (width, height)
+    #[cfg(test)]
     pub fn new(rect: [f32; 4], blur_radius: f32, viewport_size: (f32, f32)) -> Self {
         Self::new_with_extra_padding(rect, blur_radius, 0.0, viewport_size)
     }

@@ -368,6 +368,7 @@ impl BlendMode {
 ///     ]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Overflow {
     /// Content that overflows the View bounds is visible (default).
     /// No clipping is applied. Children contribute to parent sizing.
@@ -646,6 +647,7 @@ impl From<f32> for Dimension {
 ///     .height(150.0)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ImageFit {
     /// Scale the image to fill the view, preserving aspect ratio.
     /// The image may be cropped on one axis. No letterboxing.

@@ -52,6 +52,7 @@ impl TextPosition {
 
 /// Associative summary stored on every rope node.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TextSummary {
     /// Total UTF-8 byte length.
     pub bytes: usize,

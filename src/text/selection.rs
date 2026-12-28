@@ -24,6 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Determines how far a selection should expand from a given position,
 /// typically triggered by multi-click interactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SelectionGranularity {
     /// Select individual grapheme clusters (single characters).
     /// This is the default for single-click placement.

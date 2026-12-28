@@ -63,6 +63,21 @@ impl TextStyle {
         }
     }
 
+    /// Builds a text style by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this text style by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Sets the fill color.
     #[inline]
     pub const fn fill(mut self, color: [f32; 4]) -> Self {

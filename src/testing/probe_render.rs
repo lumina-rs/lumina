@@ -19,6 +19,7 @@ use crate::{Quad, Style};
 
 /// Why a probe could not be rendered.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProbeRenderError {
     /// The headless GPU context failed.
     #[error("headless error: {0}")]

@@ -34,6 +34,7 @@ pub enum MaterialGradientKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct MaterialGradient {
     /// Start color at `t = 0.0`.
     pub start: Color,
@@ -82,6 +83,21 @@ impl MaterialGradient {
         Self::linear(color, color, 90.0)
     }
 
+    /// Builds a gradient by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this gradient by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Returns `true` when both endpoints are fully transparent.
     pub fn is_empty(&self) -> bool {
         self.start.alpha() <= 0.0 && self.end.alpha() <= 0.0
@@ -92,6 +108,7 @@ impl MaterialGradient {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct MaterialBorder {
     /// Per-edge border thicknesses `[top, right, bottom, left]` in logical px.
     pub widths: [f32; 4],
@@ -117,6 +134,21 @@ impl MaterialBorder {
         }
     }
 
+    /// Builds a border configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this border configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Returns `true` when every edge width is zero or negative.
     pub fn is_empty(&self) -> bool {
         self.widths.iter().all(|&w| w <= 0.0)
@@ -131,6 +163,7 @@ impl MaterialBorder {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct MaterialConfig {
     /// Backdrop blur, vibrancy, tint, glass fill, and UV displacement settings.
     /// `None` disables backdrop capture (opaque surface).
@@ -212,6 +245,21 @@ impl Default for MaterialConfig {
 }
 
 impl MaterialConfig {
+    /// Builds a material configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this material configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// Builds a live [`Material`] from this configuration.
     pub fn to_material(&self) -> Material {
         Material::from_config(self)

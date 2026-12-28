@@ -1084,6 +1084,7 @@ impl HeadlessContext {
     /// The HDR resolve stage of an [`hdr`](HeadlessConfig::hdr) context, for
     /// setting its tone mapping and bloom; `None` for an SDR context.
     #[cfg(feature = "hdr")]
+    #[doc(hidden)]
     pub fn hdr_resolve_mut(&mut self) -> Option<&mut crate::backend::HdrResolve> {
         self.hdr.as_mut().map(|hdr| hdr.resolve.get_mut())
     }
@@ -1522,6 +1523,7 @@ impl HeadlessContext {
 
     /// Returns a reference to the render target.
     #[inline]
+    #[doc(hidden)]
     pub fn render_target(&self) -> &RenderTarget {
         &self.render_target
     }
@@ -1613,7 +1615,7 @@ impl HeadlessContext {
     /// Loads an SVG image as a GPU texture.
     ///
     /// Rasterizes the SVG at the given `width` × `height` (logical pixels),
-    /// scaled by `scale_factor` for HiDPI. Returns a [`TextureId`] for use
+    /// scaled by `scale_factor` for HiDPI. Returns a [`TextureId`](crate::TextureId) for use
     /// in materials and template rendering.
     ///
     /// # Example

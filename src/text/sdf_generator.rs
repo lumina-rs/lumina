@@ -91,6 +91,7 @@ pub(crate) struct SdfGlyphRequest {
 
 /// Configuration for SDF glyph generation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SdfGeneratorConfig {
     /// Size to render glyphs at in the atlas (pixels).
     /// Larger = higher quality but more atlas space.
@@ -106,6 +107,23 @@ impl Default for SdfGeneratorConfig {
             glyph_size: 48,
             range: 4.0,
         }
+    }
+}
+
+impl SdfGeneratorConfig {
+    /// Builds an SDF generator configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this SDF generator configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

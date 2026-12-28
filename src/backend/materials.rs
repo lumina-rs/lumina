@@ -110,7 +110,7 @@ pub struct QuadMaterial {
     pub border_color_left: [f32; 4],
 
     // === Shadows (zero count = disabled) ===
-    /// Index of this material's first [`ShadowInstance`] in the shadow buffer.
+    /// Index of this material's first `ShadowInstance` in the shadow buffer.
     /// Only meaningful when `shadow_count > 0`.
     pub shadow_offset: u32,
     /// Number of stacked shadows (0 = none). Outer + inset shadows are stored
@@ -556,7 +556,7 @@ pub enum ShadowMode {
 impl Shadow {
     /// Lowers this shadow to its GPU representation, converting the CSS blur
     /// radius to a Gaussian σ (`blur` / 2).
-    pub fn to_instance(&self) -> ShadowInstance {
+    pub(crate) fn to_instance(self) -> ShadowInstance {
         ShadowInstance {
             offset_x: self.offset[0],
             offset_y: self.offset[1],
@@ -579,7 +579,7 @@ impl Shadow {
 /// offset 16). Mirrors `ShadowInstance` in `sdf.wgsl` (`@group(1) @binding(4)`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct ShadowInstance {
+pub(crate) struct ShadowInstance {
     /// Offset x in pixels.
     pub offset_x: f32,
     /// Offset y in pixels.
@@ -601,9 +601,9 @@ pub struct ShadowInstance {
 }
 
 /// Expected size of `ShadowInstance` in WGSL (bytes).
-pub const SHADOW_INSTANCE_WGSL_SIZE: usize = 48;
+const SHADOW_INSTANCE_WGSL_SIZE: usize = 48;
 
-const _SHADOW_INSTANCE_SIZE_CHECK: () = {
+const _: () = {
     assert!(
         std::mem::size_of::<ShadowInstance>() == SHADOW_INSTANCE_WGSL_SIZE,
         "ShadowInstance size mismatch: Rust struct does not match WGSL layout"
@@ -1054,7 +1054,12 @@ impl MaterialCache {
         let shadows: std::sync::Arc<[ShadowInstance]> = if material.shadows.is_empty() {
             std::sync::Arc::from([])
         } else {
-            material.shadows.iter().map(Shadow::to_instance).collect()
+            material
+                .shadows
+                .iter()
+                .copied()
+                .map(Shadow::to_instance)
+                .collect()
         };
         let row = MaterialRow::new(inner, shadows);
         let key = row.key();

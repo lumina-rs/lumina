@@ -19,6 +19,7 @@ use crate::compositor::config::BlurAlgorithm;
 /// the `text_ranges` HashMap during the text preparation pass.
 #[cfg(feature = "text")]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TextRangeError {
     /// The batch index that was missing text ranges.
     pub batch_index: usize,
@@ -220,6 +221,7 @@ fn cmp_item_key(a: &ItemSortKey, b: &ItemSortKey) -> std::cmp::Ordering {
 /// - `QuadBatch { start: 0, count: 2 }` (indices into sorted_quads)
 /// - `TextBatch([Text(z=30)])`
 /// - `QuadBatch { start: 2, count: 1 }`
+#[non_exhaustive]
 pub enum RenderBatch {
     /// Range of consecutive quads in the sorted buffer.
     /// Uses instance ranges for efficient GPU rendering without multiple uploads.
@@ -1073,6 +1075,7 @@ pub struct QueuedText {
 /// The pipeline a non-vibrant text draws through.
 #[cfg(feature = "text")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextLane {
     /// Raster glyphs in the text's colour.
     Plain,

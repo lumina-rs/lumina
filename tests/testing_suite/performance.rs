@@ -37,7 +37,7 @@ fn blit_pipeline_bind_group_caching() {
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]
 fn text_pipeline_bind_group_caching() {
-    use lumina::TextPipeline;
+    use lumina::backend::pipelines::TextPipeline;
 
     let config = HeadlessConfig::new(200, 200).software();
     let ctx =

@@ -448,10 +448,7 @@ fn hdr_resolve_display_p3_matches_gamut_resolve() {
         &device,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         DisplayTarget::new(DisplayEncoding::DisplayP3),
-        HdrConfig {
-            operator: ToneMapOperator::Passthrough,
-            ..HdrConfig::default()
-        },
+        HdrConfig::build(|c| c.operator = ToneMapOperator::Passthrough),
     );
     let readback = lumina::backend::TextureReadback::new(&device, 64, 32).expect("readback");
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

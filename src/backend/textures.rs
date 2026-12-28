@@ -197,12 +197,37 @@ impl Mipmaps {
 
 /// Options for texture creation.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct TextureOptions {
     /// How the texture uses a mip chain.
     ///
     /// Recommended for textures displayed at varying sizes (album art with
     /// beat pulse, zoomable UIs, etc.).
     pub mipmaps: Mipmaps,
+}
+
+impl TextureOptions {
+    /// Builds texture options by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of these texture options by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
+    /// Sets the mipmap generation mode.
+    #[must_use]
+    pub const fn mipmaps(mut self, mipmaps: Mipmaps) -> Self {
+        self.mipmaps = mipmaps;
+        self
+    }
 }
 
 /// Manages GPU textures for the SDF pipeline.
@@ -571,7 +596,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
+    /// * `bind_group_layout` - The texture bind group layout from [`Compositor::texture_bind_group_layout`](crate::Compositor::texture_bind_group_layout)
     /// * `bytes` - PNG image data
     /// * `label` - Optional debug label for the texture
     ///
@@ -711,7 +736,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
+    /// * `bind_group_layout` - The texture bind group layout from [`Compositor::texture_bind_group_layout`](crate::Compositor::texture_bind_group_layout)
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `pixels` - RGBA pixel data (4 bytes per pixel, row-major order)
@@ -882,7 +907,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
+    /// * `bind_group_layout` - The texture bind group layout from [`Compositor::texture_bind_group_layout`](crate::Compositor::texture_bind_group_layout)
     /// * `width` - Texture width in pixels
     /// * `height` - Texture height in pixels
     /// * `generator` - Function that returns RGBA values for each pixel coordinate
@@ -945,7 +970,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`](crate::backend::pipelines::SdfPipeline::texture_bind_group_layout)
+    /// * `bind_group_layout` - The texture bind group layout from [`Compositor::texture_bind_group_layout`](crate::Compositor::texture_bind_group_layout)
     /// * `svg_data` - Raw SVG file content (UTF-8 XML)
     /// * `width` - Desired width in logical pixels
     /// * `height` - Desired height in logical pixels

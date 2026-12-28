@@ -49,6 +49,7 @@ use crate::{Color, Quad, Shape, Style, TriangleDirection};
 
 /// Timeline overlay configuration.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TimelineConfig {
     /// Height of the timeline bar in pixels
     pub height: f32,
@@ -80,6 +81,23 @@ impl Default for TimelineConfig {
             button_color: [0.3, 0.3, 0.3, 1.0],
             text_color: [1.0, 1.0, 1.0, 1.0],
         }
+    }
+}
+
+impl TimelineConfig {
+    /// Builds a timeline configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this timeline configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

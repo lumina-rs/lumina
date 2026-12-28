@@ -34,37 +34,37 @@ use crate::backend::cursors::CursorPosition;
 /// The struct is 48 bytes (multiple of 16) for WebGPU uniform buffer alignment.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-pub struct SdfFrameUniforms {
+pub(crate) struct SdfFrameUniforms {
     /// Viewport size in pixels [width, height]
-    pub viewport_size: [f32; 2],
+    pub(crate) viewport_size: [f32; 2],
     /// Frame time in seconds for animated effects, starting again at 0 every
     /// 4096 s so `f32` keeps sub-millisecond steps.
-    pub time: f32,
+    pub(crate) time: f32,
     /// Cursor X position in logical pixels
-    pub cursor_x: f32,
+    pub(crate) cursor_x: f32,
     /// Cursor Y position in logical pixels
-    pub cursor_y: f32,
+    pub(crate) cursor_y: f32,
     /// Cursor pressure (0.0-1.0) for stylus/touch
-    pub cursor_pressure: f32,
+    pub(crate) cursor_pressure: f32,
     /// Viewport offset in pixels (for RTT rendering where quads have world-space positions)
-    pub viewport_offset: [f32; 2],
+    pub(crate) viewport_offset: [f32; 2],
     /// Debug overlay mode (0 = none, 1 = z-index heatmap, 2 = layer view,
     /// 3 = material ID, 4 = wireframe). Set via `Compositor::set_debug_overlay`.
-    pub debug_mode: u32,
+    pub(crate) debug_mode: u32,
     /// 1 = the render target is a raw (non-sRGB) view and fragments must
     /// gamma-encode their output; 0 = sRGB view, hardware encodes (default).
     /// Derived from the render format via `BlendSpace::of_format`.
-    pub blend_space: u32,
+    pub(crate) blend_space: u32,
     /// Display scale factor (logical → physical px), so shaders can convert
     /// logical-px lengths like a gradient's pattern period. Defaults to 1.0;
     /// set from the compositor's scale factor via [`Self::with_scale`].
-    pub scale: f32,
+    pub(crate) scale: f32,
     /// Bitfield of per-frame flags (see [`Self::FLAG_CURSOR_ACTIVE`]).
     ///
     /// Keeps the struct at 48 bytes (multiple of 16 for WebGPU uniform
     /// alignment) while reserving the remaining 31 bits for future additive
     /// flags.
-    pub flags: u32,
+    pub(crate) flags: u32,
 }
 
 impl Default for SdfFrameUniforms {
@@ -124,6 +124,7 @@ impl SdfFrameUniforms {
 
     /// Returns `true` when [`Self::FLAG_CURSOR_ACTIVE`] is set in [`Self::flags`].
     #[inline]
+    #[cfg(test)]
     pub const fn has_cursor(&self) -> bool {
         self.flags & Self::FLAG_CURSOR_ACTIVE != 0
     }
@@ -146,6 +147,7 @@ impl SdfFrameUniforms {
     }
 
     /// Creates frame uniforms without an active cursor (`flags` bit 0 clear).
+    #[cfg(test)]
     pub fn without_cursor(viewport_size: [f32; 2], time: f64) -> Self {
         Self {
             viewport_size,
@@ -181,6 +183,7 @@ impl SdfFrameUniforms {
 
     /// Returns the uniforms as a byte slice.
     #[inline]
+    #[cfg(test)]
     pub fn as_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(self)
     }
@@ -252,6 +255,7 @@ impl StencilMode {
     }
 
     /// Creates a test mode that passes where stencil does not equal the reference.
+    #[cfg(test)]
     pub fn test_not_equal(reference: u8) -> Self {
         Self::Test {
             reference,
@@ -1023,30 +1027,6 @@ impl SdfPipeline {
         &self.dummy_texture_bind_group
     }
 
-    /// Returns a reference to the combined materials, gradients & polygons bind group layout.
-    ///
-    /// Use this layout when creating custom bind groups that are
-    /// compatible with this pipeline (bind group 1).
-    ///
-    /// The layout has three bindings:
-    /// - Binding 0: Materials storage buffer
-    /// - Binding 1: Gradients storage buffer
-    /// - Binding 2: Polygons storage buffer
-    #[inline]
-    pub fn materials_gradients_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.materials_gradients_bind_group_layout
-    }
-
-    /// Returns a reference to the default materials & gradients bind group.
-    ///
-    /// This bind group contains a single default material (all effects disabled)
-    /// and a single empty gradient (all zeros).
-    /// Use this when rendering quads that don't need material effects.
-    #[inline]
-    pub fn default_materials_gradients_bind_group(&self) -> &wgpu::BindGroup {
-        &self.default_materials_gradients_bind_group
-    }
-
     /// A group-2 frame data bind group: `uniforms` in a buffer of their own,
     /// and `scene` as the capture caustic shadows tint from (the 1x1
     /// transparent dummy when `None`).
@@ -1278,38 +1258,6 @@ impl SdfPipeline {
         })
     }
 
-    /// Creates a combined bind group using custom materials with default (empty) gradients and polygons.
-    ///
-    /// Use this when you have a custom materials buffer but don't use gradients or polygons.
-    /// This is useful for headless rendering and testing scenarios.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let materials = MaterialCache::new(device)?;
-    /// let bind_group = sdf_pipeline.create_materials_bind_group_with_defaults(
-    ///     device,
-    ///     materials.gpu_buffer(),
-    /// );
-    /// render_pass.set_bind_group(1, &bind_group, &[]);
-    /// ```
-    pub fn create_materials_bind_group_with_defaults(
-        &self,
-        device: &wgpu::Device,
-        materials_buffer: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        self.create_materials_gradients_bind_group(
-            device,
-            materials_buffer,
-            &self.default_gradients_buffer,
-            &self.default_gradient_stops_buffer,
-            &self.default_polygons_buffer,
-            &self.default_polygon_vertices_buffer,
-            &self.default_styles_buffer,
-            &self.default_shadows_buffer,
-        )
-    }
-
     /// Creates a stencil-enabled pipeline variant.
     ///
     /// The returned [`SdfStencilPipeline`] shares bind groups with this pipeline
@@ -1387,73 +1335,6 @@ impl SdfPipeline {
     #[inline]
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
-    }
-
-    /// Creates a bind group layout compatible with [`TextureArray`].
-    ///
-    /// Use this layout when creating [`TextureArray`] instances for batched
-    /// multi-texture rendering. The layout uses `D2Array` view dimension
-    /// instead of `D2`, allowing sampling from multiple texture layers.
-    ///
-    /// # Shader Integration
-    ///
-    /// To use texture arrays, create a shader variant that declares:
-    /// ```wgsl
-    /// @group(0) @binding(0) var texture_array: texture_2d_array<f32>;
-    /// @group(0) @binding(1) var texture_sampler: sampler;
-    /// ```
-    ///
-    /// Then sample using the `texture_layer` from the vertex output:
-    /// ```wgsl
-    /// let color = textureSample(texture_array, texture_sampler, uv, i32(in.texture_layer));
-    /// ```
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Create array-compatible layout
-    /// let array_layout = sdf_pipeline.create_texture_array_bind_group_layout(&device);
-    ///
-    /// // Create texture array with this layout
-    /// let icons = TextureArray::new(&device, &array_layout, 32, 32, 256, Some("Icons"));
-    ///
-    /// // Add textures
-    /// let sword = icons.add(&queue, &sword_pixels)?;
-    /// let shield = icons.add(&queue, &shield_pixels)?;
-    ///
-    /// // Render quads with layer indices
-    /// let quad = Quad::new()
-    ///     .at(100.0, 100.0)
-    ///     .size(32.0, 32.0)
-    ///     .with_texture_layer(sword, 1.0);
-    /// ```
-    ///
-    /// [`TextureArray`]: crate::backend::textures::TextureArray
-    pub fn create_texture_array_bind_group_layout(
-        &self,
-        device: &wgpu::Device,
-    ) -> wgpu::BindGroupLayout {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("SDF Texture Array Bind Group Layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        })
     }
 }
 
@@ -1585,12 +1466,6 @@ impl SdfStencilPipeline {
                 self.mode.to_wgpu_state(),
             )
         })
-    }
-
-    /// Returns the stencil mode this pipeline was created with.
-    #[inline]
-    pub fn mode(&self) -> StencilMode {
-        self.mode
     }
 
     /// Returns the stencil reference value for `set_stencil_reference()`.

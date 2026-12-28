@@ -356,7 +356,7 @@ impl StyledTextInstance {
         self.layer
     }
 
-    /// Row index into the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer).
+    /// Row index into the frame's glyph style buffer.
     #[inline]
     pub const fn style(&self) -> u32 {
         self.style
@@ -864,7 +864,7 @@ impl TextInstance {
 /// A vertex for the unit quad.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-pub struct QuadVertex {
+pub(crate) struct QuadVertex {
     /// Position in normalized device coordinates
     pub position: [f32; 2],
     /// UV coordinates for texture sampling
@@ -1790,68 +1790,69 @@ impl QuadInstance {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
+#[doc(hidden)]
 pub struct InstanceStyle {
     // === Appearance (16 bytes) ===
     /// Background color [r, g, b, a].
-    pub color: Color,
+    pub(crate) color: Color,
 
     // === Corner Radii (16 bytes) ===
     /// Corner radii [top-left, top-right, bottom-right, bottom-left].
-    pub radii: [f32; 4],
+    pub(crate) radii: [f32; 4],
 
     // === Material References (16 bytes) ===
     /// Index into the MaterialCache. 0 = default material.
-    pub material_id: u32,
+    pub(crate) material_id: u32,
     /// Instance flags (shape_type bits 0-7, layer bits 9-10, backdrop bit 8, vertex_count bits 16-23).
-    pub flags: u32,
+    pub(crate) flags: u32,
     /// Texture array layer index.
-    pub texture_layer: u32,
+    pub(crate) texture_layer: u32,
     /// Index into PolygonBuffer for polygon/line vertex data.
-    pub polygon_id: u32,
+    pub(crate) polygon_id: u32,
 
     // === Transform + HDR (16 bytes) ===
     /// Transform origin: [x, y] normalized (0-1), z in logical pixels.
     /// Default [0.5, 0.5, 0.0] = center of the quad, pivot on its plane.
-    pub transform_origin: [f32; 3],
+    pub(crate) transform_origin: [f32; 3],
     /// Per-instance exposure adjustment in EV stops.
-    pub exposure: f32,
+    pub(crate) exposure: f32,
 
     // === Compositing (16 bytes) ===
     /// Opacity of everything the instance paints. See
     /// [`QuadInstance::opacity`].
-    pub opacity: f32,
+    pub(crate) opacity: f32,
     /// Keeps the struct at a 16-byte multiple; reserved for extending the
     /// compositing block (unused).
-    pub _pad_compositing: [f32; 3],
+    pub(crate) _pad_compositing: [f32; 3],
 
     // === Perspective Camera (16 bytes) ===
     /// Camera distance in px. 0.0 = no perspective (orthographic).
     /// See [`QuadInstance::perspective_distance`].
-    pub perspective_distance: f32,
+    pub(crate) perspective_distance: f32,
     /// Vanishing point [x, y] in the same px space as quad positions.
-    pub vanishing_point: [f32; 2],
+    pub(crate) vanishing_point: [f32; 2],
     /// Keeps the struct at a 16-byte multiple; reserved for extending the
     /// perspective block (unused).
-    pub _pad_perspective: f32,
+    pub(crate) _pad_perspective: f32,
 
     // === Outline (32 bytes) ===
     /// Outline band color [r, g, b, a]. See [`QuadInstance::outline_color`].
-    pub outline_color: Color,
+    pub(crate) outline_color: Color,
     /// Outline band thickness, in the instance's px space.
-    pub outline_width: f32,
+    pub(crate) outline_width: f32,
     /// Gap between the shape's edge and the band, in the instance's px space.
-    pub outline_offset: f32,
+    pub(crate) outline_offset: f32,
     /// Keeps the struct at a 16-byte multiple; reserved for extending the
     /// outline block (unused).
-    pub _pad_outline: [f32; 2],
+    pub(crate) _pad_outline: [f32; 2],
 
     // === Rounded Clip (32 bytes) ===
     /// Analytical rounded-rect clip bounds `[x, y, width, height]` in physical
     /// pixels. Zero width or height disables rounded clipping.
-    pub rounded_clip_rect: [f32; 4],
+    pub(crate) rounded_clip_rect: [f32; 4],
     /// Analytical rounded-rect clip corner radii `[tl, tr, br, bl]` in physical
     /// pixels.
-    pub rounded_clip_radii: [f32; 4],
+    pub(crate) rounded_clip_radii: [f32; 4],
 }
 
 impl InstanceStyle {
@@ -1916,20 +1917,21 @@ impl InstanceStyle {
 /// - loc 7: clip_rect (Float32x4)
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
+#[doc(hidden)]
 pub struct CompactInstance {
     /// Position [x, y, z] in logical pixels. Z controls depth ordering.
-    pub position: [f32; 3],
+    pub(crate) position: [f32; 3],
     /// Size [width, height] in logical pixels.
-    pub size: [f32; 2],
+    pub(crate) size: [f32; 2],
     /// Rotation as quaternion [x, y, z, w]. Default [0, 0, 0, 1] = no rotation.
-    pub rotation: [f32; 4],
+    pub(crate) rotation: [f32; 4],
     /// Scale factors [x, y, z]. Default [1, 1, 1].
-    pub scale: [f32; 3],
+    pub(crate) scale: [f32; 3],
     /// Index into the InstanceStyle storage buffer.
-    pub style_id: u32,
+    pub(crate) style_id: u32,
     /// Clip rectangle [x, y, width, height] in physical pixels.
     /// Fragments outside this rect are discarded in the fragment shader.
-    pub clip_rect: [f32; 4],
+    pub(crate) clip_rect: [f32; 4],
 }
 
 impl CompactInstance {
@@ -2210,7 +2212,7 @@ impl SdfTextInstance {
         self.layer
     }
 
-    /// Row index into the frame's [`GlyphStyleBuffer`](super::glyph_style_buffer::GlyphStyleBuffer).
+    /// Row index into the frame's glyph style buffer.
     #[inline]
     pub const fn style(&self) -> u32 {
         self.style

@@ -32,10 +32,7 @@ fn preset_augmented_reality_has_high_temporal() {
 
 #[test]
 fn quality_scaling_clamps_sample_radius() {
-    let config = AdaptiveVibrancyConfig {
-        sample_radius: 2.5,
-        ..Default::default()
-    };
+    let config = AdaptiveVibrancyConfig::build(|c| c.sample_radius = 2.5);
 
     // Performance mode should clamp to 1.0 (3x3 kernel)
     let performance = config.scaled_for_quality(MaterialQuality::Performance);
@@ -52,10 +49,7 @@ fn quality_scaling_clamps_sample_radius() {
 
 #[test]
 fn temporal_blend_preserved_across_quality() {
-    let config = AdaptiveVibrancyConfig {
-        temporal_blend: 0.35,
-        ..Default::default()
-    };
+    let config = AdaptiveVibrancyConfig::build(|c| c.temporal_blend = 0.35);
 
     let performance = config.scaled_for_quality(MaterialQuality::Performance);
     let balanced = config.scaled_for_quality(MaterialQuality::Balanced);
@@ -70,10 +64,7 @@ fn temporal_blend_preserved_across_quality() {
 
 #[test]
 fn blend_mode_preserved_across_quality() {
-    let config = AdaptiveVibrancyConfig {
-        blend_mode: VibrancyBlendMode::Overlay,
-        ..Default::default()
-    };
+    let config = AdaptiveVibrancyConfig::build(|c| c.blend_mode = VibrancyBlendMode::Overlay);
 
     let scaled = config.scaled_for_quality(MaterialQuality::Performance);
     assert!(matches!(scaled.blend_mode, VibrancyBlendMode::Overlay));

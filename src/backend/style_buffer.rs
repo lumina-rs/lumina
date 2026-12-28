@@ -33,6 +33,7 @@ use crate::backend::buffers::{CompactInstance, InstanceStyle, QuadInstance};
 /// Error type for style buffer operations.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
+#[allow(dead_code)]
 pub enum StyleError {
     /// GPU buffer creation failed.
     #[error("Style buffer creation failed: {0}")]
@@ -368,13 +369,9 @@ impl StyleBuffer {
     }
 
     /// Returns the number of unique styles.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.styles.len()
-    }
-
-    /// Returns true if no styles have been added.
-    pub fn is_empty(&self) -> bool {
-        self.styles.is_empty()
     }
 
     /// Clears all styles and the dedup map.

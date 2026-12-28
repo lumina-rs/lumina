@@ -63,6 +63,7 @@ const MAX_FRAMES: usize = 2400;
 
 /// Recorder configuration.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RecorderConfig {
     /// Most samples a second (default: 60): a `record` call sooner than
     /// `1 / sample_rate` after the last sample is skipped. 0 removes the cap,
@@ -73,6 +74,23 @@ pub struct RecorderConfig {
 impl Default for RecorderConfig {
     fn default() -> Self {
         Self { sample_rate: 60 }
+    }
+}
+
+impl RecorderConfig {
+    /// Builds a recorder configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this recorder configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

@@ -169,17 +169,6 @@ impl TextPipeline {
         }
     }
 
-    /// Creates a bind group for a glyph atlas texture.
-    ///
-    /// [`atlas_bind_group`](Self::atlas_bind_group) caches one.
-    pub fn create_atlas_bind_group(
-        &self,
-        device: &wgpu::Device,
-        atlas_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        self.common.create_atlas_bind_group(device, atlas_view)
-    }
-
     /// The bind group for an atlas view, cached until a different view is
     /// asked for — as when the atlas grows into a new texture.
     pub fn atlas_bind_group(
@@ -336,6 +325,7 @@ pub struct StyledTextPipeline {
     shadow_coverage_target: std::cell::RefCell<Option<ShadowCoverageTarget>>,
 }
 
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
 impl StyledTextPipeline {
     /// Creates a new styled text pipeline.
     pub fn new(
@@ -553,17 +543,6 @@ impl StyledTextPipeline {
         }
     }
 
-    /// Creates a bind group for a glyph atlas texture.
-    ///
-    /// [`atlas_bind_group`](Self::atlas_bind_group) caches one.
-    pub fn create_atlas_bind_group(
-        &self,
-        device: &wgpu::Device,
-        atlas_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        self.common.create_atlas_bind_group(device, atlas_view)
-    }
-
     /// The bind group for an atlas view, cached until a different view is
     /// asked for — as when the atlas grows into a new texture.
     pub fn atlas_bind_group(
@@ -577,11 +556,6 @@ impl StyledTextPipeline {
     /// Drops the cached atlas bind group and the view it holds.
     pub fn clear_bind_group_cache(&self) {
         self.common.clear_cache();
-    }
-
-    /// Returns the number of cached bind groups: one or none.
-    pub fn cached_bind_group_count(&self) -> usize {
-        self.common.cached_count()
     }
 
     /// Returns a reference to the render pipeline.

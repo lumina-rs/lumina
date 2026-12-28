@@ -92,6 +92,7 @@ fn pixel_difference(a: &[u8], b: &[u8]) -> u8 {
 /// `Debug` prints the same message as `Display`, so a failed `expect` reads
 /// as the explanation rather than a field dump.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RenderMismatch {
     /// A buffer does not hold `width × height` RGBA8 pixels.
     Size {

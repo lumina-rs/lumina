@@ -79,13 +79,13 @@ impl GameHudApp {
     }
 
     fn adaptive_config(&self) -> AdaptiveVibrancyConfig {
-        AdaptiveVibrancyConfig {
-            sample_radius: self.sample_radius,
-            vibrancy_boost: 0.0,
-            border_blend: 0.0,
-            temporal_blend: self.temporal_blend,
-            blend_mode: self.blend_mode,
-        }
+        AdaptiveVibrancyConfig::build(|c| {
+            c.sample_radius = self.sample_radius;
+            c.vibrancy_boost = 0.0;
+            c.border_blend = 0.0;
+            c.temporal_blend = self.temporal_blend;
+            c.blend_mode = self.blend_mode;
+        })
         .scaled_for_quality(self.quality)
     }
 

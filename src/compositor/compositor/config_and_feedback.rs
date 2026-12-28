@@ -57,7 +57,8 @@ impl Compositor {
     }
 
     /// Returns a reference to the text pipeline.
-    pub fn text_pipeline(&self) -> Option<&TextPipeline> {
+    #[cfg(test)]
+    pub(crate) fn text_pipeline(&self) -> Option<&TextPipeline> {
         self.resources
             .as_ref()
             .and_then(|r| r.text_pipeline.as_ref())
@@ -440,7 +441,7 @@ impl Compositor {
     /// Frames that ask for more regions than this render the excess without
     /// blur rather than failing; see `CompositorState::budget_backdrop_regions`.
     ///
-    /// Call this between frames — it invalidates every [`RegionIndex`] and
+    /// Call this between frames — it invalidates every `RegionIndex` and
     /// cached blur result held from the current one.
     ///
     /// # Arguments
@@ -452,8 +453,6 @@ impl Compositor {
     ///
     /// Returns [`CompositorError::NotInitialized`] if the compositor hasn't
     /// been initialized.
-    ///
-    /// [`RegionIndex`]: crate::backend::pipelines::RegionIndex
     pub fn set_max_backdrop_regions(
         &mut self,
         device: &wgpu::Device,
@@ -640,6 +639,7 @@ impl Compositor {
     ///
     /// Clipped-path frames render into their own scene target and leave this
     /// `None` until a flat-path frame requiring an offscreen scene runs.
+    #[doc(hidden)]
     pub fn render_targets(&self) -> Option<&RenderTargetManager> {
         self.resources
             .as_ref()

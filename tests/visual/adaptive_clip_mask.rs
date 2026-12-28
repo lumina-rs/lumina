@@ -43,10 +43,9 @@ fn render_triangle_region(harness: &mut CompositorTestHarness, border_blend: f32
 
     let config = BackdropConfig::vibrant_dark()
         .blur_radius(12.0)
-        .with_adaptive_config(AdaptiveVibrancyConfig {
-            border_blend,
-            ..AdaptiveVibrancyConfig::default()
-        });
+        .with_adaptive_config(AdaptiveVibrancyConfig::build(|c| {
+            c.border_blend = border_blend;
+        }));
     let regions = [
         BackdropRegion::new(40.0, 40.0, 160.0, 120.0, config).with_shape(ClipShape::Polygon {
             id: polygon_id,

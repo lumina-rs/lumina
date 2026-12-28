@@ -20,6 +20,7 @@
 
 /// How logind is taking a device away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PauseKind {
     /// Stop using the device and acknowledge; logind waits for the ack.
     Pause,

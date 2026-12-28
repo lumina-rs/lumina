@@ -248,32 +248,15 @@ impl MaterialUniforms {
     }
 
     /// Whether the shader will run its colour stage on linear-light values.
+    #[cfg(test)]
     pub fn filters_in_linear(&self) -> bool {
         (self.material[3] as u32) & 1 != 0
     }
 
     /// Whether the shader is told its samples arrive encoded.
+    #[cfg(test)]
     pub fn samples_encoded(&self) -> bool {
         (self.material[3] as u32) & 8 != 0
-    }
-
-    /// Sets the clip rect and corner radii for SDF masking.
-    pub fn with_rounded_clip(mut self, clip_rect: [f32; 4], corner_radii: [f32; 4]) -> Self {
-        self.clip_rect = clip_rect;
-        self.corner_radii = corner_radii;
-        self
-    }
-
-    /// Sets the UV displacement parameters for refractive lens effects.
-    ///
-    /// # Arguments
-    ///
-    /// * `shape` - Displacement shape (0=none, 1=convex_lens)
-    /// * `strength` - Magnification strength (0.0-1.0)
-    /// * `ior` - Index of refraction (1.0-3.0, glass ≈ 1.5)
-    pub fn with_displacement(mut self, shape: u32, strength: f32, ior: f32) -> Self {
-        self.displacement = [shape as f32, strength, ior, 0.0];
-        self
     }
 }
 
@@ -329,6 +312,7 @@ impl AdaptiveUniforms {
 }
 
 /// Parameters for a material composite operation.
+#[allow(dead_code)]
 pub struct MaterialCompositeParams<'a> {
     /// Source texture view to read from.
     pub source: &'a wgpu::TextureView,
@@ -407,6 +391,7 @@ pub struct StencilCompositeParams<'a> {
 ///
 /// This avoids the uniform race condition that occurs when encoding multiple
 /// render passes that all write to the same uniform buffer.
+#[allow(dead_code)]
 pub struct MaterialPipeline {
     material_pipeline: OnceCell<wgpu::RenderPipeline>,
     copy_pipeline: OnceCell<wgpu::RenderPipeline>,
@@ -471,6 +456,7 @@ pub struct MaterialPipeline {
     target_format: wgpu::TextureFormat,
 }
 
+#[allow(dead_code)]
 impl MaterialPipeline {
     /// Creates a new material pipeline.
     ///

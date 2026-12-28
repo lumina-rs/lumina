@@ -149,9 +149,7 @@ impl TextureApp {
                 256,
                 &gradient_pixels,
                 Some("Mipmapped Gradient"),
-                TextureOptions {
-                    mipmaps: lumina::Mipmaps::Trilinear,
-                },
+                TextureOptions::default().mipmaps(lumina::Mipmaps::Trilinear),
             )
             .map(|texture| texture.expect("256 x 256 RGBA pixels"));
 

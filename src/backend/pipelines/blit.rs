@@ -164,7 +164,7 @@ pub struct MaskedBlitParams<'a> {
 /// `PREMULTIPLIED_ALPHA_BLENDING`, scaling all four channels by `opacity` and the
 /// inherited ancestor clip.
 ///
-/// Unlike [`BlitPositionedParams`], the clip is **independent of `dest_rect`**: the
+/// Unlike `BlitPositionedParams`, the clip is **independent of `dest_rect`**: the
 /// filtered element's padded layer bounds (`dest_rect`) and the ancestor clip
 /// (`scissor_rect` for a sharp rect, `clip_rect` + `clip_corner_radii` for a
 /// rounded one) are separate inputs, so the clip masks the already-filtered result

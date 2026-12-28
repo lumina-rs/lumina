@@ -199,9 +199,7 @@ fn texture_manager_gpu_operations() {
             layout,
             &png_bytes,
             Some("mipmapped"),
-            TextureOptions {
-                mipmaps: lumina::Mipmaps::Trilinear,
-            },
+            TextureOptions::default().mipmaps(lumina::Mipmaps::Trilinear),
         );
         assert!(result.is_ok());
         let id = result.unwrap();
@@ -247,9 +245,7 @@ fn texture_manager_gpu_operations() {
                 256,
                 &pixels,
                 None,
-                TextureOptions {
-                    mipmaps: lumina::Mipmaps::Trilinear,
-                },
+                TextureOptions::default().mipmaps(lumina::Mipmaps::Trilinear),
             )
             .expect("the texture fits the device");
         assert_ne!(id, TextureId::NONE);

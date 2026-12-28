@@ -3,7 +3,9 @@
 use std::borrow::Cow;
 
 use crate::api::{Color, SystemPreferences};
-use crate::backend::buffers::{QuadInstance, RenderLayer};
+use crate::backend::buffers::QuadInstance;
+#[cfg(test)]
+use crate::backend::buffers::RenderLayer;
 use crate::backend::materials::QuadMaterial;
 use crate::compositor::config::BackdropConfig;
 
@@ -398,6 +400,7 @@ impl BackdropRegion {
 ///
 /// Use this with [`partition_quads`] to split a quad list into background,
 /// foreground, and overlay groups based on their [`RenderLayer`].
+#[cfg(test)]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PartitionedQuads<'a> {
@@ -465,6 +468,7 @@ impl ProgressiveBackdrop {
 }
 
 /// Partitions quad instances into background, foreground, and overlay layers.
+#[cfg(test)]
 pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
     let mut background = Vec::new();
     let mut foreground = Vec::new();
@@ -500,6 +504,7 @@ pub fn partition_quads(quads: &[QuadInstance]) -> PartitionedQuads<'_> {
 /// let regions = regions_from_quads(&quads, BackdropConfig::frosted_glass());
 /// assert_eq!(regions.len(), 2);
 /// ```
+#[cfg(test)]
 pub fn regions_from_quads(quads: &[QuadInstance], config: BackdropConfig) -> Vec<BackdropRegion> {
     quads
         .iter()

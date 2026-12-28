@@ -480,6 +480,7 @@ fn extract_a11y_data(view: &View) -> Option<A11yInspectorData> {
 
 /// Configuration for the visual inspector.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct InspectorConfig {
     /// The key used to toggle the inspector (default: F12)
     pub toggle_key: Key,
@@ -539,6 +540,23 @@ impl Default for InspectorConfig {
             info_panel_color: [0.1, 0.1, 0.15, 0.92],
             border_width: 2.0,
         }
+    }
+}
+
+impl InspectorConfig {
+    /// Builds an inspector configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this inspector configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

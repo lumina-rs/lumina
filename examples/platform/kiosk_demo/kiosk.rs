@@ -54,13 +54,11 @@ fn step_button(label: &str, key: &'static str, count: &Rc<Cell<i32>>, step: i32)
 /// The neutral ramp read from across a counter: twice the size, the same
 /// proportions.
 fn kiosk_tokens() -> DesignTokens {
-    DesignTokens {
-        type_scale: TypeScale {
-            ramp: TypeRamp::neutral().scaled(2.0),
-            ..TypeScale::default()
-        },
-        ..DesignTokens::default()
-    }
+    DesignTokens::build(|d| {
+        d.type_scale = TypeScale::build(|t| {
+            t.ramp = TypeRamp::neutral().scaled(2.0);
+        });
+    })
 }
 
 fn build_ui(width: f32, height: f32, count: &Rc<Cell<i32>>) -> Result<ViewTree, Box<dyn Error>> {

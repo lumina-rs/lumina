@@ -16,6 +16,7 @@ pub struct ColorTextPipeline {
     uniform_pool: super::PairedUniformSlotPool,
 }
 
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
 impl ColorTextPipeline {
     /// Creates a new color text pipeline targeting `surface_format`.
     pub fn new(
@@ -90,15 +91,6 @@ impl ColorTextPipeline {
         self.uniform_pool.reset();
     }
 
-    /// Creates a bind group for a color glyph atlas texture view.
-    pub fn create_atlas_bind_group(
-        &self,
-        device: &wgpu::Device,
-        atlas_view: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        self.common.create_atlas_bind_group(device, atlas_view)
-    }
-
     /// The bind group for an atlas view, cached until a different view is asked
     /// for (as when the atlas grows into a new texture).
     pub fn atlas_bind_group(
@@ -126,22 +118,8 @@ impl ColorTextPipeline {
         self.common.vertex_buffer()
     }
 
-    /// Creates a uniform bind group (group 0) over `uniforms` from the
-    /// per-frame uniform slot pool.
-    pub fn create_uniform_bind_group(
-        &self,
-        device: &wgpu::Device,
-        uniforms: &TextUniforms,
-    ) -> wgpu::BindGroup {
-        self.create_uniform_bind_group_3d(
-            device,
-            uniforms,
-            &crate::math::transform3d::PlaneTransform3D::IDENTITY,
-        )
-    }
-
-    /// Like [`create_uniform_bind_group`](Self::create_uniform_bind_group),
-    /// binding an explicit 3D planar transform for perspective-projected text.
+    /// Creates a uniform bind group (group 0) over `uniforms` and `plane_3d`
+    /// from the per-frame uniform slot pool.
     pub(crate) fn create_uniform_bind_group_3d(
         &self,
         device: &wgpu::Device,

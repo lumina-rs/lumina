@@ -35,10 +35,7 @@ fn set_operator(harness: &mut CompositorTestHarness, operator: ToneMapOperator) 
         .context_mut()
         .hdr_resolve_mut()
         .expect("harness was built with HeadlessConfig::hdr10");
-    resolve.set_config(HdrConfig {
-        operator,
-        ..HdrConfig::default()
-    });
+    resolve.set_config(HdrConfig::build(|c| c.operator = operator));
 }
 
 fn rgb(pixels: &[u8], x: u32, y: u32) -> [u8; 3] {

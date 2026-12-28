@@ -11,6 +11,7 @@ use crate::api::Transition;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
 pub struct MotionProfile {
     /// Spring duration (shorter = snappier).
     pub spring_duration: Duration,
@@ -28,6 +29,21 @@ impl Default for MotionProfile {
 }
 
 impl MotionProfile {
+    /// Builds a motion profile by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this motion profile by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+
     /// The spring every interactive view animates with unless it sets its own.
     ///
     /// Installed as the renderer's default transition, so views never thread

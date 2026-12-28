@@ -289,15 +289,9 @@ pub use api::{
 pub use lumina_macros::Store;
 
 // Backend re-exports - buffer types
-pub use backend::buffers::{CompactInstance, InstanceStyle, QuadInstance, RenderLayer};
-// Backend re-exports - style buffer (Phase 15: style-indexed instancing)
+pub use backend::buffers::{QuadInstance, RenderLayer};
 #[cfg(feature = "text")]
 pub use backend::buffers::{StyledTextInstance, TextInstance};
-pub use backend::{StyleBuffer, StyleError};
-
-// Backend re-exports - pipelines
-#[cfg(feature = "text")]
-pub use backend::pipelines::{StyledTextPipeline, TextPipeline, TextUniforms};
 
 // Backend re-exports - core types
 #[cfg(feature = "raster-images")]
@@ -347,11 +341,10 @@ pub use web::{
 pub use compositor::DebugOverlayMode;
 pub use compositor::profiler::overlay as profiler_overlay;
 pub use compositor::{
-    AdaptiveVibrancyConfig, AutoBackdropRequest, BackdropConfig, BackdropRegion, BackdropRequest,
-    BlurAlgorithm, CapturePhase, ClipShape, Compositor, CompositorBuilder, CompositorError,
-    Degraded, Dropped, FeedbackConfig, FidelityReport, FrameCapture, FrameCaptureCallback,
-    FrameCaptureTracker, OverlayCompositor, OverlayConfig, QuadUploadSummary, RenderRequest,
-    RenderStats, SharedFrameBatch, SharedGpuResources, SharedGpuResourcesBuilder,
+    AdaptiveVibrancyConfig, BackdropConfig, BlurAlgorithm, CapturePhase, Compositor,
+    CompositorBuilder, CompositorError, Degraded, Dropped, FeedbackConfig, FidelityReport,
+    FrameCapture, FrameCaptureCallback, FrameCaptureTracker, OverlayConfig, QuadUploadSummary,
+    RenderRequest, RenderStats, SharedFrameBatch, SharedGpuResources, SharedGpuResourcesBuilder,
     SharedGpuResourcesStats, TextUploadSummary, VibrancyBlendMode, WarpMode,
 };
 pub use compositor::{
@@ -422,8 +415,6 @@ pub use text::{
 // SDF text re-exports (requires text-sdf feature)
 #[cfg(feature = "text-sdf")]
 pub use backend::buffers::SdfTextInstance;
-#[cfg(feature = "text-sdf")]
-pub use backend::pipelines::{SdfTextPipeline, SdfTextUniforms};
 #[cfg(feature = "text-sdf")]
 pub use text::{
     GeneratedSdfGlyph, SdfAtlas, SdfCacheKey, SdfGenerator, SdfGeneratorConfig, SdfGlyphLocation,

@@ -34,6 +34,7 @@ pub fn render_dir() -> Option<PathBuf> {
 
 /// Why a render could not be collected.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CaptureError {
     /// The name is empty or absolute, or climbs out of the render directory.
     InvalidName(String),

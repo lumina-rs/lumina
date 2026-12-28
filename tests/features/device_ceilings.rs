@@ -465,7 +465,8 @@ fn textures_past_the_device_side_shrink_or_are_refused() {
 #[test]
 #[ignore = "requires GPU backend"]
 fn frames_past_the_device_side_are_refused() {
-    use lumina::{DeviceLimit, HeadlessError, OverlayCompositor, OverlayConfig};
+    use lumina::compositor::OverlayCompositor;
+    use lumina::{DeviceLimit, HeadlessError, OverlayConfig};
     let past = |over: lumina::OverDeviceLimit| {
         assert_eq!(over.limit, DeviceLimit::TextureSide);
         assert_eq!((over.requested, over.allowed), (513, 512));

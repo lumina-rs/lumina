@@ -253,6 +253,7 @@ fn bounce_of(damping_ratio: f32) -> f32 {
 /// default (see `InteractiveStyles::state_transitions`), and consumed by the
 /// per-view animation state that drives the springs.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct StateTransitions {
     /// Spring toward the hovered state.
     pub hover: Transition,
@@ -279,6 +280,13 @@ impl StateTransitions {
             disabled: transition,
             value: transition,
         }
+    }
+
+    /// Returns a modified copy of these state transitions by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

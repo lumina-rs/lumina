@@ -22,13 +22,13 @@
 /// assert_eq!(bloom.threshold, 1.0);
 ///
 /// // A stronger, wider glow.
-/// let bloom = BloomConfig {
-///     intensity: 0.4,
-///     max_mip_levels: 6,
-///     ..Default::default()
-/// };
+/// let bloom = BloomConfig::build(|b| {
+///     b.intensity = 0.4;
+///     b.max_mip_levels = 6;
+/// });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct BloomConfig {
     /// Brightness above which a pixel starts to bloom, in exposure-scaled
     /// linear units: `1.0` is SDR white after
@@ -72,6 +72,23 @@ impl Default for BloomConfig {
             intensity: 0.15,
             max_mip_levels: DEFAULT_MAX_MIP_LEVELS,
         }
+    }
+}
+
+impl BloomConfig {
+    /// Builds a bloom configuration by mutating [`Self::default`] in `f`.
+    #[must_use]
+    pub fn build(f: impl FnOnce(&mut Self)) -> Self {
+        let mut value = Self::default();
+        f(&mut value);
+        value
+    }
+
+    /// Returns a modified copy of this bloom configuration by applying `f`.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
     }
 }
 

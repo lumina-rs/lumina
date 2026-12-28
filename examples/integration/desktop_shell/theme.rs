@@ -15,8 +15,8 @@ use crate::state::{EntryAccent, GlassPreset, SpringFeel, WallpaperPreset};
 /// desktop type ramp, `RadiusScale` (`sm=4, md=6, lg=10, xl=14`), and ambient
 /// spring profile synced with the active [`SpringFeel`].
 pub fn desktop_design_tokens(spring_feel: SpringFeel) -> DesignTokens {
-    let type_scale = TypeScale {
-        ramp: TypeRamp::neutral()
+    let type_scale = TypeScale::build(|t| {
+        t.ramp = TypeRamp::neutral()
             .with_size(TextTier::Display, 26.0)
             .with_size(TextTier::Title, 22.0)
             .with_size(TextTier::Subtitle, 17.0)
@@ -26,37 +26,35 @@ pub fn desktop_design_tokens(spring_feel: SpringFeel) -> DesignTokens {
             .with_size(TextTier::Control, 13.0)
             .with_size(TextTier::Callout, 12.0)
             .with_size(TextTier::Caption, 12.0)
-            .with_size(TextTier::Footnote, 10.0),
-        ..TypeScale::default()
-    };
-    let radii = RadiusScale {
-        none: 0.0,
-        sm: 4.0,
-        md: 6.0,
-        lg: 10.0,
-        xl: 14.0,
-        full: 9999.0,
-    };
+            .with_size(TextTier::Footnote, 10.0);
+    });
+    let radii = RadiusScale::build(|r| {
+        r.none = 0.0;
+        r.sm = 4.0;
+        r.md = 6.0;
+        r.lg = 10.0;
+        r.xl = 14.0;
+        r.full = 9999.0;
+    });
     let motion = match spring_feel {
-        SpringFeel::Crisp => MotionProfile {
-            spring_duration: Duration::from_millis(240),
-            spring_bounce: 0.12,
-        },
-        SpringFeel::Bouncy => MotionProfile {
-            spring_duration: Duration::from_millis(360),
-            spring_bounce: 0.28,
-        },
-        SpringFeel::ReducedMotion => MotionProfile {
-            spring_duration: Duration::from_millis(1),
-            spring_bounce: 0.0,
-        },
+        SpringFeel::Crisp => MotionProfile::build(|m| {
+            m.spring_duration = Duration::from_millis(240);
+            m.spring_bounce = 0.12;
+        }),
+        SpringFeel::Bouncy => MotionProfile::build(|m| {
+            m.spring_duration = Duration::from_millis(360);
+            m.spring_bounce = 0.28;
+        }),
+        SpringFeel::ReducedMotion => MotionProfile::build(|m| {
+            m.spring_duration = Duration::from_millis(1);
+            m.spring_bounce = 0.0;
+        }),
     };
-    DesignTokens {
-        type_scale,
-        radii,
-        motion,
-        ..DesignTokens::default()
-    }
+    DesignTokens::build(|d| {
+        d.type_scale = type_scale;
+        d.radii = radii;
+        d.motion = motion;
+    })
 }
 
 /// Complete resolved color and material palette matching `lumina-ui`'s

@@ -82,7 +82,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`Compositor::texture_bind_group_layout`](crate::Compositor::texture_bind_group_layout)
     /// * `bytes` - Radiance HDR (.hdr) image data
     /// * `label` - Optional debug label for the texture
     ///
@@ -160,7 +160,7 @@ impl TextureManager {
     ///
     /// * `device` - The WGPU device
     /// * `queue` - The WGPU queue for texture uploads
-    /// * `bind_group_layout` - The texture bind group layout from [`SdfPipeline::texture_bind_group_layout`]
+    /// * `bind_group_layout` - The texture bind group layout from [`Compositor::texture_bind_group_layout`](crate::Compositor::texture_bind_group_layout)
     /// * `bytes` - OpenEXR (.exr) image data
     /// * `label` - Optional debug label for the texture
     ///

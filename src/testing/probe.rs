@@ -65,6 +65,7 @@ impl ProbeImage {
 
 /// One probe of the suite. The number is the plan's stage order.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Probe {
     /// P1: 64 flat patches spanning the RGB cube plus a 16-step gray ramp,
     /// laid out in a 10×8 grid in seeded order. Isolates the colour

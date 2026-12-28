@@ -46,6 +46,7 @@ pub struct GlyphStyle {
     pub _pad_dilation: [f32; 3],
 }
 
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
 impl GlyphStyle {
     /// A fill in `color` over `paper` with no outline and no shadow.
     pub const fn plain(color: [f32; 4], paper: [f32; 4]) -> Self {
@@ -82,6 +83,7 @@ impl GlyphStyle {
 /// The table holds as many rows as the device binds, 1.3 million in the
 /// 128 MiB lumina asks for. A text whose appearance is past them draws with
 /// row 0's and is counted for the frame's fidelity report.
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
 pub struct GlyphStyleBuffer {
     rows: Vec<GlyphStyle>,
     /// Mirror of rows currently resident in `gpu_buffer` so unchanged frames
@@ -97,6 +99,7 @@ pub struct GlyphStyleBuffer {
     dropped: usize,
 }
 
+#[cfg_attr(not(feature = "text"), allow(dead_code))]
 impl GlyphStyleBuffer {
     /// The rows the table starts with room for.
     const INITIAL_CAPACITY: usize = 64;
@@ -239,11 +242,13 @@ impl GlyphStyleBuffer {
     }
 
     /// How many rows the table holds.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
     /// Whether the table holds no row.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
