@@ -3,10 +3,10 @@
 //! Arbitrary caller-supplied [`StyledSpan`] lists — potentially unsorted,
 //! overlapping, out-of-bounds, or pointing inside multi-byte UTF-8 characters —
 //! are normalized into a sorted, disjoint sequence of non-empty segments and a
-//! deduplicated style palette. Each segment carries a `style_index` passed to
-//! `cosmic_text::Attrs::metadata` (`0` = inherit base text style, `k >= 1` =
+//! deduplicated style palette. Each segment carries a `style_index` passed as
+//! the brush index during shaping (`0` = inherit base text style, `k >= 1` =
 //! `palette[k - 1]`), letting glyph preparation look up exact linear `Color`
-//! values without losing precision through 8-bit sRGB `cosmic_text::Color`.
+//! values without losing precision.
 
 use std::ops::Range;
 
@@ -19,7 +19,7 @@ use crate::api::text_content::{SpanStyle, StyledSpan};
 pub(crate) struct SpanSegment {
     /// Valid UTF-8 byte range into the text string (`start < end`).
     pub range: Range<usize>,
-    /// Metadata index passed to `cosmic_text::Attrs::metadata`:
+    /// Palette brush index attached to shaped runs:
     /// `0` inherits the base text style; `k >= 1` indexes `palette[k - 1]`.
     pub style_index: usize,
 }

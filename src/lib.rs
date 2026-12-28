@@ -135,6 +135,8 @@ pub use api::{
     FontFeature,
     FontFeatures,
     FontStyle,
+    FontVariation,
+    FontVariations,
     FontWeight,
     ForeignTextureError,
     ForeignTextureId,
@@ -246,6 +248,7 @@ pub use api::{
     Transition,
     TransitionContent,
     TriangleDirection,
+    VariationTag,
     VectorPath,
     VectorPathBuilder,
     VibrantTextConfig,
@@ -412,8 +415,9 @@ pub use math::{distance_scale, world_to_screen};
 // Text re-exports (requires text feature)
 #[cfg(feature = "text")]
 pub use text::{
-    AtlasStats, GlyphAtlas, GlyphContrast, GlyphDilation, GlyphHinting, TextField,
-    TextPrepareOptions, TextRenderer, TextRun, TextStyle, TextTransform,
+    AtlasStats, FontId, GlyphAtlas, GlyphContrast, GlyphDilation, GlyphHinting, GlyphKey,
+    GlyphPlacement, ShapedGlyphInfo, TextBuffer, TextField, TextPrepareOptions, TextRenderer,
+    TextRun, TextStyle, TextTransform,
 };
 
 // SDF text re-exports (requires text-sdf feature)

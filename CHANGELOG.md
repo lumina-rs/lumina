@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- **Bumped MSRV from Rust `1.94` to `1.96`** (required by `parley 0.14` / `fontique 0.14` / `harfrust 0.16` / `skrifa 0.50`).
+- **Opaque Lumina-owned text-shaping API (removed `cosmic-text` & `fontdb` from public signatures):**
+  - Replaced `cosmic_text::Buffer` with opaque `TextBuffer`, `fontdb::ID` with opaque `FontId`, `cosmic_text::CacheKey` with opaque `GlyphKey`, and `cosmic_text::Placement` with `#[non_exhaustive]` `GlyphPlacement` across `lumina::text` (`TextRenderer`, `GlyphAtlas`, `ColorGlyphAtlas`, `SdfAtlas`, `SdfCacheKey`).
+  - Removed `TextRenderer::{font_system, font_system_mut, from_font_system}` and replaced them with opaque collection inspection and loading methods (`has_font_family`, `font_family_count`, `font_face_count`, `font_family_name`, `load_system_fonts`) plus `TextBuffer::{text, line_count, is_empty, is_rtl, scale_factor, font_size, line_height, first_baseline, shaped_glyphs}` and `#[non_exhaustive]` `ShapedGlyphInfo`.
+  - Changed `TextRenderer::create_buffer_rich` to accept `&RichText` directly instead of `(text, cosmic_text::Attrs)` tuples.
+
+### Added
+- **Variable font axes & automatic optical sizing (`VariationTag`, `FontVariation`, `FontVariations`, `TextContent::font_variations`, `SpanStyle::font_variations`, `View::font_variations`, `TextBuilder::font_variations`, `TextRun::font_variations`):**
+  - Added full variable font axis overrides (`wght`, `opsz`, `wdth`, `slnt`, `GRAD`, and custom 4-byte tags) plumbed through shaping (`harfrust`), rasterization (`swash`), MTSDF outline generation (`skrifa`), buffer caching, and text instance caching.
+  - Enabled automatic `opsz = logical_font_size` optical sizing (overridable via explicit `FontVariations::optical_size`) alongside `parley`'s AAT `trak` point-size shaping, resolving the ~10% macOS SF Pro width residual without manual tracking workarounds.
+
+### Changed
+- **Migrated text shaping and font discovery to `parley 0.14` + `fontique 0.14` + `harfrust 0.16` + `skrifa 0.50`:**
+  - Dropped `cosmic-text`, `fontdb`, and `unicode-script`, upgraded `skrifa` to `0.50` and `swash` to `0.2.11`, and switched `fontdf` from `swash` to `skrifa`, eliminating all duplicate `skrifa` / `read-fonts` / `font-types` / `harfrust` versions in the dependency graph.
+  - Switched `SharedGpuResources` to `fontique`'s natively shared font collection and source cache (`CollectionOptions { shared: true }`), ensuring `FontId` keys stay identical across sibling compositors with zero font-DB cloning or replay.
+  - Removed custom Android `fonts.xml` and iOS `$SIMULATOR_ROOT` / `IosFallback` scanners now that `fontique 0.14` handles Android, iOS CoreText, macOS CoreText, Windows DirectWrite, and Linux `fontconfig-dlopen` natively.
+  - Replaced directional LRM/RLM prefix-injection workarounds in `src/text/bidi.rs` with native `parley::BaseDirection::{Auto, Ltr, Rtl}` shaping.
+
 ## [0.3.5] - 2026-12-27
 
 ### Added

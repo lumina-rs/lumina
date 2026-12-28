@@ -7,7 +7,25 @@
 //! spring that carries a size through zero draws nothing for those frames and
 //! comes back.
 
-use cosmic_text::Metrics;
+/// Physical font size and line height passed to the shaping engine, both
+/// guaranteed positive and finite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShapingMetrics {
+    /// Font size in physical pixels (`> 0`, finite).
+    pub(crate) font_size: f32,
+    /// Line height in physical pixels (`> 0`, finite).
+    pub(crate) line_height: f32,
+}
+
+impl ShapingMetrics {
+    /// Creates physical shaping metrics.
+    pub(crate) const fn new(font_size: f32, line_height: f32) -> Self {
+        Self {
+            font_size,
+            line_height,
+        }
+    }
+}
 
 /// `size` as text can have it, in the unit it was given: zero for a size
 /// below zero, an infinite one, or one that is not a number.
@@ -23,20 +41,17 @@ pub(crate) fn drawable_size(size: f32) -> f32 {
     }
 }
 
-/// The metrics cosmic-text shapes a run of `font_size` and `line_height` at,
-/// in device pixels at `scale`.
+/// The metrics a run of `font_size` and `line_height` is shaped at, in device
+/// pixels at `scale`.
 ///
-/// cosmic-text asserts that neither is zero, and its scroll pass never
-/// settles on lines of no height or less. Zero therefore reaches it as the
-/// smallest positive size: glyphs and lines that small cover no pixel, and
-/// the run keeps its text, so its cursors and its accessibility runs stay
-/// those of the text it was given.
-pub(super) fn shaping_metrics(font_size: f32, line_height: f32, scale: f32) -> Metrics {
-    Metrics::new(shapeable(font_size * scale), shapeable(line_height * scale))
+/// Zero reaches the shaper as the smallest positive size so glyphs and lines
+/// cover no pixel while preserving text, cursor, and accessibility runs.
+pub(super) fn shaping_metrics(font_size: f32, line_height: f32, scale: f32) -> ShapingMetrics {
+    ShapingMetrics::new(shapeable(font_size * scale), shapeable(line_height * scale))
 }
 
-/// A length in device pixels as cosmic-text accepts it.
-fn shapeable(device_px: f32) -> f32 {
+/// A length in device pixels guaranteed positive and finite for shaping.
+pub(super) fn shapeable(device_px: f32) -> f32 {
     drawable_size(device_px).max(f32::MIN_POSITIVE)
 }
 
@@ -75,7 +90,6 @@ mod tests {
         assert_eq!((metrics.font_size, metrics.line_height), (28.0, 36.0));
     }
 
-    /// cosmic-text takes any positive finite size, and nothing else.
     #[test]
     fn metrics_are_positive_and_finite_whatever_the_run_asks() {
         let sizes = [

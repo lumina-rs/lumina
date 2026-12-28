@@ -67,6 +67,7 @@ pub struct TextBuilder<'c> {
     font_weight: Option<u16>,
     font_style: Option<crate::api::FontStyle>,
     font_features: Option<crate::api::FontFeatures>,
+    font_variations: Option<crate::api::FontVariations>,
     render_layer: RenderLayer,
     direction: crate::api::ResolvedDirection,
     align: crate::api::TextAlign,
@@ -98,6 +99,7 @@ impl<'c> TextBuilder<'c> {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             render_layer: RenderLayer::Background,
             direction: crate::api::ResolvedDirection::Ltr,
             align: crate::api::TextAlign::Start,
@@ -555,7 +557,7 @@ impl<'c> TextBuilder<'c> {
 
     /// Sets the font style (Normal, Italic, Oblique).
     ///
-    /// When set to Italic, cosmic-text resolves the actual italic typeface
+    /// When set to Italic, the font matcher resolves the actual italic typeface
     /// from the font family, providing true italic letterforms.
     #[inline]
     #[must_use]
@@ -584,6 +586,15 @@ impl<'c> TextBuilder<'c> {
     #[must_use]
     pub fn font_features(mut self, features: crate::api::FontFeatures) -> Self {
         self.font_features = Some(features);
+        self
+    }
+
+    /// Sets variable font axis overrides (`wght`, `opsz`, `wdth`, `GRAD`, etc.)
+    /// for this text.
+    #[inline]
+    #[must_use]
+    pub fn font_variations(mut self, variations: crate::api::FontVariations) -> Self {
+        self.font_variations = Some(variations);
         self
     }
 
@@ -668,6 +679,7 @@ impl<'c> TextBuilder<'c> {
             font_weight: self.font_weight,
             font_style: self.font_style,
             font_features: self.font_features,
+            font_variations: self.font_variations,
             text_scale: 1.0,
             rotation: 0.0,
             // `max_width` is the builder's wrap width. Shaping honours a width
@@ -775,7 +787,14 @@ mod tests {
             &mut renderer,
             &compositor.state.text.queued_text[0],
         );
-        let line_widths: Vec<f32> = buffer.layout_runs().map(|run| run.line_w).collect();
+        let line_widths: Vec<f32> = buffer
+            .layout
+            .lines()
+            .map(|line| {
+                let m = line.metrics();
+                (m.advance - m.hanging_advance) / buffer.scale_factor
+            })
+            .collect();
         assert!(
             line_widths.len() > 1,
             "text wider than its max_width stayed on one line: {line_widths:?}"
@@ -799,7 +818,7 @@ mod tests {
             &mut renderer,
             &compositor.state.text.queued_text[0],
         );
-        assert_eq!(buffer.layout_runs().count(), 1);
+        assert_eq!(buffer.line_count(), 1);
     }
 
     #[test]

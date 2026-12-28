@@ -893,7 +893,7 @@ fn text_past_the_largest_raster_keeps_every_glyph_and_is_reported_approximated()
     }
 }
 
-/// Text put further from the window than cosmic-text can place a glyph has
+/// Text put further from the window than `MAX_PEN_PX` can place a glyph has
 /// its pens held at their reach, still off the window: the frame is the one
 /// drawn without it, and nothing is reported missing.
 #[test]

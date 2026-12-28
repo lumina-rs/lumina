@@ -1,17 +1,31 @@
 //! Turns a glyph's outline into the pixels the atlas keeps.
 
-use cosmic_text::{CacheKeyFlags, FontSystem, SwashImage};
-use swash::scale::image::Content;
+use swash::scale::image::{Content, Image as SwashImage};
 use swash::scale::outline::Outline;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Command, Format, Mask, Origin, PathData, Scratch, Transform, Vector};
 
-use super::atlas::GlyphKey;
+use super::atlas::{GlyphKey, GlyphKeyFlags, GlyphPlacement};
 use crate::math::glyph_dilation::{Contour, Segment, dilated, dilated_to_height};
 
-/// The slant of an italic synthesized for a family that has none, the angle
-/// cosmic-text shapes and measures such a run for.
+/// The slant of an italic synthesized for a family that has none.
 const FAKE_ITALIC_DEGREES: f32 = 14.0;
+
+/// Content kind of a rasterized glyph image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RasterContent {
+    Mask,
+    ColorPremulSrgb,
+    ColorStraightSrgb,
+    SubpixelMask,
+}
+
+/// Output of rasterizing a single glyph for upload into a glyph atlas.
+pub(super) struct RasterizedGlyph {
+    pub(super) content: RasterContent,
+    pub(super) placement: GlyphPlacement,
+    pub(super) data: Vec<u8>,
+}
 
 /// Rasterizes glyphs, each as its [`GlyphKey`] describes it. It keeps no
 /// pixels: the atlas is where a glyph's are held.
@@ -32,45 +46,34 @@ impl GlyphRasterizer {
         }
     }
 
-    /// The pixels of the glyph `key` names, or `None` when its font is gone
-    /// or holds nothing to draw for it.
+    /// The pixels of the glyph `key` names, or `None` when the face cannot be
+    /// parsed or holds nothing to draw for it.
     ///
     /// An outline is dilated by the key's distance, after its font's hinting
     /// and before the slant of a synthesized italic; one that was fitted to
     /// the grid keeps the height it was fitted to. An emoji, which has
     /// colours and no one outline to move, is drawn as its font has it.
-    pub(super) fn image(
+    pub(super) fn rasterize(
         &mut self,
-        font_system: &mut FontSystem,
+        font_data: &[u8],
+        face_index: u32,
+        normalized_coords: &[i16],
         key: GlyphKey,
-    ) -> Option<SwashImage> {
-        let glyph = key.glyph;
-        let Some(font) = font_system.get_font(glyph.font_id, glyph.font_weight) else {
-            tracing::warn!(font = ?glyph.font_id, "a shaped glyph names a font the font system no longer holds");
-            return None;
-        };
-        let face = font.as_swash();
+    ) -> Option<RasterizedGlyph> {
+        let face = swash::FontRef::from_index(font_data, face_index as usize)?;
 
         let mut scaler = self
             .context
             .builder(face)
-            .size(f32::from_bits(glyph.font_size_bits))
-            .hint(!glyph.flags.contains(CacheKeyFlags::DISABLE_HINTING));
-        let weight = swash::Tag::from_be_bytes(*b"wght");
-        if let Some(axis) = face.variations().find_by_tag(weight) {
-            let drawn = f32::from(glyph.font_weight.0).clamp(axis.min_value(), axis.max_value());
-            scaler =
-                scaler.normalized_coords(face.variations().normalized_coords([(weight, drawn)]));
+            .size(key.font_size_px())
+            .hint(!key.flags.contains(GlyphKeyFlags::DISABLE_HINTING));
+        if !normalized_coords.is_empty() {
+            scaler = scaler.normalized_coords(normalized_coords);
         }
         let mut scaler = scaler.build();
 
-        let (x, y) = (glyph.x_bin.as_float(), glyph.y_bin.as_float());
-        let between_pixels = if glyph.flags.contains(CacheKeyFlags::PIXEL_FONT) {
-            Vector::new(x.round(), y.round())
-        } else {
-            Vector::new(x, y)
-        };
-        let slant = glyph.flags.contains(CacheKeyFlags::FAKE_ITALIC).then(|| {
+        let between_pixels = Vector::new(key.x_bin.as_float(), key.y_bin.as_float());
+        let slant = key.flags.contains(GlyphKeyFlags::FAKE_ITALIC).then(|| {
             Transform::skew(
                 Angle::from_degrees(FAKE_ITALIC_DEGREES),
                 Angle::from_degrees(0.0),
@@ -84,12 +87,12 @@ impl GlyphRasterizer {
         .format(Format::Alpha)
         .offset(between_pixels)
         .transform(slant)
-        .render(&mut scaler, glyph.glyph_id);
+        .render(&mut scaler, key.glyph_id);
         if let Some(emoji) = emoji
             && emoji.placement.width > 0
             && emoji.placement.height > 0
         {
-            return Some(emoji);
+            return Some(from_swash_image(emoji));
         }
 
         // Swash has no COLRv1 support (and Google Fonts serves Noto Color Emoji
@@ -97,45 +100,43 @@ impl GlyphRasterizer {
         // first so fonts without a COLR table pay ~zero cost.
         #[cfg(feature = "color-fonts")]
         if face.table(swash::Tag::from_be_bytes(*b"COLR")).is_some()
-            && let Some(colr_glyph) = font_system
-                .db()
-                .with_face_data(glyph.font_id, |data, face_index| {
-                    super::colr::rasterize_colr_glyph(
-                        data,
-                        face_index,
-                        glyph.glyph_id,
-                        f32::from_bits(glyph.font_size_bits),
-                        glyph.flags.contains(CacheKeyFlags::FAKE_ITALIC),
-                        [0, 0, 0, 255],
-                    )
-                })
-                .flatten()
+            && let Some(colr_glyph) = super::colr::rasterize_colr_glyph(
+                font_data,
+                face_index,
+                key.glyph_id,
+                key.font_size_px(),
+                key.flags.contains(GlyphKeyFlags::FAKE_ITALIC),
+                [0, 0, 0, 255],
+            )
         {
-            return Some(SwashImage {
-                source: Source::ColorOutline(0),
-                content: Content::Color,
-                placement: swash::zeno::Placement {
-                    left: colr_glyph.left,
-                    top: colr_glyph.top,
-                    width: colr_glyph.width,
-                    height: colr_glyph.height,
-                },
+            return Some(RasterizedGlyph {
+                content: RasterContent::ColorPremulSrgb,
+                placement: GlyphPlacement::new(
+                    colr_glyph.left,
+                    colr_glyph.top,
+                    colr_glyph.width,
+                    colr_glyph.height,
+                ),
                 data: colr_glyph.data,
             });
         }
 
         self.outline.clear();
-        if !scaler.scale_outline_into(glyph.glyph_id, &mut self.outline) {
+        if !scaler.scale_outline_into(key.glyph_id, &mut self.outline) {
             return None;
         }
         let mut path: Vec<Command> = self.outline.path().commands().collect();
-        if key.dilation() > 0.0 {
+        let mut dilation = key.dilation();
+        if key.flags.contains(GlyphKeyFlags::FAKE_BOLD) {
+            dilation += (key.font_size_px() * 0.02).max(0.25);
+        }
+        if dilation > 0.0 {
             let outline = contours(&path);
-            let fitted = !glyph.flags.contains(CacheKeyFlags::DISABLE_HINTING);
+            let fitted = !key.flags.contains(GlyphKeyFlags::DISABLE_HINTING);
             path = commands(&if fitted {
-                dilated_to_height(&outline, key.dilation())
+                dilated_to_height(&outline, dilation)
             } else {
-                dilated(&outline, key.dilation())
+                dilated(&outline, dilation)
             });
         }
         if let Some(slant) = slant {
@@ -153,30 +154,32 @@ impl GlyphRasterizer {
             .render_offset(between_pixels)
             .inspect(|format, width, height| data.resize(format.buffer_size(width, height), 0))
             .render_into(&mut data, None);
-        Some(SwashImage {
-            source: Source::Outline,
-            content: Content::Mask,
-            placement,
+        Some(RasterizedGlyph {
+            content: RasterContent::Mask,
+            placement: GlyphPlacement::new(
+                placement.left,
+                placement.top,
+                placement.width,
+                placement.height,
+            ),
             data,
         })
     }
 
-    /// Whether `glyph_id` in `font_id` has a color representation (COLRv0,
+    /// Whether `glyph_id` in the font face has a color representation (COLRv0,
     /// CBDT/sbix bitmap, or COLRv1 when `color-fonts` is enabled) so the SDF
     /// lane can route it to the color atlas instead of generating a monochrome
     /// outline SDF.
     #[cfg(feature = "text-sdf")]
     pub(super) fn is_color_glyph(
         &mut self,
-        font_system: &mut FontSystem,
-        font_id: cosmic_text::fontdb::ID,
-        font_weight: cosmic_text::fontdb::Weight,
+        font_data: &[u8],
+        face_index: u32,
         glyph_id: u16,
     ) -> bool {
-        let Some(font) = font_system.get_font(font_id, font_weight) else {
+        let Some(face) = swash::FontRef::from_index(font_data, face_index as usize) else {
             return false;
         };
-        let face = font.as_swash();
         let mut scaler = self.context.builder(face).size(32.0).hint(false).build();
         if scaler.has_color_outlines()
             && Render::new(&[Source::ColorOutline(0)])
@@ -194,16 +197,50 @@ impl GlyphRasterizer {
         }
         #[cfg(feature = "color-fonts")]
         if face.table(swash::Tag::from_be_bytes(*b"COLR")).is_some()
-            && font_system
-                .db()
-                .with_face_data(font_id, |data, face_index| {
-                    super::colr::is_color_glyph(data, face_index, glyph_id)
-                })
-                .unwrap_or(false)
+            && super::colr::is_color_glyph(font_data, face_index, glyph_id)
         {
             return true;
         }
         false
+    }
+}
+
+fn from_swash_image(image: SwashImage) -> RasterizedGlyph {
+    let content = match image.content {
+        Content::Mask => RasterContent::Mask,
+        Content::SubpixelMask => RasterContent::SubpixelMask,
+        Content::Color => match image.source {
+            Source::ColorOutline(_) => RasterContent::ColorPremulSrgb,
+            _ => RasterContent::ColorStraightSrgb,
+        },
+    };
+    RasterizedGlyph {
+        content,
+        placement: GlyphPlacement::new(
+            image.placement.left,
+            image.placement.top,
+            image.placement.width,
+            image.placement.height,
+        ),
+        data: image.data,
+    }
+}
+
+/// Converts a rasterized glyph to one coverage byte per pixel for the mask atlas.
+pub(super) fn coverage(image: RasterizedGlyph) -> Vec<u8> {
+    match image.content {
+        RasterContent::Mask => image.data,
+        RasterContent::ColorPremulSrgb | RasterContent::ColorStraightSrgb => {
+            let (pixels, _) = image.data.as_chunks::<4>();
+            pixels.iter().map(|&[_, _, _, a]| a).collect()
+        }
+        RasterContent::SubpixelMask => {
+            let (pixels, _) = image.data.as_chunks::<3>();
+            pixels
+                .iter()
+                .map(|&[r, g, b]| ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8)
+                .collect()
+        }
     }
 }
 
@@ -255,44 +292,33 @@ fn commands(contours: &[Contour]) -> Vec<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic_text::{CacheKey, fontdb};
+    use crate::text::atlas::{FontId, SubpixelBin};
 
     const INTER: &[u8] = include_bytes!("../../fonts/Inter-Regular.woff2");
 
-    fn inter() -> (FontSystem, fontdb::ID) {
-        let mut db = fontdb::Database::new();
-        db.load_font_data(wuff::decompress_woff2(INTER).expect("bundled Inter WOFF2 must decode"));
-        let id = db.faces().next().expect("Inter has a face").id;
-        (FontSystem::new_with_locale_and_db("en-US".into(), db), id)
+    fn inter_bytes() -> Vec<u8> {
+        wuff::decompress_woff2(INTER).expect("bundled Inter WOFF2 must decode")
     }
 
     fn key(
-        fonts: &mut FontSystem,
-        font: fontdb::ID,
+        font_bytes: &[u8],
         character: char,
         size: f32,
         between_pixels: (f32, f32),
-        flags: CacheKeyFlags,
-    ) -> CacheKey {
-        let weight = fontdb::Weight::NORMAL;
-        let glyph = fonts
-            .get_font(font, weight)
-            .expect("the font just loaded")
-            .as_swash()
-            .charmap()
-            .map(character);
-        CacheKey::new(font, glyph, size, between_pixels, weight, flags).0
+        flags: GlyphKeyFlags,
+    ) -> GlyphKey {
+        let face = swash::FontRef::from_index(font_bytes, 0).expect("Inter face");
+        let glyph = face.charmap().map(character);
+        let (_, x_bin) = SubpixelBin::quantize(between_pixels.0);
+        let (_, y_bin) = SubpixelBin::quantize(between_pixels.1);
+        GlyphKey::new_raster(FontId::dummy(), glyph, size, x_bin, y_bin, flags, 0)
     }
 
-    const UNHINTED: CacheKeyFlags = CacheKeyFlags::DISABLE_HINTING;
-
-    /// A glyph's coverage on a canvas whose pixel `(0, 0)` holds the pen:
-    /// rows up from the baseline, columns right of the origin, both offset
-    /// by `MARGIN`.
+    const UNHINTED: GlyphKeyFlags = GlyphKeyFlags::DISABLE_HINTING;
     const MARGIN: i32 = 16;
     const CANVAS: usize = 96;
 
-    fn canvas(image: &SwashImage) -> Vec<[f32; CANVAS]> {
+    fn canvas(image: &RasterizedGlyph) -> Vec<[f32; CANVAS]> {
         let mut rows = vec![[0.0; CANVAS]; CANVAS];
         let placement = image.placement;
         for y in 0..placement.height as i32 {
@@ -306,7 +332,7 @@ mod tests {
         rows
     }
 
-    fn ink(image: &SwashImage) -> f32 {
+    fn ink(image: &RasterizedGlyph) -> f32 {
         image
             .data
             .iter()
@@ -314,42 +340,6 @@ mod tests {
             .sum()
     }
 
-    #[test]
-    fn an_undilated_glyph_is_the_one_cosmic_text_draws() {
-        let (mut fonts, font) = inter();
-        let mut rasterizer = GlyphRasterizer::new();
-        let mut cosmic = cosmic_text::SwashCache::new();
-        for flags in [CacheKeyFlags::empty(), UNHINTED, CacheKeyFlags::FAKE_ITALIC] {
-            for (size, between_pixels) in
-                [(13.0, (0.0, 0.0)), (16.0, (0.25, 0.0)), (40.0, (0.75, 0.5))]
-            {
-                for character in "Hamburgefonstiv.".chars() {
-                    let glyph = key(&mut fonts, font, character, size, between_pixels, flags);
-                    let ours = rasterizer
-                        .image(&mut fonts, glyph.into())
-                        .expect("Inter draws every letter");
-                    let theirs = cosmic
-                        .get_image_uncached(&mut fonts, glyph)
-                        .expect("Inter draws every letter");
-                    let placed = |image: &SwashImage| {
-                        let placement = image.placement;
-                        (
-                            placement.left,
-                            placement.top,
-                            placement.width,
-                            placement.height,
-                        )
-                    };
-                    assert_eq!(placed(&ours), placed(&theirs), "{character} at {size}");
-                    assert!(ours.data == theirs.data, "{character} at {size} {flags:?}");
-                    assert_eq!(ours.content, theirs.content);
-                }
-            }
-        }
-    }
-
-    /// Where the ink of a row or column of coverage starts and ends, read
-    /// as an edge crossing its first and last pixels.
     fn span(coverage: &[f32]) -> [f32; 2] {
         let first = coverage.iter().position(|&c| c > 0.0).expect("ink");
         let last = coverage.iter().rposition(|&c| c > 0.0).expect("ink");
@@ -360,15 +350,39 @@ mod tests {
     }
 
     #[test]
+    fn coverage_is_one_byte_per_pixel() {
+        let make = |content, data: Vec<u8>| RasterizedGlyph {
+            content,
+            placement: GlyphPlacement::default(),
+            data,
+        };
+        assert_eq!(coverage(make(RasterContent::Mask, vec![7, 200])), [7, 200]);
+        assert_eq!(
+            coverage(make(
+                RasterContent::ColorPremulSrgb,
+                vec![1, 2, 3, 40, 5, 6, 7, 80]
+            )),
+            [40, 80]
+        );
+        assert_eq!(
+            coverage(make(
+                RasterContent::SubpixelMask,
+                vec![30, 60, 90, 255, 255, 255]
+            )),
+            [60, 255]
+        );
+    }
+
+    #[test]
     fn a_dilated_stem_grows_by_the_distance_each_side_and_twice_it_upward() {
-        let (mut fonts, font) = inter();
+        let bytes = inter_bytes();
         let mut rasterizer = GlyphRasterizer::new();
-        let glyph = key(&mut fonts, font, 'I', 40.0, (0.5, 0.5), UNHINTED);
+        let glyph = key(&bytes, 'I', 40.0, (0.5, 0.5), UNHINTED);
         let distance = 0.25;
-        let plain = canvas(&rasterizer.image(&mut fonts, glyph.into()).expect("I"));
+        let plain = canvas(&rasterizer.rasterize(&bytes, 0, &[], glyph).expect("I"));
         let thick = canvas(
             &rasterizer
-                .image(&mut fonts, GlyphKey::new(glyph, distance))
+                .rasterize(&bytes, 0, &[], glyph.with_dilation(distance))
                 .expect("I"),
         );
         let middle_row = MARGIN as usize + 14;
@@ -380,7 +394,6 @@ mod tests {
         let ([left, right], [bottom, top]) = (span(&plain[middle_row]), span(&column(&plain)));
         let ([thick_left, thick_right], [thick_bottom, thick_top]) =
             (span(&thick[middle_row]), span(&column(&thick)));
-        // Coverage is stored in 255 levels, so an edge reads to 1/255 px.
         let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         assert!(near(thick_left, left - distance), "{thick_left} {left}");
         assert!(near(thick_right, right + distance), "{thick_right} {right}");
@@ -388,12 +401,9 @@ mod tests {
         assert!(near(thick_top, top + 2.0 * distance), "{thick_top} {top}");
     }
 
-    /// What Core Graphics added to these glyphs' ink when it smoothed them at
-    /// 40 device pixels per em in black, where it moves outlines 0.2304 px.
-    /// Moving an outline along its normals instead gives an `o` 13.5%.
     #[test]
     fn a_round_or_leaning_glyph_gains_what_core_graphics_gives_it() {
-        let (mut fonts, font) = inter();
+        let bytes = inter_bytes();
         let mut rasterizer = GlyphRasterizer::new();
         for (character, measured) in [
             ('I', 1.1415),
@@ -402,13 +412,11 @@ mod tests {
             ('x', 1.2116),
             ('s', 1.1913),
         ] {
-            let glyph = key(&mut fonts, font, character, 40.0, (0.0, 0.0), UNHINTED);
-            let plain = ink(&rasterizer
-                .image(&mut fonts, glyph.into())
-                .expect("a letter"));
+            let glyph = key(&bytes, character, 40.0, (0.0, 0.0), UNHINTED);
+            let plain = ink(&rasterizer.rasterize(&bytes, 0, &[], glyph).expect("letter"));
             let thick = ink(&rasterizer
-                .image(&mut fonts, GlyphKey::new(glyph, 0.2304))
-                .expect("a letter"));
+                .rasterize(&bytes, 0, &[], glyph.with_dilation(0.2304))
+                .expect("letter"));
             let gain = thick / plain;
             assert!(
                 (gain - measured).abs() < 0.005,
@@ -417,27 +425,22 @@ mod tests {
         }
     }
 
-    /// The thicker shape holds the plain one: an edge that moved the wrong
-    /// way, or two pieces of outline that cancelled where they crossed,
-    /// would leave a pixel far lighter than it was. A curve is filled as a
-    /// run of chords, cut differently once it has moved, which by itself
-    /// takes up to four levels off a pixel of these glyphs; six are allowed.
     #[test]
     fn a_dilated_glyph_covers_all_its_plain_one_does() {
-        let (mut fonts, font) = inter();
+        let bytes = inter_bytes();
         let mut rasterizer = GlyphRasterizer::new();
         let letters = "ABCDEGKMOQRSWXZabcdefghijklmnopqrstuvwxyz0123456789&@%#$?!*+=/{}";
         let mut worst = (0.0, String::new());
-        for flags in [CacheKeyFlags::empty(), UNHINTED, CacheKeyFlags::FAKE_ITALIC] {
+        for flags in [GlyphKeyFlags::EMPTY, UNHINTED, GlyphKeyFlags::FAKE_ITALIC] {
             for (size, distance) in [(13.0, 0.075), (13.0, 0.2), (26.0, 0.297), (40.0, 0.297)] {
                 for character in letters.chars() {
-                    let glyph = key(&mut fonts, font, character, size, (0.0, 0.0), flags);
+                    let glyph = key(&bytes, character, size, (0.0, 0.0), flags);
                     let plain =
-                        canvas(&rasterizer.image(&mut fonts, glyph.into()).expect("a glyph"));
+                        canvas(&rasterizer.rasterize(&bytes, 0, &[], glyph).expect("glyph"));
                     let thick = canvas(
                         &rasterizer
-                            .image(&mut fonts, GlyphKey::new(glyph, distance))
-                            .expect("a glyph"),
+                            .rasterize(&bytes, 0, &[], glyph.with_dilation(distance))
+                            .expect("glyph"),
                     );
                     for (row, (plain, thick)) in plain.iter().zip(&thick).enumerate() {
                         for (column, (plain, thick)) in plain.iter().zip(thick).enumerate() {

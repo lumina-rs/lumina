@@ -143,104 +143,133 @@ impl EditTextLayout {
     /// into logical ones. `selection` is the drawn selection, as
     /// [`selection`](Self::selection) describes it.
     pub(crate) fn from_buffer(
-        buffer: &cosmic_text::Buffer,
+        buffer: &crate::text::TextBuffer,
         origin: [f32; 2],
         inv_scale: f32,
         selection: Option<(usize, usize)>,
     ) -> Self {
-        let mut text = String::new();
-        let mut lines = Vec::with_capacity(buffer.lines.len());
-        for line in &buffer.lines {
-            let prefix = crate::text::bidi::line_prefix_bytes(line);
-            let start = text.len();
-            text.push_str(&line.text()[prefix..]);
-            let content = start..text.len();
-            text.push_str(crate::text::bidi::line_raw_ending_str(line));
-            lines.push((content, text.len(), prefix));
+        let text = buffer.text.clone();
+        let mut runs = Vec::new();
+        let mut row = 0usize;
+
+        for line in buffer.layout.lines() {
+            let line_range = line.text_range();
+            let raw_slice = text.get(line_range.clone()).unwrap_or("");
+            let (content_end, line_break) = split_trailing_hard_break(raw_slice, line_range.start);
+            let metrics = line.metrics();
+            let is_soft_hanging = line.break_reason() == parley::BreakReason::Regular
+                && metrics.hanging_advance > 0.0;
+            let drawn_end = if is_soft_hanging {
+                let content_slice = text.get(line_range.start..content_end).unwrap_or("");
+                line_range.start + content_slice.trim_end_matches(char::is_whitespace).len()
+            } else {
+                content_end
+            };
+
+            let mut cluster_spans: Vec<ClusterSpan> = Vec::new();
+            let mut pen_x = metrics.inline_min_coord + metrics.offset;
+            for run in line.runs() {
+                let rtl = run.is_rtl();
+                for cluster in run.visual_clusters() {
+                    let adv = cluster.advance();
+                    let range = cluster.text_range();
+                    let x_min = pen_x;
+                    let x_max = pen_x + adv;
+                    pen_x = x_max;
+                    if cluster.is_hard_line_break() || range.is_empty() || range.start >= drawn_end
+                    {
+                        continue;
+                    }
+                    let clamped_end = range.end.min(drawn_end);
+                    if clamped_end > range.start {
+                        cluster_spans.push(ClusterSpan {
+                            start: range.start,
+                            end: clamped_end,
+                            left: origin[0] + x_min * inv_scale,
+                            right: origin[0] + x_max * inv_scale,
+                            rtl,
+                        });
+                    }
+                }
+            }
+
+            let empty_x = crate::text::bidi::empty_line_cursor_x(
+                &line,
+                &buffer.layout,
+                buffer.align,
+                buffer.max_width_phys,
+                inv_scale,
+            );
+            let row_layout = RowLayout {
+                row,
+                line_rtl: buffer.layout.is_rtl(),
+                line_top: origin[1] + metrics.block_min_coord * inv_scale,
+                line_height: metrics.line_height * inv_scale,
+                empty_x: origin[0] + empty_x,
+                clusters: &cluster_spans,
+            };
+            row_layout.push_runs(&mut runs, &text, line_range.start..content_end, line_break);
+            row += 1;
         }
 
-        let layout: Vec<cosmic_text::LayoutRun<'_>> = buffer.layout_runs().collect();
-        let mut runs = Vec::new();
-        let mut row = 0;
-        for line_rows in layout.chunk_by(|a, b| a.line_i == b.line_i) {
-            let Some(first_run) = line_rows.first() else {
-                continue;
-            };
-            let Some((content, line_end, prefix)) = lines.get(first_run.line_i) else {
-                continue;
-            };
-            let prefix = *prefix;
-            let empty_x =
-                crate::text::bidi::empty_line_cursor_x(buffer, first_run.line_i, inv_scale);
-            let line = LineText {
-                text: &text[content.clone()],
-                start: content.start,
-            };
-            // A row starts at its first glyph; the first row at the line's
-            // start. The space a wrap swallows is in no row's glyphs, and
-            // belongs to the row it ends.
-            let starts: Vec<usize> = line_rows
-                .iter()
-                .enumerate()
-                .map(|(k, r)| match k {
-                    0 => 0,
-                    _ => r
-                        .glyphs
-                        .iter()
-                        .filter(|g| prefix == 0 || g.end > prefix)
-                        .map(|g| g.start.saturating_sub(prefix))
-                        .min()
-                        .unwrap_or(line.text.len()),
-                })
-                .collect();
-            let mut previous_end = 0;
-            for (k, (layout_run, &row_start)) in line_rows.iter().zip(&starts).enumerate() {
-                let start = row_start.max(previous_end);
-                let end = starts
-                    .get(k + 1)
-                    .copied()
-                    .unwrap_or(line.text.len())
-                    .max(start);
-                previous_end = end;
-                let line_break = (k + 1 == line_rows.len() && *line_end > content.end)
-                    .then_some(content.end..*line_end);
-                let row_layout = RowLayout {
-                    row,
-                    run: layout_run,
-                    origin,
-                    inv_scale,
-                    prefix,
-                    empty_x,
-                };
-                row_layout.push_runs(&mut runs, &line, start..end, line_break);
-                row += 1;
-            }
+        if runs.is_empty() {
+            let line_height = buffer.line_height();
+            runs.push(EditTextRun {
+                row: 0,
+                rtl: buffer.layout.is_rtl(),
+                bounds: Rect::new(origin[0], origin[1], 0.0, line_height),
+                bytes: 0..0,
+                chars: Vec::new(),
+                ends_in_break: false,
+            });
         }
 
         Self {
-            text,
+            text: text.to_string(),
             runs,
             selection,
         }
     }
 }
 
-/// A line's text and where it starts in the whole text.
+/// Splits a trailing hard line break (`\r\n`, `\n`, `\r`, `\u{2028}`, `\u{2029}`)
+/// off `raw_slice`, matching `parley`'s hard line-break set, returning
+/// `(content_end_byte, Option<break_byte_range>)` in whole-text byte offsets.
 #[cfg(feature = "text")]
-struct LineText<'a> {
-    text: &'a str,
+fn split_trailing_hard_break(raw_slice: &str, line_start: usize) -> (usize, Option<Range<usize>>) {
+    let line_end = line_start + raw_slice.len();
+    if raw_slice.ends_with("\r\n") {
+        let content_end = line_end - 2;
+        return (content_end, Some(content_end..line_end));
+    }
+    if let Some(last) = raw_slice.chars().next_back()
+        && matches!(last, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+    {
+        let content_end = line_end - last.len_utf8();
+        return (content_end, Some(content_end..line_end));
+    }
+    (line_end, None)
+}
+
+/// One drawn cluster on a visual row in window space.
+#[cfg(feature = "text")]
+struct ClusterSpan {
     start: usize,
+    end: usize,
+    left: f32,
+    right: f32,
+    rtl: bool,
 }
 
 /// One visual row being read into runs.
 #[cfg(feature = "text")]
-struct RowLayout<'a, 'b> {
+struct RowLayout<'a> {
     row: usize,
-    run: &'a cosmic_text::LayoutRun<'b>,
-    origin: [f32; 2],
-    inv_scale: f32,
-    prefix: usize,
+    line_rtl: bool,
+    line_top: f32,
+    line_height: f32,
     empty_x: f32,
+    clusters: &'a [ClusterSpan],
 }
 
 /// A character placed on its row: its bytes in the whole text, its extent in
@@ -255,32 +284,32 @@ struct Placed {
 }
 
 #[cfg(feature = "text")]
-impl RowLayout<'_, '_> {
-    /// Splits the row's bytes `bytes` (line-relative) into characters, places
-    /// each, and pushes one run per stretch of one direction.
+impl RowLayout<'_> {
+    /// Splits the row's bytes `bytes` (whole-text offsets) into characters,
+    /// places each, and pushes one run per stretch of one direction.
     fn push_runs(
         &self,
         runs: &mut Vec<EditTextRun>,
-        line: &LineText<'_>,
+        full_text: &str,
         bytes: Range<usize>,
         line_break: Option<Range<usize>>,
     ) {
         use unicode_segmentation::UnicodeSegmentation;
 
         let mut placed: Vec<Placed> = Vec::new();
-        let Some(row_text) = line.text.get(bytes.clone()) else {
+        let Some(row_text) = full_text.get(bytes.clone()) else {
             return;
         };
         for (offset, grapheme) in row_text.grapheme_indices(true) {
             let start = bytes.start + offset;
             let end = start + grapheme.len();
-            let extent = self.extent(line.text, start..end);
+            let extent = self.extent(full_text, start..end);
             let (left, right, rtl) = extent.unwrap_or_else(|| {
                 let edge = self.trailing_edge(placed.last());
-                (edge, edge, placed.last().map_or(self.run.rtl, |p| p.rtl))
+                (edge, edge, placed.last().map_or(self.line_rtl, |p| p.rtl))
             });
             placed.push(Placed {
-                bytes: line.start + start..line.start + end,
+                bytes: start..end,
                 left,
                 right,
                 rtl,
@@ -289,7 +318,7 @@ impl RowLayout<'_, '_> {
         }
         if let Some(line_break) = line_break.clone() {
             let edge = self.trailing_edge(placed.last());
-            let rtl = placed.last().map_or(self.run.rtl, |p| p.rtl);
+            let rtl = placed.last().map_or(self.line_rtl, |p| p.rtl);
             placed.push(Placed {
                 bytes: line_break,
                 left: edge,
@@ -299,14 +328,14 @@ impl RowLayout<'_, '_> {
             });
         }
 
-        let top = self.origin[1] + self.run.line_top * self.inv_scale;
-        let height = self.run.line_height * self.inv_scale;
+        let top = self.line_top;
+        let height = self.line_height;
         if placed.is_empty() {
-            let at = line.start + bytes.start;
+            let at = bytes.start;
             let edge = self.trailing_edge(None);
             runs.push(EditTextRun {
                 row: self.row,
-                rtl: self.run.rtl,
+                rtl: self.line_rtl,
                 bounds: Rect::new(edge, top, 0.0, height),
                 bytes: at..at,
                 chars: Vec::new(),
@@ -342,54 +371,47 @@ impl RowLayout<'_, '_> {
         }
     }
 
-    /// The extent of the character at `bytes` (line-relative) in window
+    /// The extent of the character at `bytes` (whole-text offsets) in window
     /// space, and its direction; `None` if no glyph draws it.
     ///
-    /// A glyph that draws several characters — a ligature — is shared among
-    /// them evenly, in reading order; a character drawn by several glyphs
+    /// A cluster that draws several characters — a ligature — is shared among
+    /// them evenly, in reading order; a character drawn by several clusters
     /// spans them all.
-    fn extent(&self, line_text: &str, bytes: Range<usize>) -> Option<(f32, f32, bool)> {
+    fn extent(&self, full_text: &str, bytes: Range<usize>) -> Option<(f32, f32, bool)> {
         use unicode_segmentation::UnicodeSegmentation;
 
         let mut extent: Option<(f32, f32, bool)> = None;
-        for glyph in self.run.glyphs {
-            if self.prefix > 0 && glyph.end <= self.prefix {
+        for c in self.clusters {
+            if c.start >= bytes.end || c.end <= bytes.start || c.start >= c.end {
                 continue;
             }
-            let g_start = glyph.start.saturating_sub(self.prefix);
-            let g_end = glyph.end.saturating_sub(self.prefix);
-            if g_start >= bytes.end || g_end <= bytes.start || g_start >= g_end {
-                continue;
-            }
-            let Some(cluster) = line_text.get(g_start..g_end) else {
+            let Some(cluster) = full_text.get(c.start..c.end) else {
                 continue;
             };
             let starts: Vec<usize> = cluster
                 .grapheme_indices(true)
-                .map(|(i, _)| g_start + i)
+                .map(|(i, _)| c.start + i)
                 .collect();
             let shares = starts.len().max(1) as f32;
             let first = starts
                 .iter()
-                .filter(|&&s| s < bytes.start.max(g_start))
+                .filter(|&&s| s < bytes.start.max(c.start))
                 .count();
             let last = starts
                 .iter()
-                .filter(|&&s| s < bytes.end.min(g_end))
+                .filter(|&&s| s < bytes.end.min(c.end))
                 .count()
                 .max(first + 1);
-            let x = self.origin[0] + glyph.x * self.inv_scale;
-            let w = glyph.w * self.inv_scale;
+            let w = c.right - c.left;
             let (near, far) = (first as f32 / shares * w, last as f32 / shares * w);
-            let rtl = glyph.level.is_rtl();
-            let (left, right) = if rtl {
-                (x + w - far, x + w - near)
+            let (left, right) = if c.rtl {
+                (c.left + w - far, c.left + w - near)
             } else {
-                (x + near, x + far)
+                (c.left + near, c.left + far)
             };
             extent = Some(match extent {
                 Some((l, r, d)) => (l.min(left), r.max(right), d),
-                None => (left, right, rtl),
+                None => (left, right, c.rtl),
             });
         }
         extent
@@ -402,29 +424,16 @@ impl RowLayout<'_, '_> {
             Some(p) if p.rtl => p.left,
             Some(p) => p.right,
             None => {
-                let glyph_edges = self
-                    .run
-                    .glyphs
+                let cluster_edges = self
+                    .clusters
                     .iter()
-                    .filter(|g| self.prefix == 0 || g.end > self.prefix)
-                    .map(|g| {
-                        let x = self.origin[0] + g.x * self.inv_scale;
-                        if self.run.rtl {
-                            x + g.w * self.inv_scale
-                        } else {
-                            x
-                        }
-                    });
-                let edge = if self.run.rtl {
-                    glyph_edges.fold(f32::NEG_INFINITY, f32::max)
+                    .map(|c| if self.line_rtl { c.right } else { c.left });
+                let edge = if self.line_rtl {
+                    cluster_edges.fold(f32::NEG_INFINITY, f32::max)
                 } else {
-                    glyph_edges.fold(f32::INFINITY, f32::min)
+                    cluster_edges.fold(f32::INFINITY, f32::min)
                 };
-                if edge.is_finite() {
-                    edge
-                } else {
-                    self.origin[0] + self.empty_x
-                }
+                if edge.is_finite() { edge } else { self.empty_x }
             }
         }
     }
@@ -445,7 +454,7 @@ mod tests {
         renderer: &mut TextRenderer,
         text: &str,
         width: f32,
-    ) -> (EditTextLayout, cosmic_text::Buffer) {
+    ) -> (EditTextLayout, crate::text::TextBuffer) {
         let buffer = renderer.create_buffer_with_width(text, FONT_SIZE, LINE_HEIGHT, width);
         let layout =
             EditTextLayout::from_buffer(&buffer, ORIGIN, 1.0 / renderer.scale_factor(), None);

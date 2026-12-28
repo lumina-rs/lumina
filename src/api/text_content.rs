@@ -228,6 +228,186 @@ pub(crate) fn merge_font_features<'a>(
     }
 }
 
+// =============================================================================
+// Variable Font Variations
+// =============================================================================
+
+/// An OpenType variable-font axis tag — a 4-byte ASCII identifier.
+///
+/// Standard registered axes include `b"wght"` (weight), `b"opsz"` (optical
+/// size), `b"wdth"` (width), `b"slnt"` (slant), and `b"ital"` (italic),
+/// alongside custom uppercase tags such as `b"GRAD"` (grade).
+pub type VariationTag = [u8; 4];
+
+/// A single OpenType variable-font axis setting.
+#[derive(Debug, Clone, Copy)]
+pub struct FontVariation {
+    /// The 4-byte OpenType axis tag (e.g. `*b"wght"`, `*b"opsz"`, `*b"GRAD"`).
+    pub tag: VariationTag,
+    /// The axis value in user-space design coordinates.
+    pub value: f32,
+}
+
+impl FontVariation {
+    /// Creates a new variation axis setting.
+    #[inline]
+    pub const fn new(tag: VariationTag, value: f32) -> Self {
+        Self { tag, value }
+    }
+
+    #[inline]
+    fn canonical_value_bits(self) -> u32 {
+        if self.value == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            self.value.to_bits()
+        }
+    }
+}
+
+impl PartialEq for FontVariation {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.canonical_value_bits() == other.canonical_value_bits()
+    }
+}
+
+impl Eq for FontVariation {}
+
+impl Hash for FontVariation {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.tag.hash(state);
+        self.canonical_value_bits().hash(state);
+    }
+}
+
+/// OpenType variable-font axis settings.
+///
+/// Controls continuous variation axes (`wght`, `opsz`, `wdth`, `slnt`, `GRAD`,
+/// or custom 4-byte tags) during text shaping and glyph rasterization.
+///
+/// By default (when no explicit `opsz` setting is present), Lumina applies
+/// automatic optical sizing (`opsz = font_size`) to variable fonts that define
+/// an `opsz` axis. Setting [`optical_size`](Self::optical_size) explicitly
+/// overrides that automatic value.
+///
+/// # Example
+///
+/// ```rust
+/// use lumina::FontVariations;
+///
+/// let variations = FontVariations::new()
+///     .weight(550.0)
+///     .optical_size(14.0)
+///     .grade(-25.0);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct FontVariations {
+    variations: Vec<FontVariation>,
+}
+
+impl FontVariations {
+    /// Creates an empty variation set (uses font defaults + automatic `opsz`).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets an axis tag to a specific design-space value.
+    ///
+    /// Non-finite values are ignored. If the same tag is set more than once,
+    /// the last setting wins during shaping.
+    #[inline]
+    pub fn set(mut self, tag: &[u8; 4], value: f32) -> Self {
+        if value.is_finite() {
+            if let Some(existing) = self.variations.iter_mut().find(|v| &v.tag == tag) {
+                existing.value = value;
+            } else {
+                self.variations.push(FontVariation { tag: *tag, value });
+            }
+        }
+        self
+    }
+
+    /// Sets the weight axis (`wght`, typically `100.0..=900.0`).
+    #[inline]
+    pub fn weight(self, weight: f32) -> Self {
+        self.set(b"wght", weight)
+    }
+
+    /// Sets the optical size axis (`opsz`, in points / logical pixels).
+    ///
+    /// Overrides Lumina's automatic optical sizing (`opsz = font_size`).
+    #[inline]
+    pub fn optical_size(self, opsz: f32) -> Self {
+        self.set(b"opsz", opsz)
+    }
+
+    /// Sets the width axis (`wdth`, typically percentage around `100.0`).
+    #[inline]
+    pub fn width(self, width: f32) -> Self {
+        self.set(b"wdth", width)
+    }
+
+    /// Sets the slant axis (`slnt`, degrees).
+    #[inline]
+    pub fn slant(self, slant: f32) -> Self {
+        self.set(b"slnt", slant)
+    }
+
+    /// Sets the grade axis (`GRAD`).
+    #[inline]
+    pub fn grade(self, grade: f32) -> Self {
+        self.set(b"GRAD", grade)
+    }
+
+    /// Returns the axis settings as a slice.
+    #[inline]
+    pub fn as_slice(&self) -> &[FontVariation] {
+        &self.variations
+    }
+
+    /// Returns `true` if no explicit axis settings are present.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.variations.is_empty()
+    }
+
+    /// Returns `true` if an explicit setting for `tag` is present.
+    #[inline]
+    pub fn contains_tag(&self, tag: &[u8; 4]) -> bool {
+        self.variations.iter().any(|v| &v.tag == tag)
+    }
+
+    /// Merges `overrides` on top of `self` tag-by-tag.
+    pub fn merged_with(&self, overrides: &FontVariations) -> FontVariations {
+        let mut merged = self.variations.clone();
+        for &var in &overrides.variations {
+            if let Some(existing) = merged.iter_mut().find(|v| v.tag == var.tag) {
+                existing.value = var.value;
+            } else {
+                merged.push(var);
+            }
+        }
+        FontVariations { variations: merged }
+    }
+}
+
+/// Resolves an inherited + local pair of optional [`FontVariations`] without
+/// allocating unless both sides specify non-empty variations.
+#[cfg(feature = "text")]
+pub(crate) fn merge_font_variations<'a>(
+    base: Option<&'a FontVariations>,
+    overrides: Option<&'a FontVariations>,
+) -> Option<std::borrow::Cow<'a, FontVariations>> {
+    let base = base.filter(|v| !v.is_empty());
+    let overrides = overrides.filter(|v| !v.is_empty());
+    match (base, overrides) {
+        (None, None) => None,
+        (Some(b), None) => Some(std::borrow::Cow::Borrowed(b)),
+        (None, Some(o)) => Some(std::borrow::Cow::Borrowed(o)),
+        (Some(b), Some(o)) => Some(std::borrow::Cow::Owned(b.merged_with(o))),
+    }
+}
+
 #[cfg(feature = "serde")]
 mod font_features_serde {
     use std::collections::BTreeMap;
@@ -592,6 +772,8 @@ pub struct SpanStyle {
     pub letter_spacing: Option<f32>,
     /// Override OpenType font features.
     pub font_features: Option<FontFeatures>,
+    /// Override OpenType variable-font axis settings.
+    pub font_variations: Option<FontVariations>,
     /// Underline decoration.
     pub underline: bool,
     /// Optional underline color override (`None` inherits the span's text color).
@@ -682,6 +864,13 @@ impl SpanStyle {
         self
     }
 
+    /// Sets OpenType variable-font axis settings for this span.
+    #[inline]
+    pub fn font_variations(mut self, variations: FontVariations) -> Self {
+        self.font_variations = Some(variations);
+        self
+    }
+
     /// Enables underline decoration.
     #[inline]
     pub fn underline(mut self) -> Self {
@@ -722,6 +911,7 @@ impl SpanStyle {
             || self.font_family.is_some()
             || self.letter_spacing.is_some()
             || self.font_features.is_some()
+            || self.font_variations.is_some()
             || self.underline
             || self.underline_color.is_some()
             || self.strikethrough
@@ -762,6 +952,9 @@ impl SpanStyle {
         if other.font_features.is_some() {
             self.font_features = other.font_features.clone();
         }
+        if other.font_variations.is_some() {
+            self.font_variations = other.font_variations.clone();
+        }
         if other.underline {
             self.underline = true;
         }
@@ -786,6 +979,7 @@ impl SpanStyle {
         self.font_family.hash(hasher);
         self.letter_spacing.map(f32::to_bits).hash(hasher);
         self.font_features.hash(hasher);
+        self.font_variations.hash(hasher);
         self.underline.hash(hasher);
         hash_opt_color(self.underline_color, hasher);
         self.strikethrough.hash(hasher);
@@ -1387,8 +1581,9 @@ pub struct TextContent {
     pub vibrant: Option<VibrantTextConfig>,
     /// Font family name (e.g. "Inter", "Segoe UI", "DejaVu Sans").
     ///
-    /// When `None`, the system default font is used. The font name is passed
-    /// to cosmic-text's fontdb which handles fallback if the font is not found.
+    /// When `None`, the system default font is used. The font name is resolved
+    /// against Lumina's font collection, which falls back to sans-serif if the
+    /// font is not found.
     pub font_family: Option<String>,
     /// Letter spacing (tracking) in logical pixels, resolved from the tier
     /// and overrides.
@@ -1399,21 +1594,24 @@ pub struct TextContent {
     /// Font weight, resolved from the tier and overrides (None = Normal/400).
     ///
     /// Requires the font to have the requested weight variant available;
-    /// cosmic-text falls back to the closest available weight.
+    /// the shaping engine falls back to the closest available weight or
+    /// variable-font axis.
     pub weight: Option<FontWeight>,
     /// Font style (None = Normal/upright).
     ///
-    /// When set to `Italic`, cosmic-text resolves the actual italic typeface
-    /// from the font family (with designer-crafted italic letterforms).
+    /// When set to `Italic`, the shaping engine resolves the actual italic
+    /// typeface from the font family (with designer-crafted italic letterforms).
     /// When set to `Oblique`, it uses an oblique/slanted variant.
     /// Falls back to the closest available style.
     pub style: Option<FontStyle>,
     /// OpenType font features (ligatures, small caps, stylistic sets, etc.).
     ///
-    /// When set, these features are passed to the shaping engine (HarfBuzz)
+    /// When set, these features are passed to the shaping engine (HarfRust)
     /// during text layout. The font must support the requested features for
     /// them to have any visible effect.
     pub font_features: Option<FontFeatures>,
+    /// OpenType variable-font axis settings (`wght`, `opsz`, `wdth`, `GRAD`, etc.).
+    pub font_variations: Option<FontVariations>,
     /// Editing decorations (caret, selection) for this text.
     ///
     /// When present, the compositor emits caret and selection quads
@@ -1594,6 +1792,7 @@ impl Default for TextContent {
             weight: Some(body.weight),
             style: None,
             font_features: None,
+            font_variations: None,
             edit_info: None,
             scalable: false,
         }
@@ -2025,7 +2224,7 @@ impl TextContent {
     /// Sets the font weight.
     ///
     /// The font must have the requested weight variant available. If not,
-    /// cosmic-text falls back to the closest available weight.
+    /// the font matcher falls back to the closest available weight.
     #[inline]
     pub fn weight(mut self, weight: FontWeight) -> Self {
         self.set_weight(weight);
@@ -2056,6 +2255,13 @@ impl TextContent {
     #[inline]
     pub fn font_features(mut self, features: FontFeatures) -> Self {
         self.font_features = Some(features);
+        self
+    }
+
+    /// Sets OpenType variable-font axis settings (`wght`, `opsz`, `wdth`, `GRAD`, etc.).
+    #[inline]
+    pub fn font_variations(mut self, variations: FontVariations) -> Self {
+        self.font_variations = Some(variations);
         self
     }
 

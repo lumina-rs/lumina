@@ -1302,7 +1302,7 @@ mod tests {
 
     #[test]
     fn subtree_scale_width_stays_at_base_for_wrapping() {
-        // Width must stay at base (not scaled by accumulated_scale) so cosmic-text
+        // Width must stay at base (not scaled by accumulated_scale) so shaping
         // wrapping matches font_size. Compare with and without subtree_scale.
         let make_child = || {
             View::new()

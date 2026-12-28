@@ -1223,7 +1223,7 @@ impl RichTextEditorApp {
                     max_width,
                 );
             if self.state.is_scrollable() {
-                let visual_lines = buffer.layout_runs().count().max(1);
+                let visual_lines = buffer.line_count().max(1);
                 self.state.content_height = visual_lines as f32 * 24.0;
                 let max_scroll = (self.state.content_height - TEXT_AREA_HEIGHT).max(0.0);
                 self.state.scroll_offset = self.state.scroll_offset.clamp(0.0, max_scroll);
@@ -1425,7 +1425,7 @@ impl RichTextEditorApp {
 
                     // Count wrapped visual lines rather than logical paragraphs so
                     // the scroll range and scrollbar thumb match rendered height.
-                    let visual_lines = buffer.layout_runs().count().max(1);
+                    let visual_lines = buffer.line_count().max(1);
                     self.state.content_height = visual_lines as f32 * 24.0;
                     let max_scroll = (self.state.content_height - TEXT_AREA_HEIGHT).max(0.0);
                     self.state.scroll_offset = self.state.scroll_offset.clamp(0.0, max_scroll);

@@ -152,6 +152,7 @@ impl Compositor {
                     font_weight: p.font_weight,
                     font_style: p.font_style,
                     font_features: p.font_features.clone(),
+                    font_variations: p.font_variations.clone(),
                     text_scale: p.text_scale,
                     rotation: p.rotation,
                     overflow: p.overflow,

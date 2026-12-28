@@ -1,10 +1,7 @@
 //! Every font size and line height an app can pass shapes, measures and
-//! draws.
-//!
-//! cosmic-text asserts that a line height is not zero, and never returns from
-//! laying out lines of a height below zero. Each scene here therefore runs on
-//! a thread of its own under a deadline, so a size that reaches cosmic-text
-//! as it was given fails its test in seconds instead of holding the suite.
+//! draws without panicking or hanging. Each scene runs on a thread of its own
+//! under a deadline so pathological inputs fail fast instead of holding the
+//! suite.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -129,7 +126,7 @@ fn a_run_with_neither_a_size_nor_a_line_height_measures_as_nothing() {
     }
 }
 
-/// The size cosmic-text is given is in device pixels, so a size the scale
+/// The size shaping receives is in device pixels, so a size the scale
 /// factor multiplies down to zero has to be caught after it has.
 #[test]
 fn a_size_that_is_nothing_in_device_pixels_shapes() {
@@ -144,11 +141,10 @@ fn every_route_into_shaping_takes_a_size_no_text_has() {
     for size in NO_SIZE {
         within_deadline(&format!("every route at {size}"), move || {
             let mut renderer = TextRenderer::new();
-            let spans = [
-                ("Hello ", cosmic_text::Attrs::new()),
-                ("world", cosmic_text::Attrs::new()),
-            ];
-            let rich = renderer.create_buffer_rich(spans, size, size);
+            let rich_text = lumina::api::RichText::new()
+                .push(lumina::api::TextSpan::new("Hello "))
+                .push(lumina::api::TextSpan::new("world"));
+            let rich = renderer.create_buffer_rich(&rich_text, size, size);
             let (ellipsized, _) =
                 renderer.create_buffer_with_middle_truncation("Hello wide world", size, size, 40.0);
             let (preedit, _, _) =

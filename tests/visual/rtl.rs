@@ -291,7 +291,7 @@ fn render_tree_with_text(width: u32, height: u32, root: View) -> Frame {
             .compositor_mut()
             .text_renderer_mut()
             .expect("text renderer");
-        text_renderer.font_system_mut().db_mut().load_system_fonts();
+        text_renderer.load_system_fonts();
         tree.compute_layout_with_text(width as f32, height as f32, text_renderer)
             .expect("layout");
     }

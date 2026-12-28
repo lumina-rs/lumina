@@ -197,6 +197,7 @@ impl Compositor {
                 font_weight: item.font_weight,
                 font_style: item.font_style,
                 font_features: item.font_features,
+                font_variations: item.font_variations,
                 text_scale: item.text_scale,
                 rotation: item.rotation,
                 overflow: item.overflow,
@@ -264,8 +265,8 @@ impl Compositor {
     /// shaped-text caches and rendered-pixel caches holding pre-load output
     /// are invalidated here.
     ///
-    /// Returns `Ok(true)` if the font was loaded, `Ok(false)` if fontdb
-    /// rejected the data (malformed or unsupported format), and
+    /// Returns `Ok(true)` if the font was loaded, `Ok(false)` if the font
+    /// loader rejected the data (malformed or unsupported format), and
     /// `Err(CompositorError::TextNotEnabled)` when built without
     /// `CompositorBuilder::with_text()`.
     ///

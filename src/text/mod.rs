@@ -1,4 +1,4 @@
-//! Text rendering with cosmic-text.
+//! Text rendering with Parley, HarfRust, and Fontique.
 //!
 //! This module handles:
 //! - Font loading and fallback
@@ -110,7 +110,10 @@ const SCREEN_GLYPHS: usize = (1920 / 7) * (1080 / 16);
 mod sdf_generator;
 
 // Re-exports
-pub use atlas::{AtlasError, AtlasGlyph, AtlasStats, GlyphAtlas, GlyphKey, GlyphLocation};
+pub use atlas::{
+    AtlasError, AtlasGlyph, AtlasStats, FontId, GlyphAtlas, GlyphKey, GlyphLocation, GlyphPlacement,
+};
+pub(crate) use bidi::PhysicalAlign;
 pub use clipboard::{EditableText, TextClipboard};
 pub use color_atlas::ColorGlyphAtlas;
 pub use commands::{DeleteText, EditCommand, InsertText, ReplaceSelection};
@@ -127,8 +130,8 @@ pub use instance_cache::TextInstanceCacheStats;
 pub use raster_placement::{MAX_PEN_PX, MAX_RASTER_PX_PER_EM};
 pub(crate) use renderer::Ellipsize;
 pub use renderer::{
-    BufferCacheStats, CursorAffinity, TextCursor, TextPrepareOptions, TextRenderer, TextRun,
-    TextSelection,
+    BufferCacheStats, CursorAffinity, ShapedGlyphInfo, TextBuffer, TextCursor, TextPrepareOptions,
+    TextRenderer, TextRun, TextSelection,
 };
 pub use rope::{EditDelta, RopeChunks, RopeSnapshot, TextPosition, TextRope, TextSummary};
 pub use selection::{

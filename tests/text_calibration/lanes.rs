@@ -214,11 +214,7 @@ impl Renderer for Lane {
                 .text_renderer_mut()
                 .ok_or_else(|| failed("headless context", "no text renderer"))?;
             let known = |renderer: &lumina::text::TextRenderer| {
-                renderer.font_system().db().faces().any(|face| {
-                    face.families
-                        .iter()
-                        .any(|(name, _)| *name == specimen.face.family)
-                })
+                renderer.has_font_family(&specimen.face.family)
             };
             if known(renderer) {
                 continue;

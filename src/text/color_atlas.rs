@@ -23,10 +23,9 @@
 //! on upload so the stored sRGB bytes decode to exact **linear premultiplied**
 //! values `r_lin * a`. Opaque pixels (`a == 255`) pass through verbatim.
 
-use cosmic_text::{CacheKey, Placement};
-
 use super::atlas::{
-    AtlasError, AtlasGlyph, AtlasStats, Bearing, atlas_extent, clear_rect, clear_rows, grow_texture,
+    AtlasError, AtlasGlyph, AtlasStats, Bearing, GlyphKey, GlyphPlacement, atlas_extent,
+    clear_rect, clear_rows, grow_texture,
 };
 use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
 
@@ -122,7 +121,7 @@ pub struct ColorGlyphAtlas {
     device: wgpu::Device,
     /// Backing GPU texture and view, created lazily on the first non-empty insert.
     texture: Option<(wgpu::Texture, wgpu::TextureView)>,
-    packer: ShelfPacker<CacheKey, Bearing>,
+    packer: ShelfPacker<GlyphKey, Bearing>,
 }
 
 impl ColorGlyphAtlas {
@@ -229,15 +228,17 @@ impl ColorGlyphAtlas {
     }
 
     /// Looks up a cached color glyph, keeping it resident for the current frame.
-    pub fn get(&mut self, key: &CacheKey) -> Option<AtlasGlyph> {
+    pub fn get(&mut self, key: &GlyphKey) -> Option<AtlasGlyph> {
+        let key = key.undilated();
         self.packer
-            .get(key)
+            .get(&key)
             .map(|(location, &bearing)| AtlasGlyph::new(location, bearing))
     }
 
     /// Whether the atlas refused `key` before and still has no room for it.
-    pub fn refuses(&mut self, key: &CacheKey) -> bool {
-        self.packer.refuses(key)
+    pub fn refuses(&mut self, key: &GlyphKey) -> bool {
+        let key = key.undilated();
+        self.packer.refuses(&key)
     }
 
     /// Keeps the color glyphs on `rows` resident for the current frame.
@@ -263,14 +264,15 @@ impl ColorGlyphAtlas {
     pub fn insert(
         &mut self,
         queue: &wgpu::Queue,
-        key: CacheKey,
-        placement: Placement,
+        key: GlyphKey,
+        placement: GlyphPlacement,
         data: &[u8],
     ) -> Result<AtlasGlyph, AtlasError> {
+        let key = key.undilated();
         if let Some(glyph) = self.get(&key) {
             return Ok(glyph);
         }
-        let Placement {
+        let GlyphPlacement {
             left,
             top,
             width,

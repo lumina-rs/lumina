@@ -9,7 +9,7 @@
 //! The renderer therefore places raster glyphs from a snapped origin: whole
 //! physical pixels vertically (no vertical subpixel positioning, as in every
 //! browser and OS text stack) and quarter physical pixels horizontally, the
-//! resolution of cosmic-text's horizontal subpixel bins. The fractional
+//! resolution of the rasterizer's horizontal subpixel bins. The fractional
 //! quarter is not lost — it selects a raster shifted by that amount — so
 //! text keeps its horizontal rhythm while every quad edge lands on a pixel.
 

@@ -45,8 +45,12 @@ fn main() {
     let arc_clone = bench(10_000, || black_box(Arc::clone(&arc_data)));
     let vec_clone = bench(500, || black_box(inter_ttf.clone()));
     let parse_ref = bench(10_000, || {
-        let f = swash::FontRef::from_index(&inter_ttf, 0).expect("font");
-        black_box(f.metrics(&[]));
+        use skrifa::MetadataProvider;
+        let f = skrifa::FontRef::from_index(&inter_ttf, 0).expect("font");
+        black_box(f.metrics(
+            skrifa::instance::Size::unscaled(),
+            skrifa::instance::LocationRef::default(),
+        ));
     });
     println!(
         "── face resolution ({:.2} MB Inter Regular) ──",
@@ -61,7 +65,7 @@ fn main() {
         vec_clone.as_secs_f64() * 1e6
     );
     println!(
-        "  swash::FontRef parse   {:.3} µs\n",
+        "  skrifa::FontRef parse  {:.3} µs\n",
         parse_ref.as_secs_f64() * 1e6
     );
 
@@ -193,27 +197,32 @@ fn main() {
     }
 }
 
-fn ascii_glyph_ids(ttf: &[u8], index: usize) -> Vec<u16> {
-    let font = swash::FontRef::from_index(ttf, index).expect("font");
+fn ascii_glyph_ids(ttf: &[u8], index: u32) -> Vec<u16> {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::from_index(ttf, index).expect("font");
     let charmap = font.charmap();
     let mut ids = Vec::new();
     for ch in '\u{0021}'..='\u{007E}' {
-        let gid = charmap.map(ch);
-        if gid != 0 && !ids.contains(&gid) {
-            ids.push(gid);
+        if let Some(gid) = charmap.map(ch) {
+            let id = gid.to_u32() as u16;
+            if id != 0 && !ids.contains(&id) {
+                ids.push(id);
+            }
         }
     }
     ids
 }
 
-fn sample_glyph_ids(ttf: &[u8], index: usize, limit: usize) -> Vec<u16> {
-    let font = swash::FontRef::from_index(ttf, index).expect("font");
+fn sample_glyph_ids(ttf: &[u8], index: u32, limit: usize) -> Vec<u16> {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::from_index(ttf, index).expect("font");
     let mut ids = Vec::new();
-    font.charmap().enumerate(|_cp, gid| {
-        if ids.len() < limit && gid != 0 && !ids.contains(&gid) {
-            ids.push(gid);
+    for (_cp, gid) in font.charmap().mappings() {
+        let id = gid.to_u32() as u16;
+        if ids.len() < limit && id != 0 && !ids.contains(&id) {
+            ids.push(id);
         }
-    });
+    }
     ids
 }
 

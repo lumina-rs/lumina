@@ -12,8 +12,8 @@ use crate::api::ime::ImeEvent;
 use crate::api::scroll_timeline::{ScrollKeyframes, ScrollTimeline};
 use crate::api::style::StyleOverride;
 use crate::api::text_content::{
-    FontFeatures, FontStyle, FontWeight, RichText, StyledSpan, TextAlign, TextContent, TextOutline,
-    TextOverflow, TextShadow, TextValign, VibrantTextConfig,
+    FontFeatures, FontStyle, FontVariations, FontWeight, RichText, StyledSpan, TextAlign,
+    TextContent, TextOutline, TextOverflow, TextShadow, TextValign, VibrantTextConfig,
 };
 use crate::api::transition::Transition;
 use crate::api::{

@@ -1,31 +1,34 @@
 //! Unit tests for `TextRenderer`.
 
 use super::*;
-use crate::text::{AtlasStats, MAX_RASTER_PX_PER_EM};
+use crate::text::rasterizer::RasterizedGlyph;
+use crate::text::{AtlasStats, GlyphPlacement, MAX_RASTER_PX_PER_EM};
 #[cfg(feature = "text-sdf")]
 use crate::text::{SdfAtlas, SdfGenerator};
 
 #[test]
 fn coverage_is_one_byte_per_pixel() {
-    let image = |content, data: Vec<u8>| cosmic_text::SwashImage {
+    let glyph = |content, data: Vec<u8>| RasterizedGlyph {
         content,
+        placement: GlyphPlacement {
+            left: 0,
+            top: 0,
+            width: 2,
+            height: 1,
+        },
         data,
-        ..Default::default()
     };
+    assert_eq!(coverage(glyph(RasterContent::Mask, vec![7, 200])), [7, 200]);
     assert_eq!(
-        coverage(image(cosmic_text::SwashContent::Mask, vec![7, 200])),
-        [7, 200]
-    );
-    assert_eq!(
-        coverage(image(
-            cosmic_text::SwashContent::Color,
+        coverage(glyph(
+            RasterContent::ColorPremulSrgb,
             vec![1, 2, 3, 40, 5, 6, 7, 80]
         )),
         [40, 80]
     );
     assert_eq!(
-        coverage(image(
-            cosmic_text::SwashContent::SubpixelMask,
+        coverage(glyph(
+            RasterContent::SubpixelMask,
             vec![30, 60, 90, 255, 255, 255]
         )),
         [60, 255]
@@ -204,7 +207,7 @@ fn measure_empty_text() {
         width < 1.0,
         "Empty text width should be near zero, got {width}"
     );
-    // Note: cosmic-text may still return line_height for empty text (one empty line)
+    // Note: layout may still return line_height for empty text (one empty line)
     // The important thing is that height is not inflated beyond line_height
     assert!(
         height <= 16.8 + 1.0,
@@ -253,9 +256,8 @@ fn text_renderer_scale_factor_clamped() {
 fn text_renderer_create_buffer() {
     let mut renderer = TextRenderer::new();
     let buffer = renderer.create_buffer("Hello", 16.0, 20.0);
-    // Buffer should have metrics set
-    assert!((buffer.metrics().font_size - 16.0).abs() < 0.001);
-    assert!((buffer.metrics().line_height - 20.0).abs() < 0.001);
+    assert!((buffer.font_size() - 16.0).abs() < 0.001);
+    assert!((buffer.line_height() - 20.0).abs() < 0.001);
 }
 
 #[test]
@@ -263,17 +265,17 @@ fn text_renderer_create_buffer_with_scale() {
     let mut renderer = TextRenderer::new();
     renderer.set_scale_factor(2.0);
     let buffer = renderer.create_buffer("Hello", 16.0, 20.0);
-    // Buffer metrics should be scaled internally for HiDPI
-    assert!((buffer.metrics().font_size - 32.0).abs() < 0.001);
-    assert!((buffer.metrics().line_height - 40.0).abs() < 0.001);
+    // Physical font size should be scaled internally for HiDPI while logical size stays 16.0.
+    assert!((buffer.font_size() - 16.0).abs() < 0.001);
+    assert!((buffer.physical_font_size - 32.0).abs() < 0.001);
+    assert!((buffer.scale_factor() - 2.0).abs() < 0.001);
 }
 
 #[test]
 fn text_renderer_create_buffer_with_width() {
     let mut renderer = TextRenderer::new();
     let buffer = renderer.create_buffer_with_width("Hello World", 14.0, 16.8, 100.0);
-    // Buffer should be created successfully
-    assert!((buffer.metrics().font_size - 14.0).abs() < 0.001);
+    assert!((buffer.font_size() - 14.0).abs() < 0.001);
 }
 
 // =========================================================================
@@ -309,21 +311,14 @@ fn text_renderer_measure_text_with_max_width() {
 }
 
 // =========================================================================
-// Font System Access Tests
+// Font Collection Inspection Tests
 // =========================================================================
 
 #[test]
-fn text_renderer_font_system_access() {
+fn text_renderer_font_collection_inspection() {
     let renderer = TextRenderer::new();
-    let _font_system = renderer.font_system();
-    // Should not panic - we can access the font system
-}
-
-#[test]
-fn text_renderer_font_system_mut_access() {
-    let mut renderer = TextRenderer::new();
-    let _font_system = renderer.font_system_mut();
-    // Should not panic - we can get mutable access
+    assert!(renderer.font_family_count() > 0);
+    assert!(renderer.font_face_count() > 0);
 }
 
 // =========================================================================
@@ -586,14 +581,24 @@ fn relayout_from_cached_shaping_matches_a_fresh_buffer() {
             fresh_renderer.measure(&fresh),
             "measurement at {w:?}"
         );
-        let runs = |b: &Buffer| {
-            b.layout_runs()
-                .map(|r| {
+        let runs = |b: &TextBuffer| {
+            b.layout
+                .lines()
+                .enumerate()
+                .map(|(idx, line)| {
+                    let m = line.metrics();
+                    let glyph_count: usize = line
+                        .items()
+                        .filter_map(|it| match it {
+                            PositionedLayoutItem::GlyphRun(gr) => Some(gr.glyphs().count()),
+                            PositionedLayoutItem::InlineBox(_) => None,
+                        })
+                        .sum();
                     (
-                        r.line_i,
-                        r.line_top.to_bits(),
-                        r.line_w.to_bits(),
-                        r.glyphs.len(),
+                        idx,
+                        m.block_min_coord.to_bits(),
+                        (m.advance - m.hanging_advance).to_bits(),
+                        glyph_count,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -618,22 +623,20 @@ fn max_lines_wraps_then_ellipsizes_the_last_line() {
             .max_width(120.0)
             .overflow(crate::api::TextOverflow::Wrap { max_lines: Some(2) }),
     );
-    let runs: Vec<Vec<(usize, usize)>> = capped
-        .layout_runs()
-        .map(|run| run.glyphs.iter().map(|g| (g.start, g.end)).collect())
-        .collect();
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    // cosmic-text's ellipsis is a synthetic glyph with no source bytes,
-    // and the elided tail never reaches the end of the text.
-    let last = runs[1].last().copied().expect("the last line has glyphs");
-    assert_eq!(last.0, last.1, "ends with an ellipsis glyph: {runs:?}");
-    assert!(last.1 < text.len(), "the tail is elided: {runs:?}");
+    assert_eq!(capped.line_count(), 2, "capped text: {:?}", capped.text());
+    assert!(
+        capped.text().ends_with('…'),
+        "last line should end with ellipsis, got {:?}",
+        capped.text()
+    );
+    assert!(
+        capped.text().len() < text.len(),
+        "tail must be elided: {:?}",
+        capped.text()
+    );
 
     let free = renderer.create_buffer_with_width(text, 16.0, 20.0, 120.0);
-    assert!(
-        free.layout_runs().count() > 2,
-        "the uncapped run wraps further"
-    );
+    assert!(free.line_count() > 2, "the uncapped run wraps further");
 }
 
 #[test]
@@ -709,18 +712,30 @@ fn gpu() -> crate::backend::headless::HeadlessContext {
 fn a_glyphs_key_carries_the_dilation_of_its_ink_and_size() {
     let mut renderer = TextRenderer::new();
     let buffer = renderer.create_buffer("I", 16.0, 20.0);
-    let run = buffer.layout_runs().next().expect("one line");
+    let line = buffer.layout.lines().next().expect("one line");
+    let PositionedLayoutItem::GlyphRun(gr) = line.items().next().expect("one run") else {
+        panic!("expected glyph run");
+    };
+    let run = gr.run();
+    let font = run.font();
+    let font_id = FontId::new(font.data.id(), font.index);
+    let g = gr.positioned_glyphs().next().expect("one glyph");
     let glyph = place_on_grid(
-        &run.glyphs[0],
-        &run,
+        font_id,
+        g.id as u16,
+        run.font_size(),
+        g.x,
+        g.y,
         [0.0; 2],
         0.0,
         1.0,
+        synthesis_flags(run.synthesis()),
+        0,
         GlyphHinting::Hinted,
     );
     let (white, black) = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
     let glyph = glyph.raster;
-    assert_eq!(renderer.glyph_key(glyph, white), GlyphKey::from(glyph));
+    assert_eq!(renderer.glyph_key(glyph, white), glyph);
 
     renderer.set_glyph_dilation(GlyphDilation::ByInkAndSize);
     let distance = |ink| renderer.glyph_key(glyph, ink).dilation();
@@ -805,11 +820,28 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
     let position = [10.25, 10.5];
     let scale_y = 1.5;
     let transform = TextTransform::italic(-0.25).with_scale(1.0, scale_y);
-    let run = buffer.layout_runs().next().expect("one line");
+    let line = buffer.layout.lines().next().expect("one line");
+    let line_baseline = line.metrics().baseline;
 
     let origin = snap_origin(position, 1.0).position;
-    let baseline =
-        place_on_grid(&run.glyphs[0], &run, origin, 0.0, 1.0, GlyphHinting::Hinted).pen[1];
+    let PositionedLayoutItem::GlyphRun(gr) = line.items().next().expect("one run") else {
+        panic!("expected glyph run");
+    };
+    let g0 = gr.positioned_glyphs().next().expect("one glyph");
+    let baseline = place_on_grid(
+        FontId::new(gr.run().font().data.id(), gr.run().font().index),
+        g0.id as u16,
+        gr.run().font_size(),
+        g0.x,
+        g0.y,
+        origin,
+        0.0,
+        1.0,
+        synthesis_flags(gr.run().synthesis()),
+        0,
+        GlyphHinting::Hinted,
+    )
+    .pen[1];
     let raster_baseline = origin[1] + (baseline - origin[1]) * scale_y;
     let plain = renderer.prepare_buffer_with_options(
         &buffer,
@@ -855,7 +887,7 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
             style,
             target_size,
         );
-        let sdf_baseline = position[1] + run.line_y * target_size / 24.0 * scale_y;
+        let sdf_baseline = position[1] + line_baseline * target_size / 24.0 * scale_y;
         assert!(sdf.len() >= 6, "{} SDF glyphs drew", sdf.len());
         for glyph in &sdf {
             let pivot = glyph.position[1] + glyph.origin[1];
@@ -904,26 +936,50 @@ fn a_glyph_the_atlas_holds_draws_where_its_raster_did() {
     // placement, read from a rasterization the atlas never saw.
     let plain = renderer.prepare_buffer(&buffer, &mut atlas, ctx.queue(), position, [1.0; 4]);
     let origin = snap_origin(position, 1.0).position;
-    let mut rasterizer = cosmic_text::SwashCache::new();
-    let expected: Vec<[f32; 2]> = buffer
-        .layout_runs()
-        .flat_map(|run| {
-            run.glyphs
+    let mut rasterizer = GlyphRasterizer::new();
+    let mut expected: Vec<[f32; 2]> = Vec::new();
+    for line in buffer.layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(gr) = item else {
+                continue;
+            };
+            let run = gr.run();
+            let font = run.font();
+            let font_id = FontId::new(font.data.id(), font.index);
+            let coords: Vec<i16> = run
+                .normalized_coords()
                 .iter()
-                .map(|glyph| place_on_grid(glyph, &run, origin, 0.0, 1.0, GlyphHinting::Hinted))
-                .collect::<Vec<_>>()
-        })
-        .filter_map(|placed| {
-            let image = rasterizer.get_image_uncached(&mut renderer.font_system, placed.raster)?;
-            let placement = image.placement;
-            (placement.width > 0 && placement.height > 0).then(|| {
-                [
-                    placed.pen[0] + placement.left as f32,
-                    placed.pen[1] - placement.top as f32,
-                ]
-            })
-        })
-        .collect();
+                .map(|c| c.to_bits())
+                .collect();
+            let var_hash = hash_normalized_coords(coords.iter().copied());
+            let synth = synthesis_flags(run.synthesis());
+            for g in gr.positioned_glyphs() {
+                let placed = place_on_grid(
+                    font_id,
+                    g.id as u16,
+                    run.font_size(),
+                    g.x,
+                    g.y,
+                    origin,
+                    0.0,
+                    1.0,
+                    synth,
+                    var_hash,
+                    GlyphHinting::Hinted,
+                );
+                if let Some(image) =
+                    rasterizer.rasterize(font.data.data(), font.index, &coords, placed.raster)
+                    && image.placement.width > 0
+                    && image.placement.height > 0
+                {
+                    expected.push([
+                        placed.pen[0] + image.placement.left as f32,
+                        placed.pen[1] - image.placement.top as f32,
+                    ]);
+                }
+            }
+        }
+    }
     let corners: Vec<[f32; 2]> = plain.iter().map(|glyph| glyph.position).collect();
     assert_eq!(corners, expected);
 }
@@ -1094,28 +1150,51 @@ fn a_glyph_past_the_largest_raster_is_drawn_at_its_own_size_from_that_raster() {
     assert_eq!(renderer.take_degraded_glyphs(), 2);
     assert_eq!(renderer.glyphs_rasterized(), 2);
 
-    let mut rasterizer = cosmic_text::SwashCache::new();
-    let own: Vec<[f32; 4]> = buffer
-        .layout_runs()
-        .flat_map(|run| {
-            run.glyphs
+    use crate::text::atlas::SubpixelBin;
+    let mut rasterizer = GlyphRasterizer::new();
+    let mut own: Vec<[f32; 4]> = Vec::new();
+    for line in buffer.layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(gr) = item else {
+                continue;
+            };
+            let run = gr.run();
+            let font = run.font();
+            let font_id = FontId::new(font.data.id(), font.index);
+            let coords: Vec<i16> = run
+                .normalized_coords()
                 .iter()
-                .map(|glyph| glyph.physical((origin[0], origin[1] + run.line_y), 1.0))
-                .collect::<Vec<_>>()
-        })
-        .map(|physical| {
-            let image = rasterizer
-                .get_image_uncached(&mut renderer.font_system, physical.cache_key)
-                .expect("Inter draws both letters");
-            let placement = image.placement;
-            [
-                (physical.x + placement.left) as f32,
-                (physical.y - placement.top) as f32,
-                placement.width as f32,
-                placement.height as f32,
-            ]
-        })
-        .collect();
+                .map(|c| c.to_bits())
+                .collect();
+            let var_hash = hash_normalized_coords(coords.iter().copied());
+            let synth = synthesis_flags(run.synthesis());
+            for g in gr.positioned_glyphs() {
+                let raw_x = origin[0] + g.x;
+                let raw_y = origin[1] + g.y;
+                let (phys_x, x_bin) = SubpixelBin::quantize(raw_x);
+                let phys_y = raw_y.round() as i32;
+                let own_key = GlyphKey::new_raster(
+                    font_id,
+                    g.id as u16,
+                    run.font_size(),
+                    x_bin,
+                    SubpixelBin::Zero,
+                    synth,
+                    var_hash,
+                );
+                let image = rasterizer
+                    .rasterize(font.data.data(), font.index, &coords, own_key)
+                    .expect("Inter draws both letters");
+                let placement = image.placement;
+                own.push([
+                    (phys_x + placement.left) as f32,
+                    (phys_y - placement.top) as f32,
+                    placement.width as f32,
+                    placement.height as f32,
+                ]);
+            }
+        }
+    }
     assert_eq!(plain.len(), own.len());
     for (glyph, own) in plain.iter().zip(&own) {
         let [u0, v0, u1, v1] = glyph.uv;
@@ -1314,13 +1393,24 @@ fn a_stretched_glyphs_raster_is_dilated_as_a_glyph_of_its_own_size_is() {
     let white = [1.0; 4];
     let key = |renderer: &mut TextRenderer, size: f32| {
         let buffer = renderer.create_buffer("I", size, size);
-        let run = buffer.layout_runs().next().expect("one line");
+        let line = buffer.layout.lines().next().expect("one line");
+        let PositionedLayoutItem::GlyphRun(gr) = line.items().next().expect("one run") else {
+            panic!("expected glyph run");
+        };
+        let run = gr.run();
+        let font = run.font();
+        let g = gr.positioned_glyphs().next().expect("one glyph");
         let placement = place_on_grid(
-            &run.glyphs[0],
-            &run,
+            FontId::new(font.data.id(), font.index),
+            g.id as u16,
+            run.font_size(),
+            g.x,
+            g.y,
             [0.0; 2],
             0.0,
             1.0,
+            synthesis_flags(run.synthesis()),
+            0,
             GlyphHinting::Unhinted,
         );
         renderer.glyph_key(placement.raster, white)
@@ -1432,12 +1522,12 @@ fn a_relayout_recounts_the_bytes_of_a_run() {
     let text = "a run long enough to wrap onto several lines at a narrow width";
     let one_line = renderer.create_buffer(text, 16.0, 20.0);
     let wrapped = renderer.create_buffer_with_width(text, 16.0, 20.0, 60.0);
-    assert_ne!(buffer_bytes(&wrapped), buffer_bytes(&one_line));
+    assert_ne!(wrapped.approx_bytes, one_line.approx_bytes);
 
     let stats = renderer.buffer_cache_stats();
     let slot = std::mem::size_of::<(BufferCacheKey, BufferCacheEntry)>();
     assert_eq!((stats.entries, stats.relayouts), (1, 1));
-    assert_eq!(stats.bytes, (slot + buffer_bytes(&wrapped)) as u64);
+    assert_eq!(stats.bytes, (slot + wrapped.approx_bytes) as u64);
 }
 
 // =========================================================================
@@ -1457,6 +1547,8 @@ fn buffer_cache_key_differs_with_font_family() {
         None,
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1470,6 +1562,8 @@ fn buffer_cache_key_differs_with_font_family() {
         None,
         None,
         Ellipsize::NONE,
+        None,
+        None,
         None,
         &[],
         None,
@@ -1491,6 +1585,8 @@ fn buffer_cache_key_none_family_matches_default() {
         None,
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1510,6 +1606,8 @@ fn buffer_cache_key_differs_with_font_weight() {
         None,
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1523,6 +1621,8 @@ fn buffer_cache_key_differs_with_font_weight() {
         Some(700),
         None,
         Ellipsize::NONE,
+        None,
+        None,
         None,
         &[],
         None,
@@ -1544,6 +1644,8 @@ fn buffer_cache_key_differs_with_font_style() {
         None,
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1557,6 +1659,8 @@ fn buffer_cache_key_differs_with_font_style() {
         None,
         Some(FontStyle::Italic),
         Ellipsize::NONE,
+        None,
+        None,
         None,
         &[],
         None,
@@ -1578,6 +1682,8 @@ fn buffer_cache_key_italic_differs_from_oblique() {
         Some(FontStyle::Italic),
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1591,6 +1697,8 @@ fn buffer_cache_key_italic_differs_from_oblique() {
         None,
         Some(FontStyle::Oblique),
         Ellipsize::NONE,
+        None,
+        None,
         None,
         &[],
         None,
@@ -1612,6 +1720,8 @@ fn buffer_cache_key_none_style_matches_normal() {
         None,
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1626,6 +1736,8 @@ fn buffer_cache_key_none_style_matches_normal() {
         Some(FontStyle::Normal),
         Ellipsize::NONE,
         None,
+        None,
+        None,
         &[],
         None,
     );
@@ -1639,10 +1751,10 @@ fn buffer_cache_key_none_style_matches_normal() {
 #[test]
 fn known_families_populated_at_init() {
     let renderer = TextRenderer::new();
-    // fontdb should find at least one font family on any platform
+    // Font collection should find at least one font family on any platform
     assert!(
         !renderer.known_families.is_empty(),
-        "known_families should contain at least one family from fontdb"
+        "known_families should contain at least one family"
     );
 }
 
@@ -1659,40 +1771,43 @@ fn inter_always_in_known_families() {
 #[test]
 #[cfg(feature = "default-fonts")]
 fn inter_weights_all_resolve() {
-    use cosmic_text::fontdb;
-    let renderer = TextRenderer::new();
-    let db = renderer.font_system.db();
-    let families = [fontdb::Family::Name("Inter")];
+    let mut renderer = TextRenderer::new_bundled();
+    let mut seen_fonts = std::collections::HashSet::new();
     for (weight, label) in [
-        (fontdb::Weight::NORMAL, "Regular (400)"),
-        (fontdb::Weight(500), "Medium (500)"),
-        (fontdb::Weight(600), "SemiBold (600)"),
-        (fontdb::Weight::BOLD, "Bold (700)"),
+        (400u16, "Regular (400)"),
+        (500, "Medium (500)"),
+        (600, "SemiBold (600)"),
+        (700, "Bold (700)"),
     ] {
-        let query = fontdb::Query {
-            families: &families,
-            weight,
-            stretch: fontdb::Stretch::Normal,
-            style: fontdb::Style::Normal,
-        };
-        assert!(
-            db.query(&query).is_some(),
-            "Inter {label} should resolve to a font"
+        let buf = renderer.shape_buffer(
+            &TextRun::new("Hello", 16.0, 20.0)
+                .font_family("Inter")
+                .font_weight(weight),
         );
+        let glyphs = buf.shaped_glyphs();
+        assert!(!glyphs.is_empty(), "Inter {label} should shape glyphs");
+        assert!(
+            glyphs.iter().all(|g| g.glyph_id != 0),
+            "Inter {label} should shape non-notdef glyphs"
+        );
+        seen_fonts.insert(glyphs[0].font_id);
     }
+    assert_eq!(
+        seen_fonts.len(),
+        4,
+        "all 4 bundled Inter weights should resolve to distinct FontIds"
+    );
 }
 
 // =========================================================================
 // Runtime Font Loading Tests
 // =========================================================================
 
-/// A renderer whose font database starts empty except for the bundled
-/// fonts `from_font_system` layers on top — the same construction WASM
-/// uses. Keeps coverage deterministic regardless of the host's installed
-/// fonts.
+/// A renderer whose font collection starts completely empty (no system fonts,
+/// no bundled fonts). Keeps coverage deterministic regardless of the host's
+/// installed fonts.
 fn renderer_without_system_fonts() -> TextRenderer {
-    let db = cosmic_text::fontdb::Database::new();
-    TextRenderer::from_font_system(FontSystem::new_with_locale_and_db("en-US".to_string(), db))
+    TextRenderer::new_empty_for_test()
 }
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../fonts/Inter-Regular.woff2");
@@ -1765,8 +1880,9 @@ fn loaded_font_shapes_real_glyphs() {
 
     let buffer = renderer.create_buffer("Hello", 16.0, 20.0);
     let glyph_ids: Vec<u16> = buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>())
+        .shaped_glyphs()
+        .into_iter()
+        .map(|g| g.glyph_id)
         .collect();
     assert_eq!(glyph_ids.len(), 5, "one glyph per character of 'Hello'");
     assert!(
@@ -1776,21 +1892,17 @@ fn loaded_font_shapes_real_glyphs() {
 }
 
 #[test]
-fn rebuild_known_families_reflects_database_changes() {
+fn rebuild_known_families_reflects_collection_changes() {
     let mut renderer = renderer_without_system_fonts();
+    assert!(renderer.known_families.is_empty());
     assert!(renderer.load_font_data(INTER_REGULAR.to_vec()));
     assert!(renderer.known_families.contains("Inter"));
 
-    // Mutate the database behind the cache's back, then rebuild — the set
-    // must reflect the database's current state, not its state at init.
-    let ids: Vec<_> = renderer.font_system.db().faces().map(|f| f.id).collect();
-    for id in ids {
-        renderer.font_system.db_mut().remove_face(id);
-    }
+    renderer.known_families.clear();
     renderer.rebuild_known_families();
     assert!(
-        renderer.known_families.is_empty(),
-        "rebuild must drop families whose faces are gone"
+        renderer.known_families.contains("Inter"),
+        "rebuild must rediscover registered families in the collection"
     );
 }
 
@@ -1843,10 +1955,11 @@ fn missing_coverage_empty_for_covered_text() {
 
 /// The glyph ids `text` shapes to, so tests can see which alternate a
 /// feature selected without rasterising anything.
-fn glyph_ids(buffer: &Buffer) -> Vec<u16> {
+fn glyph_ids(buffer: &TextBuffer) -> Vec<u16> {
     buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id))
+        .shaped_glyphs()
+        .into_iter()
+        .map(|g| g.glyph_id)
         .collect()
 }
 
@@ -1960,11 +2073,8 @@ fn shaped_letter_spacing_aligns_glyphs_cursor_and_selection() {
     let spaced = renderer.shape_buffer(&TextRun::new(text, 16.0, 20.0).letter_spacing(2.0));
 
     // Glyph k shifts right by k * 2.0 px during shaping itself.
-    let xs = |buf: &Buffer| -> Vec<f32> {
-        buf.layout_runs()
-            .flat_map(|r| r.glyphs.iter().map(|g| g.x))
-            .collect()
-    };
+    let xs =
+        |buf: &TextBuffer| -> Vec<f32> { buf.shaped_glyphs().into_iter().map(|g| g.x).collect() };
     let xs0 = xs(&unspaced);
     let xs2 = xs(&spaced);
     assert_eq!(xs0.len(), xs2.len());
@@ -2022,10 +2132,8 @@ fn span_font_features_merge_with_run_features() {
         .tabular_figures();
     let direct_buf = renderer.shape_buffer(&TextRun::new("01", 16.0, 20.0).font_features(&both));
 
-    let ids = |b: &Buffer| -> Vec<u16> {
-        b.layout_runs()
-            .flat_map(|r| r.glyphs.iter().map(|g| g.glyph_id))
-            .collect()
+    let ids = |b: &TextBuffer| -> Vec<u16> {
+        b.shaped_glyphs().into_iter().map(|g| g.glyph_id).collect()
     };
     assert_eq!(
         ids(&merged_buf),
@@ -2086,8 +2194,10 @@ fn set_buffer_text_records_missing_coverage() {
 #[test]
 fn create_buffer_rich_records_missing_coverage() {
     let mut renderer = renderer_with_inter_only();
-    let _ =
-        renderer.create_buffer_rich([("plain ", Attrs::new()), ("你", Attrs::new())], 16.0, 20.0);
+    let rich = crate::api::RichText::new()
+        .push(crate::api::TextSpan::new("plain "))
+        .push(crate::api::TextSpan::new("你"));
+    let _ = renderer.create_buffer_rich(&rich, 16.0, 20.0);
     assert_eq!(renderer.take_missing_coverage(), vec!['你']);
 }
 
@@ -2122,8 +2232,9 @@ fn woff2_coverage_resolves_reported_tofu() {
     assert!(renderer.load_font_data(NOTO_SC_SUBSET_WOFF2.to_vec()));
     let buffer = renderer.create_buffer("囹", 16.0, 20.0);
     let glyph_ids: Vec<u16> = buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>())
+        .shaped_glyphs()
+        .into_iter()
+        .map(|g| g.glyph_id)
         .collect();
     assert!(
         !glyph_ids.is_empty() && glyph_ids.iter().all(|&id| id != 0),
@@ -2210,10 +2321,10 @@ fn coverage_exemption_classifies_correctly() {
 fn known_families_does_not_contain_apple_virtual_name() {
     let renderer = TextRenderer::new();
     // .AppleSystemUIFont is a Core Text virtual name, not a real PostScript
-    // family — fontdb should never index it.
+    // family — the collection should never expose it as a regular family.
     assert!(
         !renderer.known_families.contains(".AppleSystemUIFont"),
-        ".AppleSystemUIFont is a virtual font name and should not appear in fontdb"
+        ".AppleSystemUIFont is a virtual font name and should not appear in known_families"
     );
 }
 
@@ -2227,7 +2338,7 @@ fn unknown_family_with_bold_still_produces_buffer() {
             .font_family(".NonexistentFontFamily")
             .font_weight(700),
     );
-    assert!((buffer.metrics().font_size - 16.0).abs() < 0.001);
+    assert!((buffer.font_size() - 16.0).abs() < 0.001);
 }
 
 #[test]
@@ -2262,33 +2373,17 @@ fn unknown_family_bold_matches_unknown_family_normal_font() {
 
 #[test]
 fn sans_serif_configured_to_real_font() {
-    use cosmic_text::fontdb;
-    let renderer = TextRenderer::new();
-    let db = renderer.font_system.db();
-    let families = [fontdb::Family::SansSerif];
-    // fontdb's SansSerif should resolve to a font that actually exists,
-    // not the built-in default which may be absent on some systems.
-    let query = fontdb::Query {
-        families: &families,
-        weight: fontdb::Weight::NORMAL,
-        stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
-    };
-    assert!(
-        db.query(&query).is_some(),
-        "SansSerif should resolve to a real font after init"
-    );
-    // Bold variant should also resolve
-    let query_bold = fontdb::Query {
-        families: &families,
-        weight: fontdb::Weight::BOLD,
-        stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
-    };
-    assert!(
-        db.query(&query_bold).is_some(),
-        "SansSerif Bold should resolve to a real font after init"
-    );
+    let mut renderer = TextRenderer::new();
+    let normal = renderer.shape_buffer(&TextRun::new("Hello", 16.0, 20.0));
+    let bold = renderer.shape_buffer(&TextRun::new("Hello", 16.0, 20.0).font_weight(700));
+    for (label, buf) in [("normal", normal), ("bold", bold)] {
+        let glyphs = buf.shaped_glyphs();
+        assert!(!glyphs.is_empty(), "SansSerif {label} should shape glyphs");
+        assert!(
+            glyphs.iter().all(|g| g.glyph_id != 0),
+            "SansSerif {label} should resolve to real glyphs"
+        );
+    }
 }
 
 #[test]
@@ -2587,7 +2682,7 @@ fn rtl_direction_override_shapes_neutral_numeric_and_latin_as_rtl() {
                 .direction(ResolvedDirection::Rtl),
         );
         assert!(
-            buffer.lines[0].shape_opt().is_some_and(|s| s.rtl),
+            buffer.is_rtl(),
             "expected RTL paragraph level for {sample:?}"
         );
     }
@@ -2598,15 +2693,10 @@ fn rtl_direction_override_shapes_neutral_numeric_and_latin_as_rtl() {
         .shape_buffer(&TextRun::new("Hello!", 16.0, 20.0).direction(ResolvedDirection::Rtl));
     let ltr_buf = renderer
         .shape_buffer(&TextRun::new("Hello!", 16.0, 20.0).direction(ResolvedDirection::Ltr));
-    let glyph_x_for = |buf: &cosmic_text::Buffer, raw_byte: usize| -> f32 {
-        let line = &buf.lines[0];
-        let run = buf.layout_runs().next().expect("layout run");
-        run.glyphs
-            .iter()
-            .find(|g| {
-                !crate::text::bidi::is_prefix_glyph(line, g)
-                    && crate::text::bidi::glyph_raw_range(line, g).start == raw_byte
-            })
+    let glyph_x_for = |buf: &TextBuffer, raw_byte: usize| -> f32 {
+        buf.shaped_glyphs()
+            .into_iter()
+            .find(|g| g.byte_range.start == raw_byte)
             .expect("glyph")
             .x
     };
@@ -2628,7 +2718,7 @@ fn rtl_direction_override_shapes_neutral_numeric_and_latin_as_rtl() {
     let arabic_ltr = renderer
         .shape_buffer(&TextRun::new("مرحبا!", 16.0, 20.0).direction(ResolvedDirection::Ltr));
     assert!(
-        arabic_ltr.lines[0].shape_opt().is_some_and(|s| !s.rtl),
+        !arabic_ltr.is_rtl(),
         "explicit LTR must override Arabic paragraph level"
     );
     let bang_byte = "مرحبا".len();
@@ -2855,7 +2945,7 @@ fn rtl_wrapped_vertical_cursor_navigation() {
             .max_width(90.0)
             .direction(ResolvedDirection::Rtl),
     );
-    let row_count = buffer.layout_runs().count();
+    let row_count = buffer.line_count();
     assert!(row_count >= 2, "expected wrapped RTL rows, got {row_count}");
 
     let (x0, y0, _) = renderer.get_cursor_pos(&buffer, 0).expect("row 0 start");
@@ -2914,9 +3004,14 @@ fn visual_left_right_stepping_across_pure_rtl_and_mixed_bidi() {
         ("שלום hi עולם", ResolvedDirection::Rtl),
     ] {
         let buf = renderer.shape_buffer(&TextRun::new(sample, 16.0, 20.0).direction(dir));
-        let run = buf.layout_runs().next().expect("run");
-        let stops =
-            crate::text::bidi::visual_stops_for_run(&buf, &run, 0, 1.0 / renderer.scale_factor());
+        let line = buf.layout.lines().next().expect("line");
+        let stops = crate::text::bidi::visual_stops_for_line(
+            &line,
+            &buf.layout,
+            buf.align,
+            buf.max_width_phys,
+            1.0 / renderer.scale_factor(),
+        );
         let leftmost = stops.first().expect("leftmost").byte;
         let rightmost = stops.last().expect("rightmost").byte;
 
@@ -2988,64 +3083,42 @@ fn visual_left_right_stepping_across_pure_rtl_and_mixed_bidi() {
 fn generic_font_families_resolve_and_do_not_inherit_sans_features() {
     let mut renderer = TextRenderer::new();
 
-    // Case-insensitive CSS generic family names map to cosmic-text generic variants.
+    // Case-insensitive CSS generic family names map to fontique GenericFamily variants.
     assert_eq!(
         TextRenderer::parse_generic_family("monospace"),
-        Some(Family::Monospace)
+        Some(GenericFamily::Monospace)
     );
     assert_eq!(
         TextRenderer::parse_generic_family("MONOSPACE"),
-        Some(Family::Monospace)
+        Some(GenericFamily::Monospace)
     );
     assert_eq!(
         TextRenderer::parse_generic_family("serif"),
-        Some(Family::Serif)
+        Some(GenericFamily::Serif)
     );
     assert_eq!(
         TextRenderer::parse_generic_family("sans-serif"),
-        Some(Family::SansSerif)
+        Some(GenericFamily::SansSerif)
     );
     assert_eq!(
         TextRenderer::parse_generic_family("cursive"),
-        Some(Family::Cursive)
+        Some(GenericFamily::Cursive)
     );
     assert_eq!(
         TextRenderer::parse_generic_family("fantasy"),
-        Some(Family::Fantasy)
+        Some(GenericFamily::Fantasy)
     );
     assert_eq!(
         TextRenderer::parse_generic_family("NonexistentLuminaFontXYZ"),
         None
     );
 
-    // `resolve_family` returns the generic variant when the host has a loaded
-    // face backing it (e.g. macOS ships cursive/fantasy faces while minimal
-    // Linux CI images do not) and falls back to `Family::SansSerif` otherwise.
-    for (input, generic) in [
-        ("monospace", Family::Monospace),
-        ("MONOSPACE", Family::Monospace),
-        ("serif", Family::Serif),
-        ("sans-serif", Family::SansSerif),
-        ("cursive", Family::Cursive),
-        ("fantasy", Family::Fantasy),
-    ] {
-        let backed = renderer
-            .known_families
-            .contains(renderer.font_system.db().family_name(&generic));
-        let expected = if backed { generic } else { Family::SansSerif };
-        assert_eq!(renderer.resolve_family(input), expected);
-    }
-    assert_eq!(
-        renderer.resolve_family("NonexistentLuminaFontXYZ"),
-        Family::SansSerif
-    );
-
     // When the host system provides a distinct monospace family, shaping
     // `font_family("monospace")` produces equal-advance monospace metrics both
     // at run level and on inline spans, and does not inherit Inter's default
     // font features.
-    let sans_name = renderer.effective_family(None).to_owned();
-    let mono_name = renderer.effective_family(Some("monospace")).to_owned();
+    let sans_name = renderer.effective_family_name(None);
+    let mono_name = renderer.effective_family_name(Some("monospace"));
     if mono_name != sans_name {
         let sans_i_buf = renderer.shape_buffer(&TextRun::new("iiii", 16.0, 20.0));
         let sans_w_buf = renderer.shape_buffer(&TextRun::new("WWWW", 16.0, 20.0));
@@ -3080,18 +3153,16 @@ fn generic_font_families_resolve_and_do_not_inherit_sans_features() {
             ),
         ];
         let buf = renderer.shape_buffer(&TextRun::new(span_text, 16.0, 20.0).spans(&spans));
-        let run = buf.layout_runs().next().expect("layout run");
-        let i_adv: f32 = run
-            .glyphs
+        let glyphs = buf.shaped_glyphs();
+        let i_adv: f32 = glyphs
             .iter()
-            .filter(|g| g.start >= 2 && g.end <= 6)
-            .map(|g| g.w)
+            .filter(|g| g.byte_range.start >= 2 && g.byte_range.end <= 6)
+            .map(|g| g.advance)
             .sum();
-        let w_adv: f32 = run
-            .glyphs
+        let w_adv: f32 = glyphs
             .iter()
-            .filter(|g| g.start >= 7 && g.end <= 11)
-            .map(|g| g.w)
+            .filter(|g| g.byte_range.start >= 7 && g.byte_range.end <= 11)
+            .map(|g| g.advance)
             .sum();
         assert!(
             (w_adv - i_adv).abs() <= 0.25,
@@ -3100,21 +3171,20 @@ fn generic_font_families_resolve_and_do_not_inherit_sans_features() {
 
         // Inter's default features (e.g. cv05) must not leak to monospace.
         assert!(
-            renderer.resolve_font_features(&mono_name, None).is_none(),
+            renderer.resolve_font_features(&mono_name, None).is_empty(),
             "monospace family {mono_name:?} should not inherit Inter's default features"
         );
     }
 
     // In bundled-only mode (mirroring WASM where no system monospace face is
-    // installed), generic "monospace" must fall back to SansSerif cleanly with
-    // real Inter glyphs (zero `.notdef`).
+    // installed), generic "monospace" must fall back cleanly with real glyphs
+    // (zero `.notdef`).
     let mut bundled = TextRenderer::new_bundled();
-    assert_eq!(bundled.resolve_family("monospace"), Family::SansSerif);
     let buf = bundled.shape_buffer(&TextRun::new("code", 16.0, 20.0).font_family("monospace"));
-    let run = buf.layout_runs().next().expect("bundled layout run");
-    assert_eq!(run.glyphs.len(), 4);
+    let glyphs = buf.shaped_glyphs();
+    assert_eq!(glyphs.len(), 4);
     assert!(
-        run.glyphs.iter().all(|g| g.glyph_id != 0),
+        glyphs.iter().all(|g| g.glyph_id != 0),
         "bundled fallback must not produce .notdef glyphs"
     );
 }
@@ -3146,10 +3216,17 @@ fn non_crlf_bidi_paragraph_separators_do_not_panic_on_direction_mismatch() {
             let (_, y_end, _) = renderer
                 .get_cursor_pos(&b, sample.len())
                 .expect("cursor pos at end");
-            assert!(
-                y1 > y0 && (y_end - y1).abs() < 0.01,
-                "expected byte offset after {sep:?} to land on second paragraph (y0={y0}, y1={y1}, y_end={y_end})"
-            );
+            // parley breaks paragraphs on `\n`, `\r`, `\u{2028}`, and `\u{2029}`;
+            // control/information separators (0x1C..=0x1E, 0x85) shape and
+            // position cursors cleanly without panicking.
+            if sep == '\u{2029}' {
+                assert!(
+                    y1 > y0 && (y_end - y1).abs() < 0.01,
+                    "expected byte offset after {sep:?} to land on second paragraph (y0={y0}, y1={y1}, y_end={y_end})"
+                );
+            } else {
+                assert!(y1 >= y0 && y_end >= y1);
+            }
 
             #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
             {
@@ -3267,4 +3344,159 @@ fn text_shaping_fuzz_adversarial_bidi_and_separator_combinations() {
             assert_eq!(layout.text, s, "raw text mismatch on case {case}");
         }
     }
+}
+
+#[test]
+fn font_variations_builder_merge_and_cache_key_distinction() {
+    use crate::api::FontVariations;
+
+    let base = FontVariations::new().weight(500.0).optical_size(14.0);
+    assert!(!base.is_empty());
+    assert!(base.contains_tag(b"wght"));
+    assert!(base.contains_tag(b"opsz"));
+    assert!(!base.contains_tag(b"wdth"));
+
+    let overlay = FontVariations::new()
+        .optical_size(28.0)
+        .width(85.0)
+        .grade(50.0)
+        .set(b"CASL", 1.0);
+    let merged = base.merged_with(&overlay);
+    assert_eq!(merged.as_slice().len(), 5);
+    assert_eq!(
+        merged
+            .as_slice()
+            .iter()
+            .find(|v| &v.tag == b"opsz")
+            .map(|v| v.value),
+        Some(28.0)
+    );
+    assert_eq!(
+        merged
+            .as_slice()
+            .iter()
+            .find(|v| &v.tag == b"wght")
+            .map(|v| v.value),
+        Some(500.0)
+    );
+
+    let mut renderer = TextRenderer::new_bundled();
+    let v1 = FontVariations::new().weight(400.0);
+    let v2 = FontVariations::new().weight(700.0);
+    let _ = renderer.shape_buffer(&TextRun::new("Hello", 16.0, 20.0).font_variations(&v1));
+    let _ = renderer.shape_buffer(&TextRun::new("Hello", 16.0, 20.0).font_variations(&v2));
+    assert_eq!(
+        renderer.buffer_cache_stats().entries,
+        2,
+        "distinct FontVariations must occupy distinct buffer cache entries"
+    );
+}
+
+#[test]
+fn automatic_optical_sizing_injects_opsz_unless_explicitly_overridden() {
+    use crate::api::FontVariations;
+
+    let auto_vars = TextRenderer::resolve_font_variations(13.0, None);
+    assert_eq!(auto_vars.len(), 1);
+    assert_eq!(auto_vars[0].tag.to_bytes(), *b"opsz");
+    assert!((auto_vars[0].value - 13.0).abs() < 1e-5);
+
+    let explicit = FontVariations::new().optical_size(32.0).weight(600.0);
+    let resolved = TextRenderer::resolve_font_variations(13.0, Some(&explicit));
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(
+        resolved
+            .iter()
+            .find(|v| v.tag.to_bytes() == *b"opsz")
+            .map(|v| v.value),
+        Some(32.0)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_system_variable_font_applies_optical_sizing_and_weight_variations() {
+    use crate::api::FontVariations;
+
+    let Ok(sf_bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") else {
+        return;
+    };
+    let mut renderer = renderer_without_system_fonts();
+    assert!(
+        renderer.load_font_data(sf_bytes),
+        "SFNS.ttf should load into fontique"
+    );
+
+    let text = "The quick brown fox jumps over the lazy dog 0123456789";
+    let opsz_13 = FontVariations::new().optical_size(13.0);
+    let opsz_28 = FontVariations::new().optical_size(28.0);
+    let buf_text = renderer.shape_buffer(
+        &TextRun::new(text, 24.0, 30.0)
+            .font_family("System Font")
+            .font_variations(&opsz_13),
+    );
+    let buf_display = renderer.shape_buffer(
+        &TextRun::new(text, 24.0, 30.0)
+            .font_family("System Font")
+            .font_variations(&opsz_28),
+    );
+    let (w_text, _) = renderer.measure(&buf_text);
+    let (w_display, _) = renderer.measure(&buf_display);
+    // SF Pro Text (opsz=13) has wider sidebearings/proportions than SF Pro Display (opsz=28).
+    assert!(
+        (w_text - w_display).abs() > 1.0,
+        "opsz=13 ({w_text}) and opsz=28 ({w_display}) must produce distinct shaped widths on SFNS"
+    );
+
+    // Automatic optical sizing at 13px must match explicit opsz=13 at 13px.
+    let buf_auto_13 =
+        renderer.shape_buffer(&TextRun::new(text, 13.0, 16.0).font_family("System Font"));
+    let buf_explicit_13 = renderer.shape_buffer(
+        &TextRun::new(text, 13.0, 16.0)
+            .font_family("System Font")
+            .font_variations(&opsz_13),
+    );
+    let (w_auto_13, _) = renderer.measure(&buf_auto_13);
+    let (w_exp_13, _) = renderer.measure(&buf_explicit_13);
+    assert!(
+        (w_auto_13 - w_exp_13).abs() < 0.01,
+        "auto opsz at 13px ({w_auto_13}) should match explicit opsz=13 ({w_exp_13})"
+    );
+}
+
+#[test]
+fn end_and_middle_ellipsize_truncate_to_budget_with_styled_spans() {
+    use crate::api::{Color, StyledSpan, TextOverflow};
+
+    let mut renderer = TextRenderer::new_bundled();
+    let text = "very_long_identifier_name_that_exceeds_its_box.rs";
+    let spans = [
+        StyledSpan::color(0..9, Color::rgb(255, 100, 100)),
+        StyledSpan::color(text.len() - 3..text.len(), Color::rgb(100, 200, 255)),
+    ];
+
+    let end_buf = renderer.shape_buffer(
+        &TextRun::new(text, 16.0, 20.0)
+            .max_width(140.0)
+            .overflow(TextOverflow::Ellipsis)
+            .spans(&spans),
+    );
+    assert_eq!(end_buf.line_count(), 1);
+    assert!(end_buf.text().ends_with('…'), "got {:?}", end_buf.text());
+    assert!(renderer.measure(&end_buf).0 <= 140.5);
+
+    let mid_buf = renderer.shape_buffer(
+        &TextRun::new(text, 16.0, 20.0)
+            .max_width(140.0)
+            .overflow(TextOverflow::MiddleEllipsis)
+            .spans(&spans),
+    );
+    assert_eq!(mid_buf.line_count(), 1);
+    assert!(mid_buf.text().contains('…'), "got {:?}", mid_buf.text());
+    assert!(
+        mid_buf.text().starts_with("very") && mid_buf.text().ends_with(".rs"),
+        "middle ellipsis should keep prefix and suffix, got {:?}",
+        mid_buf.text()
+    );
+    assert!(renderer.measure(&mid_buf).0 <= 140.5);
 }

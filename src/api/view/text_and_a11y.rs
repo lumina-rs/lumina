@@ -203,7 +203,7 @@ impl View {
 
     /// Sets the font style for this view's text content.
     ///
-    /// Uses cosmic-text to resolve the actual italic/oblique typeface from
+    /// Resolves the actual italic/oblique typeface from
     /// the font family, providing true italic letterforms (not geometric skew).
     ///
     /// # Example
@@ -223,7 +223,7 @@ impl View {
     /// Sets the font style to italic.
     ///
     /// Shorthand for `.text_style(FontStyle::Italic)`.
-    /// Resolves the actual italic typeface from the font family via cosmic-text,
+    /// Resolves the actual italic typeface from the font family,
     /// providing true italic letterforms (e.g., different 'a', 'g' shapes).
     ///
     /// For geometric skew (faux italic), use the `TextTransform::italic()` API instead.
@@ -307,6 +307,17 @@ impl View {
     pub fn font_features(mut self, features: FontFeatures) -> Self {
         let tc = self.text_content_mut();
         tc.font_features = Some(features);
+        self
+    }
+
+    /// Sets OpenType variable-font axis settings for this view's text content.
+    ///
+    /// Axes (`wght`, `opsz`, `wdth`, `GRAD`, or custom 4-byte tags) are
+    /// applied during shaping and rasterization.
+    #[inline]
+    pub fn font_variations(mut self, variations: FontVariations) -> Self {
+        let tc = self.text_content_mut();
+        tc.font_variations = Some(variations);
         self
     }
 

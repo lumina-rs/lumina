@@ -322,6 +322,7 @@ pub(crate) struct ContentHashParams<'a> {
     pub font_weight: Option<u16>,
     pub font_style: Option<crate::api::FontStyle>,
     pub font_features: Option<&'a crate::api::FontFeatures>,
+    pub font_variations: Option<&'a crate::api::FontVariations>,
     pub letter_spacing: f32,
     pub overflow: crate::api::TextOverflow,
     pub scale_factor: f32,
@@ -334,8 +335,8 @@ pub(crate) struct ContentHashParams<'a> {
     pub style: Option<&'a crate::text::TextStyle>,
     /// Explicit paragraph base direction (None = auto).
     pub direction: Option<crate::api::ResolvedDirection>,
-    /// Physical `cosmic_text::Align` applied inside the buffer.
-    pub buffer_align: Option<cosmic_text::Align>,
+    /// Physical horizontal alignment applied inside the buffer.
+    pub buffer_align: Option<crate::text::PhysicalAlign>,
 }
 
 /// Computes a content hash from all fields that affect generated text instances.
@@ -352,6 +353,7 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
         font_weight,
         font_style,
         font_features,
+        font_variations,
         letter_spacing,
         overflow,
         scale_factor,
@@ -383,13 +385,8 @@ pub(crate) fn compute_content_hash(params: &ContentHashParams<'_>) -> u64 {
     font_weight.hash(&mut hasher);
     font_style.map(|s| s as u8).hash(&mut hasher);
 
-    // Font features — hash the debug representation as a stable proxy.
-    // FontFeatures doesn't implement Hash, but its content determines glyph selection.
-    if let Some(features) = font_features {
-        format!("{features:?}").hash(&mut hasher);
-    } else {
-        0u8.hash(&mut hasher);
-    }
+    font_features.hash(&mut hasher);
+    font_variations.hash(&mut hasher);
 
     letter_spacing.to_bits().hash(&mut hasher);
     std::mem::discriminant(overflow).hash(&mut hasher);
@@ -464,6 +461,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             letter_spacing: 0.0,
             overflow: TextOverflow::Clip,
             scale_factor: 1.0,
@@ -979,6 +977,7 @@ mod tests {
                 font_weight: None,
                 font_style: None,
                 font_features: None,
+                font_variations: None,
                 letter_spacing: 0.0,
                 overflow: TextOverflow::Clip,
                 scale_factor: 1.0,

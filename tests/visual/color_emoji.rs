@@ -35,7 +35,10 @@ fn build_compositor_with_colr(ctx: &HeadlessContext, width: u32, height: u32) ->
     let loaded = compositor
         .load_font(&build_colrv0_test_font())
         .expect("text enabled");
-    assert!(loaded, "COLRv0 test fixture must load into fontdb");
+    assert!(
+        loaded,
+        "COLRv0 test fixture must load into the font collection"
+    );
     compositor
 }
 

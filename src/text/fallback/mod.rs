@@ -85,7 +85,7 @@ impl FetchFailure {
 #[non_exhaustive]
 pub struct FontSlice {
     /// Family the slice belongs to (e.g. `"Noto Sans JP"`). Informational —
-    /// the loaded font's own naming tables drive fontdb registration.
+    /// the loaded font's own naming tables drive font-collection registration.
     pub family: String,
     /// BCP-47 language tags this slice is preferred for (e.g. `["ja"]`).
     /// Empty means any locale. This is how Han-unification family choice is

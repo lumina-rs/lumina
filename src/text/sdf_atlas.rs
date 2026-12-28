@@ -27,7 +27,7 @@
 //! at any size without blur. The `screen_px_range` parameter in the shader
 //! ensures consistent anti-aliasing thickness regardless of render scale.
 
-use super::atlas::{GlyphLocation, atlas_extent, clear_rect, clear_rows, grow_texture};
+use super::atlas::{FontId, GlyphLocation, atlas_extent, clear_rect, clear_rows, grow_texture};
 use super::shelf_packer::{Full, ShelfPacker};
 
 /// Metrics for an SDF glyph, used to properly position and scale during rendering.
@@ -124,19 +124,39 @@ impl std::error::Error for SdfAtlasError {}
 /// Cache key for SDF glyphs.
 ///
 /// Unlike raster glyphs, SDF glyphs are resolution-independent, so the key
-/// does not include font size. One SDF can be rendered at any size.
+/// does not include font size. One SDF can be rendered at any size. Variable-
+/// font axis coordinates are hashed into the key so distinct weights/axes of
+/// a variable font never alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SdfCacheKey {
-    /// Font identifier from fontdb
-    pub font_id: fontdb::ID,
-    /// Glyph identifier within the font
+    /// Opaque font face identifier.
+    pub font_id: FontId,
+    /// Glyph identifier within the font.
     pub glyph_id: u16,
+    variations_hash: u64,
 }
 
 impl SdfCacheKey {
-    /// Creates a new cache key.
-    pub fn new(font_id: fontdb::ID, glyph_id: u16) -> Self {
-        Self { font_id, glyph_id }
+    /// Creates a new cache key for a static (or default-variation) glyph.
+    pub const fn new(font_id: FontId, glyph_id: u16) -> Self {
+        Self {
+            font_id,
+            glyph_id,
+            variations_hash: 0,
+        }
+    }
+
+    /// Creates a cache key including a hash of normalized variable-font coordinates.
+    pub(crate) const fn with_variations(
+        font_id: FontId,
+        glyph_id: u16,
+        variations_hash: u64,
+    ) -> Self {
+        Self {
+            font_id,
+            glyph_id,
+            variations_hash,
+        }
     }
 }
 
@@ -411,16 +431,16 @@ mod tests {
 
     #[test]
     fn sdf_cache_key_new() {
-        let key = SdfCacheKey::new(fontdb::ID::dummy(), 65);
-        assert_eq!(key.font_id, fontdb::ID::dummy());
+        let key = SdfCacheKey::new(FontId::dummy(), 65);
+        assert_eq!(key.font_id, FontId::dummy());
         assert_eq!(key.glyph_id, 65);
     }
 
     #[test]
     fn sdf_cache_key_equality() {
-        let key1 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
-        let key2 = SdfCacheKey::new(fontdb::ID::dummy(), 65);
-        let key3 = SdfCacheKey::new(fontdb::ID::dummy(), 66);
+        let key1 = SdfCacheKey::new(FontId::dummy(), 65);
+        let key2 = SdfCacheKey::new(FontId::dummy(), 65);
+        let key3 = SdfCacheKey::new(FontId::dummy(), 66);
 
         assert_eq!(key1, key2);
         assert_ne!(key1, key3);

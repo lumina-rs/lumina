@@ -74,7 +74,7 @@ Lumina is a **compositor**, not a widget toolkit. It's the shared rendering foun
 | `engine/` | High-refresh loop, interpolation, damage tracking |
 | `layout/` | Taffy integration, ViewTree with event dispatch |
 | `math/` | Pure algorithms: spring physics, blur weights |
-| `text/` | cosmic-text integration, glyph atlas |
+| `text/` | `parley`/`fontique`/`harfrust` text shaping, variable fonts, glyph & SDF atlases |
 | `a11y/` | AccessKit (desktop), ARIA bridge (web) |
 | `web/` | WASM/Browser integration (wasm32 only) |
 | `platform/` | DRM/KMS, evdev, file dialogs, clipboard |
@@ -222,7 +222,7 @@ it in the `wasm` job. Run it after touching any `.wgsl`.
 
 1. **Time:** Use `web_time::Instant` instead of `std::time::Instant`. The `web-time` crate provides a drop-in replacement that works on both native and WASM.
 
-2. **Fonts:** `cosmic_text::FontSystem::new()` scans system font directories (empty on WASM). Use `FontSystem::new_with_locale_and_db()` with bundled fonts on `target_arch = "wasm32"`. The `default-fonts` feature bundles Inter Regular/Bold.
+2. **Fonts:** `TextRenderer::new()` enables system font discovery via `fontique` on native targets and starts bundled-only on `target_arch = "wasm32"`. Use `TextRenderer::new_bundled()` for deterministic bundled-only shaping. The `default-fonts` feature bundles Inter (400/500/600/700).
 
 3. **Window size:** `window.inner_size()` returns 0x0 on WASM before the canvas is laid out by the browser. Query `web_sys::window().inner_width()/inner_height()` and multiply by `device_pixel_ratio()`.
 
@@ -426,7 +426,7 @@ Run `cargo run --release --example benchmark` to measure on your hardware.
 | `wgpu` | Portable GPU abstraction |
 | `winit` | Cross-platform windowing |
 | `taffy` | Pure Rust Flexbox/Grid |
-| `cosmic-text` | Text shaping |
+| `parley` + `fontique` | Pure-Rust text shaping (`harfrust`) & font discovery |
 | `accesskit` | Native accessibility |
 | `glam` | SIMD math |
 | `bytemuck` | Zero-copy GPU data |
@@ -439,7 +439,7 @@ Run `cargo run --release --example benchmark` to measure on your hardware.
 - Visual Core (SDF renderer, shape primitives, effects)
 - Compositor (multi-pass blur, backdrop effects)
 - HDR (`Rgba16Float` intermediate, tone mapping, threshold bloom, scRGB and HDR10 PQ surfaces — `hdr` feature)
-- Text & Layout (cosmic-text, Taffy flexbox/grid)
+- Text & Layout (`parley` / `fontique` / `harfrust`, Taffy flexbox/grid)
 - Developer API (View, Style, Signal/Effect/Computed, springs)
 - High-Refresh Engine (240Hz physics, interpolation, damage tracking)
 - Host-Embedded Rendering (`PlatformBackend` + `WindowDriver` for non-winit hosts; `SharedGpuResources` for device-shared pipelines, glyph atlases, and font DBs)

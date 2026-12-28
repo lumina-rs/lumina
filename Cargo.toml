@@ -11,7 +11,7 @@ homepage = "https://lumina-rs.org"
 repository = "https://github.com/lumina-rs/lumina"
 keywords = ["ui", "gpu", "wgpu", "graphics", "compositor"]
 categories = ["gui", "graphics", "rendering"]
-rust-version = "1.94"
+rust-version = "1.96"
 # Keep internal config, CI, agent instructions, maintainer/planning docs, and
 # developer scripts out of the published crates.io tarball. `docs/reference/LIMITS.md`
 # stays in because `tests/limits_register.rs` reads it during `cargo test`.
@@ -57,9 +57,10 @@ glam = "0.30.9"
 # Layout - High-performance Flexbox/Grid engine
 taffy = { version = "0.16.1", features = ["content_size"] }
 
-# Typography - Native-quality text shaping with font fallback
+# Typography - Native-quality text shaping with HarfRust + variable fonts
 # Optional: disabled for embedded-minimal builds with pre-rendered text assets
-cosmic-text = { version = "0.19", optional = true }
+parley = { version = "0.14", default-features = false, features = ["std"], optional = true }
+fontique = { version = "0.14", default-features = false, features = ["std"], optional = true }
 
 # WOFF/WOFF2 decompression so load_font accepts the web's standard font
 # formats (every webfont CDN serves WOFF2). Pure Rust, no C, actively
@@ -70,16 +71,13 @@ cosmic-text = { version = "0.19", optional = true }
 # (tests/fixtures/fonts/ keeps the regression files).
 wuff = { version = "0.2.8", optional = true }
 
-# Font database (re-exported by cosmic-text, but we need it directly for SDF cache keys)
-fontdb = { version = "0.23", optional = true }
-
 # SDF text generation (optional, for resolution-independent text)
-fontdf = { version = "0.1", optional = true, features = ["swash"] }
-# Swash, which cosmic-text shapes with: rasterizes glyph outlines, and reads
-# them for fontdf's SDF generation
-swash = { version = "0.2", optional = true }
-# OpenType COLR/CPAL/outline reader for COLRv1 color-font paint graphs
-skrifa = { version = "0.44", optional = true }
+fontdf = { version = "0.1", optional = true, features = ["skrifa"] }
+# Swash rasterizes glyph outlines, color bitmaps, and COLRv0 glyphs into the
+# GPU glyph atlases.
+swash = { version = "0.2.11", optional = true }
+# OpenType outline / COLR / CPAL reader shared with fontdf/skrifa and COLRv1
+skrifa = { version = "0.50", optional = true }
 # Pure-Rust 2D CPU vector rasterizer for COLRv1 color-font paint graphs
 # (already compiled into `svg` builds via resvg)
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"], optional = true }
@@ -224,8 +222,6 @@ accesskit_consumer = "0.38"
 android-text-input = "0.1"
 # Host unit tests for `platform::ios::ime::IosImeTranslator`.
 ios-text-input = "0.1"
-# Host unit tests for `text::renderer::{AndroidFallback, IosFallback}`.
-unicode-script = "0.5"
 # Safe zero-`unsafe` global counting allocator for deterministic CI allocation budgets.
 dhat = "0.3"
 
@@ -282,25 +278,29 @@ windows = { version = "0.62.2", features = ["Foundation", "UI", "UI_ViewManageme
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 lumina-android-insets = { version = "0.1", path = "crates/lumina-android-insets" }
 android-text-input = "0.1"
-# Already transitive via cosmic-text; direct for `AndroidFallback`'s script table.
-unicode-script = { version = "0.5", optional = true }
 
 # iOS UIKit glue — `ios-text-input` for soft-keyboard IME + keyboard occlusion
 # and `lumina-ios-insets` for `UIView.safeAreaInsets`. Zero cost on non-iOS targets.
 [target.'cfg(target_os = "ios")'.dependencies]
 lumina-ios-insets = { version = "0.1", path = "crates/lumina-ios-insets" }
 ios-text-input = "0.1"
-# Already transitive via cosmic-text; direct for `IosFallback`'s script table.
-unicode-script = { version = "0.5", optional = true }
 
 # Native non-web runtime dependencies (desktop, Android, and iOS — never compiled on wasm32)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Platform system font discovery via fontique (CoreText on macOS/iOS, DirectWrite
+# on Windows, fonts.xml on Android, fontconfig-dlopen on Linux/BSD).
+parley = { version = "0.14", default-features = false, features = ["system"], optional = true }
+fontique = { version = "0.14", default-features = false, features = ["system"], optional = true }
 # Synchronous GPU init for the native AppLoop runner (block on async adapter/device)
 pollster = "1.0.1"
 # Dedicated worker pool for CPU-bound parallel SDF glyph generation (behind `parallel`).
 # Target-gated off wasm32 so enabling `parallel` (or default features) on web never
 # pulls rayon or requires SharedArrayBuffer / atomics.
 rayon = { version = "1.12", optional = true }
+
+# Linux/BSD desktop font discovery via dlopen (zero compile-time libfontconfig C link)
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"), not(target_env = "ohos")))'.dependencies]
+fontique = { version = "0.14", default-features = false, features = ["fontconfig-dlopen"], optional = true }
 
 # Desktop integration dependencies (not available on wasm32, Android, or iOS)
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
@@ -359,9 +359,9 @@ raster-images-extra = [
 # Disabled for embedded builds where screen readers aren't available
 a11y = ["accesskit", "accesskit_winit"]
 
-# Text rendering via cosmic-text
+# Text rendering via Parley + HarfRust + Fontique
 # Disabled only for embedded-minimal builds with pre-rendered text assets
-text = ["cosmic-text", "fontdb", "dep:wuff", "dep:swash", "dep:unicode-script"]
+text = ["dep:parley", "dep:fontique", "dep:wuff", "dep:swash"]
 
 # Bundled Inter font (WOFF2-compressed) — provides a guaranteed default on all
 # platforms. Adds ~440 KB to the binary. Disable if you load your own fonts.
@@ -435,7 +435,7 @@ desktop = ["rfd", "tray-icon", "clipboard"]
 
 # SDF text rendering for resolution-independent text (sharp at any scale)
 # Enables headlines, animated text, accessibility zoom without blur
-text-sdf = ["text", "dep:fontdf"]
+text-sdf = ["text", "dep:fontdf", "dep:skrifa"]
 # COLRv1 vector color font rasterization (Google Noto Color Emoji, Twemoji COLRv1)
 color-fonts = ["text", "dep:skrifa", "dep:tiny-skia"]
 

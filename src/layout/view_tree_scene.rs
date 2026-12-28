@@ -2549,6 +2549,7 @@ fn emit_node_text(
             tc.font_features.as_ref(),
         )
         .map(std::borrow::Cow::into_owned),
+        font_variations: tc.font_variations.clone(),
         render_layer: Default::default(),
         text_scale: geom.accumulated_scale,
         rotation: text_rotation,

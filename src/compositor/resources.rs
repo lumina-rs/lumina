@@ -1667,9 +1667,9 @@ impl TextResources {
         }
     }
 
-    /// Replays any custom fonts loaded into `shared_resources` (or sibling
-    /// compositors) since this compositor's last sync, keeping `fontdb::ID`
-    /// assignments identical across all compositors sharing an atlas.
+    /// Syncs `text_renderer` caches when custom fonts were loaded into
+    /// `shared_resources` (or sibling compositors) since this compositor's
+    /// last sync.
     pub(crate) fn sync_shared_fonts(&mut self) -> bool {
         if let (Some(shared), Some(tr)) = (&self.shared_resources, &mut self.text_renderer) {
             shared.sync_fonts_for(tr, &mut self.synced_font_epoch)

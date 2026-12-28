@@ -3,7 +3,7 @@
 **Type-safe rendering infrastructure for Rust.**
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
-[![Rust Version](https://img.shields.io/badge/rust-1.94%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust Version](https://img.shields.io/badge/rust-1.96%2B-orange.svg)](https://www.rust-lang.org/)
 
 ---
 
@@ -37,7 +37,7 @@ Build on it and rendering stops being your problem. You build your application.
 │                         LUMINA                              │
 │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌───────┐  │
 │  │Rendering│ │  Text   │ │ Layout  │ │  A11y   │ │Effects│  │
-│  │  (SDF)  │ │(cosmic) │ │ (taffy) │ │(acckit) │ │(blur) │  │
+│  │  (SDF)  │ │(parley) │ │ (taffy) │ │(acckit) │ │(blur) │  │
 │  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └───────┘  │
 ├─────────────────────────────────────────────────────────────┤
 │                    wgpu (Vulkan/Metal/DX12/WebGPU)          │
@@ -313,7 +313,7 @@ Lumina focuses on rendering infrastructure. For the declarative UI framework wit
 | `math/` | Pure algorithms (blur, closed-form springs) | Yes |
 | `engine/` | Simulation loop, interpolation, damage tracking | Yes |
 | `layout/` | Taffy Flexbox/Grid integration | Yes |
-| `text/` | `cosmic-text` typography, color emoji, optional SDF | Partial |
+| `text/` | `parley`/`fontique`/`harfrust` typography, variable fonts, color emoji, optional SDF | Partial |
 | `backend/` | `wgpu` pipelines, shaders, textures, and materials | No |
 | `compositor/` | Multi-pass render orchestration and profiler | No |
 | `platform/` | Desktop dialogs/clipboard/tray, Android, iOS, Linux DRM/KMS | Platform-specific |
@@ -428,7 +428,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 - **SDF renderer** with stylized effects (skew, rotation, distortion, textures)
 - **Shape primitives** — ellipse, triangle, polygon, polyline, star, line, callout, and analytical GPU vector path (`Shape::Path`) shapes with SDF rendering
 - **Multi-pass compositor** with real-time blur and backdrop effects
-- **Text rendering** with cosmic-text (shaping, ligatures, emoji)
+- **Text rendering** with `parley` + `fontique` + `harfrust` (shaping, variable fonts, optical sizing, ligatures, emoji)
 - **Flexbox/Grid layout** via Taffy
 - **Reactive state** — Signal/Effect/Computed with automatic dependency tracking
 - **Spring physics** for natural, interruptible animations
@@ -470,7 +470,7 @@ We're not trying to replace anyone's work. We're trying to solve the rendering p
 git clone https://github.com/lumina-rs/lumina
 cd lumina
 
-# Build (requires Rust 1.94+)
+# Build (requires Rust 1.96+)
 cargo build
 
 # Run tests
@@ -545,7 +545,7 @@ Found a security issue? Please report it privately via GitHub Security Advisorie
 | `taffy` | Pure Rust Flexbox/Grid |
 | `glam` | SIMD math |
 | `bytemuck` | Zero-cost buffer casting |
-| `cosmic-text` + `wuff` | Pure-Rust text shaping and WOFF/WOFF2 decoding (optional, `text` feature) |
+| `parley` + `fontique` + `wuff` | Pure-Rust text shaping, variable fonts, font discovery, and WOFF/WOFF2 decoding (optional, `text` feature) |
 | `accesskit` | Native accessibility (optional, `a11y` feature) |
 | `image` | Raster image decoding — PNG/JPEG/WebP (`raster-images`), extra formats (`raster-images-extra`), PNG-only (`png`) |
 | `resvg` | Pure-Rust SVG rasterization (optional, `svg` feature) |

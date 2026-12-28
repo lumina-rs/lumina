@@ -18,9 +18,9 @@
 //!   [`ColorGlyphAtlas`](crate::text::ColorGlyphAtlas), and (with `text-sdf`)
 //!   [`SdfAtlas`](crate::text::SdfAtlas), raising cache hit rates across
 //!   surfaces.
-//! - Clones a single pre-scanned baseline font database and replays custom
-//!   font loads in identical order, avoiding N× system font scans and ensuring
-//!   `fontdb::ID` keys never alias in the shared atlases.
+//! - Shares a single pre-scanned font collection and replays custom
+//!   font loads through it, avoiding N× system font scans and ensuring
+//!   [`FontId`](crate::text::FontId) keys never alias in the shared atlases.
 //! - Retains its own per-surface render targets, instance buffers, and
 //!   material/gradient/polygon/style tables.
 //!
@@ -218,11 +218,7 @@ struct SharedTextState {
 #[cfg(feature = "text")]
 struct SharedFontDatabase {
     locale: String,
-    baseline: cosmic_text::fontdb::Database,
-    /// Valid font blobs loaded dynamically (via `SharedGpuResources::load_font`
-    /// or `Compositor::load_font`), replayed in identical order into every
-    /// sharing compositor so `fontdb::ID` keys never diverge.
-    extra_fonts: Vec<Vec<u8>>,
+    font_cx: parley::FontContext,
     epoch: u64,
 }
 
@@ -230,13 +226,8 @@ struct SharedFontDatabase {
 impl SharedTextState {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     fn new(device: &wgpu::Device, cfg: &SharedTextConfig) -> Self {
-        let baseline_renderer = if cfg.bundled_fonts_only {
-            TextRenderer::new_bundled_with_locale(cfg.locale.as_deref())
-        } else {
-            TextRenderer::new_with_locale(cfg.locale.as_deref())
-        };
-        let locale = baseline_renderer.locale().to_string();
-        let baseline = baseline_renderer.font_system().db().clone();
+        let (font_cx, locale) =
+            TextRenderer::create_shared_font_context(cfg.bundled_fonts_only, cfg.locale.as_deref());
 
         let glyph_atlas = Arc::new(Mutex::new(GlyphAtlas::new(
             device,
@@ -262,21 +253,17 @@ impl SharedTextState {
             sdf_atlas,
             fonts: SharedFontDatabase {
                 locale,
-                baseline,
-                extra_fonts: Vec::new(),
+                font_cx,
                 epoch: 0,
             },
         }
     }
 
     fn build_text_renderer(&self) -> (TextRenderer, u64) {
-        let mut tr = TextRenderer::from_prebuilt_database(
+        let tr = TextRenderer::from_shared_font_context(
+            self.fonts.font_cx.clone(),
             self.fonts.locale.clone(),
-            self.fonts.baseline.clone(),
         );
-        for blob in &self.fonts.extra_fonts {
-            tr.load_font_data(blob.clone());
-        }
         (tr, self.fonts.epoch)
     }
 }
@@ -743,9 +730,9 @@ impl SharedGpuResources {
         Some(f(&mut atlas_guard))
     }
 
-    /// Loads a font (TTF/OTF/TTC/WOFF/WOFF2) into the shared font database so
+    /// Loads a font (TTF/OTF/TTC/WOFF/WOFF2) into the shared font collection so
     /// all compositors sharing these resources observe the font with identical
-    /// `fontdb::ID`s.
+    /// [`FontId`](crate::text::FontId)s.
     ///
     /// Returns `true` if the bytes decoded into at least one valid font face.
     #[cfg(feature = "text")]
@@ -758,17 +745,9 @@ impl SharedGpuResources {
         let state = guard.get_or_insert_with(|| {
             SharedTextState::new(&self.inner.device, &self.inner.text_config)
         });
-        // Probe with a lightweight temporary database to validate and decode
-        // WOFF/WOFF2 identically to `TextRenderer::load_font_data` before
-        // appending to the canonical extra-font log.
-        let mut probe = TextRenderer::from_prebuilt_database(
-            state.fonts.locale.clone(),
-            cosmic_text::fontdb::Database::new(),
-        );
-        if !probe.load_font_data(data.to_vec()) {
+        if !TextRenderer::register_font_into_context(&mut state.fonts.font_cx, data.to_vec()) {
             return false;
         }
-        state.fonts.extra_fonts.push(data.to_vec());
         state.fonts.epoch += 1;
         true
     }
@@ -854,8 +833,9 @@ impl SharedGpuResources {
         }
     }
 
-    /// Internal: appends a custom font loaded via a shared compositor so all
-    /// sibling compositors replay it in the exact same order.
+    /// Internal: registers a custom font loaded via a shared compositor into
+    /// the shared font collection so all sibling compositors see it with the
+    /// exact same [`FontId`](crate::text::FontId).
     #[cfg(feature = "text")]
     pub(crate) fn append_shared_font(
         &self,
@@ -871,26 +851,18 @@ impl SharedGpuResources {
         let Some(state) = guard.as_mut() else {
             return text_renderer.load_font_data(data.to_vec());
         };
-        // First catch this compositor up to any fonts loaded by siblings so
-        // insertion order (and thus every `fontdb::ID`) stays identical.
-        if *synced_epoch < state.fonts.epoch {
-            for blob in &state.fonts.extra_fonts[*synced_epoch as usize..] {
-                text_renderer.load_font_data(blob.clone());
-            }
-            *synced_epoch = state.fonts.epoch;
-        }
-        if !text_renderer.load_font_data(data.to_vec()) {
+        if !TextRenderer::register_font_into_context(&mut state.fonts.font_cx, data.to_vec()) {
             return false;
         }
-        state.fonts.extra_fonts.push(data.to_vec());
         state.fonts.epoch += 1;
         *synced_epoch = state.fonts.epoch;
+        text_renderer.notify_shared_fonts_changed();
         true
     }
 
-    /// Internal: replays any custom fonts loaded by `SharedGpuResources::load_font`
-    /// or sibling compositors into `text_renderer`. Returns `true` if any fonts
-    /// were replayed.
+    /// Internal: notifies `text_renderer` when custom fonts were loaded into
+    /// `SharedGpuResources` or a sibling compositor so its caches and font
+    /// generation invalidate. Returns `true` if the epoch advanced.
     #[cfg(feature = "text")]
     pub(crate) fn sync_fonts_for(
         &self,
@@ -908,10 +880,8 @@ impl SharedGpuResources {
         if *synced_epoch >= state.fonts.epoch {
             return false;
         }
-        for blob in &state.fonts.extra_fonts[*synced_epoch as usize..] {
-            text_renderer.load_font_data(blob.clone());
-        }
         *synced_epoch = state.fonts.epoch;
+        text_renderer.notify_shared_fonts_changed();
         true
     }
 

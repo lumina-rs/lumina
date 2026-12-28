@@ -1183,9 +1183,10 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Unit:** device pixels from the render target's origin, along each axis (where a raster glyph's
   pen is placed)
 - **Bounds:** how far from its target's origin a raster glyph's pen is put on the pixel grid
-- **Derived from:** cosmic-text, which keeps a placed glyph's pixel in an `i32` and steps one pixel
-  past it when it bins the pen's fraction: 2³¹ is the farthest pen that does not overflow that
-  arithmetic, which panics in a build that checks overflow and wraps to the far side otherwise
+- **Derived from:** `PhysicalGlyph`, which keeps a placed glyph's pixel coordinate in an `i32` and
+  steps one pixel past it when binning the pen's fraction: 2³¹ is the farthest pen that does not
+  overflow that arithmetic, which panics in a build that checks overflow and wraps to the far side
+  otherwise
 - **Past it:** the pen is held at the limit, so the glyph is drawn 2³¹ pixels out rather than
   where it was put. No frame shows the difference that is not already counted: a target's side is
   a texture's, tens of thousands of pixels at most, so a glyph held here reaches one of its pixels
@@ -1260,12 +1261,13 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 `src/text/renderer.rs`
 
-- **Value:** `(SCREEN_GLYPHS * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>())) as u64`
-- **Unit:** bytes (CPU memory: each run's text, shaped and laid-out glyphs, and cache slot)
+- **Value:** `(SCREEN_GLYPHS * 64) as u64`
+- **Unit:** bytes (CPU memory: each run's text, shaped and laid-out `parley::Layout` storage, and
+  cache slot)
 - **Bounds:** shaped buffers kept for runs the last frame did not shape, measure or draw; runs it
   used are kept however many there are. `TextRenderer::set_unused_buffer_budget` changes it
-- **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 18,358 glyphs, each
-  shaped (96 bytes) and laid out (88 bytes) on 64-bit targets: 3.2 MiB
+- **Derived from:** a screen of the densest text, as `UNUSED_INSTANCE_BUDGET`: 18,358 glyphs ×
+  ~64 bytes per glyph across `parley::Layout`'s compact glyph, cluster, and line storage: ~1.1 MiB
 - **Past it:** at the end of each render call (`Compositor::end_render_call`), runs the frame did not
   use are evicted, least recently used first, until their bytes fit; an evicted run is shaped
   again when next measured or drawn. Nothing drawn changes

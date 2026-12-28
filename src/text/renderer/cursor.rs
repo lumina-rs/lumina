@@ -1,7 +1,5 @@
 //! Hit testing, cursor navigation, selection rects, and IME preedit helpers.
 
-use cosmic_text::{Buffer, FontSystem};
-
 use crate::text::bidi;
 
 use super::*;
@@ -86,7 +84,7 @@ impl TextSelection {
         self.anchor != self.active
     }
 
-    /// Returns the selection as an ordered range (start..end).
+    /// Returns the selection as an ordered range (`start..end`).
     pub fn range(&self) -> Range<usize> {
         if self.anchor <= self.active {
             self.anchor..self.active
@@ -116,10 +114,10 @@ impl TextSelection {
     }
 }
 
-/// Computes the raw (prefix-stripped) absolute UTF-8 byte offset of the start
-/// of each logical line in `buffer` plus the total raw byte length.
-fn line_byte_offsets(buffer: &Buffer) -> (Vec<usize>, usize) {
-    bidi::raw_line_byte_offsets(buffer)
+/// Computes visual line bounds `(top, height)` in logical pixels from a `parley::Line`.
+fn line_top_and_height(line: &parley::Line<'_, usize>, inv_scale: f32) -> (f32, f32) {
+    let m = line.metrics();
+    (m.block_min_coord * inv_scale, m.line_height * inv_scale)
 }
 
 impl TextRenderer {
@@ -130,172 +128,175 @@ impl TextRenderer {
     /// Maps a screen position to a text cursor location.
     ///
     /// Given a position in **logical pixels** relative to the text origin,
-    /// returns the cursor position within the text buffer. This is the foundation
-    /// for click-to-position cursor placement.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `x` - X position relative to text origin, in logical pixels
-    /// * `y` - Y position relative to text origin, in logical pixels
-    ///
-    /// # Returns
-    /// A [`TextCursor`] containing the byte index, line, and affinity,
-    /// or `None` if the position is outside all text content.
-    ///
-    /// # Example
-    /// ```ignore
-    /// // On mouse click at (local_x, local_y) relative to text origin
-    /// if let Some(cursor) = text_renderer.hit_test(&buffer, local_x, local_y) {
-    ///     text_state.cursor_index = cursor.index;
-    /// }
-    /// ```
-    pub fn hit_test(&self, buffer: &Buffer, x: f32, y: f32) -> Option<TextCursor> {
-        let scale = self.scale_factor;
+    /// returns the cursor position within the text buffer.
+    pub fn hit_test(&self, buffer: &TextBuffer, x: f32, y: f32) -> Option<TextCursor> {
+        if buffer.layout.is_empty() {
+            return None;
+        }
+        let inv_scale = 1.0 / buffer.scale_factor;
 
-        // Convert logical to physical for cosmic_text
-        let phys_x = x * scale;
-        let phys_y = y * scale;
+        // Reject clicks outside vertical layout bounds (matches prior contract
+        // where negative y or y past the last line returns None when outside).
+        let total_height = buffer.layout.height() * inv_scale;
+        if y < 0.0 || (total_height > 0.0 && y > total_height) {
+            return None;
+        }
 
-        // cosmic_text::Buffer::hit returns a Cursor with line/index/affinity
-        // NOTE: hit.index is line-relative in the shaped line; strip any
-        // injected directional prefix before converting to a raw offset.
-        let hit = buffer.hit(phys_x, phys_y)?;
+        // Find the visual line containing `y`.
+        let mut target_line_idx = 0usize;
+        for (idx, line) in buffer.layout.lines().enumerate() {
+            let (top, height) = line_top_and_height(&line, inv_scale);
+            target_line_idx = idx;
+            if y < top + height {
+                break;
+            }
+        }
+        let line = buffer.layout.get(target_line_idx)?;
+        let stops = bidi::visual_stops_for_line(
+            &line,
+            &buffer.layout,
+            buffer.align,
+            buffer.max_width_phys,
+            inv_scale,
+        );
+        if stops.is_empty() {
+            return Some(TextCursor::with_line(
+                line.text_range().start,
+                target_line_idx,
+                CursorAffinity::After,
+            ));
+        }
 
-        let (offsets, _) = line_byte_offsets(buffer);
-        let absolute_offset = offsets.get(hit.line).copied().unwrap_or(0);
-        let prefix = buffer
-            .lines
-            .get(hit.line)
-            .map_or(0, bidi::line_prefix_bytes);
-        let absolute_index = absolute_offset + hit.index.saturating_sub(prefix);
-
-        let affinity = match hit.affinity {
-            cosmic_text::Affinity::Before => CursorAffinity::Before,
-            cosmic_text::Affinity::After => CursorAffinity::After,
-        };
+        // Pick the nearest visual stop horizontally.
+        let mut best = stops[0];
+        let mut best_dist = (x - best.x).abs();
+        for &stop in &stops[1..] {
+            let dist = (x - stop.x).abs();
+            if dist < best_dist {
+                best = stop;
+                best_dist = dist;
+            }
+        }
 
         Some(TextCursor {
-            index: absolute_index,
-            line: hit.line,
-            affinity,
+            index: best.byte,
+            line: target_line_idx,
+            affinity: best.affinity,
         })
     }
 
     /// Gets the visual position of a cursor for caret rendering.
     ///
-    /// Given a byte index in the text, returns the position and height
-    /// for drawing a blinking caret in **logical pixels**.
-    ///
-    /// Handles LTR, RTL, and mixed bidirectional runs: for RTL glyphs, logical
-    /// start sits at the right edge (`glyph.x + glyph.w`) and logical end at
-    /// the left edge (`glyph.x`); empty lines place the caret at the line's
-    /// alignment/direction origin.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `index` - Byte index in the source text
-    ///
-    /// # Returns
-    /// `(x, y, height)` in logical pixels for drawing the caret,
-    /// or `None` if the buffer has no layout runs.
-    ///
-    /// # Example
-    /// ```ignore
-    /// if let Some((x, y, height)) = text_renderer.get_cursor_pos(&buffer, cursor_index) {
-    ///     draw_caret(text_origin_x + x, text_origin_y + y, height);
-    /// }
-    /// ```
-    pub fn get_cursor_pos(&self, buffer: &Buffer, index: usize) -> Option<(f32, f32, f32)> {
-        let inv_scale = 1.0 / self.scale_factor;
-        let (line_byte_offsets, _) = line_byte_offsets(buffer);
+    /// Returns `(x, y, height)` in **logical pixels** for drawing the caret,
+    /// or `None` if the buffer has no visual lines.
+    pub fn get_cursor_pos(&self, buffer: &TextBuffer, index: usize) -> Option<(f32, f32, f32)> {
+        let inv_scale = 1.0 / buffer.scale_factor;
+        let line_count = buffer.layout.len();
+        if line_count == 0 {
+            return None;
+        }
 
-        for run in buffer.layout_runs() {
-            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-            let stops = bidi::visual_stops_for_run(buffer, &run, line_offset, inv_scale);
-            let y = run.line_top * inv_scale;
-            let height = run.line_height * inv_scale;
+        for (line_idx, line) in buffer.layout.lines().enumerate() {
+            let stops = bidi::visual_stops_for_line(
+                &line,
+                &buffer.layout,
+                buffer.align,
+                buffer.max_width_phys,
+                inv_scale,
+            );
+            let (y, height) = line_top_and_height(&line, inv_scale);
 
-            if let Some(stop) = stops.iter().find(|s| s.byte == index) {
+            // If this line ends in a soft wrap that swallowed a trailing space,
+            // a cursor positioned right after that space belongs at the start
+            // of the next visual line rather than hanging off the end of this line.
+            let next_starts_here = buffer
+                .layout
+                .get(line_idx + 1)
+                .is_some_and(|next| next.text_range().start == index);
+            let ends_with_hanging_space = next_starts_here && line.metrics().hanging_advance > 0.0;
+
+            if !ends_with_hanging_space && let Some(stop) = stops.iter().find(|s| s.byte == index) {
                 return Some((stop.x, y, height));
             }
 
-            // Index inside a multi-byte cluster / ligature on this run: place
-            // the caret at that glyph's logical trailing edge.
-            let line = buffer.lines.get(run.line_i);
-            for glyph in run.glyphs.iter() {
-                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
-                    continue;
-                }
-                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
-                let abs_start = line_offset + raw.start;
-                let abs_end = line_offset + raw.end;
-                if index > abs_start && index <= abs_end {
-                    let x = bidi::glyph_trailing_x(glyph) * inv_scale;
-                    return Some((x, y, height));
+            // Index strictly inside a multi-byte cluster / ligature on this
+            // line: place the caret at that cluster's logical trailing edge.
+            // Using strict `<` avoids matching the byte right after a soft-wrap
+            // hanging space, which belongs at the start of the next visual line.
+            let mut pen_x = line.metrics().inline_min_coord + line.metrics().offset;
+            for run in line.runs() {
+                let rtl = run.is_rtl();
+                for cluster in run.visual_clusters() {
+                    let adv = cluster.advance();
+                    let range = cluster.text_range();
+                    if index > range.start && index < range.end && !cluster.is_hard_line_break() {
+                        let trailing = if rtl { pen_x } else { pen_x + adv };
+                        return Some((trailing * inv_scale, y, height));
+                    }
+                    pen_x += adv;
                 }
             }
         }
 
-        // Fallback: cursor past the end of text — use the logically last glyph
-        // on the last visual run, or the empty-line origin if the last run has
-        // no visible glyphs.
-        if let Some(run) = buffer.layout_runs().last() {
-            let line = buffer.lines.get(run.line_i);
-            let y = run.line_top * inv_scale;
-            let height = run.line_height * inv_scale;
-            let last_logical = run
-                .glyphs
-                .iter()
-                .filter(|g| !line.is_some_and(|l| bidi::is_prefix_glyph(l, g)))
-                .max_by_key(|g| line.map_or(g.end, |l| bidi::glyph_raw_range(l, g).end));
-            let x = match last_logical {
-                Some(glyph) => bidi::glyph_trailing_x(glyph) * inv_scale,
-                None => bidi::empty_line_cursor_x(buffer, run.line_i, inv_scale),
-            };
-            return Some((x, y, height));
-        }
-
-        None
+        // Fallback: cursor past the end of text — place on the last visual line.
+        let last_line = buffer.layout.lines().next_back()?;
+        let (y, height) = line_top_and_height(&last_line, inv_scale);
+        let stops = bidi::visual_stops_for_line(
+            &last_line,
+            &buffer.layout,
+            buffer.align,
+            buffer.max_width_phys,
+            inv_scale,
+        );
+        let x = stops
+            .iter()
+            .max_by_key(|s| s.byte)
+            .map(|s| s.x)
+            .unwrap_or_else(|| {
+                bidi::empty_line_cursor_x(
+                    &last_line,
+                    &buffer.layout,
+                    buffer.align,
+                    buffer.max_width_phys,
+                    inv_scale,
+                )
+            });
+        Some((x, y, height))
     }
 
     /// Gets the visual caret position for `index` disambiguating bidi run seams
     /// and line-wrap boundaries using [`CursorAffinity`].
-    ///
-    /// - [`CursorAffinity::Before`] attaches the caret to the character ending
-    ///   at `index` (its logical trailing edge).
-    /// - [`CursorAffinity::After`] attaches the caret to the character starting
-    ///   at `index` (its logical leading edge).
     pub fn get_cursor_pos_with_affinity(
         &self,
-        buffer: &Buffer,
+        buffer: &TextBuffer,
         index: usize,
         affinity: CursorAffinity,
     ) -> Option<(f32, f32, f32)> {
-        let inv_scale = 1.0 / self.scale_factor;
-        let (line_byte_offsets, _) = line_byte_offsets(buffer);
+        let inv_scale = 1.0 / buffer.scale_factor;
         let mut fallback: Option<(f32, f32, f32)> = None;
 
-        for run in buffer.layout_runs() {
-            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-            let line = buffer.lines.get(run.line_i);
-            let y = run.line_top * inv_scale;
-            let height = run.line_height * inv_scale;
-
+        for line in buffer.layout.lines() {
+            let (y, height) = line_top_and_height(&line, inv_scale);
             let mut matched_start: Option<f32> = None;
             let mut matched_end: Option<f32> = None;
 
-            for glyph in run.glyphs.iter() {
-                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
-                    continue;
-                }
-                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
-                let abs_start = line_offset + raw.start;
-                let abs_end = line_offset + raw.end;
-                if abs_start == index && matched_start.is_none() {
-                    matched_start = Some(bidi::glyph_leading_x(glyph) * inv_scale);
-                }
-                if abs_end == index && matched_end.is_none() {
-                    matched_end = Some(bidi::glyph_trailing_x(glyph) * inv_scale);
+            let mut pen_x = line.metrics().inline_min_coord + line.metrics().offset;
+            for run in line.runs() {
+                let rtl = run.is_rtl();
+                for cluster in run.visual_clusters() {
+                    let adv = cluster.advance();
+                    let range = cluster.text_range();
+                    if !cluster.is_hard_line_break() && !range.is_empty() {
+                        let leading = if rtl { pen_x + adv } else { pen_x };
+                        let trailing = if rtl { pen_x } else { pen_x + adv };
+                        if range.start == index && matched_start.is_none() {
+                            matched_start = Some(leading * inv_scale);
+                        }
+                        if range.end == index && matched_end.is_none() {
+                            matched_end = Some(trailing * inv_scale);
+                        }
+                    }
+                    pen_x += adv;
                 }
             }
 
@@ -318,22 +319,14 @@ impl TextRenderer {
 
     /// Moves the cursor one grapheme/cluster visually to the left, crossing
     /// bidirectional run boundaries in visual order.
-    ///
-    /// At the leftmost edge of a visual row, wraps to the adjacent row in
-    /// reading order (previous row in LTR paragraphs, next row in RTL
-    /// paragraphs). Returns `None` when the buffer has no visual rows.
-    pub fn move_cursor_visual_left(&self, buffer: &Buffer, index: usize) -> Option<usize> {
+    pub fn move_cursor_visual_left(&self, buffer: &TextBuffer, index: usize) -> Option<usize> {
         self.move_cursor_visual(buffer, TextCursor::new(index), -1)
             .map(|c| c.index)
     }
 
     /// Moves the cursor one grapheme/cluster visually to the right, crossing
     /// bidirectional run boundaries in visual order.
-    ///
-    /// At the rightmost edge of a visual row, wraps to the adjacent row in
-    /// reading order (next row in LTR paragraphs, previous row in RTL
-    /// paragraphs). Returns `None` when the buffer has no visual rows.
-    pub fn move_cursor_visual_right(&self, buffer: &Buffer, index: usize) -> Option<usize> {
+    pub fn move_cursor_visual_right(&self, buffer: &TextBuffer, index: usize) -> Option<usize> {
         self.move_cursor_visual(buffer, TextCursor::new(index), 1)
             .map(|c| c.index)
     }
@@ -342,23 +335,29 @@ impl TextRenderer {
     /// one visual stop, preserving line and affinity metadata.
     pub fn move_cursor_visual(
         &self,
-        buffer: &Buffer,
+        buffer: &TextBuffer,
         cursor: TextCursor,
         delta: isize,
     ) -> Option<TextCursor> {
         if delta == 0 {
             return Some(cursor);
         }
-        let inv_scale = 1.0 / self.scale_factor;
-        let (line_byte_offsets, _) = line_byte_offsets(buffer);
+        let inv_scale = 1.0 / buffer.scale_factor;
+        let rtl = buffer.layout.is_rtl();
 
         let rows: Vec<(usize, bool, Vec<bidi::VisualStop>)> = buffer
-            .layout_runs()
-            .map(|run| {
-                let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-                let rtl = bidi::line_is_rtl(buffer, run.line_i);
-                let stops = bidi::visual_stops_for_run(buffer, &run, line_offset, inv_scale);
-                (run.line_i, rtl, stops)
+            .layout
+            .lines()
+            .enumerate()
+            .map(|(line_i, line)| {
+                let stops = bidi::visual_stops_for_line(
+                    &line,
+                    &buffer.layout,
+                    buffer.align,
+                    buffer.max_width_phys,
+                    inv_scale,
+                );
+                (line_i, rtl, stops)
             })
             .collect();
 
@@ -366,7 +365,6 @@ impl TextRenderer {
             return None;
         }
 
-        // Locate the current visual stop matching `cursor.index`.
         let mut found: Option<(usize, usize)> = None;
         for (row_idx, (_, _, stops)) in rows.iter().enumerate() {
             if let Some(stop_idx) = stops.iter().position(|s| s.byte == cursor.index) {
@@ -375,7 +373,6 @@ impl TextRenderer {
             }
         }
         let (row_idx, stop_idx) = found.unwrap_or_else(|| {
-            // Clamp unknown/mid-cluster byte offsets to the nearest stop <= index.
             let mut best = (0usize, 0usize, 0usize);
             for (r, (_, _, stops)) in rows.iter().enumerate() {
                 for (s, stop) in stops.iter().enumerate() {
@@ -393,8 +390,6 @@ impl TextRenderer {
                 let stop = stops[prev_stop];
                 return Some(TextCursor::with_line(stop.byte, *line_i, stop.affinity));
             }
-            // Past leftmost stop of this row: advance to next row in RTL, or
-            // previous row in LTR.
             let target_row = if *row_rtl {
                 row_idx + 1
             } else {
@@ -411,8 +406,6 @@ impl TextRenderer {
             if let Some(stop) = stops.get(stop_idx + 1) {
                 return Some(TextCursor::with_line(stop.byte, *line_i, stop.affinity));
             }
-            // Past rightmost stop of this row: advance to previous row in RTL,
-            // or next row in LTR.
             let target_row = if *row_rtl {
                 row_idx.checked_sub(1)?
             } else {
@@ -429,72 +422,35 @@ impl TextRenderer {
     }
 
     /// Moves the cursor up one visual line, preserving horizontal position.
-    ///
-    /// This implements native-style vertical cursor navigation where the cursor
-    /// maintains its horizontal "affinity" position as it moves between lines.
-    /// If a target line is shorter than the preferred X position, the cursor
-    /// moves to the end of that line but remembers the original X for subsequent
-    /// vertical movements.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `index` - Current cursor byte index
-    /// * `preferred_x` - The horizontal position to try to maintain (in logical pixels)
-    ///
-    /// # Returns
-    /// The new cursor byte index on the line above, or the document start
-    /// if already on the first line.
-    ///
-    /// # Example
-    /// ```ignore
-    /// // Track preferred_x in your editor state
-    /// let preferred_x = state.preferred_x.unwrap_or_else(|| {
-    ///     text_renderer.get_cursor_pos(&buffer, state.cursor).map(|(x, _, _)| x).unwrap_or(0.0)
-    /// });
-    /// let new_index = text_renderer.cursor_up(&buffer, state.cursor, preferred_x);
-    /// state.cursor = new_index;
-    /// ```
-    pub fn cursor_up(&self, buffer: &Buffer, index: usize, preferred_x: f32) -> Option<usize> {
+    pub fn cursor_up(&self, buffer: &TextBuffer, index: usize, preferred_x: f32) -> Option<usize> {
         self.move_cursor_vertical(buffer, index, preferred_x, -1)
     }
 
-    /// Moves the cursor up (`delta < 0`) or down (`delta > 0`) by one visual
-    /// line, preserving `preferred_x`.
+    /// Moves the cursor down one visual line, preserving horizontal position.
+    pub fn cursor_down(
+        &self,
+        buffer: &TextBuffer,
+        index: usize,
+        preferred_x: f32,
+    ) -> Option<usize> {
+        self.move_cursor_vertical(buffer, index, preferred_x, 1)
+    }
+
     fn move_cursor_vertical(
         &self,
-        buffer: &Buffer,
+        buffer: &TextBuffer,
         index: usize,
         preferred_x: f32,
         delta: isize,
     ) -> Option<usize> {
-        let inv_scale = 1.0 / self.scale_factor;
-        let (line_byte_offsets, total_text_len) = line_byte_offsets(buffer);
+        let inv_scale = 1.0 / buffer.scale_factor;
+        let total_text_len = buffer.text.len();
 
-        // Each layout run is one visual line (handles soft wrapping). Compute
-        // logical `(min_start, max_end)` across all non-prefix glyphs rather
-        // than `.first()`/`.last()`, which are visually reversed in RTL runs.
         let mut visual_lines: Vec<(f32, f32, usize, usize)> = Vec::new();
-        for run in buffer.layout_runs() {
-            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-            let line = buffer.lines.get(run.line_i);
-            let mut min_start = usize::MAX;
-            let mut max_end = 0usize;
-            let mut has_visible = false;
-            for glyph in run.glyphs {
-                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
-                    continue;
-                }
-                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
-                min_start = min_start.min(line_offset + raw.start);
-                max_end = max_end.max(line_offset + raw.end);
-                has_visible = true;
-            }
-            let (first_byte, last_byte) = if has_visible {
-                (min_start, max_end)
-            } else {
-                (line_offset, line_offset)
-            };
-            visual_lines.push((run.line_top, run.line_height, first_byte, last_byte));
+        for line in buffer.layout.lines() {
+            let (top, height) = line_top_and_height(&line, inv_scale);
+            let range = line.text_range();
+            visual_lines.push((top, height, range.start, range.end));
         }
 
         if visual_lines.is_empty() {
@@ -503,14 +459,8 @@ impl TextRenderer {
 
         let mut current_visual_line = 0;
         for (i, (_, _, first_byte, last_byte)) in visual_lines.iter().enumerate() {
-            if index >= *first_byte && index <= *last_byte {
-                current_visual_line = i;
-                break;
-            }
-            if let Some((_, _, next_first, _)) = visual_lines.get(i + 1)
-                && index > *last_byte
-                && index < *next_first
-            {
+            let is_last = i + 1 == visual_lines.len();
+            if index >= *first_byte && (index < *last_byte || (is_last && index <= *last_byte)) {
                 current_visual_line = i;
                 break;
             }
@@ -532,31 +482,12 @@ impl TextRenderer {
         };
 
         let (target_y, target_height, _, _) = visual_lines[target_visual_line];
-        let target_y_center = (target_y + target_height / 2.0) * inv_scale;
+        let target_y_center = target_y + target_height / 2.0;
         self.hit_test(buffer, preferred_x, target_y_center)
             .map(|cursor| cursor.index)
     }
 
-    /// Moves the cursor up one visual line - convenience method with buffer creation.
-    ///
-    /// This is the ergonomic version that handles buffer creation internally.
-    /// Use this when you don't already have a buffer for other operations.
-    ///
-    /// # Arguments
-    /// * `text` - The source text
-    /// * `font_size` - Font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    /// * `max_width` - Maximum width for text wrapping
-    /// * `index` - Current cursor byte index
-    /// * `preferred_x` - The horizontal position to try to maintain
-    ///
-    /// # Example
-    /// ```ignore
-    /// let new_index = text_renderer.cursor_up_in_text(
-    ///     &text, 16.0, 24.0, 400.0,
-    ///     cursor_index, preferred_x,
-    /// );
-    /// ```
+    /// Moves the cursor up one visual line — convenience method with buffer creation.
     pub fn cursor_up_in_text(
         &mut self,
         text: &str,
@@ -570,18 +501,7 @@ impl TextRenderer {
         self.cursor_up(&buffer, index, preferred_x)
     }
 
-    /// Moves the cursor down one visual line - convenience method with buffer creation.
-    ///
-    /// This is the ergonomic version that handles buffer creation internally.
-    /// Use this when you don't already have a buffer for other operations.
-    ///
-    /// # Arguments
-    /// * `text` - The source text
-    /// * `font_size` - Font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    /// * `max_width` - Maximum width for text wrapping
-    /// * `index` - Current cursor byte index
-    /// * `preferred_x` - The horizontal position to try to maintain
+    /// Moves the cursor down one visual line — convenience method with buffer creation.
     pub fn cursor_down_in_text(
         &mut self,
         text: &str,
@@ -595,9 +515,7 @@ impl TextRenderer {
         self.cursor_down(&buffer, index, preferred_x)
     }
 
-    /// Gets cursor position - convenience method with buffer creation.
-    ///
-    /// Use this when you don't already have a buffer for other operations.
+    /// Gets cursor position — convenience method with buffer creation.
     pub fn cursor_pos_in_text(
         &mut self,
         text: &str,
@@ -610,101 +528,57 @@ impl TextRenderer {
         self.get_cursor_pos(&buffer, index)
     }
 
-    /// Moves the cursor down one visual line, preserving horizontal position.
-    ///
-    /// This implements native-style vertical cursor navigation where the cursor
-    /// maintains its horizontal "affinity" position as it moves between lines.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `index` - Current cursor byte index
-    /// * `preferred_x` - The horizontal position to try to maintain (in logical pixels)
-    ///
-    /// # Returns
-    /// The new cursor byte index on the line below, or the document end
-    /// if already on the last line.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let preferred_x = state.preferred_x.unwrap_or_else(|| {
-    ///     text_renderer.get_cursor_pos(&buffer, state.cursor).map(|(x, _, _)| x).unwrap_or(0.0)
-    /// });
-    /// let new_index = text_renderer.cursor_down(&buffer, state.cursor, preferred_x);
-    /// state.cursor = new_index;
-    /// ```
-    pub fn cursor_down(&self, buffer: &Buffer, index: usize, preferred_x: f32) -> Option<usize> {
-        self.move_cursor_vertical(buffer, index, preferred_x, 1)
-    }
-
     /// Gets the visual bounds of a text selection for highlight rendering.
     ///
-    /// Given a selection range (start, end) as byte indices, returns a list
-    /// of rectangles covering the selected text. Multiple rectangles are
-    /// returned when the selection spans multiple lines.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped text buffer
-    /// * `start` - Start byte index of selection
-    /// * `end` - End byte index of selection
-    ///
-    /// # Returns
-    /// A vector of `(x, y, width, height)` rectangles in logical pixels.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let rects = text_renderer.get_selection_rects(&buffer, selection.start, selection.end);
-    /// for (x, y, w, h) in rects {
-    ///     draw_selection_highlight(text_origin_x + x, text_origin_y + y, w, h);
-    /// }
-    /// ```
+    /// Returns a vector of `(x, y, width, height)` rectangles in logical pixels.
     pub fn get_selection_rects(
         &self,
-        buffer: &Buffer,
+        buffer: &TextBuffer,
         start: usize,
         end: usize,
     ) -> Vec<(f32, f32, f32, f32)> {
         let mut rects = Vec::new();
-        let inv_scale = 1.0 / self.scale_factor;
+        let inv_scale = 1.0 / buffer.scale_factor;
 
         let (sel_start, sel_end) = if start <= end {
             (start, end)
         } else {
             (end, start)
         };
+        if sel_start == sel_end {
+            return rects;
+        }
 
-        let (line_byte_offsets, _) = line_byte_offsets(buffer);
-
-        for run in buffer.layout_runs() {
-            let line_offset = line_byte_offsets.get(run.line_i).copied().unwrap_or(0);
-            let line = buffer.lines.get(run.line_i);
-
-            // Group selected glyphs into visually contiguous spans so a
-            // logical range spanning mixed LTR+RTL runs emits disjoint rects
-            // without highlighting unselected gaps between them. `run.glyphs`
-            // is strictly in visual order (L→R for LTR lines, R→L for RTL
-            // lines), so tracking `(min_x, max_x)` handles both directions with
-            // positive rect widths.
+        for line in buffer.layout.lines() {
+            let (line_top, line_height) = line_top_and_height(&line, inv_scale);
             let mut line_spans: Vec<(f32, f32)> = Vec::new();
             let mut current_span: Option<(f32, f32)> = None;
 
-            for glyph in run.glyphs.iter() {
-                if line.is_some_and(|l| bidi::is_prefix_glyph(l, glyph)) {
-                    continue;
-                }
-                let raw = line.map_or(glyph.start..glyph.end, |l| bidi::glyph_raw_range(l, glyph));
-                let abs_glyph_start = line_offset + raw.start;
-                let abs_glyph_end = line_offset + raw.end;
-                let glyph_in_selection = abs_glyph_start < sel_end && abs_glyph_end > sel_start;
+            let mut pen_x = line.metrics().inline_min_coord + line.metrics().offset;
+            for run in line.runs() {
+                for cluster in run.visual_clusters() {
+                    let adv = cluster.advance();
+                    let range = cluster.text_range();
+                    let g_left = pen_x;
+                    let g_right = pen_x + adv;
+                    pen_x = g_right;
 
-                if glyph_in_selection {
-                    let g_left = glyph.x;
-                    let g_right = glyph.x + glyph.w;
-                    current_span = Some(match current_span {
-                        Some((min_x, max_x)) => (min_x.min(g_left), max_x.max(g_right)),
-                        None => (g_left, g_right),
-                    });
-                } else if let Some(span) = current_span.take() {
-                    line_spans.push(span);
+                    if cluster.is_hard_line_break() || range.is_empty() {
+                        if let Some(span) = current_span.take() {
+                            line_spans.push(span);
+                        }
+                        continue;
+                    }
+
+                    let in_sel = range.start < sel_end && range.end > sel_start;
+                    if in_sel {
+                        current_span = Some(match current_span {
+                            Some((min_x, max_x)) => (min_x.min(g_left), max_x.max(g_right)),
+                            None => (g_left, g_right),
+                        });
+                    } else if let Some(span) = current_span.take() {
+                        line_spans.push(span);
+                    }
                 }
             }
             if let Some(span) = current_span.take() {
@@ -713,26 +587,14 @@ impl TextRenderer {
 
             line_spans.sort_by(|a, b| a.0.total_cmp(&b.0));
             for (min_x, max_x) in line_spans {
-                rects.push((
-                    min_x * inv_scale,
-                    run.line_top * inv_scale,
-                    (max_x - min_x) * inv_scale,
-                    run.line_height * inv_scale,
-                ));
+                let w = (max_x - min_x) * inv_scale;
+                if w > 0.0 {
+                    rects.push((min_x * inv_scale, line_top, w, line_height));
+                }
             }
         }
 
         rects
-    }
-
-    /// Returns a mutable reference to the font system.
-    pub fn font_system_mut(&mut self) -> &mut FontSystem {
-        &mut self.font_system
-    }
-
-    /// Returns a reference to the font system.
-    pub fn font_system(&self) -> &FontSystem {
-        &self.font_system
     }
 
     // =========================================================================
@@ -740,35 +602,6 @@ impl TextRenderer {
     // =========================================================================
 
     /// Creates a buffer with preedit text inserted at the cursor position.
-    ///
-    /// This is used for IME (Input Method Editor) rendering where provisional
-    /// composition text needs to be displayed before being committed.
-    ///
-    /// # Arguments
-    /// * `text` - The committed text content
-    /// * `cursor` - Byte position where preedit should be inserted
-    /// * `preedit` - The IME composition text to insert
-    /// * `font_size` - Font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    ///
-    /// # Returns
-    /// A tuple of `(Buffer, preedit_start, preedit_end)` where:
-    /// - `Buffer` contains the display text (text + preedit)
-    /// - `preedit_start` is the byte offset where preedit begins in the display text
-    /// - `preedit_end` is the byte offset where preedit ends
-    ///
-    /// # Example
-    /// ```ignore
-    /// let (buffer, preedit_start, preedit_end) = text_renderer.create_buffer_with_preedit(
-    ///     "Hello ",
-    ///     6, // Cursor after "Hello "
-    ///     "とうきょう",
-    ///     16.0,
-    ///     24.0,
-    /// );
-    /// // buffer contains "Hello とうきょう"
-    /// // preedit_start = 6, preedit_end = 6 + "とうきょう".len()
-    /// ```
     pub fn create_buffer_with_preedit(
         &mut self,
         text: &str,
@@ -776,12 +609,11 @@ impl TextRenderer {
         preedit: &str,
         font_size: f32,
         line_height: f32,
-    ) -> (Buffer, usize, usize) {
+    ) -> (TextBuffer, usize, usize) {
         let cursor = text.floor_char_boundary(cursor.min(text.len()));
         let preedit_start = cursor;
         let preedit_end = cursor + preedit.len();
 
-        // Build display text: text[..cursor] + preedit + text[cursor..]
         let mut display_text = String::with_capacity(text.len() + preedit.len());
         display_text.push_str(&text[..cursor]);
         display_text.push_str(preedit);
@@ -792,17 +624,6 @@ impl TextRenderer {
     }
 
     /// Creates a buffer with preedit text, constrained to a width.
-    ///
-    /// Like [`create_buffer_with_preedit`](Self::create_buffer_with_preedit) but
-    /// with text wrapping at the specified width.
-    ///
-    /// # Arguments
-    /// * `text` - The committed text content
-    /// * `cursor` - Byte position where preedit should be inserted
-    /// * `preedit` - The IME composition text to insert
-    /// * `font_size` - Font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    /// * `width` - Maximum width for text wrapping
     pub fn create_buffer_with_preedit_and_width(
         &mut self,
         text: &str,
@@ -810,109 +631,58 @@ impl TextRenderer {
         preedit: &str,
         font_size: f32,
         line_height: f32,
-        width: f32,
-    ) -> (Buffer, usize, usize) {
+        max_width: f32,
+    ) -> (TextBuffer, usize, usize) {
         let cursor = text.floor_char_boundary(cursor.min(text.len()));
         let preedit_start = cursor;
         let preedit_end = cursor + preedit.len();
 
-        // Build display text
         let mut display_text = String::with_capacity(text.len() + preedit.len());
         display_text.push_str(&text[..cursor]);
         display_text.push_str(preedit);
         display_text.push_str(&text[cursor..]);
 
-        let buffer = self.create_buffer_with_width(&display_text, font_size, line_height, width);
+        let buffer =
+            self.create_buffer_with_width(&display_text, font_size, line_height, max_width);
         (buffer, preedit_start, preedit_end)
     }
 
-    /// Gets the underline rectangle for preedit text.
+    /// Gets underline rectangles for IME preedit text.
     ///
-    /// Returns rectangles for rendering an underline beneath the preedit region.
-    /// The underline indicates provisional (uncommitted) IME composition text.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped buffer containing preedit text
-    /// * `preedit_start` - Start byte offset of preedit in the buffer
-    /// * `preedit_end` - End byte offset of preedit in the buffer
-    /// * `underline_offset` - Vertical offset from baseline (positive = down)
-    /// * `underline_thickness` - Thickness of the underline
-    ///
-    /// # Returns
-    /// Vector of `(x, y, width, height)` rectangles in logical pixels.
-    /// Multiple rectangles are returned if preedit spans multiple lines.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let (buffer, start, end) = text_renderer.create_buffer_with_preedit(
-    ///     "Hello ", 6, "とうきょう", 16.0, 24.0
-    /// );
-    /// let underlines = text_renderer.get_preedit_underline_rects(
-    ///     &buffer, start, end, 2.0, 1.0
-    /// );
-    /// for (x, y, w, h) in underlines {
-    ///     draw_rect(text_origin_x + x, text_origin_y + y, w, h, underline_color);
-    /// }
-    /// ```
+    /// Returns `(x, y, width, height)` in **logical pixels**, positioned at
+    /// `y + line_height + underline_offset` with thickness `underline_thickness`.
     pub fn get_preedit_underline_rects(
         &self,
-        buffer: &Buffer,
+        buffer: &TextBuffer,
         preedit_start: usize,
         preedit_end: usize,
         underline_offset: f32,
         underline_thickness: f32,
     ) -> Vec<(f32, f32, f32, f32)> {
-        // Get selection rects for the preedit range
-        let sel_rects = self.get_selection_rects(buffer, preedit_start, preedit_end);
-
-        // Convert selection rects to underline rects
-        // Selection rect: (x, y, width, height) where y is top of line
-        // Underline: positioned at bottom of line + offset
-        sel_rects
+        if preedit_start >= preedit_end {
+            return Vec::new();
+        }
+        let selection_rects = self.get_selection_rects(buffer, preedit_start, preedit_end);
+        selection_rects
             .into_iter()
-            .map(|(x, y, w, line_height)| {
-                let underline_y = y + line_height + underline_offset;
-                (x, underline_y, w, underline_thickness)
+            .map(|(x, y, width, height)| {
+                let underline_y = y + height + underline_offset;
+                (x, underline_y, width, underline_thickness)
             })
             .collect()
     }
 
-    /// Gets the cursor position within preedit text for IME window placement.
-    ///
-    /// This returns the screen position where the IME candidate window should
-    /// appear, based on the cursor position within the preedit text.
-    ///
-    /// # Arguments
-    /// * `buffer` - The shaped buffer containing preedit text
-    /// * `preedit_start` - Start byte offset of preedit in the buffer
-    /// * `preedit_cursor` - Cursor position within preedit as (start, end)
-    ///
-    /// # Returns
-    /// `(x, y, height)` in logical pixels for IME window placement,
-    /// or `None` if position cannot be determined.
-    ///
-    /// # Example
-    /// ```ignore
-    /// // preedit_cursor from ImeEvent::Preedit { cursor: Some((6, 6)), .. }
-    /// if let Some((x, y, h)) = text_renderer.get_preedit_cursor_pos(
-    ///     &buffer, preedit_start, (6, 6)
-    /// ) {
-    ///     // Convert to physical coordinates and set IME cursor area
-    ///     window.set_ime_cursor_area(
-    ///         PhysicalPosition::new(x * scale, y * scale),
-    ///         PhysicalSize::new(1, h * scale),
-    ///     );
-    /// }
-    /// ```
+    /// Gets the cursor position within IME preedit text for candidate window
+    /// placement, where `preedit_cursor` is the `(start, end)` byte offset
+    /// range inside the preedit string.
     pub fn get_preedit_cursor_pos(
         &self,
-        buffer: &Buffer,
+        buffer: &TextBuffer,
         preedit_start: usize,
         preedit_cursor: (usize, usize),
     ) -> Option<(f32, f32, f32)> {
-        // The cursor position within the preedit is relative to preedit start
         let (cursor_offset, _) = preedit_cursor;
-        let absolute_cursor = preedit_start + cursor_offset;
-        self.get_cursor_pos(buffer, absolute_cursor)
+        let absolute_index = preedit_start + cursor_offset;
+        self.get_cursor_pos(buffer, absolute_index)
     }
 }

@@ -191,7 +191,7 @@ impl Compositor {
                 #[cfg(feature = "text-sdf")]
                 let mut preshaped_sdf: std::collections::HashMap<
                     usize,
-                    cosmic_text::Buffer,
+                    crate::text::TextBuffer,
                 > = {
                     let scalable_indices: Vec<usize> = in_z_order
                         .iter()

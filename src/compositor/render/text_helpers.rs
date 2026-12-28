@@ -95,6 +95,7 @@ pub(crate) fn accumulate_text_instances(
         font_weight: text.font_weight,
         font_style: text.font_style,
         font_features: text.font_features.as_ref(),
+        font_variations: text.font_variations.as_ref(),
         letter_spacing: text.letter_spacing,
         overflow: text.overflow,
         scale_factor,
@@ -413,6 +414,7 @@ pub(crate) fn accumulate_vibrant_text_instances(
         font_weight: text.font_weight,
         font_style: text.font_style,
         font_features: text.font_features.as_ref(),
+        font_variations: text.font_variations.as_ref(),
         letter_spacing: text.letter_spacing,
         overflow: text.overflow,
         scale_factor,
@@ -920,7 +922,7 @@ pub(crate) fn intern_span_glyph_styles(
     rows
 }
 
-/// Maps a [`TextOverflow`](crate::api::TextOverflow) to the matching cosmic-text
+/// Maps a [`TextOverflow`](crate::api::TextOverflow) to the matching shaped
 /// buffer-creation call. This is the single source of truth for the overflow →
 /// wrap/ellipsize/single-line decision; every render path routes through it so
 /// the behavior cannot drift between paths (a missing gate here once caused
@@ -951,9 +953,10 @@ pub(crate) fn create_buffer_for_overflow(
     font_weight: Option<u16>,
     font_style: Option<crate::api::FontStyle>,
     font_features: Option<&crate::api::FontFeatures>,
+    font_variations: Option<&crate::api::FontVariations>,
     direction: Option<crate::api::ResolvedDirection>,
-    align: Option<cosmic_text::Align>,
-) -> cosmic_text::Buffer {
+    align: Option<crate::text::PhysicalAlign>,
+) -> crate::text::TextBuffer {
     // A capped wrap ellipsizes too, but only once a width bounds it — with
     // no width there is nothing to wrap against and the run is one line.
     let needs_ellipsize = match overflow {
@@ -989,6 +992,7 @@ pub(crate) fn create_buffer_for_overflow(
         font_style,
         ellipsize,
         font_features,
+        font_variations,
         direction,
         align,
     )
@@ -1008,7 +1012,7 @@ pub(crate) fn create_sdf_text_buffer(
     text_renderer: &mut crate::text::TextRenderer,
     text: &QueuedText,
     font_size: f32,
-) -> cosmic_text::Buffer {
+) -> crate::text::TextBuffer {
     // Laid out at a fixed size and scaled to the text's. Its line height and
     // wrap width scale with it, so its baselines fall where the raster
     // lane's do.
@@ -1038,6 +1042,7 @@ pub(crate) fn create_sdf_text_buffer(
         text.font_weight,
         text.font_style,
         text.font_features.as_ref(),
+        text.font_variations.as_ref(),
         text.paragraph_direction,
         text.buffer_align(),
     )
@@ -1069,7 +1074,7 @@ fn sdf_text_instances_with_buffer(
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
     text: &QueuedText,
-    preshaped: Option<&cosmic_text::Buffer>,
+    preshaped: Option<&crate::text::TextBuffer>,
     scale: f32,
     text_blend: crate::backend::BlendSpace,
 ) -> Result<ScaledSdfText, CompositorError> {
@@ -1226,7 +1231,7 @@ pub(crate) fn accumulate_sdf_text_instances_with_buffer(
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
     text: &QueuedText,
-    preshaped: Option<&cosmic_text::Buffer>,
+    preshaped: Option<&crate::text::TextBuffer>,
     scale: f32,
 ) -> Result<(), CompositorError> {
     let prepared = sdf_text_instances_with_buffer(
@@ -1257,7 +1262,7 @@ pub(crate) fn prewarm_sdf_text_batch(
     resources: &mut CompositorResources,
     queue: &wgpu::Queue,
     texts: &[&QueuedText],
-) -> Result<Vec<Option<cosmic_text::Buffer>>, CompositorError> {
+) -> Result<Vec<Option<crate::text::TextBuffer>>, CompositorError> {
     resources.text.sync_shared_fonts();
     let text_renderer = resources
         .text
@@ -1277,7 +1282,7 @@ pub(crate) fn prewarm_sdf_text_batch(
         .as_ref()
         .ok_or(CompositorError::TextNotEnabled)?;
 
-    let buffers: Vec<Option<cosmic_text::Buffer>> = texts
+    let buffers: Vec<Option<crate::text::TextBuffer>> = texts
         .iter()
         .map(|text| {
             let font_size = crate::text::size::drawable_size(text.font_size);
@@ -1288,7 +1293,7 @@ pub(crate) fn prewarm_sdf_text_batch(
             }
         })
         .collect();
-    let buf_refs: Vec<&cosmic_text::Buffer> = buffers.iter().flatten().collect();
+    let buf_refs: Vec<&crate::text::TextBuffer> = buffers.iter().flatten().collect();
     if !buf_refs.is_empty() {
         text_renderer.ensure_sdf_buffers_in_atlas(
             &buf_refs,
@@ -1301,7 +1306,7 @@ pub(crate) fn prewarm_sdf_text_batch(
     Ok(buffers)
 }
 
-/// Creates a cosmic-text buffer for a queued text item.
+/// Creates a shaped text buffer for a queued text item.
 ///
 /// Thin wrapper over [`create_buffer_for_overflow`] that supplies the item's own
 /// metrics. Shared across every text render path so the overflow decision lives
@@ -1310,7 +1315,7 @@ pub(crate) fn prewarm_sdf_text_batch(
 pub(crate) fn create_text_buffer(
     text_renderer: &mut crate::text::TextRenderer,
     text: &QueuedText,
-) -> cosmic_text::Buffer {
+) -> crate::text::TextBuffer {
     create_buffer_for_overflow(
         text_renderer,
         &text.content,
@@ -1324,6 +1329,7 @@ pub(crate) fn create_text_buffer(
         text.font_weight,
         text.font_style,
         text.font_features.as_ref(),
+        text.font_variations.as_ref(),
         text.paragraph_direction,
         text.buffer_align(),
     )
@@ -1455,44 +1461,68 @@ pub(crate) fn collect_item_text_decorations(
             let resolved = crate::text::spans::resolve_spans(&text.content, &text.spans);
             let base_color: [f32; 4] = text.color.into();
 
-            for run in buffer.layout_runs() {
-                let line = buffer.lines.get(run.line_i);
-                // Span backgrounds (contiguous runs of equal background color)
-                let mut i = 0;
-                while i < run.glyphs.len() {
-                    if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, &run.glyphs[i])) {
-                        i += 1;
+            struct RunChunk {
+                meta: usize,
+                x_min: f32,
+                x_max: f32,
+                baseline: f32,
+                font_size: f32,
+                underline_offset: f32,
+                underline_size: f32,
+                strikethrough_offset: f32,
+                strikethrough_size: f32,
+            }
+
+            for line in buffer.layout.lines() {
+                let metrics = line.metrics();
+                let line_top = metrics.block_min_coord * inv_scale;
+                let line_height = metrics.line_height * inv_scale;
+                let mut chunks: Vec<RunChunk> = Vec::new();
+                for item in line.items() {
+                    let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                        continue;
+                    };
+                    let adv = glyph_run.advance();
+                    if adv <= 0.0 {
                         continue;
                     }
-                    let meta = run.glyphs[i].metadata;
-                    let Some(bg) = resolved.background_for(meta) else {
+                    let x_min = glyph_run.offset();
+                    let fm = glyph_run.run().font_metrics();
+                    chunks.push(RunChunk {
+                        meta: glyph_run.style().brush,
+                        x_min,
+                        x_max: x_min + adv,
+                        baseline: glyph_run.baseline(),
+                        font_size: glyph_run.run().font_size(),
+                        underline_offset: fm.underline_offset,
+                        underline_size: fm.underline_size,
+                        strikethrough_offset: fm.strikethrough_offset,
+                        strikethrough_size: fm.strikethrough_size,
+                    });
+                }
+
+                // Span backgrounds (contiguous runs of equal background color)
+                let mut i = 0;
+                while i < chunks.len() {
+                    let Some(bg) = resolved.background_for(chunks[i].meta) else {
                         i += 1;
                         continue;
                     };
-                    let mut x_min = run.glyphs[i].x;
-                    let mut x_max = run.glyphs[i].x + run.glyphs[i].w;
+                    let mut x_min = chunks[i].x_min;
+                    let mut x_max = chunks[i].x_max;
                     let mut j = i + 1;
-                    while j < run.glyphs.len() {
-                        if line
-                            .is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, &run.glyphs[j]))
-                        {
-                            j += 1;
-                            continue;
-                        }
-                        if resolved.background_for(run.glyphs[j].metadata) != Some(bg) {
-                            break;
-                        }
-                        x_min = x_min.min(run.glyphs[j].x);
-                        x_max = x_max.max(run.glyphs[j].x + run.glyphs[j].w);
+                    while j < chunks.len() && resolved.background_for(chunks[j].meta) == Some(bg) {
+                        x_min = x_min.min(chunks[j].x_min);
+                        x_max = x_max.max(chunks[j].x_max);
                         j += 1;
                     }
                     let w = (x_max - x_min) * inv_scale;
                     if w > 0.0 {
                         out.under_text.push(place_quad(
                             x_min * inv_scale,
-                            run.line_top * inv_scale,
+                            line_top,
                             w,
-                            run.line_height * inv_scale,
+                            line_height,
                             text.z_index,
                             bg,
                         ));
@@ -1501,90 +1531,61 @@ pub(crate) fn collect_item_text_decorations(
                     i = j;
                 }
 
-                // Underlines and strikethroughs from cosmic-text DecorationSpan,
-                // sub-chunked by glyph metadata so adjacent differently-colored
-                // spans keep their own exact linear color.
-                for deco_span in run.decorations {
-                    let Some(slice) = run.glyphs.get(deco_span.glyph_range.clone()) else {
+                // Underlines and strikethroughs coalesced across adjacent chunks
+                // sharing the same span style metadata.
+                for group in chunks.chunk_by(|a, b| a.meta == b.meta) {
+                    let meta = group[0].meta;
+                    let Some(span_style) = resolved.style_for(meta) else {
                         continue;
                     };
-                    if slice.is_empty() {
+                    if !span_style.underline && !span_style.strikethrough {
                         continue;
                     }
-                    let deco = &deco_span.data;
-                    let td = &deco.text_decoration;
-                    let has_underline = !matches!(td.underline, cosmic_text::UnderlineStyle::None);
-                    let has_strike = td.strikethrough;
-                    if !has_underline && !has_strike {
+                    let mut x_min = f32::INFINITY;
+                    let mut x_max = f32::NEG_INFINITY;
+                    for c in group {
+                        x_min = x_min.min(c.x_min);
+                        x_max = x_max.max(c.x_max);
+                    }
+                    let w = (x_max - x_min) * inv_scale;
+                    if !x_min.is_finite() || w <= 0.0 {
                         continue;
                     }
-                    let font_size_logical = deco_span.font_size * inv_scale;
-                    let baseline_y = run.line_y * inv_scale;
+                    let x = x_min * inv_scale;
+                    let ref_chunk = &group[0];
+                    let baseline_y = ref_chunk.baseline * inv_scale;
+                    let font_size_logical = ref_chunk.font_size * inv_scale;
 
-                    // Verify each metadata chunk actually enables the decoration:
-                    // cosmic-text 0.19 can merge two non-adjacent DecorationSpans
-                    // with identical decoration metrics across un-decorated glyphs.
-                    for chunk in slice.chunk_by(|a, b| a.metadata == b.metadata) {
-                        let meta = chunk[0].metadata;
-                        let span_style = resolved.style_for(meta);
-                        let chunk_underline =
-                            has_underline && span_style.is_some_and(|s| s.underline);
-                        let chunk_strike =
-                            has_strike && span_style.is_some_and(|s| s.strikethrough);
-                        if !chunk_underline && !chunk_strike {
-                            continue;
-                        }
-                        let mut x_min = f32::INFINITY;
-                        let mut x_max = f32::NEG_INFINITY;
-                        for g in chunk {
-                            if line.is_some_and(|l| crate::text::bidi::is_prefix_glyph(l, g)) {
-                                continue;
-                            }
-                            x_min = x_min.min(g.x);
-                            x_max = x_max.max(g.x + g.w);
-                        }
-                        if !x_min.is_finite() {
-                            continue;
-                        }
-                        let w = (x_max - x_min) * inv_scale;
-                        if w <= 0.0 {
-                            continue;
-                        }
-                        let x = x_min * inv_scale;
+                    if span_style.underline {
+                        let color = crate::api::Color::from_linear_array(
+                            resolved.underline_color_for(meta, base_color),
+                        );
+                        let thickness = (ref_chunk.underline_size * inv_scale).max(1.0);
+                        let offset = if ref_chunk.underline_offset.abs() > 1e-4 {
+                            ref_chunk.underline_offset * inv_scale
+                        } else {
+                            -0.12 * font_size_logical
+                        };
+                        let y = baseline_y - offset;
+                        out.over_text
+                            .push(place_quad(x, y, w, thickness, text.z_index, color));
+                        out.over_text_orders.push(text.call_order);
+                    }
 
-                        if chunk_underline {
-                            let color = crate::api::Color::from_linear_array(
-                                resolved.underline_color_for(meta, base_color),
-                            );
-                            let thickness =
-                                (deco.underline_metrics.thickness * font_size_logical).max(1.0);
-                            let offset = if deco.underline_metrics.offset.abs() > 1e-4 {
-                                deco.underline_metrics.offset * font_size_logical
-                            } else {
-                                -0.12 * font_size_logical
-                            };
-                            let y = baseline_y - offset;
-                            out.over_text
-                                .push(place_quad(x, y, w, thickness, text.z_index, color));
-                            out.over_text_orders.push(text.call_order);
-                        }
-
-                        if chunk_strike {
-                            let color = crate::api::Color::from_linear_array(
-                                resolved.strikethrough_color_for(meta, base_color),
-                            );
-                            let thickness =
-                                (deco.strikethrough_metrics.thickness * font_size_logical).max(1.0);
-                            let offset = if deco.strikethrough_metrics.offset.abs() > 1e-4 {
-                                deco.strikethrough_metrics.offset * font_size_logical
-                            } else {
-                                0.3 * font_size_logical
-                            };
-                            let y = baseline_y - offset;
-                            out.over_text
-                                .push(place_quad(x, y, w, thickness, text.z_index, color));
-                            out.over_text_orders.push(text.call_order);
-                        }
+                    if span_style.strikethrough {
+                        let color = crate::api::Color::from_linear_array(
+                            resolved.strikethrough_color_for(meta, base_color),
+                        );
+                        let thickness = (ref_chunk.strikethrough_size * inv_scale).max(1.0);
+                        let offset = if ref_chunk.strikethrough_offset.abs() > 1e-4 {
+                            ref_chunk.strikethrough_offset * inv_scale
+                        } else {
+                            0.3 * font_size_logical
+                        };
+                        let y = baseline_y - offset;
+                        out.over_text
+                            .push(place_quad(x, y, w, thickness, text.z_index, color));
+                        out.over_text_orders.push(text.call_order);
                     }
                 }
             }
@@ -1852,22 +1853,27 @@ struct HitRowsWithBounds {
 }
 
 #[cfg(feature = "text")]
-fn hit_rows_with_bounds(buffer: &cosmic_text::Buffer, inv_scale: f32) -> HitRowsWithBounds {
-    let (line_starts, _) = crate::text::bidi::raw_line_byte_offsets(buffer);
+fn hit_rows_with_bounds(buffer: &crate::text::TextBuffer, inv_scale: f32) -> HitRowsWithBounds {
     let mut rows = Vec::new();
     let mut bounds = Vec::new();
-    for run in buffer.layout_runs() {
-        let line_start = line_starts.get(run.line_i).copied().unwrap_or(0);
-        let stops = crate::text::bidi::visual_stops_for_run(buffer, &run, line_start, inv_scale);
+    for line in buffer.layout.lines() {
+        let stops = crate::text::bidi::visual_stops_for_line(
+            &line,
+            &buffer.layout,
+            buffer.align,
+            buffer.max_width_phys,
+            inv_scale,
+        );
         let mut row: Vec<(f32, usize)> = stops.into_iter().map(|s| (s.x, s.byte)).collect();
         row.dedup_by(|(ax, ab), (bx, bb)| (*ax - *bx).abs() < f32::EPSILON && ab == bb);
         rows.push(row);
-        bounds.push((run.line_top * inv_scale, run.line_height * inv_scale));
+        let m = line.metrics();
+        bounds.push((m.block_min_coord * inv_scale, m.line_height * inv_scale));
     }
     HitRowsWithBounds {
         rows,
         row_bounds: bounds,
-        rtl: crate::text::bidi::line_is_rtl(buffer, 0),
+        rtl: buffer.layout.is_rtl(),
     }
 }
 
@@ -1999,18 +2005,13 @@ mod sdf_placement_tests {
 
         let raster = create_text_buffer(&mut renderer, &text);
         let pens: Vec<_> = raster
-            .layout_runs()
-            .flat_map(|run| {
-                run.glyphs
-                    .iter()
-                    .map(|glyph| {
-                        let pen = [
-                            glyph.x + glyph.font_size * glyph.x_offset,
-                            run.line_y + glyph.y - glyph.font_size * glyph.y_offset,
-                        ];
-                        (SdfCacheKey::new(glyph.font_id, glyph.glyph_id), pen)
-                    })
-                    .collect::<Vec<_>>()
+            .shaped_glyphs()
+            .into_iter()
+            .map(|glyph| {
+                (
+                    SdfCacheKey::new(glyph.font_id, glyph.glyph_id),
+                    [glyph.x, glyph.y],
+                )
             })
             .collect();
         assert_eq!(glyphs.len(), pens.len(), "every letter has an outline");
@@ -2163,20 +2164,12 @@ mod sdf_placement_tests {
             0.0,
         );
         let raster_pens: Vec<_> = buf2
-            .layout_runs()
-            .flat_map(|run| {
-                run.glyphs
-                    .iter()
-                    .filter_map(|glyph| {
-                        let key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
-                        atlas.get(&key)?;
-                        let pen = [
-                            glyph.x + glyph.font_size * glyph.x_offset,
-                            run.line_y + glyph.y - glyph.font_size * glyph.y_offset,
-                        ];
-                        Some((key, pen))
-                    })
-                    .collect::<Vec<_>>()
+            .shaped_glyphs()
+            .into_iter()
+            .filter_map(|glyph| {
+                let key = SdfCacheKey::new(glyph.font_id, glyph.glyph_id);
+                atlas.get(&key)?;
+                Some((key, [glyph.x, glyph.y]))
             })
             .collect();
         assert_eq!(sdf_glyphs.len(), 9, "nine letters draw, space does not");

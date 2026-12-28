@@ -6,7 +6,7 @@
 //! which dissolves one-pixel features such as small descenders. These tests
 //! check the prepared instances, not pixels: every quad's physical y must be
 //! a whole pixel and its physical x a quarter pixel (the resolution of
-//! cosmic-text's horizontal subpixel bins).
+//! the rasterizer's horizontal subpixel bins).
 
 #![cfg(feature = "text")]
 

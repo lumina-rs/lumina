@@ -2,9 +2,7 @@
 //! of the size it is drawn at, or, past [`MAX_RASTER_PX_PER_EM`], from one of
 //! that size stretched.
 
-use cosmic_text::{CacheKey, LayoutGlyph, PhysicalGlyph, SubpixelBin};
-
-use super::atlas::AtlasGlyph;
+use super::atlas::{AtlasGlyph, FontId, GlyphKey, GlyphKeyFlags, SubpixelBin};
 use super::hinting::GlyphHinting;
 
 /// The largest size a glyph is rasterized at, in device pixels per em.
@@ -27,8 +25,8 @@ use super::hinting::GlyphHinting;
 pub const MAX_RASTER_PX_PER_EM: f32 = 512.0;
 
 /// The farthest from its target's origin a raster glyph's pen is placed, in
-/// device pixels along each axis: the reach of the `i32` cosmic-text keeps a
-/// placed glyph's pixel in. A pen past it is held at it.
+/// device pixels along each axis: the reach of the `i32` a placed glyph's
+/// pixel sits in. A pen past it is held at it.
 ///
 /// A target's side is a texture's, tens of thousands of pixels at most, so a
 /// glyph held here reaches a pixel only if it is itself billions of pixels
@@ -36,26 +34,49 @@ pub const MAX_RASTER_PX_PER_EM: f32 = 512.0;
 /// counted as [`Degraded::Glyph`](crate::Degraded::Glyph) already.
 pub const MAX_PEN_PX: f32 = 2_147_483_648.0;
 
-/// `glyph` on the device pixel grid, its buffer's corner at `offset`.
+/// A glyph snapped onto the device pixel grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PhysicalGlyph {
+    pub(super) cache_key: GlyphKey,
+    pub(super) x: i32,
+    pub(super) y: i32,
+}
+
+/// Places a glyph on the device pixel grid at `(pen_x, pen_y)` physical pixels.
 ///
-/// Matches [`LayoutGlyph::physical`] horizontally (quarter-pixel subpixel
-/// bins), clamps pens past [`MAX_PEN_PX`] so cosmic-text's `i32` arithmetic
-/// cannot overflow, and rounds `pen_y` to the nearest whole device pixel
-/// rather than truncating toward zero (which biases every positive-y baseline
-/// upward by up to 1 physical pixel).
-pub(super) fn on_pixel_grid(glyph: &LayoutGlyph, offset: (f32, f32)) -> PhysicalGlyph {
-    let pen_x = glyph.x + glyph.font_size * glyph.x_offset + offset.0;
-    let pen_y = (glyph.y - glyph.font_size * glyph.y_offset + offset.1).round();
-    let (cache_key, x, y) = CacheKey::new(
-        glyph.font_id,
-        glyph.glyph_id,
-        glyph.font_size,
-        (
-            pen_x.clamp(-MAX_PEN_PX, MAX_PEN_PX),
-            pen_y.clamp(-MAX_PEN_PX, MAX_PEN_PX),
-        ),
-        glyph.font_weight,
-        glyph.cache_key_flags,
+/// Quantizes `pen_x` horizontally into quarter-pixel subpixel bins, clamps pens
+/// past [`MAX_PEN_PX`] so `i32` arithmetic cannot overflow, and rounds `pen_y`
+/// to the nearest whole device pixel (`y_bin == Zero`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn on_pixel_grid(
+    font_id: FontId,
+    glyph_id: u16,
+    font_size_px: f32,
+    pen_x: f32,
+    pen_y: f32,
+    flags: GlyphKeyFlags,
+    variations_hash: u64,
+) -> PhysicalGlyph {
+    let clamped_x = if pen_x.is_nan() {
+        0.0
+    } else {
+        pen_x.clamp(-MAX_PEN_PX, MAX_PEN_PX)
+    };
+    let clamped_y = if pen_y.is_nan() {
+        0.0
+    } else {
+        pen_y.round().clamp(-MAX_PEN_PX, MAX_PEN_PX)
+    };
+    let (x, x_bin) = SubpixelBin::quantize(clamped_x);
+    let (y, y_bin) = SubpixelBin::quantize(clamped_y);
+    let cache_key = GlyphKey::new_raster(
+        font_id,
+        glyph_id,
+        font_size_px,
+        x_bin,
+        y_bin,
+        flags,
+        variations_hash,
     );
     PhysicalGlyph { cache_key, x, y }
 }
@@ -64,7 +85,7 @@ pub(super) fn on_pixel_grid(glyph: &LayoutGlyph, offset: (f32, f32)) -> Physical
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct RasterPlacement {
     /// The raster the atlas keeps for the glyph, as its outline has it.
-    pub(super) raster: CacheKey,
+    pub(super) raster: GlyphKey,
     /// Where the raster's placement is measured from, in device pixels. A
     /// raster of the glyph's own size holds the pen's fraction of a pixel
     /// itself (its key's subpixel bin), so this is whole; a stretched raster
@@ -77,23 +98,27 @@ pub(super) struct RasterPlacement {
 }
 
 impl RasterPlacement {
-    /// The placement of `glyph`, which cosmic-text put on the grid at the
-    /// size it is drawn, under `hinting`.
+    /// The placement of `glyph`, put on the grid at the size it is drawn,
+    /// under `hinting`.
     ///
     /// Past [`MAX_RASTER_PX_PER_EM`] the raster is the glyph at that size, in
     /// no subpixel bin, so every larger size and every place between pixels
     /// draws from the same texels. Hinting follows the raster's size: it fits
     /// an outline to the grid of the pixels it is filled on.
     pub(super) fn on_grid(glyph: PhysicalGlyph, hinting: GlyphHinting) -> Self {
-        let drawn_px_per_em = f32::from_bits(glyph.cache_key.font_size_bits);
+        let drawn_px_per_em = glyph.cache_key.font_size_px();
         let mut placement = if drawn_px_per_em > MAX_RASTER_PX_PER_EM {
+            let raster = GlyphKey::new_raster(
+                glyph.cache_key.font_id,
+                glyph.cache_key.glyph_id,
+                MAX_RASTER_PX_PER_EM,
+                SubpixelBin::Zero,
+                SubpixelBin::Zero,
+                glyph.cache_key.flags,
+                glyph.cache_key.variations_hash,
+            );
             Self {
-                raster: CacheKey {
-                    font_size_bits: MAX_RASTER_PX_PER_EM.to_bits(),
-                    x_bin: SubpixelBin::Zero,
-                    y_bin: SubpixelBin::Zero,
-                    ..glyph.cache_key
-                },
+                raster,
                 pen: [
                     glyph.x as f32 + glyph.cache_key.x_bin.as_float(),
                     glyph.y as f32 + glyph.cache_key.y_bin.as_float(),
@@ -107,13 +132,16 @@ impl RasterPlacement {
                 stretch: 1.0,
             }
         };
-        placement.raster.flags |= hinting.cache_key_flags(placement.raster_px_per_em());
+        placement.raster.flags = placement
+            .raster
+            .flags
+            .union(hinting.key_flags(placement.raster_px_per_em()));
         placement
     }
 
     /// The size the raster is filled at, in device pixels per em.
     fn raster_px_per_em(&self) -> f32 {
-        f32::from_bits(self.raster.font_size_bits)
+        self.raster.font_size_px()
     }
 
     /// Whether the glyph is drawn from fewer texels than the pixels it covers.
@@ -171,20 +199,17 @@ impl RasterQuad {
 mod tests {
     use super::*;
     use crate::text::atlas::GlyphLocation;
-    use cosmic_text::{CacheKeyFlags, fontdb};
 
-    /// A glyph as cosmic-text places it at `px_per_em` with its pen at `pen`.
     fn placed(px_per_em: f32, pen: (f32, f32)) -> PhysicalGlyph {
-        let weight = fontdb::Weight::NORMAL;
-        let (cache_key, x, y) = CacheKey::new(
-            Default::default(),
+        on_pixel_grid(
+            FontId::dummy(),
             7,
             px_per_em,
-            pen,
-            weight,
-            CacheKeyFlags::empty(),
-        );
-        PhysicalGlyph { cache_key, x, y }
+            pen.0,
+            pen.1,
+            GlyphKeyFlags::EMPTY,
+            0,
+        )
     }
 
     fn atlas_glyph(left: i32, top: i32, width: u32, height: u32) -> AtlasGlyph {
@@ -200,74 +225,37 @@ mod tests {
         }
     }
 
-    /// The glyphs of a shaped line of Inter.
-    fn shaped_glyphs() -> Vec<LayoutGlyph> {
-        let mut renderer = crate::text::TextRenderer::new();
-        let buffer = renderer.create_buffer("fjord Wave", 17.5, 22.0);
-        let glyphs: Vec<LayoutGlyph> = buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs.to_vec())
-            .collect();
-        assert_eq!(glyphs.len(), 10);
-        glyphs
-    }
-
-    /// Horizontally, the grid matches cosmic-text's quarter-pixel subpixel
-    /// bins bit for bit; vertically, `pen_y` rounds to the nearest whole
-    /// device pixel (keeping `y_bin == Zero` without cosmic-text's upward
-    /// `.trunc()` bias).
     #[test]
     fn a_glyph_is_put_on_the_grid_with_rounded_baseline() {
-        let offsets = [
-            (0.0, 0.0),
-            (10.3, 20.7),
-            (-10.3, -20.7),
-            (0.125, 0.875),
-            (-0.125, -0.875),
-            (-250.375, 3.625),
-            (1e6 + 0.25, -1e6 - 0.5),
-            (MAX_PEN_PX / 4.0, -MAX_PEN_PX / 4.0),
-        ];
-        for glyph in shaped_glyphs() {
-            for offset in offsets {
-                let ours = on_pixel_grid(&glyph, offset);
-                let theirs = glyph.physical(offset, 1.0);
-                let expected_y =
-                    (glyph.y - glyph.font_size * glyph.y_offset + offset.1).round() as i32;
-                assert_eq!(
-                    (ours.cache_key, ours.x, ours.y),
-                    (theirs.cache_key, theirs.x, expected_y),
-                    "glyph {} at {offset:?}",
-                    glyph.glyph_id
-                );
-                assert_eq!(ours.cache_key.y_bin, SubpixelBin::Zero);
-            }
-        }
+        let high = placed(17.5, (0.0, 42.853));
+        assert_eq!(high.y, 43);
+        assert_eq!(high.cache_key.y_bin, SubpixelBin::Zero);
+
+        let low = placed(17.5, (0.0, 42.2));
+        assert_eq!(low.y, 42);
     }
 
-    /// Fractional baselines near the next pixel (e.g. 42.853 px at 2× Retina)
-    /// round to 43 instead of truncating down to 42.
     #[test]
-    fn baseline_y_rounds_to_nearest_device_pixel() {
-        let glyph = &shaped_glyphs()[0];
-        let placed = on_pixel_grid(glyph, (0.0, 42.853));
-        assert_eq!(placed.y, 43);
-        assert_eq!(placed.cache_key.y_bin, SubpixelBin::Zero);
-
-        let low = on_pixel_grid(glyph, (0.0, 42.2));
-        assert_eq!(low.y, 42);
+    fn subpixel_x_bins_match_quarter_pixel_grid() {
+        assert_eq!(SubpixelBin::quantize(10.0), (10, SubpixelBin::Zero));
+        assert_eq!(SubpixelBin::quantize(10.2), (10, SubpixelBin::One));
+        assert_eq!(SubpixelBin::quantize(10.5), (10, SubpixelBin::Two));
+        assert_eq!(SubpixelBin::quantize(10.75), (10, SubpixelBin::Three));
+        assert_eq!(SubpixelBin::quantize(10.9), (11, SubpixelBin::Zero));
+        assert_eq!(SubpixelBin::quantize(-10.2), (-11, SubpixelBin::Three));
+        assert_eq!(SubpixelBin::quantize(-10.5), (-11, SubpixelBin::Two));
+        assert_eq!(SubpixelBin::quantize(-10.75), (-11, SubpixelBin::One));
+        assert_eq!(SubpixelBin::quantize(-10.9), (-11, SubpixelBin::Zero));
     }
 
     #[test]
     fn a_pen_past_its_reach_is_held_at_it() {
         let far = [3e9, 1e30, f32::MAX, f32::INFINITY];
-        for glyph in shaped_glyphs() {
-            for distance in far {
-                let held = on_pixel_grid(&glyph, (distance, -distance));
-                assert_eq!((held.x, held.y), (i32::MAX, i32::MIN), "{distance}");
-                let held = on_pixel_grid(&glyph, (-distance, distance));
-                assert_eq!((held.x, held.y), (i32::MIN, i32::MAX), "{distance}");
-            }
+        for distance in far {
+            let held = placed(17.5, (distance, -distance));
+            assert_eq!((held.x, held.y), (i32::MAX, i32::MIN), "{distance}");
+            let held = placed(17.5, (-distance, distance));
+            assert_eq!((held.x, held.y), (i32::MIN, i32::MAX), "{distance}");
         }
     }
 
@@ -284,8 +272,6 @@ mod tests {
         }
     }
 
-    /// The quad of an unstretched glyph is the whole-pixel sum the raster
-    /// path has always drawn: nothing about text within the limit moves.
     #[test]
     fn an_unstretched_quad_sits_on_whole_pixels() {
         let placement = RasterPlacement::on_grid(placed(100.0, (10.3, -4.0)), GlyphHinting::Hinted);
@@ -300,16 +286,11 @@ mod tests {
     fn a_larger_glyph_is_drawn_from_the_largest_raster_stretched() {
         let glyph = placed(2048.0, (10.3, 20.0));
         let placement = RasterPlacement::on_grid(glyph, GlyphHinting::Hinted);
-        assert_eq!(
-            f32::from_bits(placement.raster.font_size_bits),
-            MAX_RASTER_PX_PER_EM
-        );
+        assert_eq!(placement.raster.font_size_px(), MAX_RASTER_PX_PER_EM);
         assert_eq!(placement.stretch, 4.0);
         assert!(placement.is_stretched());
-        // The quarter pixel cosmic-text put in the key's bin moves the quad.
         assert_eq!(placement.pen, [10.25, 20.0]);
 
-        // Every length of the raster's placement is four times as long.
         let quad = placement.quad(atlas_glyph(-3, 371, 300, 380));
         assert_eq!(quad.position, [10.25 - 12.0, 20.0 - 1484.0]);
         assert_eq!(quad.size, [1200.0, 1520.0]);
@@ -334,8 +315,6 @@ mod tests {
         assert_ne!(first, raster(MAX_RASTER_PX_PER_EM, (0.3, 0.0)));
     }
 
-    /// A stretched glyph is the glyph at the limit, enlarged: at the limit's
-    /// own size the two coincide, so text does not jump as it grows past it.
     #[test]
     fn a_glyph_just_past_the_limit_is_the_one_at_it() {
         let pen = (10.0, 20.0);
@@ -357,8 +336,6 @@ mod tests {
         }
     }
 
-    /// Hinting fits an outline to the pixels it is filled on, so a stretched
-    /// glyph is hinted as a glyph of the raster's size is.
     #[test]
     fn a_stretched_raster_is_hinted_as_its_own_size_is() {
         for hinting in [
@@ -369,15 +346,11 @@ mod tests {
             let stretched = RasterPlacement::on_grid(placed(2000.0, (0.0, 0.0)), hinting);
             assert_eq!(
                 stretched.raster.flags,
-                hinting.cache_key_flags(MAX_RASTER_PX_PER_EM),
+                hinting.key_flags(MAX_RASTER_PX_PER_EM),
                 "{hinting:?}"
             );
             let small = RasterPlacement::on_grid(placed(12.0, (0.0, 0.0)), hinting);
-            assert_eq!(
-                small.raster.flags,
-                hinting.cache_key_flags(12.0),
-                "{hinting:?}"
-            );
+            assert_eq!(small.raster.flags, hinting.key_flags(12.0), "{hinting:?}");
         }
     }
 

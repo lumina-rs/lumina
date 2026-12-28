@@ -32,43 +32,224 @@
 //! so it is rasterized once, not for every place and frame it is missing
 //! from.
 
-use cosmic_text::{CacheKey, Placement};
-
 use super::shelf_packer::{AtlasRows, Full, ShelfPacker};
 
-/// What the atlas keeps a glyph's pixels under: the glyph as cosmic-text
-/// keys it (its font, size, place between pixels and hinting) and how far
-/// its outline is moved outward. A thickened raster of a glyph is different
-/// pixels from a plain one, so the two are held apart.
+/// Opaque identifier for a loaded font face inside Lumina's font collection.
+///
+/// Uniquely identifies a font data blob and its collection face index (for
+/// TrueType Collections such as `.ttc` files). Stable across compositors
+/// sharing a [`SharedGpuResources`](crate::compositor::SharedGpuResources)
+/// instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontId {
+    blob_id: u64,
+    face_index: u32,
+}
+
+impl FontId {
+    /// Creates a `FontId` from a resource blob ID and collection face index.
+    #[inline]
+    pub(crate) const fn new(blob_id: u64, face_index: u32) -> Self {
+        Self {
+            blob_id,
+            face_index,
+        }
+    }
+
+    /// Dummy sentinel for unit tests that only need a valid key.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) const fn dummy() -> Self {
+        Self {
+            blob_id: 0,
+            face_index: 0,
+        }
+    }
+}
+
+/// Subpixel positioning bin (quarter-pixel quantization: 0.0, 0.25, 0.5, 0.75).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub(crate) enum SubpixelBin {
+    #[default]
+    Zero = 0,
+    One = 1,
+    Two = 2,
+    Three = 3,
+}
+
+impl SubpixelBin {
+    /// Quantizes a coordinate into `(whole_pixel, subpixel_bin)` using
+    /// quarter-pixel rounding (matching standard subpixel text placement).
+    #[inline]
+    pub(crate) fn quantize(pos: f32) -> (i32, Self) {
+        let trunc = pos as i32;
+        let frac = pos - trunc as f32;
+        if pos.is_sign_negative() {
+            if frac > -0.125 {
+                (trunc, Self::Zero)
+            } else if frac > -0.375 {
+                (trunc - 1, Self::Three)
+            } else if frac > -0.625 {
+                (trunc - 1, Self::Two)
+            } else if frac > -0.875 {
+                (trunc - 1, Self::One)
+            } else {
+                (trunc - 1, Self::Zero)
+            }
+        } else if frac < 0.125 {
+            (trunc, Self::Zero)
+        } else if frac < 0.375 {
+            (trunc, Self::One)
+        } else if frac < 0.625 {
+            (trunc, Self::Two)
+        } else if frac < 0.875 {
+            (trunc, Self::Three)
+        } else {
+            (trunc + 1, Self::Zero)
+        }
+    }
+
+    /// Subpixel offset in physical pixels (`0.0`, `0.25`, `0.5`, or `0.75`).
+    #[inline]
+    pub(crate) const fn as_float(self) -> f32 {
+        match self {
+            Self::Zero => 0.0,
+            Self::One => 0.25,
+            Self::Two => 0.5,
+            Self::Three => 0.75,
+        }
+    }
+}
+
+/// Bitflags affecting rasterized glyph pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct GlyphKeyFlags(u8);
+
+impl GlyphKeyFlags {
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const DISABLE_HINTING: Self = Self(1 << 0);
+    pub(crate) const FAKE_ITALIC: Self = Self(1 << 1);
+    pub(crate) const FAKE_BOLD: Self = Self(1 << 2);
+
+    #[inline]
+    pub(crate) const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[inline]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// Placement metrics for a rasterized glyph bitmap being inserted into an atlas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct GlyphPlacement {
+    /// Physical pixels from the pen origin right to the bitmap's left edge.
+    pub left: i32,
+    /// Physical pixels from the baseline up to the bitmap's top edge.
+    pub top: i32,
+    /// Bitmap width in texels.
+    pub width: u32,
+    /// Bitmap height in texels.
+    pub height: u32,
+}
+
+impl GlyphPlacement {
+    /// Creates a new glyph placement.
+    #[inline]
+    pub const fn new(left: i32, top: i32, width: u32, height: u32) -> Self {
+        Self {
+            left,
+            top,
+            width,
+            height,
+        }
+    }
+}
+
+/// Opaque cache key for a rasterized glyph in [`GlyphAtlas`] or
+/// [`ColorGlyphAtlas`](super::ColorGlyphAtlas).
+///
+/// Encodes the font face, glyph ID, physical font size, subpixel bin, hinting
+/// and synthesis flags, variable-font coordinates, and outline dilation so
+/// distinct rasters never alias in the atlas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
-    /// The glyph, its size and its place between pixels.
-    pub glyph: CacheKey,
+    pub(crate) font_id: FontId,
+    pub(crate) glyph_id: u16,
+    pub(crate) font_size_bits: u32,
+    pub(crate) x_bin: SubpixelBin,
+    pub(crate) y_bin: SubpixelBin,
+    pub(crate) flags: GlyphKeyFlags,
+    pub(crate) variations_hash: u64,
     dilation_bits: u32,
 }
 
 impl GlyphKey {
-    /// The key of `glyph` with every edge of its outline moved outward by
-    /// `dilation` device pixels. A distance that is not above zero moves
-    /// nothing.
-    pub fn new(glyph: CacheKey, dilation: f32) -> Self {
-        let dilation = if dilation > 0.0 { dilation } else { 0.0 };
+    /// Creates an undilated raster glyph key.
+    #[inline]
+    pub(crate) fn new_raster(
+        font_id: FontId,
+        glyph_id: u16,
+        font_size_px: f32,
+        x_bin: SubpixelBin,
+        y_bin: SubpixelBin,
+        flags: GlyphKeyFlags,
+        variations_hash: u64,
+    ) -> Self {
         Self {
-            glyph,
-            dilation_bits: dilation.to_bits(),
+            font_id,
+            glyph_id,
+            font_size_bits: font_size_px.to_bits(),
+            x_bin,
+            y_bin,
+            flags,
+            variations_hash,
+            dilation_bits: 0.0f32.to_bits(),
         }
     }
 
+    /// Returns a copy of this key with its outline dilation set to `dilation`
+    /// device pixels. A distance that is not above zero moves nothing.
+    #[inline]
+    pub fn with_dilation(mut self, dilation: f32) -> Self {
+        let dilation = if dilation > 0.0 { dilation } else { 0.0 };
+        self.dilation_bits = dilation.to_bits();
+        self
+    }
+
+    /// Returns a copy of this key with dilation stripped (for color glyphs,
+    /// which are never outline-dilated).
+    #[inline]
+    pub(crate) fn undilated(self) -> Self {
+        self.with_dilation(0.0)
+    }
+
+    /// Font face that owns this glyph.
+    #[inline]
+    pub const fn font_id(&self) -> FontId {
+        self.font_id
+    }
+
+    /// OpenType glyph index within the font face.
+    #[inline]
+    pub const fn glyph_id(&self) -> u16 {
+        self.glyph_id
+    }
+
+    /// Physical pixels per em this raster is rendered at.
+    #[inline]
+    pub fn font_size_px(&self) -> f32 {
+        f32::from_bits(self.font_size_bits)
+    }
+
     /// How far, in device pixels, the glyph's outline is moved outward.
+    #[inline]
     pub fn dilation(&self) -> f32 {
         f32::from_bits(self.dilation_bits)
-    }
-}
-
-/// A glyph drawn as its outline has it.
-impl From<CacheKey> for GlyphKey {
-    fn from(glyph: CacheKey) -> Self {
-        Self::new(glyph, 0.0)
     }
 }
 
@@ -493,13 +674,13 @@ impl GlyphAtlas {
         &mut self,
         queue: &wgpu::Queue,
         key: GlyphKey,
-        placement: Placement,
+        placement: GlyphPlacement,
         data: &[u8],
     ) -> Result<AtlasGlyph, AtlasError> {
         if let Some(glyph) = self.get(&key) {
             return Ok(glyph);
         }
-        let Placement {
+        let GlyphPlacement {
             left,
             top,
             width,
@@ -605,28 +786,34 @@ impl GlyphAtlas {
 mod tests {
     use super::*;
 
-    fn glyph() -> CacheKey {
-        let weight = cosmic_text::fontdb::Weight::NORMAL;
-        let flags = cosmic_text::CacheKeyFlags::empty();
-        CacheKey::new(Default::default(), 7, 16.0, (0.0, 0.0), weight, flags).0
+    fn glyph() -> GlyphKey {
+        GlyphKey::new_raster(
+            FontId::dummy(),
+            7,
+            16.0,
+            SubpixelBin::Zero,
+            SubpixelBin::Zero,
+            GlyphKeyFlags::EMPTY,
+            0,
+        )
     }
 
     #[test]
     fn a_dilated_glyph_is_keyed_apart_from_a_plain_one() {
-        let plain = GlyphKey::from(glyph());
+        let plain = glyph();
         assert_eq!(plain.dilation(), 0.0);
-        assert_eq!(plain, GlyphKey::new(glyph(), 0.0));
-        let thick = GlyphKey::new(glyph(), 0.25);
+        assert_eq!(plain, glyph().with_dilation(0.0));
+        let thick = glyph().with_dilation(0.25);
         assert_eq!(thick.dilation(), 0.25);
         assert_ne!(thick, plain);
-        assert_ne!(thick, GlyphKey::new(glyph(), 0.2));
+        assert_ne!(thick, glyph().with_dilation(0.2));
     }
 
     #[test]
     fn a_distance_that_moves_nothing_is_the_plain_key() {
-        let plain = GlyphKey::from(glyph());
+        let plain = glyph();
         for distance in [-0.0, -0.25, f32::NAN] {
-            assert_eq!(GlyphKey::new(glyph(), distance), plain, "{distance}");
+            assert_eq!(glyph().with_dilation(distance), plain, "{distance}");
         }
     }
 

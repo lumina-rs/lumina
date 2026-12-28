@@ -1031,6 +1031,7 @@ pub(super) fn hash_filtered_text(
     t.font_weight.hash(hasher);
     t.font_style.hash(hasher);
     t.font_features.hash(hasher);
+    t.font_variations.hash(hasher);
     t.overflow.hash(hasher);
     t.clip_bounds.map(|c| c.map(f32::to_bits)).hash(hasher);
     t.max_width.map(f32::to_bits).hash(hasher);

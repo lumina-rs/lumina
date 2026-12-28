@@ -47,8 +47,6 @@ mod state;
 mod style;
 #[cfg(feature = "devtools")]
 pub(crate) use style::Resolved;
-#[cfg(feature = "text")]
-pub(crate) use style::detect_first_strong_direction;
 pub mod text_content;
 pub mod text_decoration;
 pub mod text_edit;
@@ -129,9 +127,10 @@ pub use style::{
     StyleOverride, TextureId, TrackBound,
 };
 pub use text_content::{
-    CaretInfo, FontFeature, FontFeatures, FontStyle, FontWeight, RichText, SelectionInfo,
-    SpanStyle, StyledSpan, TextAlign, TextBody, TextContent, TextEditInfo, TextMetricOverrides,
-    TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, VibrantTextConfig,
+    CaretInfo, FontFeature, FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight,
+    RichText, SelectionInfo, SpanStyle, StyledSpan, TextAlign, TextBody, TextContent, TextEditInfo,
+    TextMetricOverrides, TextOutline, TextOverflow, TextShadow, TextSpan, TextValign, VariationTag,
+    VibrantTextConfig,
 };
 pub use text_decoration::TextDecoration;
 pub use text_edit::{TextEditInteraction, line_boundary_at, word_boundary_at};

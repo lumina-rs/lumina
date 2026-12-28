@@ -1,5 +1,7 @@
 //! Whether raster glyphs are fitted to the pixel grid.
 
+use super::atlas::GlyphKeyFlags;
+
 /// Whether raster glyphs are fitted to the pixel grid.
 ///
 /// Hinting runs a font's own instructions, which move its stems, x-height
@@ -67,11 +69,11 @@ impl GlyphHinting {
     /// carries for this setting. A hinted and an unhinted raster of one
     /// glyph are different pixels, so the flag is part of the key the atlas
     /// stores them under.
-    pub(crate) fn cache_key_flags(self, device_px_per_em: f32) -> cosmic_text::CacheKeyFlags {
+    pub(crate) fn key_flags(self, device_px_per_em: f32) -> GlyphKeyFlags {
         if self.fits(device_px_per_em) {
-            cosmic_text::CacheKeyFlags::empty()
+            GlyphKeyFlags::EMPTY
         } else {
-            cosmic_text::CacheKeyFlags::DISABLE_HINTING
+            GlyphKeyFlags::DISABLE_HINTING
         }
     }
 }
@@ -79,7 +81,6 @@ impl GlyphHinting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic_text::CacheKeyFlags;
 
     #[test]
     fn hinted_and_unhinted_do_not_look_at_the_size() {
@@ -109,18 +110,12 @@ mod tests {
     #[test]
     fn an_unfitted_glyph_is_keyed_apart_from_a_fitted_one() {
         let hinting = GlyphHinting::SmallWholeSizes;
-        assert_eq!(hinting.cache_key_flags(13.0), CacheKeyFlags::empty());
+        assert_eq!(hinting.key_flags(13.0), GlyphKeyFlags::EMPTY);
+        assert_eq!(hinting.key_flags(26.0), GlyphKeyFlags::DISABLE_HINTING);
+        assert_eq!(GlyphHinting::Hinted.key_flags(26.0), GlyphKeyFlags::EMPTY);
         assert_eq!(
-            hinting.cache_key_flags(26.0),
-            CacheKeyFlags::DISABLE_HINTING
-        );
-        assert_eq!(
-            GlyphHinting::Hinted.cache_key_flags(26.0),
-            CacheKeyFlags::empty()
-        );
-        assert_eq!(
-            GlyphHinting::Unhinted.cache_key_flags(13.0),
-            CacheKeyFlags::DISABLE_HINTING
+            GlyphHinting::Unhinted.key_flags(13.0),
+            GlyphKeyFlags::DISABLE_HINTING
         );
     }
 

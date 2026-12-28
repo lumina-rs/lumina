@@ -1,18 +1,18 @@
 //! SDF glyph generation from fonts.
 //!
-//! This module provides the bridge between cosmic-text's font system and fontdf's
-//! MTSDF generation. It handles:
-//! - Font data extraction from cosmic-text's fontdb
-//! - Glyph outline extraction via swash
-//! - MTSDF generation via fontdf
+//! This module bridges Lumina's font blobs with `fontdf`'s MTSDF generation via
+//! `skrifa`:
+//! - Font data extraction from Lumina's font collection (`Blob<u8>`)
+//! - Glyph outline extraction via `skrifa` (`fontdf::SkrifaFontSource`, with
+//!   variable-font axis coordinates supported via `skrifa::instance::LocationRef`)
+//! - MTSDF generation via `fontdf`
 //!
 //! # Architecture
 //!
 //! ```text
-//! cosmic-text (FontSystem)
-//!       ↓ fontdb::Database
-//!       ↓ font source (bytes)
-//! swash::FontRef → fontdf::SwashFontSource
+//! parley / fontique (FontContext)
+//!       ↓ Blob<u8> (shared immutable bytes) + face index + normalized coords
+//! skrifa::FontRef → fontdf::SkrifaFontSource
 //!       ↓
 //! fontdf::MsdfGenerator::generate_glyph() → MTSDF bitmap + plane_bounds
 //!       ↓
@@ -27,8 +27,11 @@ use std::sync::OnceLock;
 
 use fontdf::{
     CubicSegment, DistanceFieldFormat, EdgeSegment, FontSource, LineSegment, MsdfGenerator,
-    PlaneBounds, Point2, QuadraticSegment, Shape, SwashFontSource,
+    PlaneBounds, Point2, QuadraticSegment, Shape, SkrifaFontSource,
 };
+use skrifa::instance::{LocationRef, NormalizedCoord as SkrifaCoord, Size as SkrifaSize};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::{FontRef as SkrifaFontRef, GlyphId as SkrifaGlyphId, MetadataProvider};
 
 /// Upper bound on worker threads spawned for the dedicated SDF glyph pool.
 ///
@@ -71,19 +74,19 @@ pub(crate) fn sdf_worker_count_for(cores: usize) -> Option<usize> {
     }
 }
 
-/// Shared, immutable raw font file bytes (`Arc::clone` from `fontdb` or cached
-/// from disk once per face).
+/// Shared, immutable raw font file bytes (`Arc` clone from `fontique` blobs).
 pub(crate) type SharedFontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 /// One glyph queued for batched MTSDF generation.
 pub(crate) struct SdfGlyphRequest {
-    /// Shared raw font file bytes (zero-copy `Arc` clone for bundled/shared
-    /// fonts, cached once per face for file-backed system fonts).
+    /// Shared raw font file bytes (zero-copy `Arc` clone from font blobs).
     pub font_data: SharedFontBytes,
     /// Face index within the font file or TrueType Collection (`.ttc`).
     pub font_index: u32,
     /// Glyph ID to generate from that face.
     pub glyph_id: u16,
+    /// Normalized F2Dot14 variable-font coordinates (empty for static fonts).
+    pub normalized_coords: Vec<i16>,
 }
 
 /// Configuration for SDF glyph generation.
@@ -187,22 +190,59 @@ impl SdfGenerator {
         font_index: u32,
         glyph_id: u16,
     ) -> Option<GeneratedSdfGlyph> {
-        // Create swash font reference
-        let font = swash::FontRef::from_index(font_data, font_index as usize)?;
+        self.generate_glyph_with_coords(font_data, font_index, glyph_id, &[])
+    }
 
-        // Use SwashFontSource to get glyph bounds and outline
-        let font_source = SwashFontSource::new(&font);
+    /// Generates an MTSDF glyph from font data with optional normalized
+    /// F2Dot14 variable-font coordinates.
+    pub(crate) fn generate_glyph_with_coords(
+        &self,
+        font_data: &[u8],
+        font_index: u32,
+        glyph_id: u16,
+        normalized_coords: &[i16],
+    ) -> Option<GeneratedSdfGlyph> {
+        let font = SkrifaFontRef::from_index(font_data, font_index).ok()?;
 
-        // Get glyph bounds in em units (FontSource provides this helper)
-        let bounds_em = font_source.bounds_em(glyph_id)?;
-
-        // Get the glyph outline shape (in font units)
-        let mut shape = font_source.outline(glyph_id)?;
-
-        // Scale shape from font units to em units
-        let units_per_em = font_source.units_per_em() as f32;
-        let scale = 1.0 / units_per_em;
-        scale_shape(&mut shape, scale);
+        let (mut shape, bounds_em) = if normalized_coords.is_empty() {
+            let font_source = SkrifaFontSource::new(&font);
+            let bounds_em = font_source.bounds_em(glyph_id)?;
+            let mut shape = font_source.outline(glyph_id)?;
+            let units_per_em = font_source.units_per_em() as f32;
+            if units_per_em <= 0.0 {
+                return None;
+            }
+            scale_shape(&mut shape, 1.0 / units_per_em);
+            (shape, bounds_em)
+        } else {
+            let coords: Vec<SkrifaCoord> = normalized_coords
+                .iter()
+                .map(|&bits| SkrifaCoord::from_bits(bits))
+                .collect();
+            let location = LocationRef::new(&coords);
+            let metrics = font.metrics(SkrifaSize::unscaled(), location);
+            let units_per_em = f32::from(metrics.units_per_em);
+            if units_per_em <= 0.0 {
+                return None;
+            }
+            let gid = SkrifaGlyphId::new(u32::from(glyph_id));
+            let outline = font.outline_glyphs().get(gid)?;
+            let mut pen = ShapePen::new();
+            outline
+                .draw(
+                    DrawSettings::unhinted(SkrifaSize::unscaled(), location),
+                    &mut pen,
+                )
+                .ok()?;
+            let mut shape = pen.finish();
+            if shape.contours.is_empty() {
+                return None;
+            }
+            let scale = 1.0 / units_per_em;
+            scale_shape(&mut shape, scale);
+            let bounds_em = shape_bounds(&shape)?;
+            (shape, bounds_em)
+        };
 
         // Generate MTSDF with tight-fitting bitmap and plane_bounds
         let result = self.generator.generate_glyph(
@@ -213,11 +253,8 @@ impl SdfGenerator {
             DistanceFieldFormat::Mtsdf,
         );
 
-        // Get dimensions before consuming bitmap
         let width = result.bitmap.width();
         let height = result.bitmap.height();
-
-        // Skip empty glyphs
         if width == 0 || height == 0 {
             return None;
         }
@@ -239,8 +276,9 @@ impl SdfGenerator {
         font_index: u32,
         c: char,
     ) -> Option<GeneratedSdfGlyph> {
-        let font = swash::FontRef::from_index(font_data, font_index as usize)?;
-        let glyph_id = font.charmap().map(c);
+        let font = SkrifaFontRef::from_index(font_data, font_index).ok()?;
+        let gid = font.charmap().map(c)?;
+        let glyph_id = u16::try_from(gid.to_u32()).ok()?;
         if glyph_id == 0 {
             return None;
         }
@@ -267,10 +305,11 @@ impl SdfGenerator {
                 requests
                     .par_iter()
                     .map(|req| {
-                        self.generate_glyph(
+                        self.generate_glyph_with_coords(
                             req.font_data.as_ref().as_ref(),
                             req.font_index,
                             req.glyph_id,
+                            &req.normalized_coords,
                         )
                     })
                     .collect()
@@ -287,10 +326,11 @@ impl SdfGenerator {
         requests
             .iter()
             .map(|req| {
-                self.generate_glyph(
+                self.generate_glyph_with_coords(
                     req.font_data.as_ref().as_ref(),
                     req.font_index,
                     req.glyph_id,
+                    &req.normalized_coords,
                 )
             })
             .collect()
@@ -330,6 +370,130 @@ impl SdfGenerator {
 impl Default for SdfGenerator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Outline pen that builds a [`fontdf::Shape`] from a `skrifa` variable outline.
+struct ShapePen {
+    shape: Shape,
+    current: Option<fontdf::Contour>,
+    start: Point2,
+    cursor: Point2,
+}
+
+impl ShapePen {
+    fn new() -> Self {
+        Self {
+            shape: Shape::new(),
+            current: None,
+            start: Point2::new(0.0, 0.0),
+            cursor: Point2::new(0.0, 0.0),
+        }
+    }
+
+    fn flush_contour(&mut self) {
+        if let Some(contour) = self.current.take()
+            && !contour.edges.is_empty()
+        {
+            self.shape.add_contour(contour);
+        }
+    }
+
+    fn finish(mut self) -> Shape {
+        self.flush_contour();
+        self.shape
+    }
+}
+
+impl OutlinePen for ShapePen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.flush_contour();
+        let p = Point2::new(x, y);
+        self.start = p;
+        self.cursor = p;
+        self.current = Some(fontdf::Contour::new());
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = Point2::new(x, y);
+        if let Some(contour) = self.current.as_mut()
+            && (p.x - self.cursor.x).hypot(p.y - self.cursor.y) > 1e-6
+        {
+            contour.add_line(self.cursor, p);
+        }
+        self.cursor = p;
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let c = Point2::new(cx0, cy0);
+        let p = Point2::new(x, y);
+        if let Some(contour) = self.current.as_mut() {
+            contour.add_quadratic(self.cursor, c, p);
+        }
+        self.cursor = p;
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let c0 = Point2::new(cx0, cy0);
+        let c1 = Point2::new(cx1, cy1);
+        let p = Point2::new(x, y);
+        if let Some(contour) = self.current.as_mut() {
+            contour.add_cubic(self.cursor, c0, c1, p);
+        }
+        self.cursor = p;
+    }
+
+    fn close(&mut self) {
+        if let Some(contour) = self.current.as_mut()
+            && (self.start.x - self.cursor.x).hypot(self.start.y - self.cursor.y) > 1e-6
+        {
+            contour.add_line(self.cursor, self.start);
+        }
+        self.cursor = self.start;
+        self.flush_contour();
+    }
+}
+
+/// Computes tight em-space bounding box of a scaled [`Shape`].
+fn shape_bounds(shape: &Shape) -> Option<fontdf::Rect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut include = |p: Point2| {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    };
+    for contour in &shape.contours {
+        for edge in &contour.edges {
+            match edge {
+                EdgeSegment::Line(l) => {
+                    include(l.p0);
+                    include(l.p1);
+                }
+                EdgeSegment::Quadratic(q) => {
+                    include(q.p0);
+                    include(q.p1);
+                    include(q.p2);
+                }
+                EdgeSegment::Cubic(c) => {
+                    include(c.p0);
+                    include(c.p1);
+                    include(c.p2);
+                    include(c.p3);
+                }
+            }
+        }
+    }
+    if min_x.is_finite() && max_x > min_x && max_y > min_y {
+        Some(fontdf::Rect::new(
+            Point2::new(min_x, min_y),
+            Point2::new(max_x, max_y),
+        ))
+    } else {
+        None
     }
 }
 
@@ -680,14 +844,15 @@ mod tests {
         let ttf = wuff::decompress_woff2(include_bytes!("../../fonts/Inter-Regular.woff2"))
             .expect("decompress bundled Inter");
         let data: SharedFontBytes = Arc::new(ttf);
-        let font = swash::FontRef::from_index(data.as_ref().as_ref(), 0).expect("font");
+        let font = SkrifaFontRef::from_index(data.as_ref().as_ref(), 0).expect("font");
         let charmap = font.charmap();
         let requests: Vec<SdfGlyphRequest> = ('!'..='~')
             .take(MAX_SDF_WORKERS + 8)
             .map(|c| SdfGlyphRequest {
                 font_data: Arc::clone(&data),
                 font_index: 0,
-                glyph_id: charmap.map(c),
+                glyph_id: charmap.map(c).map_or(0, |g| g.to_u32() as u16),
+                normalized_coords: Vec::new(),
             })
             .collect();
 
@@ -717,13 +882,14 @@ mod tests {
         let ttf = wuff::decompress_woff2(include_bytes!("../../fonts/Inter-Regular.woff2"))
             .expect("decompress bundled Inter");
         let data: SharedFontBytes = Arc::new(ttf);
-        let font = swash::FontRef::from_index(data.as_ref().as_ref(), 0).expect("font");
+        let font = SkrifaFontRef::from_index(data.as_ref().as_ref(), 0).expect("font");
         let charmap = font.charmap();
         let requests: Vec<SdfGlyphRequest> = (' '..='~')
             .map(|c| SdfGlyphRequest {
                 font_data: Arc::clone(&data),
                 font_index: 0,
-                glyph_id: charmap.map(c),
+                glyph_id: charmap.map(c).map_or(0, |g| g.to_u32() as u16),
+                normalized_coords: Vec::new(),
             })
             .collect();
 
@@ -760,11 +926,11 @@ mod tests {
         ) {
             let ttf = wuff::decompress_woff2(include_bytes!("../../fonts/Inter-Regular.woff2"))
                 .expect("decompress bundled Inter");
-            let font = swash::FontRef::from_index(&ttf, 0).expect("font");
+            let font = SkrifaFontRef::from_index(&ttf, 0).expect("font");
             let charmap = font.charmap();
             let alphabet: Vec<u16> = ('A'..='Z')
                 .chain('0'..='5')
-                .map(|c| charmap.map(c))
+                .map(|c| charmap.map(c).map_or(0, |g| g.to_u32() as u16))
                 .collect();
             let data: SharedFontBytes = Arc::new(ttf);
 
@@ -774,6 +940,7 @@ mod tests {
                     font_data: Arc::clone(&data),
                     font_index: 0,
                     glyph_id: alphabet[idx],
+                    normalized_coords: Vec::new(),
                 })
                 .collect();
 

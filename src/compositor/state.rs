@@ -995,6 +995,8 @@ pub struct QueuedText {
     pub font_style: Option<crate::api::FontStyle>,
     /// OpenType font features. None = font defaults.
     pub font_features: Option<crate::api::FontFeatures>,
+    /// Variable font axis overrides (`wght`, `opsz`, `wdth`, etc.).
+    pub font_variations: Option<crate::api::FontVariations>,
     /// Subtree scale for GPU-level glyph scaling.
     ///
     /// When != 1.0, glyph quad positions/sizes are scaled relative to the
@@ -1006,8 +1008,8 @@ pub struct QueuedText {
     pub rotation: f32,
     /// Text overflow mode for ellipsizing.
     ///
-    /// When set to `Ellipsis` or `MiddleEllipsis`, cosmic-text's native
-    /// ellipsizing is applied to the buffer before rasterization.
+    /// When set to `Ellipsis` or `MiddleEllipsis`, truncation with `…` is
+    /// applied to the shaped buffer before rasterization.
     pub overflow: crate::api::TextOverflow,
     /// Key of the scroll container this text belongs to, if any.
     pub scroll_container_key: Option<std::sync::Arc<str>>,
@@ -1055,7 +1057,7 @@ pub struct QueuedText {
     pub direction: crate::api::ResolvedDirection,
     /// Resolved logical horizontal text alignment (`Start`, `Center`, `End`).
     pub align: crate::api::TextAlign,
-    /// Explicit paragraph base direction passed to `cosmic-text` (`None` = auto).
+    /// Explicit paragraph base direction passed to text shaping (`None` = auto).
     pub(crate) paragraph_direction: Option<crate::api::ResolvedDirection>,
     /// When `true`, horizontal alignment is applied per line inside the shaped
     /// buffer; when `false`, `position[0]` already aligns the single-line run
@@ -1083,21 +1085,21 @@ pub enum TextLane {
 
 #[cfg(feature = "text")]
 impl QueuedText {
-    /// Physical `cosmic_text::Align` passed to buffer layout for this queued text.
+    /// Physical alignment passed to buffer layout for this queued text.
     ///
     /// Wrapped and overflowing-ellipsized items align each line inside the
     /// buffer width using `(align, direction)`. Single-line box-aligned items
     /// (`Clip` and fitting `Ellipsis`) already placed `position[0]`, so their
-    /// buffer anchors glyphs at `x = 0` (`Align::Left`) to avoid double-offsetting
-    /// RTL runs.
-    pub(crate) fn buffer_align(&self) -> Option<cosmic_text::Align> {
+    /// buffer anchors glyphs at `x = 0` (`PhysicalAlign::Left`) to avoid
+    /// double-offsetting RTL runs.
+    pub(crate) fn buffer_align(&self) -> Option<crate::text::PhysicalAlign> {
         if self.align_in_buffer {
-            Some(crate::text::bidi::physical_cosmic_align(
+            Some(crate::text::PhysicalAlign::from_logical(
                 self.align,
                 self.direction,
             ))
         } else {
-            Some(cosmic_text::Align::Left)
+            Some(crate::text::PhysicalAlign::Left)
         }
     }
 
@@ -2892,6 +2894,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             text_scale: 1.0,
             rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
@@ -2957,6 +2960,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             text_scale: 1.0,
             rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
@@ -3105,6 +3109,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             text_scale: 1.0,
             rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
@@ -3230,6 +3235,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             text_scale: 1.0,
             rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,
@@ -3296,6 +3302,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             text_scale: 1.0,
             rotation: 0.0,
             overflow: crate::api::TextOverflow::Clip,

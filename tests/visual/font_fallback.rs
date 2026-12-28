@@ -31,26 +31,6 @@ const HAN: std::ops::Range<usize> = 6..12;
 /// '囹' and U+5704 '圄' among ~140 Han codepoints.
 const NOTO_SC_SUBSET_WOFF2: &[u8] = include_bytes!("../fixtures/fonts/noto-sans-sc-subset.woff2");
 
-/// Strips every non-Inter face from the compositor's font database,
-/// reproducing the WASM starting state (bundled fonts only) on a native
-/// host whose system fonts would otherwise cover CJK.
-fn reduce_to_bundled_inter(compositor: &mut Compositor) {
-    let text_renderer = compositor
-        .text_renderer_mut()
-        .expect("text support enabled");
-    let db = text_renderer.font_system_mut().db_mut();
-    let foreign: Vec<_> = db
-        .faces()
-        .filter(|face| face.families.iter().all(|(name, _)| name != "Inter"))
-        .map(|face| face.id)
-        .collect();
-    for id in foreign {
-        db.remove_face(id);
-    }
-    text_renderer.rebuild_known_families();
-    text_renderer.clear_buffer_cache();
-}
-
 fn render(compositor: &mut Compositor, ctx: &HeadlessContext) -> Frame {
     compositor
         .text(TEXT)
@@ -136,20 +116,18 @@ fn shaped(compositor: &mut Compositor) -> Vec<Shaped> {
         .text_renderer_mut()
         .expect("text support enabled");
     let buffer = text_renderer.create_buffer(TEXT, SIZE, SIZE * 1.2);
-    let db = text_renderer.font_system_mut().db();
     buffer
-        .layout_runs()
-        .flat_map(|run| run.glyphs.iter())
+        .shaped_glyphs()
+        .into_iter()
         .map(|glyph| Shaped {
-            bytes: glyph.start..glyph.end,
+            bytes: glyph.byte_range.clone(),
             glyph_id: glyph.glyph_id,
-            family: db
-                .face(glyph.font_id)
-                .and_then(|face| face.families.first())
-                .map(|(name, _)| name.clone())
-                .unwrap_or_default(),
+            family: text_renderer
+                .font_family_name(glyph.font_id)
+                .unwrap_or_default()
+                .to_owned(),
             x: glyph.x,
-            width: glyph.w,
+            width: glyph.advance,
         })
         .collect()
 }
@@ -184,7 +162,6 @@ fn fallback_swaps_tofu_for_glyphs() {
         .bundled_fonts_only()
         .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
         .expect("Failed to create compositor");
-    reduce_to_bundled_inter(&mut compositor);
 
     let before = render(&mut compositor, &ctx);
     before.capture("font_fallback/swap_before_tofu");

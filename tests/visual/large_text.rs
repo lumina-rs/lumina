@@ -47,7 +47,7 @@ fn line_height(size: f32) -> f32 {
 fn baseline(ctx: &mut HeadlessContext, size: f32) -> f32 {
     let renderer = ctx.compositor_mut().text_renderer_mut().expect("text");
     let buffer = renderer.create_buffer("a", size, line_height(size));
-    buffer.layout_runs().next().expect("one line").line_y
+    buffer.first_baseline().expect("one line")
 }
 
 /// Each letter at `size` with its corner at `top`, zoomed by `zoom`.

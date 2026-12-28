@@ -240,6 +240,7 @@ mod tests {
                 font_weight: None,
                 font_style: None,
                 font_features: None,
+                font_variations: None,
                 text_scale: 1.0,
                 rotation: 0.0,
                 overflow: crate::api::TextOverflow::Clip,

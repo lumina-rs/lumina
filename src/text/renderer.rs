@@ -1,24 +1,34 @@
-//! Text rendering context with cosmic-text integration.
+//! Text rendering context backed by `parley`, `fontique`, and `harfrust`.
 
 #![allow(clippy::too_many_arguments)]
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
-use cosmic_text::{
-    Attrs, Buffer, BufferLine, Family, FontSystem, LayoutGlyph, LayoutLine, ShapeGlyph, ShapeSpan,
-    ShapeWord, Shaping, Style, Weight, Wrap,
+use fontique::{
+    Blob, Collection, CollectionOptions, GenericFamily, SourceCache, SourceCacheOptions,
 };
+use parley::setting::Tag;
+use parley::{
+    Alignment, AlignmentOptions, BaseDirection, FontContext, FontFamily, FontFamilyName,
+    FontFeature as ParleyFeature, FontFeatures as ParleyFeatures, FontStyle as ParleyStyle,
+    FontVariation as ParleyVariation, FontVariations as ParleyVariations,
+    FontWeight as ParleyWeight, Layout, LayoutContext, LineHeight as ParleyLineHeight,
+    OverflowWrap, PositionedLayoutItem, StyleProperty,
+};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::SCREEN_GLYPHS;
+use super::atlas::{FontId, GlyphKeyFlags};
+use super::bidi::PhysicalAlign;
 use crate::cache_budget::{Stamped, evict_unused};
 
 /// Bytes of shaped buffers kept for runs the last frame did not use: a screen
-/// of glyphs, each shaped and laid out.
-const UNUSED_BUFFER_BUDGET: u64 = (SCREEN_GLYPHS
-    * (std::mem::size_of::<ShapeGlyph>() + std::mem::size_of::<LayoutGlyph>()))
-    as u64;
+/// of glyphs, each shaped and laid out (~64 bytes per glyph estimate).
+const UNUSED_BUFFER_BUDGET: u64 = (SCREEN_GLYPHS * 64) as u64;
 
 /// The browser's UI language (`navigator.language`), if available.
 #[cfg(target_arch = "wasm32")]
@@ -26,19 +36,39 @@ fn navigator_locale() -> Option<String> {
     web_sys::window().and_then(|w| w.navigator().language())
 }
 
+/// Detects the host's BCP-47 locale from POSIX environment variables, falling
+/// back to `"en-US"`.
+#[cfg(not(target_arch = "wasm32"))]
+fn detect_system_locale() -> String {
+    for var in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .split('@')
+                .next()
+                .unwrap_or("");
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("C")
+                && !trimmed.eq_ignore_ascii_case("POSIX")
+            {
+                return trimmed.replace('_', "-");
+            }
+        }
+    }
+    "en-US".to_string()
+}
+
 /// True for codepoints that should never be reported as missing font
 /// coverage: characters that legitimately shape to `.notdef` in some fonts,
 /// or that render as nothing and thus need no glyph. Fetching a fallback
 /// font for these would be a wasted request that can never resolve.
-///
-/// The list is the small set of default-ignorable ranges that appear in real
-/// text — joiners, directional marks, variation selectors, BOM — not a full
-/// Unicode `Default_Ignorable_Code_Point` table; anything outside it that
-/// shapes to `.notdef` is genuinely missing coverage.
 fn is_coverage_exempt(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_control()
-        || matches!(u32::from(ch),
+        || matches!(
+            u32::from(ch),
             0x200B..=0x200F     // ZWSP, ZWNJ, ZWJ, LRM, RLM
             | 0x2060..=0x2064   // word joiner, invisible math operators
             | 0xFE00..=0xFE0F   // variation selectors
@@ -47,38 +77,219 @@ fn is_coverage_exempt(ch: char) -> bool {
         )
 }
 
+/// Hashes normalized variable-font coordinates into a `u64` (`0` when empty).
+pub(super) fn hash_normalized_coords(coords: impl IntoIterator<Item = i16>) -> u64 {
+    let mut iter = coords.into_iter().peekable();
+    if iter.peek().is_none() {
+        return 0;
+    }
+    let mut hasher = crate::hash::FastHasher::default();
+    for bits in iter {
+        bits.hash(&mut hasher);
+    }
+    let h = hasher.finish();
+    if h == 0 { 1 } else { h }
+}
+
+/// Extracts `GlyphKeyFlags` from a run's font synthesis suggestions.
+pub(super) fn synthesis_flags(synthesis: fontique::Synthesis) -> GlyphKeyFlags {
+    let mut flags = GlyphKeyFlags::EMPTY;
+    if synthesis.skew().is_some_and(|deg| deg.abs() > 0.01) {
+        flags = flags.union(GlyphKeyFlags::FAKE_ITALIC);
+    }
+    if synthesis.embolden() {
+        flags = flags.union(GlyphKeyFlags::FAKE_BOLD);
+    }
+    flags
+}
+
+/// Summary of a single shaped glyph inside a [`TextBuffer`], in logical pixels.
+///
+/// Returned by [`TextBuffer::shaped_glyphs`] for diagnostics, tests, and
+/// font-selection inspection without exposing shaping-engine internals.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ShapedGlyphInfo {
+    /// Opaque font face identifier selected for this glyph.
+    pub font_id: FontId,
+    /// OpenType glyph index within `font_id` (`0` = `.notdef` tofu).
+    pub glyph_id: u16,
+    /// Byte range in [`TextBuffer::text`] that this glyph's cluster covers.
+    pub byte_range: Range<usize>,
+    /// Visual x position in logical pixels from the buffer origin.
+    pub x: f32,
+    /// Visual baseline y position (plus glyph y offset) in logical pixels from
+    /// the buffer origin.
+    pub y: f32,
+    /// Horizontal advance width in logical pixels.
+    pub advance: f32,
+    /// Zero-based visual line index containing this glyph.
+    pub line_index: usize,
+}
+
+/// An opaque shaped and laid-out text buffer produced by [`TextRenderer`].
+///
+/// Created via [`TextRenderer::shape_buffer`], [`TextRenderer::create_buffer`],
+/// [`TextRenderer::create_buffer_with_width`], and related methods. Pass to
+/// [`TextRenderer::prepare_buffer`], [`TextRenderer::measure`],
+/// [`TextRenderer::hit_test`], [`TextRenderer::get_cursor_pos`], and
+/// [`TextRenderer::get_selection_rects`].
+///
+/// Internal shaping data is intentionally private so future shaping-engine
+/// upgrades remain non-breaking.
+#[derive(Debug, Clone)]
+pub struct TextBuffer {
+    /// Display text matching the byte offsets stored inside `layout`.
+    pub(crate) text: Arc<str>,
+    /// Underlying `parley` layout (`brush = usize` palette index from `ResolvedSpans`).
+    pub(crate) layout: Layout<usize>,
+    /// Logical base font size (sanitized via `drawable_size`).
+    pub(crate) logical_font_size: f32,
+    /// Logical base line height (sanitized via `drawable_size`).
+    pub(crate) logical_line_height: f32,
+    /// Physical base font size used for shaping (`> 0`).
+    #[cfg_attr(not(any(test, feature = "text-sdf")), allow(dead_code))]
+    pub(crate) physical_font_size: f32,
+    /// Scale factor at which this buffer was shaped.
+    pub(crate) scale_factor: f32,
+    /// Physical wrap width (`None` = unbounded).
+    pub(crate) max_width_phys: Option<f32>,
+    /// Physical horizontal alignment applied to the layout.
+    pub(crate) align: Option<PhysicalAlign>,
+    /// Explicit base direction passed when shaping (`None` = auto).
+    pub(crate) direction: Option<crate::api::ResolvedDirection>,
+    /// Approximate heap bytes held by this buffer (for cache eviction budgeting).
+    pub(crate) approx_bytes: usize,
+}
+
+impl TextBuffer {
+    /// Returns the text stored in this buffer.
+    #[inline]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns the number of laid-out visual lines.
+    #[inline]
+    pub fn line_count(&self) -> usize {
+        self.layout.len()
+    }
+
+    /// Returns the logical y coordinate of the first visual line's baseline
+    /// relative to the buffer origin, or `None` if the buffer has no lines.
+    #[inline]
+    pub fn first_baseline(&self) -> Option<f32> {
+        self.layout
+            .lines()
+            .next()
+            .map(|line| line.metrics().baseline / self.scale_factor)
+    }
+
+    /// Returns `true` if the buffer text is empty.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Returns `true` if the resolved base direction of this buffer is RTL.
+    #[inline]
+    pub fn is_rtl(&self) -> bool {
+        self.layout.is_rtl()
+    }
+
+    /// Returns the display scale factor this buffer was shaped at.
+    #[inline]
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Returns the logical base font size of this buffer.
+    #[inline]
+    pub fn font_size(&self) -> f32 {
+        self.logical_font_size
+    }
+
+    /// Returns the logical base line height of this buffer.
+    #[inline]
+    pub fn line_height(&self) -> f32 {
+        self.logical_line_height
+    }
+
+    /// Returns the shaped glyphs across all visual lines in logical pixels.
+    pub fn shaped_glyphs(&self) -> Vec<ShapedGlyphInfo> {
+        let inv_scale = 1.0 / self.scale_factor;
+        let mut out = Vec::new();
+        for (line_index, line) in self.layout.lines().enumerate() {
+            let mut pen_x = line.metrics().inline_min_coord + line.metrics().offset;
+            let baseline = line.metrics().baseline;
+            for run in line.runs() {
+                let font = run.font();
+                let font_id = FontId::new(font.data.id(), font.index);
+                for cluster in run.visual_clusters() {
+                    let byte_range = cluster.text_range();
+                    let cluster_start_x = pen_x;
+                    let mut glyph_x = cluster_start_x;
+                    for glyph in cluster.glyphs() {
+                        let Ok(glyph_id) = u16::try_from(glyph.id) else {
+                            glyph_x += glyph.advance;
+                            continue;
+                        };
+                        out.push(ShapedGlyphInfo {
+                            font_id,
+                            glyph_id,
+                            byte_range: byte_range.clone(),
+                            x: (glyph_x + glyph.x) * inv_scale,
+                            y: (baseline + glyph.y) * inv_scale,
+                            advance: glyph.advance * inv_scale,
+                            line_index,
+                        });
+                        glyph_x += glyph.advance;
+                    }
+                    pen_x += cluster.advance();
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Estimates heap bytes owned by a laid-out `parley::Layout` for cache budget tracking.
+fn estimate_layout_bytes(text_len: usize, layout: &Layout<usize>) -> usize {
+    let mut glyphs = 0usize;
+    let mut lines = 0usize;
+    for line in layout.lines() {
+        lines += 1;
+        for item in line.items() {
+            if let PositionedLayoutItem::GlyphRun(gr) = item {
+                glyphs += gr.glyphs().count();
+            }
+        }
+    }
+    // Text + ~48 bytes/glyph across clusters/chars/glyphs + ~128 bytes/line.
+    text_len + glyphs * 48 + lines * 128 + std::mem::size_of::<TextBuffer>()
+}
+
 /// Cache key for shaped text buffers: everything that determines a run's
 /// *shaping*. Width is deliberately absent — it only determines line
 /// breaking, which the cached buffer redoes on demand (see
 /// [`BufferCacheEntry::lay_out_at`]).
-///
-/// Uses bit representation of floats for exact equality comparison,
-/// avoiding floating-point comparison issues.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 struct BufferCacheKey {
-    /// Hash of text content.
     content_hash: u64,
-    /// Font size as bits (for exact floating point comparison).
+    content_len: usize,
     font_size_bits: u32,
-    /// Line height as bits.
     line_height_bits: u32,
-    /// Letter spacing as bits (normalized so -0.0 and +0.0 share a slot).
     letter_spacing_bits: u32,
-    /// Scale factor as bits (cache is invalidated on scale change).
     scale_bits: u32,
-    /// Hash of font family name (0 = default font).
     font_family_hash: u64,
-    /// Font weight (0 = default/Normal).
     font_weight: u16,
-    /// Font style (0 = Normal, 1 = Italic, 2 = Oblique).
     font_style: u8,
-    /// How the run is ellipsized.
     ellipsize: Ellipsize,
-    /// Hash of OpenType font features (0 = no features).
+    /// Ellipsized buffers depend on width because truncation slices the text.
+    ellipsize_width_bits: Option<u32>,
     font_features_hash: u64,
-    /// Hash of styled spans (0 = uniform plain text).
+    font_variations_hash: u64,
     spans_hash: u64,
-    /// Explicit paragraph base direction (None = UAX #9 auto-detect).
     direction: Option<crate::api::ResolvedDirection>,
 }
 
@@ -148,6 +359,8 @@ impl BufferCacheKey {
             None,
             Ellipsize::NONE,
             None,
+            None,
+            None,
             &[],
             None,
         )
@@ -164,11 +377,12 @@ impl BufferCacheKey {
         font_weight: Option<u16>,
         font_style: Option<crate::api::FontStyle>,
         ellipsize: Ellipsize,
+        ellipsize_width_bits: Option<u32>,
         font_features: Option<&crate::api::FontFeatures>,
+        font_variations: Option<&crate::api::FontVariations>,
         spans: &[crate::api::StyledSpan],
         direction: Option<crate::api::ResolvedDirection>,
     ) -> Self {
-        // Use a fast hash for the content
         let mut hasher = crate::hash::FastHasher::default();
         content.hash(&mut hasher);
 
@@ -184,6 +398,15 @@ impl BufferCacheKey {
             Some(features) if !features.is_empty() => {
                 let mut fh = crate::hash::FastHasher::default();
                 features.hash(&mut fh);
+                fh.finish()
+            }
+            _ => 0,
+        };
+
+        let font_variations_hash = match font_variations {
+            Some(variations) if !variations.is_empty() => {
+                let mut fh = crate::hash::FastHasher::default();
+                variations.hash(&mut fh);
                 fh.finish()
             }
             _ => 0,
@@ -205,6 +428,7 @@ impl BufferCacheKey {
 
         Self {
             content_hash: hasher.finish(),
+            content_len: content.len(),
             font_size_bits: font_size.to_bits(),
             line_height_bits: line_height.to_bits(),
             letter_spacing_bits,
@@ -219,7 +443,13 @@ impl BufferCacheKey {
                 })
                 .unwrap_or(0),
             ellipsize,
+            ellipsize_width_bits: if ellipsize.is_none() {
+                None
+            } else {
+                ellipsize_width_bits
+            },
             font_features_hash,
+            font_variations_hash,
             spans_hash,
             direction,
         }
@@ -236,14 +466,9 @@ fn physical_width_bits(max_width: Option<f32>, scale: f32) -> LaidOutWidth {
 }
 
 /// Number of width → size results a cache entry remembers.
-///
-/// Taffy probes a text leaf at a handful of widths per layout (min-content,
-/// max-content, its definite width); four slots hold them all so the
-/// repeated probes within one layout never relayout the buffer.
 const MEASURE_MEMO_SLOTS: usize = 4;
 
-/// Sizes an entry has already been measured at, by width. FIFO-replaced;
-/// never invalidated, because an entry's shaping never changes.
+/// Sizes an entry has already been measured at, by width.
 #[derive(Default)]
 struct MeasureMemo {
     slots: [Option<(LaidOutWidth, (f32, f32))>; MEASURE_MEMO_SLOTS],
@@ -268,17 +493,11 @@ impl MeasureMemo {
 /// One shaped run in the buffer cache: shaped once, laid out at whatever
 /// width and alignment were last asked for.
 struct BufferCacheEntry {
-    buffer: Buffer,
-    /// Width the buffer's line layout currently reflects.
+    buffer: TextBuffer,
     laid_out_width: LaidOutWidth,
-    /// Alignment the buffer's line layout currently reflects.
-    laid_out_align: Option<cosmic_text::Align>,
-    /// Sizes measured at earlier widths, so size-only queries skip layout.
+    laid_out_align: Option<PhysicalAlign>,
     measured: MeasureMemo,
-    /// Frame number when this entry was last accessed.
     last_access_frame: u64,
-    /// [`buffer_bytes`] of the buffer as last laid out.
-    bytes: usize,
 }
 
 impl Stamped for BufferCacheEntry {
@@ -287,94 +506,30 @@ impl Stamped for BufferCacheEntry {
     }
 
     fn bytes(&self) -> u64 {
-        (std::mem::size_of::<(BufferCacheKey, Self)>() + self.bytes) as u64
+        (std::mem::size_of::<(BufferCacheKey, Self)>() + self.buffer.approx_bytes) as u64
     }
 }
 
 impl BufferCacheEntry {
-    /// Lays the buffer out at `(width, align)` unless it already is. Line
-    /// breaking and alignment run over the cached shaping — cosmic-text keeps
-    /// the shaped glyph runs across size/align changes and only redoes layout.
+    /// Re-breaks and re-aligns the cached `parley::Layout` without re-shaping.
     /// Returns whether a relayout ran.
-    fn lay_out_at(
-        &mut self,
-        width: LaidOutWidth,
-        align: Option<cosmic_text::Align>,
-        font_system: &mut FontSystem,
-    ) -> bool {
+    fn lay_out_at(&mut self, width: LaidOutWidth, align: Option<PhysicalAlign>) -> bool {
         if self.laid_out_width == width && self.laid_out_align == align {
             return false;
         }
-        if self.laid_out_align != align {
-            for line in &mut self.buffer.lines {
-                line.set_align(align);
-            }
-            self.laid_out_align = align;
-        }
-        if self.laid_out_width != width {
-            self.buffer.set_size(width.map(f32::from_bits), None);
-            self.laid_out_width = width;
-        }
-        self.buffer.shape_until_scroll(font_system, false);
-        self.bytes = buffer_bytes(&self.buffer);
+        let max_advance = width.map(f32::from_bits);
+        let parley_align = align.map_or(Alignment::Start, PhysicalAlign::to_parley);
+        self.buffer
+            .layout
+            .set_alignment(parley_align, AlignmentOptions::default());
+        self.buffer.layout.break_all_lines(max_advance);
+        self.buffer.max_width_phys = max_advance;
+        self.buffer.align = align;
+        self.buffer.approx_bytes =
+            estimate_layout_bytes(self.buffer.text.len(), &self.buffer.layout);
+        self.laid_out_width = width;
+        self.laid_out_align = align;
         true
-    }
-}
-
-/// The heap a shaped buffer holds, in bytes: its text and its shaped and
-/// laid-out glyphs, the parts that grow with the run. Attribute spans and
-/// spare capacity are left out.
-fn buffer_bytes(buffer: &Buffer) -> usize {
-    use std::mem::size_of;
-    buffer
-        .lines
-        .iter()
-        .map(|line| {
-            let shaped = line.shape_opt().map_or(0, |shape| {
-                shape
-                    .spans
-                    .iter()
-                    .map(|span| {
-                        let words: usize = span
-                            .words
-                            .iter()
-                            .map(|word| {
-                                size_of::<ShapeWord>() + word.glyphs.len() * size_of::<ShapeGlyph>()
-                            })
-                            .sum();
-                        size_of::<ShapeSpan>() + words
-                    })
-                    .sum()
-            });
-            let laid_out = line.layout_opt().map_or(0, |lines| {
-                lines
-                    .iter()
-                    .map(|line| {
-                        size_of::<LayoutLine>() + line.glyphs.len() * size_of::<LayoutGlyph>()
-                    })
-                    .sum()
-            });
-            size_of::<BufferLine>() + line.text().len() + shaped + laid_out
-        })
-        .sum()
-}
-
-/// A rasterized glyph as the atlas stores it: one coverage byte per pixel.
-/// A colour glyph keeps its alpha, a subpixel mask the mean of its channels.
-fn coverage(image: cosmic_text::SwashImage) -> Vec<u8> {
-    match image.content {
-        cosmic_text::SwashContent::Mask => image.data,
-        cosmic_text::SwashContent::Color => {
-            let (pixels, _) = image.data.as_chunks::<4>();
-            pixels.iter().map(|&[_, _, _, a]| a).collect()
-        }
-        cosmic_text::SwashContent::SubpixelMask => {
-            let (pixels, _) = image.data.as_chunks::<3>();
-            pixels
-                .iter()
-                .map(|&[r, g, b]| ((u16::from(r) + u16::from(g) + u16::from(b)) / 3) as u8)
-                .collect()
-        }
     }
 }
 
@@ -401,8 +556,8 @@ pub struct BufferCacheStats {
 /// Specification for shaping a text run via [`TextRenderer::shape_buffer`].
 ///
 /// Covers optional wrapping width, font family, weight, style, overflow
-/// ellipsizing, OpenType features, and per-range styled spans in a single
-/// builder without combinatorial method explosion.
+/// ellipsizing, OpenType features, variable-font axes, and per-range styled
+/// spans in a single builder without combinatorial method explosion.
 #[derive(Debug, Clone, Copy)]
 pub struct TextRun<'a> {
     text: &'a str,
@@ -415,6 +570,7 @@ pub struct TextRun<'a> {
     font_style: Option<crate::api::FontStyle>,
     overflow: Option<crate::api::TextOverflow>,
     font_features: Option<&'a crate::api::FontFeatures>,
+    font_variations: Option<&'a crate::api::FontVariations>,
     spans: &'a [crate::api::StyledSpan],
     direction: Option<crate::api::ResolvedDirection>,
     align: Option<crate::api::TextAlign>,
@@ -436,6 +592,7 @@ impl<'a> TextRun<'a> {
             font_style: None,
             overflow: None,
             font_features: None,
+            font_variations: None,
             spans: &[],
             direction: None,
             align: None,
@@ -443,9 +600,6 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets run-level letter spacing (tracking) in logical pixels.
-    ///
-    /// Applied during shaping so line wrapping, alignment, truncation, cursor
-    /// positions, and selection rectangles match rendered glyphs.
     #[inline]
     pub const fn letter_spacing(mut self, spacing: f32) -> Self {
         self.letter_spacing = spacing;
@@ -467,8 +621,8 @@ impl<'a> TextRun<'a> {
         self
     }
 
-    /// Requests a named font family from `fontdb` (falls back to sans-serif if
-    /// unavailable).
+    /// Requests a named font family (or CSS generic family keyword such as
+    /// `"monospace"`, `"serif"`, `"sans-serif"`, `"system-ui"`).
     #[inline]
     pub const fn font_family(mut self, family: &'a str) -> Self {
         self.font_family = Some(family);
@@ -534,6 +688,24 @@ impl<'a> TextRun<'a> {
         self
     }
 
+    /// Applies OpenType variable-font axis settings (`wght`, `opsz`, `wdth`,
+    /// `GRAD`, or custom 4-byte tags) during shaping and rasterization.
+    #[inline]
+    pub const fn font_variations(mut self, variations: &'a crate::api::FontVariations) -> Self {
+        self.font_variations = Some(variations);
+        self
+    }
+
+    /// Sets optional OpenType variable-font axis settings.
+    #[inline]
+    pub const fn font_variations_opt(
+        mut self,
+        variations: Option<&'a crate::api::FontVariations>,
+    ) -> Self {
+        self.font_variations = variations;
+        self
+    }
+
     /// Attaches per-range styled spans over byte ranges of `text`.
     #[inline]
     pub const fn spans(mut self, spans: &'a [crate::api::StyledSpan]) -> Self {
@@ -541,10 +713,7 @@ impl<'a> TextRun<'a> {
         self
     }
 
-    /// Forces the UAX #9 paragraph base direction for every line in this run.
-    ///
-    /// When omitted (`None`), `cosmic-text` infers each paragraph's base
-    /// direction from its first strong directional character.
+    /// Forces the UAX #9 paragraph base direction for this run.
     #[inline]
     pub const fn direction(mut self, direction: crate::api::ResolvedDirection) -> Self {
         self.direction = Some(direction);
@@ -586,11 +755,12 @@ struct RunSpec<'a> {
     font_style: Option<crate::api::FontStyle>,
     ellipsize: Ellipsize,
     font_features: Option<&'a crate::api::FontFeatures>,
+    font_variations: Option<&'a crate::api::FontVariations>,
     direction: Option<crate::api::ResolvedDirection>,
 }
 
 impl RunSpec<'_> {
-    fn key(&self, scale: f32) -> BufferCacheKey {
+    fn key(&self, scale: f32, width: LaidOutWidth) -> BufferCacheKey {
         BufferCacheKey::with_family(
             self.text,
             self.font_size,
@@ -601,23 +771,42 @@ impl RunSpec<'_> {
             self.font_weight,
             self.font_style,
             self.ellipsize,
+            width,
             self.font_features,
+            self.font_variations,
             self.spans,
             super::bidi::effective_shaping_direction(self.text, self.direction),
         )
     }
 }
 
-/// Measures a laid-out buffer in logical pixels: the widest line and the
-/// bottom of the last line.
-fn measure_buffer(buffer: &Buffer, scale: f32) -> (f32, f32) {
-    let mut width: f32 = 0.0;
-    let mut height: f32 = 0.0;
-    for run in buffer.layout_runs() {
-        width = width.max(run.line_w);
-        height = height.max(run.line_top + run.line_height);
+/// Measures a laid-out buffer in logical pixels: the widest line and total
+/// height.
+fn measure_buffer(buffer: &TextBuffer) -> (f32, f32) {
+    let scale = buffer.scale_factor;
+    if buffer.logical_font_size == 0.0 && buffer.logical_line_height == 0.0 {
+        return (0.0, 0.0);
     }
-    (width / scale, height / scale)
+    let sanitize = |v: f32| {
+        if v.is_finite() {
+            v.max(0.0)
+        } else if v.is_sign_positive() && !v.is_nan() {
+            1e30
+        } else {
+            0.0
+        }
+    };
+    let width = if buffer.logical_font_size == 0.0 {
+        0.0
+    } else {
+        sanitize(buffer.layout.width() / scale)
+    };
+    let height = if buffer.logical_line_height == 0.0 {
+        0.0
+    } else {
+        sanitize(buffer.layout.height() / scale)
+    };
+    (width, height)
 }
 
 use crate::backend::buffers::{GlyphLayer, StyledTextInstance, TextInstance};
@@ -625,8 +814,8 @@ use crate::layout::TextMeasurer;
 
 use super::color_atlas::{srgb_premul_to_linear_premul_srgb, straight_srgb_to_linear_premul_srgb};
 use super::raster_placement::{RasterPlacement, RasterQuad, on_pixel_grid};
-use super::rasterizer::GlyphRasterizer;
-use super::size::shaping_metrics;
+use super::rasterizer::{GlyphRasterizer, RasterContent, coverage};
+use super::size::{drawable_size, shaping_metrics};
 use super::snap::snap_origin;
 use super::{
     AtlasGlyph, ColorGlyphAtlas, GlyphAtlas, GlyphDilation, GlyphHinting, GlyphKey, TextStyle,
@@ -657,24 +846,24 @@ enum RoutedQuad {
 
 /// Text rendering context.
 ///
-/// Handles text shaping, glyph rasterization, and atlas management. Supports
-/// HiDPI displays by internally scaling font metrics for crisp rendering while
-/// keeping all API coordinates in logical pixels.
+/// Handles text shaping (HarfRust via Parley), font discovery (Fontique),
+/// variable-font axes & optical sizing, glyph rasterization, and atlas
+/// management. Supports HiDPI displays by internally scaling font metrics for
+/// crisp rendering while keeping all API coordinates in logical pixels.
 ///
 /// ## Buffer Caching
 ///
-/// Text shaping (via HarfBuzz) is expensive. This renderer caches shaped buffers
-/// keyed by content hash, font size, line height, and max width. Cache hits return
-/// cloned buffers without re-shaping.
-///
-/// Every run a frame shapes, measures or draws stays cached however many there
-/// are. Runs a frame did not use are kept up to a budget in bytes
+/// Every run a frame shapes, measures, or draws stays cached however many
+/// there are. Runs a frame did not use are kept up to a budget in bytes
 /// ([`set_unused_buffer_budget`](Self::set_unused_buffer_budget)) and evicted
 /// least recently used first past it. A frame ends at
 /// [`end_frame`](Self::end_frame), which the compositor calls after each render
 /// call; without it every run belongs to one frame and none is evicted.
 pub struct TextRenderer {
-    font_system: FontSystem,
+    font_cx: FontContext,
+    layout_cx: LayoutContext<usize>,
+    locale: String,
+    parsed_locale: Option<fontique::Language>,
     /// Rasterizes a glyph the atlas does not hold.
     rasterizer: GlyphRasterizer,
     /// Display scale factor (1.0 = standard, 2.0 = Retina)
@@ -683,90 +872,51 @@ pub struct TextRenderer {
     glyph_hinting: GlyphHinting,
     /// Whether glyphs are drawn heavier than their outlines.
     glyph_dilation: GlyphDilation,
-    /// Shaped text buffers, one per run, each re-laid-out in place when a
-    /// different width is asked for. A drag-resize therefore costs line
-    /// breaking per run per frame, never shaping.
+    /// Shaped text buffers, one per run, re-laid-out in place when a different
+    /// width or alignment is asked for.
     buffer_cache: HashMap<BufferCacheKey, BufferCacheEntry>,
-    /// Bytes of shaped buffers kept for runs the last frame did not use.
     unused_buffer_budget: u64,
-    /// The frame runs are stamped with when used.
     current_frame: u64,
-    /// Cache statistics.
     cache_stats: BufferCacheStats,
-    /// Font family names known to fontdb, built at init.  Used to detect
-    /// virtual/alias names that fontdb can't resolve, so we can fall back to
-    /// `Family::SansSerif` instead.
+    /// Known family names for fast existence checks and fallback routing.
     known_families: HashSet<String>,
-    /// OpenType features a family is shaped with unless the run sets the
-    /// same tag itself, keyed by family name. Runs that name no family are
-    /// looked up under the generic sans-serif family they resolve to. Set
-    /// via [`set_family_default_features`].
-    ///
-    /// [`set_family_default_features`]: Self::set_family_default_features
+    /// Resolved generic sans-serif family name (for `family_default_features` lookup).
+    default_sans_family: String,
+    /// OpenType features a family is shaped with unless the run sets the same
+    /// tag itself, keyed by family name.
     family_default_features: HashMap<String, crate::api::FontFeatures>,
-    /// Monotonic counter bumped on every successful [`load_font_data`] call.
-    /// Consumers holding shaped artifacts (the compositor's text instance
-    /// cache) compare generations to detect that their cached output was
-    /// produced before a font load and must be regenerated.
-    ///
-    /// [`load_font_data`]: Self::load_font_data
+    /// Monotonic counter bumped on every successful [`load_font_data`] call or
+    /// family default feature update.
     font_generation: u64,
-    /// Codepoints that shaped to `.notdef` since the last
-    /// [`take_missing_coverage`] — no loaded font covers them. A `BTreeSet`
-    /// so the drain order is deterministic.
-    ///
-    /// [`take_missing_coverage`]: Self::take_missing_coverage
+    /// Number of faces loaded via `register_fonts` (used for opaque face counts).
+    registered_face_count: usize,
+    /// Map from `FontId` to family name for opaque inspection (`font_family_name`).
+    face_family_names: HashMap<FontId, String>,
+    /// Codepoints that shaped to `.notdef` since the last [`take_missing_coverage`].
     missing_coverage: BTreeSet<char>,
-    /// Glyphs left out since the last [`take_skipped_glyphs`] because the
-    /// atlas had no room for them.
-    ///
-    /// [`take_skipped_glyphs`]: Self::take_skipped_glyphs
     skipped_glyphs: usize,
-    /// Glyphs drawn stretched from a smaller raster since the last
-    /// [`take_degraded_glyphs`].
-    ///
-    /// [`take_degraded_glyphs`]: Self::take_degraded_glyphs
     degraded_glyphs: usize,
-    /// Glyphs turned into texels, as coverage or as a distance field, since
-    /// the renderer was made.
     glyphs_rasterized: u64,
-    /// Per-face shared byte buffers and collection face indices for SDF
-    /// generation, populated lazily from `fontdb` (`Arc::clone` for binary and
-    /// shared-file faces; one `std::fs::read` per file-backed system face).
-    /// Invalidated whenever `sdf_face_cache_gen != font_generation`.
-    #[cfg(feature = "text-sdf")]
-    sdf_face_cache: HashMap<fontdb::ID, (crate::text::sdf_generator::SharedFontBytes, u32)>,
-    /// `font_generation` at which `sdf_face_cache` was last validated.
-    #[cfg(feature = "text-sdf")]
-    sdf_face_cache_gen: u64,
 }
 
 impl TextRenderer {
     /// Creates a new text renderer with available fonts.
     ///
-    /// On native platforms, this scans system font directories and then loads
-    /// bundled Inter fonts on top. On WASM, only bundled fonts are loaded
-    /// (there are no system fonts to scan). In both cases, when the
-    /// `default-fonts` feature is enabled, Inter is available in Regular,
-    /// Medium, SemiBold, and Bold weights, and fontdb's generic `SansSerif`
-    /// family points to it.
-    ///
-    /// Additional fonts can be loaded at runtime via [`load_font_data`],
-    /// which also invalidates shaped state so existing text picks up the
-    /// new coverage.
-    ///
-    /// [`load_font_data`]: Self::load_font_data
+    /// On native platforms, this discovers system fonts via the OS font
+    /// backend (CoreText on macOS/iOS, DirectWrite on Windows, `fonts.xml` on
+    /// Android, `fontconfig-dlopen` on Linux/BSD) and layers bundled Inter
+    /// fonts on top when `default-fonts` is enabled. On WASM, only bundled
+    /// fonts are loaded.
     pub fn new() -> Self {
         Self::new_with_locale(None)
     }
 
-    /// Creates a text renderer loaded with the bundled fonts only, skipping
-    /// the system font directory scan.
+    /// Creates a text renderer loaded with bundled fonts only, skipping the
+    /// system font scan.
     ///
     /// Useful for CPU-only layout measurement and headless tests that render
     /// with the bundled Inter family and do not need host-installed fonts.
-    /// When the `default-fonts` feature is disabled, falls back to
-    /// [`new`](Self::new) so a system sans-serif family is still available.
+    /// When `default-fonts` is disabled, falls back to [`new`](Self::new).
     pub fn new_bundled() -> Self {
         Self::new_bundled_with_locale(None)
     }
@@ -776,9 +926,15 @@ impl TextRenderer {
     pub fn new_bundled_with_locale(locale: Option<&str>) -> Self {
         #[cfg(feature = "default-fonts")]
         {
-            let db = cosmic_text::fontdb::Database::new();
             let locale = locale.unwrap_or("en-US").to_string();
-            Self::from_font_system(FontSystem::new_with_locale_and_db(locale, db))
+            let font_cx = FontContext {
+                collection: Collection::new(CollectionOptions {
+                    shared: false,
+                    system_fonts: false,
+                }),
+                source_cache: SourceCache::default(),
+            };
+            Self::from_font_context(font_cx, locale, true)
         }
         #[cfg(not(feature = "default-fonts"))]
         {
@@ -789,143 +945,88 @@ impl TextRenderer {
     /// Creates a text renderer with an explicit BCP-47 shaping locale
     /// (e.g. `"ja-JP"`, `"zh-CN"`).
     ///
-    /// The locale drives locale-sensitive shaping — most visibly Han
-    /// unification, where the same codepoint renders with different strokes
-    /// for Chinese, Japanese, and Korean. It is fixed for the renderer's
-    /// lifetime (cosmic-text has no post-construction locale change).
-    ///
-    /// With `None`: native platforms auto-detect the system locale; WASM
-    /// uses the browser's `navigator.language` — the typing user's own
-    /// language, which is the right default for form input — falling back
-    /// to `"en-US"`.
+    /// With `None`: native platforms detect the system locale; WASM uses
+    /// `navigator.language`, falling back to `"en-US"`.
     pub fn new_with_locale(locale: Option<&str>) -> Self {
         tracing::info!(locale, "Initializing text renderer");
         #[cfg(target_arch = "wasm32")]
-        let font_system = {
-            let db = cosmic_text::fontdb::Database::new();
-            let locale = locale
-                .map(str::to_owned)
-                .or_else(navigator_locale)
-                .unwrap_or_else(|| "en-US".to_string());
-            FontSystem::new_with_locale_and_db(locale, db)
-        };
-        #[cfg(target_os = "android")]
-        let font_system = {
-            let locale = locale
-                .map(str::to_owned)
-                .or_else(|| Some(FontSystem::new().locale().to_string()))
-                .unwrap_or_else(|| "en-US".to_string());
-            let mut db = cosmic_text::fontdb::Database::new();
-            load_android_system_fonts(&mut db);
-            FontSystem::new_with_locale_and_db_and_fallback(locale, db, AndroidFallback)
-        };
-        #[cfg(target_os = "ios")]
-        let font_system = {
-            let locale = locale
-                .map(str::to_owned)
-                .unwrap_or_else(|| FontSystem::new().locale().to_string());
-            let mut db = cosmic_text::fontdb::Database::new();
-            load_ios_system_fonts(&mut db);
-            FontSystem::new_with_locale_and_db_and_fallback(locale, db, IosFallback)
-        };
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        let font_system = match locale {
-            Some(locale) => {
-                let mut db = cosmic_text::fontdb::Database::new();
-                db.load_system_fonts();
-                FontSystem::new_with_locale_and_db(locale.to_string(), db)
-            }
-            None => FontSystem::new(),
-        };
+        let resolved_locale = locale
+            .map(str::to_owned)
+            .or_else(navigator_locale)
+            .unwrap_or_else(|| "en-US".to_string());
+        #[cfg(not(target_arch = "wasm32"))]
+        let resolved_locale = locale
+            .map(str::to_owned)
+            .unwrap_or_else(detect_system_locale);
 
-        Self::from_font_system(font_system)
+        let system_fonts = !cfg!(target_arch = "wasm32");
+        let font_cx = FontContext {
+            collection: Collection::new(CollectionOptions {
+                shared: false,
+                system_fonts,
+            }),
+            source_cache: SourceCache::default(),
+        };
+        Self::from_font_context(font_cx, resolved_locale, true)
     }
 
-    /// The BCP-47 locale text is shaped with.
-    pub fn locale(&self) -> &str {
-        self.font_system.locale()
+    /// Creates a shared baseline `FontContext` for
+    /// [`SharedGpuResources`](crate::compositor::SharedGpuResources) so sibling
+    /// compositors share registered fonts, system font discovery, and source
+    /// blobs with identical [`FontId`]s.
+    pub(crate) fn create_shared_font_context(
+        bundled_fonts_only: bool,
+        locale: Option<&str>,
+    ) -> (FontContext, String) {
+        #[cfg(target_arch = "wasm32")]
+        let resolved_locale = locale
+            .map(str::to_owned)
+            .or_else(navigator_locale)
+            .unwrap_or_else(|| "en-US".to_string());
+        #[cfg(not(target_arch = "wasm32"))]
+        let resolved_locale = locale
+            .map(str::to_owned)
+            .unwrap_or_else(detect_system_locale);
+
+        let system_fonts = !cfg!(target_arch = "wasm32") && !bundled_fonts_only;
+        let font_cx = FontContext {
+            collection: Collection::new(CollectionOptions {
+                shared: true,
+                system_fonts,
+            }),
+            source_cache: SourceCache::new(SourceCacheOptions { shared: true }),
+        };
+        let renderer = Self::from_font_context(font_cx, resolved_locale.clone(), true);
+        (renderer.font_cx, resolved_locale)
     }
 
-    /// Builds a renderer from a pre-constructed [`FontSystem`], layering the
-    /// bundled fonts and generic-family configuration on top.
-    ///
-    /// This is the shared tail of construction: `new()` supplies the
-    /// platform-appropriate font system (system scan on native, empty
-    /// database on WASM); tests supply a controlled database to get
-    /// deterministic coverage regardless of the host's installed fonts.
-    fn from_font_system(mut font_system: FontSystem) -> Self {
-        // Load bundled Inter (WOFF2-compressed) on all platforms so apps get a
-        // guaranteed default font with full weight coverage at ~440 KB instead
-        // of ~1.66 MB of raw TTFs.
-        #[cfg(feature = "default-fonts")]
-        {
-            const BUNDLED_INTER: &[&[u8]] = &[
-                include_bytes!("../../fonts/Inter-Regular.woff2"),
-                include_bytes!("../../fonts/Inter-Medium.woff2"),
-                include_bytes!("../../fonts/Inter-SemiBold.woff2"),
-                include_bytes!("../../fonts/Inter-Bold.woff2"),
-            ];
-            let db = font_system.db_mut();
-            for woff2 in BUNDLED_INTER {
-                match wuff::decompress_woff2(woff2) {
-                    Ok(ttf) => db.load_font_data(ttf),
-                    Err(e) => tracing::warn!("failed to decompress bundled Inter WOFF2: {e}"),
-                }
-            }
-            db.set_sans_serif_family("Inter");
-        }
-
-        // When default-fonts is disabled, configure fontdb's generic
-        // sans-serif to a system font that actually exists. The built-in
-        // default ("Arial") may not be available on all systems.
-        #[cfg(not(feature = "default-fonts"))]
-        {
-            let families: HashSet<String> = font_system
-                .db()
-                .faces()
-                .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
-                .collect();
-            let candidates = [
-                "Helvetica Neue",
-                "Helvetica",
-                "Arial",
-                "DejaVu Sans",
-                "Liberation Sans",
-            ];
-            if let Some(&name) = candidates.iter().find(|n| families.contains(**n)) {
-                font_system.db_mut().set_sans_serif_family(name);
-            }
-        }
-
-        let known_families = Self::collect_known_families(&font_system);
-        Self::configure_generic_families(&mut font_system, &known_families);
-
-        Self::finish_construction(font_system, known_families)
+    /// Builds a renderer from an already-configured shared `FontContext` cloned
+    /// from [`SharedGpuResources`](crate::compositor::SharedGpuResources).
+    pub(crate) fn from_shared_font_context(font_cx: FontContext, locale: String) -> Self {
+        Self::from_font_context(font_cx, locale, false)
     }
 
-    /// Builds a renderer from an already-configured [`fontdb::Database`]
-    /// cloned from [`SharedGpuResources`](crate::compositor::SharedGpuResources),
-    /// skipping both system font scanning and bundled WOFF2 decompression so
-    /// every compositor sharing the database preserves identical `fontdb::ID`s.
-    pub(crate) fn from_prebuilt_database(
-        locale: String,
-        db: cosmic_text::fontdb::Database,
-    ) -> Self {
-        #[cfg(target_os = "android")]
-        let font_system =
-            FontSystem::new_with_locale_and_db_and_fallback(locale, db, AndroidFallback);
-        #[cfg(target_os = "ios")]
-        let font_system = FontSystem::new_with_locale_and_db_and_fallback(locale, db, IosFallback);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let font_system = FontSystem::new_with_locale_and_db(locale, db);
-
-        let known_families = Self::collect_known_families(&font_system);
-        Self::finish_construction(font_system, known_families)
-    }
-
-    fn finish_construction(font_system: FontSystem, known_families: HashSet<String>) -> Self {
+    /// Creates a `TextRenderer` using an empty, non-system font collection
+    /// without loading bundled fonts. Used by unit tests that want exact
+    /// control over which fonts are present.
+    #[cfg(test)]
+    pub(crate) fn new_empty_for_test() -> Self {
+        let mut font_cx = FontContext {
+            collection: Collection::new(CollectionOptions {
+                shared: false,
+                system_fonts: false,
+            }),
+            source_cache: SourceCache::new(SourceCacheOptions { shared: false }),
+        };
+        let locale = "en-US".to_string();
+        let parsed_locale = fontique::Language::parse(&locale).ok();
+        let known_families = Self::collect_known_families(&mut font_cx);
+        let default_sans_family = Self::resolve_default_sans_name(&mut font_cx);
         Self {
-            font_system,
+            font_cx,
+            layout_cx: LayoutContext::new(),
+            locale,
+            parsed_locale,
             rasterizer: GlyphRasterizer::new(),
             scale_factor: 1.0,
             glyph_hinting: GlyphHinting::default(),
@@ -935,31 +1036,319 @@ impl TextRenderer {
             current_frame: 0,
             cache_stats: BufferCacheStats::default(),
             known_families,
+            default_sans_family,
             family_default_features: HashMap::new(),
             font_generation: 0,
             missing_coverage: BTreeSet::new(),
             skipped_glyphs: 0,
             degraded_glyphs: 0,
             glyphs_rasterized: 0,
-            #[cfg(feature = "text-sdf")]
-            sdf_face_cache: HashMap::new(),
-            #[cfg(feature = "text-sdf")]
-            sdf_face_cache_gen: 0,
+            registered_face_count: 0,
+            face_family_names: HashMap::new(),
+        }
+    }
+
+    /// Validates raw font bytes (TTF/OTF/TTC/WOFF/WOFF2) and registers them
+    /// directly into a shared `FontContext`, returning `true` if at least one
+    /// valid face was added.
+    pub(crate) fn register_font_into_context(font_cx: &mut FontContext, data: Vec<u8>) -> bool {
+        let Some(opentype) = decompress_font_bytes(data) else {
+            return false;
+        };
+        let is_color = has_color_font_table(&opentype);
+        let blob = Blob::from(opentype);
+        let registered = font_cx.collection.register_fonts(blob, None);
+        if registered.is_empty() {
+            return false;
+        }
+        let family_ids: Vec<fontique::FamilyId> = registered.iter().map(|(fid, _)| *fid).collect();
+        font_cx
+            .collection
+            .append_generic_families(GenericFamily::SansSerif, family_ids.iter().copied());
+        if is_color {
+            font_cx
+                .collection
+                .append_generic_families(GenericFamily::Emoji, family_ids.into_iter());
+        }
+        true
+    }
+
+    /// Synchronizes local metadata caches after another compositor sharing the
+    /// same [`SharedGpuResources`](crate::compositor::SharedGpuResources)
+    /// loaded a font.
+    pub(crate) fn notify_shared_fonts_changed(&mut self) {
+        self.rebuild_known_families();
+        self.clear_buffer_cache();
+        self.font_generation += 1;
+    }
+
+    /// The BCP-47 locale text is shaped with.
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    fn from_font_context(mut font_cx: FontContext, locale: String, load_bundled: bool) -> Self {
+        #[cfg_attr(not(feature = "default-fonts"), allow(unused_mut))]
+        let mut registered_face_count = 0usize;
+        #[cfg_attr(not(feature = "default-fonts"), allow(unused_mut))]
+        let mut face_family_names = HashMap::new();
+
+        if load_bundled {
+            #[cfg(feature = "default-fonts")]
+            {
+                const BUNDLED_INTER: &[&[u8]] = &[
+                    include_bytes!("../../fonts/Inter-Regular.woff2"),
+                    include_bytes!("../../fonts/Inter-Medium.woff2"),
+                    include_bytes!("../../fonts/Inter-SemiBold.woff2"),
+                    include_bytes!("../../fonts/Inter-Bold.woff2"),
+                ];
+                let mut inter_family_id = None;
+                for woff2 in BUNDLED_INTER {
+                    match wuff::decompress_woff2(woff2) {
+                        Ok(ttf) => {
+                            let blob = Blob::from(ttf);
+                            let blob_id = blob.id();
+                            let registered = font_cx.collection.register_fonts(blob, None);
+                            for (fid, faces) in registered {
+                                if inter_family_id.is_none() {
+                                    inter_family_id = Some(fid);
+                                }
+                                let fam_name = font_cx
+                                    .collection
+                                    .family_name(fid)
+                                    .unwrap_or("Inter")
+                                    .to_string();
+                                for face in &faces {
+                                    face_family_names.insert(
+                                        FontId::new(blob_id, face.index()),
+                                        fam_name.clone(),
+                                    );
+                                }
+                                registered_face_count += faces.len();
+                            }
+                        }
+                        Err(e) => tracing::warn!("failed to decompress bundled Inter WOFF2: {e}"),
+                    }
+                }
+                if let Some(inter_id) = inter_family_id {
+                    let existing: Vec<fontique::FamilyId> = font_cx
+                        .collection
+                        .generic_families(GenericFamily::SansSerif)
+                        .filter(|&id| id != inter_id)
+                        .collect();
+                    font_cx.collection.set_generic_families(
+                        GenericFamily::SansSerif,
+                        std::iter::once(inter_id).chain(existing),
+                    );
+                }
+            }
+        }
+
+        let known_families = Self::collect_known_families(&mut font_cx);
+        Self::configure_generic_families(&mut font_cx, &known_families);
+        let default_sans_family = Self::resolve_default_sans_name(&mut font_cx);
+        let registered_face_count =
+            Self::count_collection_faces(&mut font_cx).max(registered_face_count);
+        let parsed_locale = fontique::Language::parse(&locale).ok();
+
+        Self {
+            font_cx,
+            layout_cx: LayoutContext::new(),
+            locale,
+            parsed_locale,
+            rasterizer: GlyphRasterizer::new(),
+            scale_factor: 1.0,
+            glyph_hinting: GlyphHinting::default(),
+            glyph_dilation: GlyphDilation::default(),
+            buffer_cache: HashMap::new(),
+            unused_buffer_budget: UNUSED_BUFFER_BUDGET,
+            current_frame: 0,
+            cache_stats: BufferCacheStats::default(),
+            known_families,
+            default_sans_family,
+            family_default_features: HashMap::new(),
+            font_generation: 0,
+            registered_face_count,
+            face_family_names,
+            missing_coverage: BTreeSet::new(),
+            skipped_glyphs: 0,
+            degraded_glyphs: 0,
+            glyphs_rasterized: 0,
+        }
+    }
+
+    fn resolve_default_sans_name(font_cx: &mut FontContext) -> String {
+        let first_id = font_cx
+            .collection
+            .generic_families(GenericFamily::SansSerif)
+            .next();
+        first_id
+            .and_then(|id| font_cx.collection.family_name(id).map(str::to_owned))
+            .unwrap_or_else(|| "sans-serif".to_string())
+    }
+
+    fn collect_known_families(font_cx: &mut FontContext) -> HashSet<String> {
+        font_cx
+            .collection
+            .family_names()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn count_collection_faces(font_cx: &mut FontContext) -> usize {
+        let ids: Vec<fontique::FamilyId> = font_cx.collection.family_ids().collect();
+        let mut count = 0usize;
+        for id in ids {
+            if let Some(info) = font_cx.collection.family(id) {
+                count += info.fonts().len();
+            }
+        }
+        count
+    }
+
+    /// Configures fallback generic families when the platform backend did not
+    /// already populate them (or when bundled-only fonts are active).
+    fn configure_generic_families(font_cx: &mut FontContext, known_families: &HashSet<String>) {
+        if font_cx
+            .collection
+            .generic_families(GenericFamily::SansSerif)
+            .next()
+            .is_none()
+        {
+            let candidates = [
+                "Inter",
+                "Helvetica Neue",
+                "Helvetica",
+                "Arial",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ];
+            if let Some(&name) = candidates.iter().find(|n| known_families.contains(**n))
+                && let Some(id) = font_cx.collection.family_id(name)
+            {
+                font_cx
+                    .collection
+                    .set_generic_families(GenericFamily::SansSerif, std::iter::once(id));
+            }
+        }
+
+        let mono_candidates: &[&str] = &[
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            "Menlo",
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            "SF Mono",
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            "Monaco",
+            #[cfg(target_os = "windows")]
+            "Consolas",
+            #[cfg(target_os = "windows")]
+            "Cascadia Mono",
+            #[cfg(target_os = "android")]
+            "Droid Sans Mono",
+            #[cfg(target_os = "android")]
+            "Roboto Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "Noto Sans Mono",
+            "Ubuntu Mono",
+            "Menlo",
+            "Consolas",
+            "Courier New",
+        ];
+        if let Some(&name) = mono_candidates
+            .iter()
+            .find(|n| known_families.contains(**n))
+            && let Some(id) = font_cx.collection.family_id(name)
+        {
+            let existing: Vec<_> = font_cx
+                .collection
+                .generic_families(GenericFamily::Monospace)
+                .filter(|&other| other != id)
+                .collect();
+            font_cx.collection.set_generic_families(
+                GenericFamily::Monospace,
+                std::iter::once(id).chain(existing),
+            );
+        }
+
+        if font_cx
+            .collection
+            .generic_families(GenericFamily::Serif)
+            .next()
+            .is_none()
+        {
+            let serif_candidates = [
+                "Georgia",
+                "Times New Roman",
+                "DejaVu Serif",
+                "Liberation Serif",
+                "Noto Serif",
+                "Droid Serif",
+            ];
+            if let Some(&name) = serif_candidates
+                .iter()
+                .find(|n| known_families.contains(**n))
+                && let Some(id) = font_cx.collection.family_id(name)
+            {
+                font_cx
+                    .collection
+                    .set_generic_families(GenericFamily::Serif, std::iter::once(id));
+            }
+        }
+    }
+
+    /// Loads system fonts into this renderer if it was constructed with
+    /// [`new_bundled`](Self::new_bundled).
+    ///
+    /// Clears shaped caches and rebuilds the known-family table.
+    pub fn load_system_fonts(&mut self) {
+        self.font_cx.collection.load_system_fonts();
+        self.rebuild_known_families();
+        self.clear_buffer_cache();
+        self.font_generation += 1;
+    }
+
+    /// Returns `true` if a font family with `name` (case-sensitive) is loaded.
+    pub fn has_font_family(&self, name: &str) -> bool {
+        self.known_families.contains(name)
+    }
+
+    /// Returns the number of distinct font families currently known.
+    pub fn font_family_count(&self) -> usize {
+        self.known_families.len()
+    }
+
+    /// Returns the number of faces currently available across all known
+    /// families in this renderer's font collection.
+    pub fn font_face_count(&self) -> usize {
+        self.registered_face_count
+    }
+
+    /// Returns the primary family name for an opaque [`FontId`], if known.
+    pub fn font_family_name(&self, font_id: FontId) -> Option<&str> {
+        self.face_family_names.get(&font_id).map(String::as_str)
+    }
+
+    /// Records `font_id` → family name from a shaped font blob when not yet cached.
+    fn cache_font_family_name(&mut self, font_data: &parley::FontData) {
+        let fid = FontId::new(font_data.data.id(), font_data.index);
+        if self.face_family_names.contains_key(&fid) {
+            return;
+        }
+        if let Some(face) =
+            swash::FontRef::from_index(font_data.data.data(), font_data.index as usize)
+            && let Some(name) = face
+                .localized_strings()
+                .find_by_id(swash::StringId::Family, None)
+        {
+            self.face_family_names.insert(fid, name.to_string());
         }
     }
 
     /// Sets the OpenType features every run in `family` is shaped with
     /// unless the run sets the same tag itself.
     ///
-    /// Features belong to a font, not to the renderer: a `cv` tag means
-    /// something different in every family, so the defaults are keyed by
-    /// family name. Runs that name no family are matched against the
-    /// generic sans-serif family they resolve to, so defaults for the
-    /// bundled font cover unstyled text too. An empty set removes the entry.
-    ///
-    /// Clears the shaped-buffer cache and bumps [`font_generation`], the same
-    /// invalidation a font load performs; the compositor's wrapper also drops
-    /// its rendered-pixel caches.
+    /// Clears the shaped-buffer cache and bumps [`font_generation`].
     ///
     /// [`font_generation`]: Self::font_generation
     pub fn set_family_default_features(
@@ -983,248 +1372,202 @@ impl TextRenderer {
     }
 
     /// Maps CSS generic family keywords (`"monospace"`, `"serif"`,
-    /// `"sans-serif"`, `"cursive"`, `"fantasy"`) to their `cosmic_text::Family`.
-    fn parse_generic_family(name: &str) -> Option<Family<'static>> {
+    /// `"sans-serif"`, `"cursive"`, `"fantasy"`, `"system-ui"`, `"emoji"`,
+    /// `"ui-sans-serif"`, `"ui-serif"`, `"ui-monospace"`, `"ui-rounded"`).
+    fn parse_generic_family(name: &str) -> Option<GenericFamily> {
         if name.eq_ignore_ascii_case("monospace") {
-            Some(Family::Monospace)
+            Some(GenericFamily::Monospace)
         } else if name.eq_ignore_ascii_case("serif") {
-            Some(Family::Serif)
+            Some(GenericFamily::Serif)
         } else if name.eq_ignore_ascii_case("sans-serif") {
-            Some(Family::SansSerif)
+            Some(GenericFamily::SansSerif)
         } else if name.eq_ignore_ascii_case("cursive") {
-            Some(Family::Cursive)
+            Some(GenericFamily::Cursive)
         } else if name.eq_ignore_ascii_case("fantasy") {
-            Some(Family::Fantasy)
+            Some(GenericFamily::Fantasy)
+        } else if name.eq_ignore_ascii_case("system-ui") {
+            Some(GenericFamily::SystemUi)
+        } else if name.eq_ignore_ascii_case("emoji") {
+            Some(GenericFamily::Emoji)
+        } else if name.eq_ignore_ascii_case("ui-sans-serif") {
+            Some(GenericFamily::UiSansSerif)
+        } else if name.eq_ignore_ascii_case("ui-serif") {
+            Some(GenericFamily::UiSerif)
+        } else if name.eq_ignore_ascii_case("ui-monospace") {
+            Some(GenericFamily::UiMonospace)
+        } else if name.eq_ignore_ascii_case("ui-rounded") {
+            Some(GenericFamily::UiRounded)
         } else {
             None
         }
     }
 
-    /// Configures fontdb's generic `monospace` and `serif` families to real
-    /// installed faces so `font_family("monospace")` / `font_family("serif")`
-    /// render with crisp platform defaults instead of missing or legacy names.
-    fn configure_generic_families(font_system: &mut FontSystem, known_families: &HashSet<String>) {
-        let mono_candidates: &[&str] = &[
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            "Menlo",
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            "SF Mono",
-            #[cfg(target_os = "ios")]
-            ".SF UI Mono",
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            "Monaco",
-            #[cfg(target_os = "windows")]
-            "Consolas",
-            #[cfg(target_os = "windows")]
-            "Cascadia Mono",
-            #[cfg(target_os = "android")]
-            "Droid Sans Mono",
-            #[cfg(target_os = "android")]
-            "Roboto Mono",
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-            "Noto Sans Mono",
-            "Ubuntu Mono",
-            "Menlo",
-            "Consolas",
-            "Courier New",
-        ];
-        if let Some(&name) = mono_candidates
-            .iter()
-            .find(|n| known_families.contains(**n))
-        {
-            font_system.db_mut().set_monospace_family(name);
-        }
-
-        let current_serif = font_system.db().family_name(&Family::Serif).to_string();
-        if !known_families.contains(current_serif.as_str()) {
-            let serif_candidates = [
-                "Georgia",
-                "Times New Roman",
-                "DejaVu Serif",
-                "Liberation Serif",
-                "Noto Serif",
-                "Droid Serif",
-            ];
-            if let Some(&name) = serif_candidates
-                .iter()
-                .find(|n| known_families.contains(**n))
-            {
-                font_system.db_mut().set_serif_family(name);
+    /// Resolves a requested font family to a `parley` family stack, always
+    /// appending `GenericFamily::SansSerif` as a fallback so bundled/loaded
+    /// fonts stay reachable when the primary family lacks coverage.
+    fn resolve_family_stack<'a>(&self, requested: Option<&'a str>) -> Vec<FontFamilyName<'a>> {
+        let mut stack = Vec::with_capacity(2);
+        if let Some(req) = requested {
+            if let Some(generic) = Self::parse_generic_family(req) {
+                stack.push(FontFamilyName::Generic(generic));
+                if generic != GenericFamily::SansSerif {
+                    stack.push(FontFamilyName::Generic(GenericFamily::SansSerif));
+                }
+                return stack;
+            }
+            if self.known_families.contains(req) {
+                stack.push(FontFamilyName::Named(Cow::Borrowed(req)));
+                stack.push(FontFamilyName::Generic(GenericFamily::SansSerif));
+                return stack;
             }
         }
+        stack.push(FontFamilyName::Generic(GenericFamily::SansSerif));
+        stack
     }
 
-    /// Resolves a requested font family string (exact face name or CSS generic
-    /// family keyword) to a `cosmic_text::Family` backed by a loaded face,
-    /// falling back to `Family::SansSerif` if unavailable.
-    fn resolve_family<'a>(&'a self, requested: &'a str) -> Family<'a> {
-        if let Some(generic) = Self::parse_generic_family(requested) {
-            let resolved_name = self.font_system.db().family_name(&generic);
-            if self.known_families.contains(resolved_name) {
-                return generic;
+    /// The primary family name a run shapes in, for `family_default_features` lookup.
+    fn effective_family_name(&mut self, requested: Option<&str>) -> String {
+        if let Some(req) = requested {
+            if let Some(generic) = Self::parse_generic_family(req) {
+                let first_id = self.font_cx.collection.generic_families(generic).next();
+                if let Some(id) = first_id
+                    && let Some(name) = self.font_cx.collection.family_name(id)
+                {
+                    return name.to_string();
+                }
+                return self.default_sans_family.clone();
             }
-            return Family::SansSerif;
+            if self.known_families.contains(req) {
+                return req.to_string();
+            }
         }
-        if self.known_families.contains(requested) {
-            Family::Name(requested)
-        } else {
-            Family::SansSerif
-        }
+        self.default_sans_family.clone()
     }
 
-    /// The family a run shapes in: its own (or generic target) when fontdb
-    /// knows it, otherwise the generic sans-serif family — the same resolution
-    /// `shape_buffer` applies to the run's `Attrs`.
-    fn effective_family<'a>(&'a self, requested: Option<&'a str>) -> &'a str {
-        let family = match requested {
-            Some(name) => self.resolve_family(name),
-            None => Family::SansSerif,
-        };
-        match family {
-            Family::Name(name) => name,
-            Family::Serif => self.font_system.db().family_name(&Family::Serif),
-            Family::SansSerif => self.font_system.db().family_name(&Family::SansSerif),
-            Family::Cursive => self.font_system.db().family_name(&Family::Cursive),
-            Family::Fantasy => self.font_system.db().family_name(&Family::Fantasy),
-            Family::Monospace => self.font_system.db().family_name(&Family::Monospace),
-        }
-    }
-
-    /// The feature list a run is shaped with: the family's defaults, minus
-    /// any tag the run sets itself, followed by the run's own features.
+    /// The OpenType feature list a run is shaped with: family defaults merged
+    /// with run overrides.
     fn resolve_font_features(
         &self,
         family: &str,
         run_features: Option<&crate::api::FontFeatures>,
-    ) -> Option<cosmic_text::FontFeatures> {
+    ) -> Vec<ParleyFeature> {
         let defaults = self.family_default_features.get(family);
         let run = run_features.filter(|f| !f.is_empty());
         if defaults.is_none() && run.is_none() {
-            return None;
+            return Vec::new();
         }
-        let mut resolved = cosmic_text::FontFeatures::new();
+        let mut out = Vec::new();
         if let Some(defaults) = defaults {
             let overridden =
                 |tag: &[u8; 4]| run.is_some_and(|r| r.as_slice().iter().any(|f| &f.tag == tag));
             for f in defaults.as_slice() {
                 if !overridden(&f.tag) {
-                    resolved.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
+                    out.push(ParleyFeature::new(
+                        Tag::new(&f.tag),
+                        u16::try_from(f.value).unwrap_or(u16::MAX),
+                    ));
                 }
             }
         }
         if let Some(run) = run {
             for f in run.as_slice() {
-                resolved.set(cosmic_text::FeatureTag::new(&f.tag), f.value);
+                out.push(ParleyFeature::new(
+                    Tag::new(&f.tag),
+                    u16::try_from(f.value).unwrap_or(u16::MAX),
+                ));
             }
         }
-        Some(resolved)
+        out
     }
 
-    /// Collects every family name fontdb currently knows.
-    fn collect_known_families(font_system: &FontSystem) -> HashSet<String> {
-        font_system
-            .db()
-            .faces()
-            .flat_map(|face| face.families.iter().map(|f| f.0.clone()))
-            .collect()
+    /// Builds `parley::FontVariation` settings for a run, automatically
+    /// injecting `opsz = logical_font_size` (optical sizing) unless the caller
+    /// explicitly supplied an `opsz` axis setting.
+    fn resolve_font_variations(
+        logical_font_size: f32,
+        variations: Option<&crate::api::FontVariations>,
+    ) -> Vec<ParleyVariation> {
+        let mut out = Vec::new();
+        let has_explicit_opsz = variations.is_some_and(|v| v.contains_tag(b"opsz"));
+        if !has_explicit_opsz && logical_font_size > 0.0 && logical_font_size.is_finite() {
+            out.push(ParleyVariation::new(Tag::new(b"opsz"), logical_font_size));
+        }
+        if let Some(vars) = variations {
+            for v in vars.as_slice() {
+                out.push(ParleyVariation::new(Tag::new(&v.tag), v.value));
+            }
+        }
+        out
     }
 
     /// Loads a font and invalidates all shaped state so existing text picks
     /// up the new coverage on its next prepare.
     ///
-    /// Accepts TTF, OTF, TTC, WOFF, and WOFF2. The WOFF formats — what
-    /// every webfont CDN serves — are detected by magic and decompressed
-    /// before entering fontdb, so bytes fetched from e.g.
-    /// `fonts.gstatic.com` load directly.
+    /// Accepts TTF, OTF, TTC, WOFF, and WOFF2. WOFF/WOFF2 streams are detected
+    /// by magic bytes and decompressed automatically before registration.
     ///
-    /// Returns `true` if the database actually gained at least one face;
-    /// malformed data is rejected (by the WOFF decoders or fontdb) and
-    /// returns `false`, leaving all caches intact.
-    ///
-    /// On success the shaped-buffer cache is cleared, the known-families set
-    /// is rebuilt (so the font is immediately addressable by name in
-    /// `font_family()` lookups), and [`font_generation`] is bumped. The glyph
-    /// atlas and SDF caches need no invalidation: their entries are keyed by
-    /// font id, and a newly loaded font gets fresh ids.
-    ///
-    /// Callers are responsible for triggering a redraw; text on screen keeps
-    /// its stale shape until the next frame renders. The compositor's
-    /// `load_font` wrapper additionally drops its rendered-pixel caches —
-    /// prefer it unless you are driving a `TextRenderer` directly.
-    ///
-    /// [`font_generation`]: Self::font_generation
+    /// Returns `true` if at least one valid face was loaded; malformed data is
+    /// rejected and returns `false`, leaving all caches intact.
     pub fn load_font_data(&mut self, data: Vec<u8>) -> bool {
-        let decompressed = if data.starts_with(b"wOF2") {
-            wuff::decompress_woff2(&data)
-        } else if data.starts_with(b"wOFF") {
-            wuff::decompress_woff1(&data)
-        } else {
-            Ok(data)
+        let Some(opentype) = decompress_font_bytes(data) else {
+            return false;
         };
-        let data = match decompressed {
-            Ok(opentype) => opentype,
-            Err(error) => {
-                tracing::warn!(%error, "WOFF decompression failed; font rejected");
-                return false;
-            }
-        };
-        let faces_before = self.font_system.db().len();
-        self.font_system.db_mut().load_font_data(data);
-        let loaded = self.font_system.db().len() > faces_before;
-        if loaded {
-            self.rebuild_known_families();
-            self.clear_buffer_cache();
-            self.font_generation += 1;
-            tracing::info!(
-                faces = self.font_system.db().len(),
-                generation = self.font_generation,
-                "font loaded, shaped caches invalidated"
-            );
-        } else {
-            tracing::warn!("font data rejected by fontdb (malformed or unsupported format)");
+        let is_color = has_color_font_table(&opentype);
+        let blob = Blob::from(opentype);
+        let blob_id = blob.id();
+        let registered = self.font_cx.collection.register_fonts(blob, None);
+        if registered.is_empty() {
+            tracing::warn!("font data rejected by fontique (malformed or unsupported format)");
+            return false;
         }
-        loaded
+        let mut added_faces = 0usize;
+        let mut family_ids = Vec::with_capacity(registered.len());
+        for (fid, faces) in registered {
+            family_ids.push(fid);
+            if let Some(fam_name) = self.font_cx.collection.family_name(fid).map(str::to_owned) {
+                for face in &faces {
+                    self.face_family_names
+                        .insert(FontId::new(blob_id, face.index()), fam_name.clone());
+                }
+            }
+            added_faces += faces.len();
+        }
+        self.registered_face_count += added_faces;
+        self.font_cx
+            .collection
+            .append_generic_families(GenericFamily::SansSerif, family_ids.iter().copied());
+        if is_color {
+            self.font_cx
+                .collection
+                .append_generic_families(GenericFamily::Emoji, family_ids.into_iter());
+        }
+        self.rebuild_known_families();
+        self.clear_buffer_cache();
+        self.font_generation += 1;
+        tracing::info!(
+            added_faces,
+            generation = self.font_generation,
+            "font loaded, shaped caches invalidated"
+        );
+        true
     }
 
-    /// Rebuilds the known font families cache from fontdb.
-    ///
-    /// Call after loading fonts through a path that bypasses
-    /// [`load_font_data`] (e.g. writing to `font_system_mut().db_mut()`
-    /// directly) so new families are recognized by `font_family()` lookups
-    /// instead of falling back to `Family::SansSerif`.
-    ///
-    /// [`load_font_data`]: Self::load_font_data
+    /// Rebuilds the known font families cache from the font collection.
     pub fn rebuild_known_families(&mut self) {
-        self.known_families = Self::collect_known_families(&self.font_system);
-        Self::configure_generic_families(&mut self.font_system, &self.known_families);
+        self.known_families = Self::collect_known_families(&mut self.font_cx);
+        Self::configure_generic_families(&mut self.font_cx, &self.known_families);
+        self.default_sans_family = Self::resolve_default_sans_name(&mut self.font_cx);
+        self.registered_face_count = Self::count_collection_faces(&mut self.font_cx);
     }
 
-    /// Monotonic counter bumped on every successful [`load_font_data`] call.
-    ///
-    /// Consumers holding shaped artifacts compare generations to detect that
-    /// their cached output predates a font load and must be regenerated.
-    ///
-    /// [`load_font_data`]: Self::load_font_data
+    /// Monotonic counter bumped on every successful
+    /// [`load_font_data`](Self::load_font_data) call.
     pub fn font_generation(&self) -> u64 {
         self.font_generation
     }
 
     /// Takes the codepoints that shaped to `.notdef` since the last call —
     /// characters no loaded font covers.
-    ///
-    /// Font fallback providers poll this per frame and fetch coverage (e.g.
-    /// a Noto subset for the missing script), then feed the bytes back
-    /// through [`load_font_data`]. The set is drained on return; because
-    /// detection runs at shaping time, still-uncovered text reports again
-    /// whenever it reshapes — in particular after any font load, which
-    /// clears the shaped-buffer cache. Callers own request dedup across
-    /// takes.
-    ///
-    /// Returns codepoints in ascending order. When nothing is missing —
-    /// the steady state — this is a branch on an empty set.
-    ///
-    /// [`load_font_data`]: Self::load_font_data
     pub fn take_missing_coverage(&mut self) -> Vec<char> {
         if self.missing_coverage.is_empty() {
             return Vec::new();
@@ -1235,8 +1578,6 @@ impl TextRenderer {
     }
 
     /// Glyphs left out since the last [`take_skipped_glyphs`], left counted.
-    ///
-    /// [`take_skipped_glyphs`]: Self::take_skipped_glyphs
     pub(crate) fn skipped_glyphs(&self) -> usize {
         self.skipped_glyphs
     }
@@ -1249,55 +1590,54 @@ impl TextRenderer {
 
     /// Glyphs drawn stretched since the last [`take_degraded_glyphs`], left
     /// counted.
-    ///
-    /// [`take_degraded_glyphs`]: Self::take_degraded_glyphs
     pub(crate) fn degraded_glyphs(&self) -> usize {
         self.degraded_glyphs
     }
 
     /// Glyphs drawn since the last call from a raster smaller than their size
-    /// on screen, stretched: those past
-    /// [`MAX_RASTER_PX_PER_EM`](super::MAX_RASTER_PX_PER_EM).
+    /// on screen, stretched.
     pub(crate) fn take_degraded_glyphs(&mut self) -> usize {
         std::mem::take(&mut self.degraded_glyphs)
     }
 
     /// How many glyphs the renderer has turned into texels, as coverage or as
     /// a distance field, since it was made.
-    ///
-    /// Rasterizing is what a glyph costs the first time it is drawn. A glyph
-    /// an atlas holds costs none, and neither does one an atlas has refused
-    /// and still has no room for, so over frames of unchanging text the count
-    /// stands still.
     pub fn glyphs_rasterized(&self) -> u64 {
         self.glyphs_rasterized
     }
 
-    /// Records codepoints that shaped to `.notdef` (glyph id 0), meaning
-    /// cosmic-text exhausted every loaded font without finding coverage.
-    ///
-    /// Called at each shaping choke point. Cache hits skip it by
-    /// construction — a cached buffer was already scanned when shaped — so
-    /// the cost is O(glyphs) per reshape and zero per frame at steady state.
-    fn record_missing_coverage(&mut self, buffer: &Buffer) {
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs.iter().filter(|g| g.glyph_id == 0) {
-                let cluster = run.text.get(glyph.start..glyph.end).unwrap_or("");
-                for ch in cluster.chars() {
-                    if !is_coverage_exempt(ch) {
-                        self.missing_coverage.insert(ch);
+    /// Records codepoints that shaped to `.notdef` (glyph id 0) and caches
+    /// font family names for shaped faces.
+    fn record_missing_coverage(&mut self, buffer: &TextBuffer) {
+        let text = buffer.text.as_ref();
+        let mut fonts_to_cache: Vec<parley::FontData> = Vec::new();
+        for line in buffer.layout.lines() {
+            for run in line.runs() {
+                let fd = run.font();
+                let fid = FontId::new(fd.data.id(), fd.index);
+                if !self.face_family_names.contains_key(&fid) {
+                    fonts_to_cache.push(fd.clone());
+                }
+                for cluster in run.clusters() {
+                    if cluster.glyphs().any(|g| g.id == 0) {
+                        let slice = text.get(cluster.text_range()).unwrap_or("");
+                        for ch in slice.chars() {
+                            if !is_coverage_exempt(ch) {
+                                self.missing_coverage.insert(ch);
+                            }
+                        }
                     }
                 }
             }
+        }
+        for fd in fonts_to_cache {
+            self.cache_font_family_name(&fd);
         }
     }
 
     /// Ends the frame: runs it did not use are evicted, least recently used
     /// first, until their bytes fit the
     /// [unused budget](Self::set_unused_buffer_budget). Runs it used are kept.
-    ///
-    /// Call once per frame, after its text is measured and drawn. The
-    /// compositor calls it at the end of each render call.
     pub fn end_frame(&mut self) {
         let evicted = evict_unused(
             &mut self.buffer_cache,
@@ -1310,18 +1650,11 @@ impl TextRenderer {
 
     /// Sets how many bytes of shaped buffers are kept for runs a frame did
     /// not use; past it they are evicted at [`end_frame`](Self::end_frame).
-    ///
-    /// The default holds a screen of glyphs: 274 columns of 67 lines, a
-    /// 1920 × 1080 logical viewport (4K at 2× HiDPI) filled with 12 px text.
-    /// Evicted runs are shaped again when next used.
     pub fn set_unused_buffer_budget(&mut self, bytes: u64) {
         self.unused_buffer_budget = bytes;
     }
 
     /// Returns buffer cache statistics for performance monitoring.
-    ///
-    /// Use this to verify caching is working (high hit rate) and monitor
-    /// memory usage.
     pub fn buffer_cache_stats(&self) -> BufferCacheStats {
         BufferCacheStats {
             entries: self.buffer_cache.len(),
@@ -1331,9 +1664,6 @@ impl TextRenderer {
     }
 
     /// Clears the buffer cache.
-    ///
-    /// Call this when fonts change, or to free memory. The cache will
-    /// rebuild automatically as text is rendered.
     pub fn clear_buffer_cache(&mut self) {
         self.buffer_cache.clear();
         self.cache_stats = BufferCacheStats::default();
@@ -1356,9 +1686,10 @@ impl TextRenderer {
         font_style: Option<crate::api::FontStyle>,
         ellipsize: Ellipsize,
         font_features: Option<&crate::api::FontFeatures>,
+        font_variations: Option<&crate::api::FontVariations>,
         direction: Option<crate::api::ResolvedDirection>,
-        align: Option<cosmic_text::Align>,
-    ) -> Buffer {
+        align: Option<PhysicalAlign>,
+    ) -> TextBuffer {
         let run = RunSpec {
             text,
             spans,
@@ -1370,31 +1701,28 @@ impl TextRenderer {
             font_style,
             ellipsize,
             font_features,
+            font_variations,
             direction,
         };
-        let key = run.key(self.scale_factor);
         let width = physical_width_bits(max_width, self.scale_factor);
+        let key = run.key(self.scale_factor, width);
         self.shape_if_absent(&key, width, align, &run);
         let frame = self.current_frame;
         let Some(entry) = self.buffer_cache.get_mut(&key) else {
-            // `shape_if_absent` just inserted it; an absent entry can only
-            // mean the map was emptied underneath us. Shape uncached.
             return self.shape_uncached(&run, width, align);
         };
         entry.last_access_frame = frame;
-        if entry.lay_out_at(width, align, &mut self.font_system) {
+        if entry.lay_out_at(width, align) {
             self.cache_stats.relayouts += 1;
         }
         entry.buffer.clone()
     }
 
-    /// Shapes `run` into the cache if no entry exists for `key`, laid out
-    /// at `(width, align)`. Counts the lookup as a hit or a miss.
     fn shape_if_absent(
         &mut self,
         key: &BufferCacheKey,
         width: LaidOutWidth,
-        align: Option<cosmic_text::Align>,
+        align: Option<PhysicalAlign>,
         run: &RunSpec<'_>,
     ) {
         if self.buffer_cache.contains_key(key) {
@@ -1406,7 +1734,6 @@ impl TextRenderer {
         self.buffer_cache.insert(
             key.clone(),
             BufferCacheEntry {
-                bytes: buffer_bytes(&buffer),
                 buffer,
                 laid_out_width: width,
                 laid_out_align: align,
@@ -1416,158 +1743,426 @@ impl TextRenderer {
         );
     }
 
-    /// Shapes a run from scratch and lays it out at `(width, align)`.
-    /// The one place shaping happens for cached runs.
-    fn shape_uncached(
+    /// Builds and breaks a single `parley::Layout` for `text` + `spans`.
+    fn build_layout_inner(
         &mut self,
+        text: &str,
+        spans: &[crate::api::StyledSpan],
         run: &RunSpec<'_>,
-        width: LaidOutWidth,
-        align: Option<cosmic_text::Align>,
-    ) -> Buffer {
-        let metrics = shaping_metrics(run.font_size, run.line_height, self.scale_factor);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        // Words never break inside (CSS `overflow-wrap: normal`): a run's
-        // min-content width is its longest word, so a shrinkable label
-        // measures as words, not as a one-glyph-wide column.
-        buffer.set_wrap(Wrap::Word);
-        buffer.set_size(width.map(f32::from_bits), None);
+        max_advance: Option<f32>,
+        align: Option<PhysicalAlign>,
+    ) -> TextBuffer {
+        let scale = self.scale_factor;
+        let logical_font_size = drawable_size(run.font_size);
+        let logical_line_height = drawable_size(run.line_height);
+        let phys_metrics = shaping_metrics(run.font_size, run.line_height, scale);
+        let shape_font_size = phys_metrics.font_size / scale;
+        let shape_line_height = phys_metrics.line_height / scale;
 
-        let mut attrs = if let Some(family) = run.font_family {
-            Attrs::new().family(self.resolve_family(family))
-        } else {
-            Attrs::new()
-        };
+        let base_family_name = self.effective_family_name(run.font_family);
+        let base_family_stack = self.resolve_family_stack(run.font_family);
+        let base_features = self.resolve_font_features(&base_family_name, run.font_features);
+        let base_variations = Self::resolve_font_variations(logical_font_size, run.font_variations);
+        let resolved = super::spans::resolve_spans(text, spans);
 
-        if let Some(w) = run.font_weight {
-            attrs = attrs.weight(Weight(w));
+        // Pre-resolve per-span family stacks, features, and variations before
+        // borrowing `self.font_cx` and `self.layout_cx` mutably for the builder.
+        struct SpanPrepared<'a> {
+            range: Range<usize>,
+            style_index: usize,
+            family_stack: Option<Vec<FontFamilyName<'a>>>,
+            weight: Option<ParleyWeight>,
+            style: Option<ParleyStyle>,
+            font_size: Option<f32>,
+            line_height: Option<f32>,
+            letter_spacing: Option<f32>,
+            features: Option<Vec<ParleyFeature>>,
+            variations: Option<Vec<ParleyVariation>>,
+            underline: bool,
+            strikethrough: bool,
         }
 
-        if let Some(style) = run.font_style {
-            attrs = attrs.style(match style {
-                crate::api::FontStyle::Normal => Style::Normal,
-                crate::api::FontStyle::Italic => Style::Italic,
-                crate::api::FontStyle::Oblique => Style::Oblique,
-            });
-        }
-
-        if run.letter_spacing != 0.0 && run.font_size > 0.0 {
-            attrs = attrs.letter_spacing(run.letter_spacing / run.font_size);
-        }
-
-        let family = self.effective_family(run.font_family);
-        if let Some(features) = self.resolve_font_features(family, run.font_features) {
-            attrs = attrs.font_features(features);
-        }
-
-        let prepared = super::bidi::prepare_directional_text(run.text, run.direction);
-        let shaped_text = prepared.text.as_ref();
-        let remapped_spans = prepared.remap_spans(run.spans);
-        let resolved = super::spans::resolve_spans(shaped_text, remapped_spans.as_ref());
-        if resolved.is_empty() {
-            buffer.set_text(shaped_text, &attrs, Shaping::Advanced, align);
-        } else {
-            let segments: Vec<(&str, Attrs<'_>)> = resolved
-                .segments
-                .iter()
-                .map(|seg| {
-                    let slice = &shaped_text[seg.range.clone()];
-                    let Some(span_style) = resolved.style_for(seg.style_index) else {
-                        return (slice, attrs.clone());
-                    };
-                    let mut span_attrs = attrs.clone().metadata(seg.style_index);
-                    if let Some(ref fam) = span_style.font_family {
-                        span_attrs = span_attrs.family(self.resolve_family(fam.as_str()));
-                    }
-                    if let Some(w) = span_style.weight {
-                        span_attrs = span_attrs.weight(Weight(w.to_value()));
-                    }
-                    if let Some(st) = span_style.style {
-                        span_attrs = span_attrs.style(match st {
-                            crate::api::FontStyle::Normal => Style::Normal,
-                            crate::api::FontStyle::Italic => Style::Italic,
-                            crate::api::FontStyle::Oblique => Style::Oblique,
-                        });
-                    }
-                    let effective_size = span_style.font_size.unwrap_or(run.font_size);
-                    if let Some(span_size) = span_style.font_size {
-                        let span_lh = if run.font_size > 0.0 {
-                            run.line_height * (span_size / run.font_size)
+        let mut prepared_spans: Vec<SpanPrepared<'_>> = Vec::new();
+        if !resolved.is_empty() {
+            for seg in &resolved.segments {
+                let Some(span_style) = resolved.style_for(seg.style_index) else {
+                    continue;
+                };
+                let family_stack = span_style.font_family.as_deref().map(|f| {
+                    self.resolve_family_stack(Some(f))
+                        .into_iter()
+                        .map(|n| match n {
+                            FontFamilyName::Named(c) => {
+                                FontFamilyName::Named(Cow::Owned(c.into_owned()))
+                            }
+                            FontFamilyName::Generic(g) => FontFamilyName::Generic(g),
+                        })
+                        .collect()
+                });
+                let weight = span_style
+                    .weight
+                    .map(|w| ParleyWeight::new(f32::from(w.to_value())));
+                let style = span_style.style.map(to_parley_style);
+                let span_logical_size = span_style.font_size.map(drawable_size);
+                let (font_size, line_height) = match span_logical_size {
+                    Some(sz) => {
+                        let lh = if logical_font_size > 0.0 {
+                            logical_line_height * (sz / logical_font_size)
                         } else {
-                            span_size * 1.25
+                            sz * 1.25
                         };
-                        span_attrs = span_attrs.metrics(shaping_metrics(
-                            span_size,
-                            span_lh,
-                            self.scale_factor,
-                        ));
+                        let m = shaping_metrics(sz, lh, scale);
+                        (Some(m.font_size / scale), Some(m.line_height / scale))
                     }
-                    if let Some(ls) = span_style.letter_spacing {
-                        if effective_size > 0.0 {
-                            span_attrs = span_attrs.letter_spacing(ls / effective_size);
-                        }
-                    } else if run.letter_spacing != 0.0
-                        && span_style.font_size.is_some()
-                        && effective_size > 0.0
-                    {
-                        span_attrs = span_attrs.letter_spacing(run.letter_spacing / effective_size);
-                    }
+                    None => (None, None),
+                };
+                let letter_spacing = span_style.letter_spacing;
+                let features =
                     if span_style.font_features.is_some() || span_style.font_family.is_some() {
-                        let eff_fam = self.effective_family(
+                        let eff_fam = self.effective_family_name(
                             span_style.font_family.as_deref().or(run.font_family),
                         );
                         let merged = crate::api::text_content::merge_font_features(
                             run.font_features,
                             span_style.font_features.as_ref(),
                         );
-                        let resolved_feats = self
-                            .resolve_font_features(eff_fam, merged.as_deref())
-                            .unwrap_or_default();
-                        span_attrs = span_attrs.font_features(resolved_feats);
-                    }
-                    if span_style.underline {
-                        span_attrs = span_attrs.underline(cosmic_text::UnderlineStyle::Single);
-                    }
-                    if span_style.strikethrough {
-                        span_attrs = span_attrs.strikethrough();
-                    }
-                    (slice, span_attrs)
-                })
-                .collect();
-            buffer.set_rich_text(segments, &attrs, Shaping::Advanced, align);
+                        Some(self.resolve_font_features(&eff_fam, merged.as_deref()))
+                    } else {
+                        None
+                    };
+                let variations =
+                    if span_style.font_variations.is_some() || span_logical_size.is_some() {
+                        let merged = crate::api::text_content::merge_font_variations(
+                            run.font_variations,
+                            span_style.font_variations.as_ref(),
+                        );
+                        let eff_size = span_logical_size.unwrap_or(logical_font_size);
+                        Some(Self::resolve_font_variations(eff_size, merged.as_deref()))
+                    } else {
+                        None
+                    };
+                prepared_spans.push(SpanPrepared {
+                    range: seg.range.clone(),
+                    style_index: seg.style_index,
+                    family_stack,
+                    weight,
+                    style,
+                    font_size,
+                    line_height,
+                    letter_spacing,
+                    features,
+                    variations,
+                    underline: span_style.underline,
+                    strikethrough: span_style.strikethrough,
+                });
+            }
         }
-        prepared.apply_line_metadata(&mut buffer);
 
-        if !run.ellipsize.is_none() {
-            use cosmic_text::EllipsizeHeightLimit::Lines;
-            let lines = run.ellipsize.lines.max(1) as usize;
-            buffer.set_ellipsize(match run.ellipsize.mode {
-                EllipsizeMode::End => cosmic_text::Ellipsize::End(Lines(lines)),
-                EllipsizeMode::Middle => cosmic_text::Ellipsize::Middle(Lines(lines)),
-                EllipsizeMode::None => cosmic_text::Ellipsize::None,
-            });
+        let mut builder = self
+            .layout_cx
+            .ranged_builder(&mut self.font_cx, text, scale, false);
+
+        builder.set_base_direction(match run.direction {
+            None => BaseDirection::Auto,
+            Some(crate::api::ResolvedDirection::Ltr) => BaseDirection::Ltr,
+            Some(crate::api::ResolvedDirection::Rtl) => BaseDirection::Rtl,
+        });
+
+        builder.push_default(StyleProperty::Brush(0usize));
+        builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
+            &base_family_stack,
+        ))));
+        builder.push_default(StyleProperty::FontSize(shape_font_size));
+        builder.push_default(StyleProperty::LineHeight(ParleyLineHeight::Absolute(
+            shape_line_height,
+        )));
+        builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Normal));
+        if let Some(lang) = self.parsed_locale {
+            builder.push_default(StyleProperty::Locale(Some(lang)));
+        }
+        if let Some(w) = run.font_weight {
+            builder.push_default(StyleProperty::FontWeight(ParleyWeight::new(f32::from(w))));
+        }
+        if let Some(st) = run.font_style {
+            builder.push_default(StyleProperty::FontStyle(to_parley_style(st)));
+        }
+        if run.letter_spacing != 0.0 {
+            builder.push_default(StyleProperty::LetterSpacing(run.letter_spacing));
+        }
+        if !base_features.is_empty() {
+            builder.push_default(StyleProperty::FontFeatures(ParleyFeatures::List(
+                Cow::Borrowed(&base_features),
+            )));
+        }
+        if !base_variations.is_empty() {
+            builder.push_default(StyleProperty::FontVariations(ParleyVariations::List(
+                Cow::Borrowed(&base_variations),
+            )));
         }
 
-        buffer.shape_until_scroll(&mut self.font_system, false);
+        for sp in &prepared_spans {
+            builder.push(StyleProperty::Brush(sp.style_index), sp.range.clone());
+            if let Some(ref stack) = sp.family_stack {
+                builder.push(
+                    StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(stack))),
+                    sp.range.clone(),
+                );
+            }
+            if let Some(w) = sp.weight {
+                builder.push(StyleProperty::FontWeight(w), sp.range.clone());
+            }
+            if let Some(st) = sp.style {
+                builder.push(StyleProperty::FontStyle(st), sp.range.clone());
+            }
+            if let Some(sz) = sp.font_size {
+                builder.push(StyleProperty::FontSize(sz), sp.range.clone());
+            }
+            if let Some(lh) = sp.line_height {
+                builder.push(
+                    StyleProperty::LineHeight(ParleyLineHeight::Absolute(lh)),
+                    sp.range.clone(),
+                );
+            }
+            if let Some(ls) = sp.letter_spacing {
+                builder.push(StyleProperty::LetterSpacing(ls), sp.range.clone());
+            }
+            if let Some(ref feats) = sp.features {
+                builder.push(
+                    StyleProperty::FontFeatures(ParleyFeatures::List(Cow::Borrowed(feats))),
+                    sp.range.clone(),
+                );
+            }
+            if let Some(ref vars) = sp.variations {
+                builder.push(
+                    StyleProperty::FontVariations(ParleyVariations::List(Cow::Borrowed(vars))),
+                    sp.range.clone(),
+                );
+            }
+            if sp.underline {
+                builder.push(StyleProperty::Underline(true), sp.range.clone());
+            }
+            if sp.strikethrough {
+                builder.push(StyleProperty::Strikethrough(true), sp.range.clone());
+            }
+        }
+
+        let mut layout = builder.build(text);
+        let parley_align = align.map_or(Alignment::Start, PhysicalAlign::to_parley);
+        layout.set_alignment(parley_align, AlignmentOptions::default());
+        layout.break_all_lines(max_advance);
+        let approx_bytes = estimate_layout_bytes(text.len(), &layout);
+
+        TextBuffer {
+            text: Arc::from(text),
+            layout,
+            logical_font_size,
+            logical_line_height,
+            physical_font_size: phys_metrics.font_size,
+            scale_factor: scale,
+            max_width_phys: max_advance,
+            align,
+            direction: run.direction,
+            approx_bytes,
+        }
+    }
+
+    /// Shapes a run from scratch, applying ellipsizing if requested.
+    fn shape_uncached(
+        &mut self,
+        run: &RunSpec<'_>,
+        width: LaidOutWidth,
+        align: Option<PhysicalAlign>,
+    ) -> TextBuffer {
+        let max_advance = width.map(f32::from_bits);
+        let buffer = match (run.ellipsize.mode, max_advance) {
+            (EllipsizeMode::End, Some(max_w)) if max_w.is_finite() => {
+                self.shape_ellipsized_end(run, max_w, run.ellipsize.lines.max(1) as usize, align)
+            }
+            (EllipsizeMode::Middle, Some(max_w)) if max_w.is_finite() => {
+                self.shape_ellipsized_middle(run, max_w, align)
+            }
+            _ => self.build_layout_inner(run.text, run.spans, run, max_advance, align),
+        };
         self.record_missing_coverage(&buffer);
         buffer
     }
 
+    /// Shapes `run` truncated at the end with `"…"` so at most `max_lines` fit
+    /// within `max_w` physical pixels.
+    fn shape_ellipsized_end(
+        &mut self,
+        run: &RunSpec<'_>,
+        max_w: f32,
+        max_lines: usize,
+        align: Option<PhysicalAlign>,
+    ) -> TextBuffer {
+        let full = if max_lines == 1 {
+            // Single-line ellipsis: first check unbounded width on the first paragraph.
+            let single_line = self.build_layout_inner(run.text, run.spans, run, None, align);
+            if single_line.layout.len() <= 1 && single_line.layout.width() <= max_w + 0.01 {
+                if align.is_some() {
+                    return self.build_layout_inner(run.text, run.spans, run, Some(max_w), align);
+                }
+                return single_line;
+            }
+            single_line
+        } else {
+            let wrapped = self.build_layout_inner(run.text, run.spans, run, Some(max_w), align);
+            let overflows_width = wrapped
+                .layout
+                .lines()
+                .any(|l| (l.metrics().advance - l.metrics().hanging_advance) > max_w + 0.01);
+            if wrapped.layout.len() <= max_lines && !overflows_width {
+                return wrapped;
+            }
+            wrapped
+        };
+
+        let target_idx = max_lines.saturating_sub(1);
+        let Some(target_line) = full.layout.get(target_idx) else {
+            return full;
+        };
+        let prefix_end = target_line.text_range().start;
+        let line_slice_end = if max_lines == 1 {
+            // Single-line ellipsis truncates up to the first hard line break.
+            run.text[prefix_end..]
+                .find(['\n', '\r'])
+                .map_or(run.text.len(), |i| prefix_end + i)
+        } else {
+            // Multi-line capped wrap can pull characters from the remainder of
+            // the paragraph up to the next hard break so the ellipsis fills the
+            // last allowed line rather than leaving an awkward early break.
+            run.text[prefix_end..]
+                .find(['\n', '\r'])
+                .map_or(run.text.len(), |i| prefix_end + i)
+        };
+        let tail_text = &run.text[prefix_end..line_slice_end];
+        let mut boundaries: Vec<usize> = tail_text
+            .grapheme_indices(true)
+            .map(|(i, _)| prefix_end + i)
+            .collect();
+        boundaries.push(line_slice_end);
+
+        // Binary search for the longest prefix + "…" that fits in `max_lines` and `max_w`.
+        let mut lo = 0usize;
+        let mut hi = boundaries.len().saturating_sub(1);
+        let mut best_buf: Option<TextBuffer> = None;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let cut = boundaries[mid];
+            let mut candidate = String::with_capacity(cut + "…".len());
+            candidate.push_str(&run.text[..cut]);
+            candidate.push('…');
+            let clamped_spans = clamp_spans_prefix(run.spans, cut);
+            let break_w = if max_lines == 1 { None } else { Some(max_w) };
+            let buf = self.build_layout_inner(&candidate, &clamped_spans, run, break_w, align);
+            let fits = buf.layout.len() <= max_lines
+                && buf
+                    .layout
+                    .lines()
+                    .all(|l| (l.metrics().advance - l.metrics().hanging_advance) <= max_w + 0.01);
+            if fits {
+                best_buf = Some(buf);
+                if mid == boundaries.len().saturating_sub(1) {
+                    break;
+                }
+                lo = mid + 1;
+            } else {
+                if mid == 0 {
+                    break;
+                }
+                hi = mid - 1;
+            }
+        }
+
+        let mut result = best_buf.unwrap_or_else(|| {
+            let mut candidate = String::with_capacity(prefix_end + "…".len());
+            candidate.push_str(&run.text[..prefix_end]);
+            candidate.push('…');
+            let clamped_spans = clamp_spans_prefix(run.spans, prefix_end);
+            self.build_layout_inner(&candidate, &clamped_spans, run, Some(max_w), align)
+        });
+        // Ensure alignment uses `max_w` even when single-line was measured unbounded.
+        if max_lines == 1 && align.is_some() {
+            let parley_align = align.map_or(Alignment::Start, PhysicalAlign::to_parley);
+            result
+                .layout
+                .set_alignment(parley_align, AlignmentOptions::default());
+            result.layout.break_all_lines(Some(max_w));
+            result.max_width_phys = Some(max_w);
+        }
+        result
+    }
+
+    /// Shapes `run` truncated in the middle with `"…"` so a single line fits
+    /// within `max_w` physical pixels.
+    fn shape_ellipsized_middle(
+        &mut self,
+        run: &RunSpec<'_>,
+        max_w: f32,
+        align: Option<PhysicalAlign>,
+    ) -> TextBuffer {
+        let single_line = self.build_layout_inner(run.text, run.spans, run, None, align);
+        if single_line.layout.len() <= 1 && single_line.layout.width() <= max_w + 0.01 {
+            if align.is_some() {
+                return self.build_layout_inner(run.text, run.spans, run, Some(max_w), align);
+            }
+            return single_line;
+        }
+
+        let line_end = run.text.find(['\n', '\r']).unwrap_or(run.text.len());
+        let text = &run.text[..line_end];
+        let mut boundaries: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        boundaries.push(text.len());
+        let n_graphemes = boundaries.len().saturating_sub(1);
+
+        let mut lo = 0usize;
+        let mut hi = n_graphemes.saturating_sub(1);
+        let mut best_buf: Option<TextBuffer> = None;
+
+        while lo <= hi {
+            let kept = lo + (hi - lo) / 2;
+            let left_count = kept.div_ceil(2);
+            let right_count = kept / 2;
+            let left_end = boundaries[left_count];
+            let right_start = boundaries[n_graphemes - right_count];
+            let mut candidate =
+                String::with_capacity(left_end + "…".len() + (text.len() - right_start));
+            candidate.push_str(&text[..left_end]);
+            candidate.push('…');
+            candidate.push_str(&text[right_start..]);
+            let remapped_spans = remap_spans_middle(run.spans, left_end, right_start, "…".len());
+            let buf = self.build_layout_inner(&candidate, &remapped_spans, run, None, align);
+            if buf.layout.width() <= max_w + 0.01 {
+                best_buf = Some(buf);
+                if kept == n_graphemes.saturating_sub(1) {
+                    break;
+                }
+                lo = kept + 1;
+            } else {
+                if kept == 0 {
+                    break;
+                }
+                hi = kept - 1;
+            }
+        }
+
+        let mut result =
+            best_buf.unwrap_or_else(|| self.build_layout_inner("…", &[], run, None, align));
+        if align.is_some() {
+            let parley_align = align.map_or(Alignment::Start, PhysicalAlign::to_parley);
+            result
+                .layout
+                .set_alignment(parley_align, AlignmentOptions::default());
+            result.layout.break_all_lines(Some(max_w));
+            result.max_width_phys = Some(max_w);
+        }
+        result
+    }
+
     /// Sets the display scale factor for HiDPI rendering.
-    ///
-    /// On HiDPI/Retina displays, this is typically 2.0. Get this value from
-    /// `window.scale_factor()`.
-    ///
-    /// Once set, font sizes will be internally scaled for crisp rendering,
-    /// while all API coordinates remain in logical pixels.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let scale = window.scale_factor() as f32;
-    /// text_renderer.set_scale_factor(scale);
-    /// ```
     pub fn set_scale_factor(&mut self, scale: f32) {
         let new_scale = scale.max(0.001);
-        // Clear buffer cache if scale changed (all cached metrics are invalid)
         if (new_scale - self.scale_factor).abs() > f32::EPSILON {
             self.clear_buffer_cache();
         }
@@ -1579,9 +2174,7 @@ impl TextRenderer {
         self.scale_factor
     }
 
-    /// Sets whether raster glyphs are fitted to the pixel grid. Takes effect
-    /// on the next frame: a glyph's hinting is part of the key its raster is
-    /// kept under, so both kinds can be in the atlas at once.
+    /// Sets whether raster glyphs are fitted to the pixel grid.
     pub fn set_glyph_hinting(&mut self, hinting: GlyphHinting) {
         self.glyph_hinting = hinting;
     }
@@ -1591,10 +2184,7 @@ impl TextRenderer {
         self.glyph_hinting
     }
 
-    /// Sets whether glyphs are drawn heavier than their outlines. Takes
-    /// effect on the next frame: how far a glyph's outline is moved is part
-    /// of the key its raster is kept under, so thickened and plain glyphs can
-    /// be in the atlas at once.
+    /// Sets whether glyphs are drawn heavier than their outlines.
     pub fn set_glyph_dilation(&mut self, dilation: GlyphDilation) {
         self.glyph_dilation = dilation;
     }
@@ -1607,17 +2197,10 @@ impl TextRenderer {
     /// The atlas key of the raster `glyph` drawn in `ink` (linear RGB, its
     /// alpha unread): the glyph with its outline moved as far as the
     /// renderer's dilation moves one of the raster's size in that ink.
-    ///
-    /// A raster drawn stretched is dilated as a glyph of its own size is, not
-    /// by the distance on screen of the size it is drawn at: that distance
-    /// would put the drawn size into the key, and every size past the largest
-    /// raster would need rasters of its own. Its edges sit the stretch times
-    /// as far out instead, less than a third of the width the stretch gives
-    /// them.
-    fn glyph_key(&self, glyph: cosmic_text::CacheKey, ink: [f32; 4]) -> GlyphKey {
-        let raster_px_per_em = f32::from_bits(glyph.font_size_bits);
+    fn glyph_key(&self, glyph: GlyphKey, ink: [f32; 4]) -> GlyphKey {
+        let raster_px_per_em = glyph.font_size_px();
         let [r, g, b, _] = ink;
-        GlyphKey::new(glyph, self.glyph_dilation.px(raster_px_per_em, [r, g, b]))
+        glyph.with_dilation(self.glyph_dilation.px(raster_px_per_em, [r, g, b]))
     }
 
     /// Resolves a raster glyph into either the monochrome mask atlas or the
@@ -1627,11 +2210,22 @@ impl TextRenderer {
         atlas: &mut GlyphAtlas,
         color_atlas: Option<&mut ColorGlyphAtlas>,
         queue: &wgpu::Queue,
+        font_data: &[u8],
+        face_index: u32,
+        normalized_coords: &[i16],
         placement: RasterPlacement,
         ink: [f32; 4],
     ) -> Option<RoutedQuad> {
         let key = self.glyph_key(placement.raster, ink);
-        let resolved = self.resolve_glyph(atlas, color_atlas, queue, key)?;
+        let resolved = self.resolve_glyph(
+            atlas,
+            color_atlas,
+            queue,
+            font_data,
+            face_index,
+            normalized_coords,
+            key,
+        )?;
         self.degraded_glyphs += usize::from(placement.is_stretched());
         match resolved {
             ResolvedGlyph::Mask(glyph) => Some(RoutedQuad::Mask(placement.quad(glyph))),
@@ -1643,12 +2237,12 @@ impl TextRenderer {
     ///
     /// All dimensions on `run` are in **logical pixels** and are scaled
     /// internally by [`scale_factor`](Self::scale_factor).
-    pub fn shape_buffer(&mut self, run: &TextRun<'_>) -> Buffer {
+    pub fn shape_buffer(&mut self, run: &TextRun<'_>) -> TextBuffer {
         let ellipsize = run
             .overflow
             .map_or(Ellipsize::NONE, Ellipsize::for_overflow);
         let align = run.align.map(|a| {
-            super::bidi::physical_cosmic_align(
+            PhysicalAlign::from_logical(
                 a,
                 run.direction.unwrap_or(crate::api::ResolvedDirection::Ltr),
             )
@@ -1665,102 +2259,36 @@ impl TextRenderer {
             run.font_style,
             ellipsize,
             run.font_features,
+            run.font_variations,
             run.direction,
             align,
         )
     }
 
-    /// Creates a new text buffer for rendering.
+    /// Creates a new shaped text buffer for rendering.
     ///
-    /// Font size and line height are in **logical pixels**. They will be
+    /// Font size and line height are in **logical pixels**. They are
     /// internally scaled for crisp rendering on HiDPI displays.
-    ///
-    /// Either one below zero, infinite or not a number counts as zero, here
-    /// and in every other `create_buffer` function: a run of no size has
-    /// glyphs that cover no pixel, and lines of no height lie on one another.
-    ///
-    /// # Arguments
-    /// * `text` - The text content to render
-    /// * `font_size` - Font size in logical pixels (e.g., 16.0 for body text)
-    /// * `line_height` - Line height in logical pixels
-    ///
-    /// # Font Size Caching Behavior
-    ///
-    /// **Important:** Each unique font size creates separate glyph cache entries in
-    /// the atlas. This means:
-    ///
-    /// - `create_buffer("Hello", 16.0, 20.0)` caches glyphs at size 16
-    /// - `create_buffer("Hello", 16.5, 20.0)` caches **different** glyphs at size 16.5
-    /// - `create_buffer("Hello", 17.0, 20.0)` caches **different** glyphs at size 17
-    ///
-    /// **Avoid animating font sizes directly** (e.g., `font_size * spring_value`),
-    /// as this will rapidly exhaust the glyph atlas with hundreds of cached sizes.
-    ///
-    /// ## Recommended Pattern for Animated Text
-    ///
-    /// Use a fixed font size and apply [`TextTransform::scaled()`] for animation:
-    ///
-    /// ```ignore
-    /// // WRONG - exhausts atlas with unique sizes each frame
-    /// let animated_size = 24.0 * spring.position().x;
-    /// let buffer = text_renderer.create_buffer("Menu", animated_size, animated_size * 1.2);
-    ///
-    /// // CORRECT - single cached size, GPU-scaled animation
-    /// let buffer = text_renderer.create_buffer("Menu", 24.0, 28.8);
-    /// let scale = spring.position().x;
-    /// let instances = text_renderer.prepare_buffer_with_options(
-    ///     &buffer, atlas, queue, pos, color,
-    ///     TextPrepareOptions::new().transform(TextTransform::scaled(scale, scale)),
-    /// );
-    /// ```
-    pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> Buffer {
+    pub fn create_buffer(&mut self, text: &str, font_size: f32, line_height: f32) -> TextBuffer {
         self.shape_buffer(&TextRun::new(text, font_size, line_height))
     }
 
-    /// Creates a text buffer with rich text (multiple styled spans).
-    ///
-    /// Each span can have different font weight, style, size, and color.
-    /// This enables mixed formatting like "Hello, **world**!" within a single
-    /// text block.
-    ///
-    /// # Arguments
-    /// * `spans` - Iterator of (text, attrs) pairs
-    /// * `font_size` - Base font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    ///
-    /// # Example
-    /// ```ignore
-    /// use cosmic_text::{Attrs, Weight, Style};
-    ///
-    /// let spans = vec![
-    ///     ("Hello, ", Attrs::new()),
-    ///     ("world", Attrs::new().weight(Weight::BOLD)),
-    ///     ("!", Attrs::new()),
-    /// ];
-    /// let buffer = text_renderer.create_buffer_rich(&spans, 16.0, 20.0);
-    /// ```
-    pub fn create_buffer_rich<'a, I>(
+    /// Creates a text buffer from a [`RichText`](crate::api::RichText) document
+    /// (multiple styled spans with weights, styles, sizes, colors, features,
+    /// and variable-font axes).
+    pub fn create_buffer_rich(
         &mut self,
-        spans: I,
+        rich: &crate::api::RichText,
         font_size: f32,
         line_height: f32,
-    ) -> Buffer
-    where
-        I: IntoIterator<Item = (&'a str, Attrs<'a>)>,
-    {
-        let metrics = shaping_metrics(font_size, line_height, self.scale_factor);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
-
-        buffer.set_rich_text(spans, &Attrs::new(), Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut self.font_system, false);
-
-        self.record_missing_coverage(&buffer);
-
-        buffer
+    ) -> TextBuffer {
+        let (text, spans) = rich.to_text_and_spans();
+        self.create_buffer_with_spans(&text, &spans, font_size, line_height, None)
     }
 
-    /// Creates a cached text buffer shaped with byte-range [`StyledSpan`](crate::api::StyledSpan)
-    /// overrides and optional wrap width (all dimensions in logical pixels).
+    /// Creates a cached text buffer shaped with byte-range
+    /// [`StyledSpan`](crate::api::StyledSpan) overrides and optional wrap width
+    /// (all dimensions in logical pixels).
     pub fn create_buffer_with_spans(
         &mut self,
         text: &str,
@@ -1768,7 +2296,7 @@ impl TextRenderer {
         font_size: f32,
         line_height: f32,
         max_width: Option<f32>,
-    ) -> Buffer {
+    ) -> TextBuffer {
         self.create_buffer_for_run(
             text,
             spans,
@@ -1783,87 +2311,58 @@ impl TextRenderer {
             None,
             None,
             None,
+            None,
         )
     }
 
-    /// Creates a text buffer with specified width for wrapping.
-    ///
-    /// All dimensions are in **logical pixels**.
-    ///
-    /// # Arguments
-    /// * `text` - The text content to render
-    /// * `font_size` - Font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    /// * `width` - Maximum width for text wrapping, in logical pixels
+    /// Creates a text buffer with specified width for wrapping (in logical pixels).
     pub fn create_buffer_with_width(
         &mut self,
         text: &str,
         font_size: f32,
         line_height: f32,
         width: f32,
-    ) -> Buffer {
+    ) -> TextBuffer {
         self.shape_buffer(&TextRun::new(text, font_size, line_height).max_width(width))
     }
 
-    /// Update the text content of an existing buffer.
-    ///
-    /// This preserves the buffer's metrics and width settings while replacing
-    /// the text content.
-    ///
-    /// # Arguments
-    /// * `buffer` - The buffer to update
-    /// * `text` - The new text content
-    pub fn set_buffer_text(&mut self, buffer: &mut Buffer, text: &str) {
-        let prepared = super::bidi::prepare_directional_text(text, None);
-        buffer.set_text(
-            prepared.text.as_ref(),
-            &Attrs::new(),
-            Shaping::Advanced,
-            None,
-        );
-        prepared.apply_line_metadata(buffer);
-        buffer.shape_until_scroll(&mut self.font_system, false);
-        self.record_missing_coverage(buffer);
+    /// Replaces the text content of an existing buffer, preserving its metrics,
+    /// width, alignment, and base direction.
+    pub fn set_buffer_text(&mut self, buffer: &mut TextBuffer, text: &str) {
+        let max_width = buffer.max_width_phys.map(|w| w / buffer.scale_factor);
+        let run = RunSpec {
+            text,
+            spans: &[],
+            font_size: buffer.logical_font_size,
+            line_height: buffer.logical_line_height,
+            letter_spacing: 0.0,
+            font_family: None,
+            font_weight: None,
+            font_style: None,
+            ellipsize: Ellipsize::NONE,
+            font_features: None,
+            font_variations: None,
+            direction: buffer.direction,
+        };
+        let width = physical_width_bits(max_width, self.scale_factor);
+        *buffer = self.shape_uncached(&run, width, buffer.align);
     }
 
-    /// Creates a text buffer with middle truncation for long text.
-    ///
-    /// Uses cosmic-text's native middle ellipsizing, which correctly handles
-    /// shaping, ligatures, and complex scripts. If the text exceeds `max_width`,
-    /// it will be truncated with "…" in the middle, preserving both the start
-    /// and end of the text. This is especially useful for file paths where both
-    /// the directory and filename are important.
+    /// Creates a text buffer with middle truncation (`"…"`) for long text.
     ///
     /// All dimensions are in **logical pixels**.
-    ///
-    /// # Arguments
-    /// * `text` - The text content to render
-    /// * `font_size` - Font size in logical pixels
-    /// * `line_height` - Line height in logical pixels
-    /// * `max_width` - Maximum width in logical pixels
-    ///
-    /// # Example
-    /// ```ignore
-    /// // Long path will be truncated to fit
-    /// let buffer = text_renderer.create_buffer_with_middle_truncation(
-    ///     "/Users/you/Documents/Project/ImportantFile.txt",
-    ///     14.0, 16.8, 200.0,
-    /// );
-    /// // Might render as: "/Users/.../ImportantFile.txt"
-    /// ```
     pub fn create_buffer_with_middle_truncation(
         &mut self,
         text: &str,
         font_size: f32,
         line_height: f32,
         max_width: f32,
-    ) -> (Buffer, String) {
+    ) -> (TextBuffer, String) {
         let buffer = self.shape_buffer(
             &TextRun::new(text, font_size, line_height)
                 .max_width(max_width)
                 .overflow(crate::api::TextOverflow::MiddleEllipsis),
         );
-        // Return the original text — the buffer handles visual truncation via layout
         (buffer, text.to_string())
     }
 }
@@ -1873,11 +2372,6 @@ impl TextRenderer {
 // =============================================================================
 
 impl TextMeasurer for TextRenderer {
-    /// Measures text dimensions for layout calculation.
-    ///
-    /// Reads the cached shaped run in place — no buffer clone. A width the
-    /// run was already measured at is answered from the entry's memo; a new
-    /// width re-lays the cached shaping out, never reshapes it.
     fn measure_text(
         &mut self,
         text: &str,
@@ -1950,25 +2444,26 @@ impl TextMeasurer for TextRenderer {
             font_style,
             ellipsize: Ellipsize::NONE,
             font_features,
+            font_variations: None,
             direction: None,
         };
         let scale = self.scale_factor;
-        let key = run.key(scale);
         let width = physical_width_bits(max_width, scale);
+        let key = run.key(scale, width);
         self.shape_if_absent(&key, width, None, &run);
         let frame = self.current_frame;
         let Some(entry) = self.buffer_cache.get_mut(&key) else {
             let buffer = self.shape_uncached(&run, width, None);
-            return measure_buffer(&buffer, scale);
+            return measure_buffer(&buffer);
         };
         entry.last_access_frame = frame;
         if let Some(size) = entry.measured.get(width) {
             return size;
         }
-        if entry.lay_out_at(width, entry.laid_out_align, &mut self.font_system) {
+        if entry.lay_out_at(width, entry.laid_out_align) {
             self.cache_stats.relayouts += 1;
         }
-        let size = measure_buffer(&entry.buffer, scale);
+        let size = measure_buffer(&entry.buffer);
         entry.measured.insert(width, size);
         size
     }
@@ -1984,486 +2479,125 @@ impl Default for TextRenderer {
     }
 }
 
-/// Places a glyph of a shaped run on the physical pixel grid.
-///
-/// The run's origin (logical, already snapped by [`snap_origin`]), the
-/// letter-spacing advance and the run's baseline are folded into the position
-/// that cosmic-text quantises: it rounds y to the nearest whole physical pixel and
-/// moves the fractional x into the cache key's subpixel bin, so the fraction
-/// shifts the raster instead of the quad. The placement's pen is in absolute
-/// physical pixels. Passing a zero offset and adding the origin afterwards
-/// would put whole-pixel rasters on fractional quads and blur every glyph.
-/// The raster's key also carries whether the renderer's hinting fits it to
-/// the grid, which the rasterizer reads from it.
-fn place_on_grid(
-    glyph: &cosmic_text::LayoutGlyph,
-    run: &cosmic_text::LayoutRun<'_>,
-    origin: [f32; 2],
-    spacing_offset: f32,
-    scale: f32,
-    hinting: GlyphHinting,
-) -> RasterPlacement {
-    let physical = on_pixel_grid(
-        glyph,
-        (
-            (origin[0] + spacing_offset) * scale,
-            origin[1] * scale + run.line_y,
-        ),
-    );
-    RasterPlacement::on_grid(physical, hinting)
+/// Converts Lumina's `FontStyle` to `parley::FontStyle`.
+fn to_parley_style(style: crate::api::FontStyle) -> ParleyStyle {
+    match style {
+        crate::api::FontStyle::Normal => ParleyStyle::Normal,
+        crate::api::FontStyle::Italic => ParleyStyle::Italic,
+        crate::api::FontStyle::Oblique => ParleyStyle::Oblique(None),
+    }
 }
 
-/// Relative paths (under `/` on device, or `$SIMULATOR_ROOT` on iOS
-/// Simulator) containing Apple's read-only iOS system font collections.
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-const IOS_SYSTEM_FONT_SUBDIRS: &[&str] = &[
-    "System/Library/Fonts/Core",
-    "System/Library/Fonts/CoreAddition",
-    "System/Library/Fonts/CoreUI",
-    "System/Library/Fonts/LanguageSupport",
-    "System/Library/Fonts/UnicodeSupport",
-    "System/Library/Fonts/WebFonts",
-    "System/Library/PrivateFrameworks/FontServices.framework/CorePrivate",
-];
+/// Decompresses WOFF1/WOFF2 font streams into raw SFNT bytes, passing TTF/OTF/TTC through.
+fn decompress_font_bytes(data: Vec<u8>) -> Option<Vec<u8>> {
+    let decompressed = if data.starts_with(b"wOF2") {
+        wuff::decompress_woff2(&data)
+    } else if data.starts_with(b"wOFF") {
+        wuff::decompress_woff1(&data)
+    } else {
+        Ok(data)
+    };
+    match decompressed {
+        Ok(opentype) => Some(opentype),
+        Err(error) => {
+            tracing::warn!(%error, "WOFF decompression failed; font rejected");
+            None
+        }
+    }
+}
 
-/// Resolves iOS system font directories for either an iOS Simulator runtime
-/// (`SIMULATOR_ROOT` / `IPHONE_SIMULATOR_ROOT` set) or a physical iOS device
-/// (`None`, rooted at `/`).
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-fn ios_font_dirs(sim_root: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
-    let base = sim_root.unwrap_or_else(|| std::path::Path::new("/"));
-    IOS_SYSTEM_FONT_SUBDIRS
+/// Returns `true` if any face in `opentype` carries a color glyph table
+/// (`COLR`, `CBDT`, `sbix`, or `SVG `).
+fn has_color_font_table(opentype: &[u8]) -> bool {
+    let mut index = 0usize;
+    while let Some(face) = swash::FontRef::from_index(opentype, index) {
+        if face.table(swash::Tag::from_be_bytes(*b"COLR")).is_some()
+            || face.table(swash::Tag::from_be_bytes(*b"CBDT")).is_some()
+            || face.table(swash::Tag::from_be_bytes(*b"sbix")).is_some()
+            || face.table(swash::Tag::from_be_bytes(*b"SVG ")).is_some()
+        {
+            return true;
+        }
+        index += 1;
+        if index >= 64 {
+            break;
+        }
+    }
+    false
+}
+
+/// Clamps styled spans to the prefix `0..cut`.
+fn clamp_spans_prefix(spans: &[crate::api::StyledSpan], cut: usize) -> Vec<crate::api::StyledSpan> {
+    spans
         .iter()
-        .map(|subdir| base.join(subdir))
+        .filter_map(|span| {
+            let start = span.range.start.min(cut);
+            let end = span.range.end.min(cut);
+            (start < end).then(|| crate::api::StyledSpan {
+                range: start..end,
+                style: span.style.clone(),
+            })
+        })
         .collect()
 }
 
-/// Scans iOS's system font directories into `db`.
-///
-/// `fontdb::Database::load_system_fonts()` is a no-op on iOS, leaving only
-/// the bundled Latin Inter font and rendering CJK, emoji, and other scripts as
-/// tofu. On physical devices, system fonts live directly under `/System/Library`;
-/// inside the iOS Simulator, Apple mounts the runtime root at `$SIMULATOR_ROOT`
-/// (also `$IPHONE_SIMULATOR_ROOT`).
-#[cfg(target_os = "ios")]
-fn load_ios_system_fonts(db: &mut cosmic_text::fontdb::Database) {
-    let sim_root = std::env::var_os("SIMULATOR_ROOT")
-        .or_else(|| std::env::var_os("IPHONE_SIMULATOR_ROOT"))
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from);
-    for path in ios_font_dirs(sim_root.as_deref()) {
-        if path.is_dir() {
-            db.load_fonts_dir(&path);
+/// Remaps styled spans around a middle ellipsis removing `left_end..right_start`
+/// and inserting `ellipsis_len` bytes at `left_end`.
+fn remap_spans_middle(
+    spans: &[crate::api::StyledSpan],
+    left_end: usize,
+    right_start: usize,
+    ellipsis_len: usize,
+) -> Vec<crate::api::StyledSpan> {
+    let mut out = Vec::new();
+    for span in spans {
+        if span.range.start < left_end {
+            let start = span.range.start;
+            let end = span.range.end.min(left_end);
+            if start < end {
+                out.push(crate::api::StyledSpan {
+                    range: start..end,
+                    style: span.style.clone(),
+                });
+            }
+        }
+        if span.range.end > right_start {
+            let start = left_end + ellipsis_len + span.range.start.saturating_sub(right_start);
+            let end = left_end + ellipsis_len + (span.range.end - right_start);
+            if start < end {
+                out.push(crate::api::StyledSpan {
+                    range: start..end,
+                    style: span.style.clone(),
+                });
+            }
         }
     }
-    tracing::info!(
-        faces = db.len(),
-        simulator_root = sim_root.is_some(),
-        "Loaded iOS system fonts"
+    out
+}
+
+/// Places a positioned glyph from a `parley` run onto the physical pixel grid.
+#[allow(clippy::too_many_arguments)]
+fn place_on_grid(
+    font_id: FontId,
+    glyph_id: u16,
+    font_size_px: f32,
+    glyph_x: f32,
+    glyph_y: f32,
+    origin: [f32; 2],
+    spacing_offset: f32,
+    scale: f32,
+    flags: GlyphKeyFlags,
+    variations_hash: u64,
+    hinting: GlyphHinting,
+) -> RasterPlacement {
+    let physical = on_pixel_grid(
+        font_id,
+        glyph_id,
+        font_size_px,
+        glyph_x + (origin[0] + spacing_offset) * scale,
+        glyph_y + origin[1] * scale,
+        flags,
+        variations_hash,
     );
-}
-
-/// Scans Android's system font directories into `db`.
-///
-/// `fontdb::Database::load_system_fonts()` is a no-op on Android, leaving only
-/// the bundled Latin Inter font and rendering CJK, emoji, and other scripts as
-/// tofu. Android exposes its system Noto/Roboto faces directly under
-/// `/system/fonts` (and optionally `/product/fonts` / `/system_ext/fonts`).
-#[cfg(target_os = "android")]
-fn load_android_system_fonts(db: &mut cosmic_text::fontdb::Database) {
-    for dir in ["/system/fonts", "/product/fonts", "/system_ext/fonts"] {
-        let path = std::path::Path::new(dir);
-        if path.is_dir() {
-            db.load_fonts_dir(path);
-        }
-    }
-    tracing::info!(
-        faces = db.len(),
-        "loaded Android system font faces from /system/fonts"
-    );
-}
-
-/// Script-aware fallback list for Android's `/system/fonts` Noto/Roboto stack.
-///
-/// `cosmic-text` uses an empty `PlatformFallback` on `target_os = "android"`,
-/// so without a custom [`cosmic_text::Fallback`] implementation, shaping never
-/// resolves CJK, emoji, or non-Latin system fonts even after they are loaded.
-#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
-#[derive(Debug)]
-struct AndroidFallback;
-
-#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
-impl AndroidFallback {
-    fn han_unification(locale: &str) -> &'static [&'static str] {
-        let lower = locale.to_ascii_lowercase();
-        if lower.starts_with("ja") {
-            &[
-                "Noto Sans CJK JP",
-                "Noto Sans CJK SC",
-                "Droid Sans Fallback",
-            ]
-        } else if lower.starts_with("ko") {
-            &[
-                "Noto Sans CJK KR",
-                "Noto Sans CJK SC",
-                "Droid Sans Fallback",
-            ]
-        } else if lower.starts_with("zh-hk") || lower.starts_with("zh-hant-hk") {
-            &[
-                "Noto Sans CJK HK",
-                "Noto Sans CJK TC",
-                "Noto Sans CJK SC",
-                "Droid Sans Fallback",
-            ]
-        } else if lower.starts_with("zh-tw")
-            || lower.starts_with("zh-mo")
-            || lower.starts_with("zh-hant")
-        {
-            &[
-                "Noto Sans CJK TC",
-                "Noto Sans CJK SC",
-                "Droid Sans Fallback",
-            ]
-        } else {
-            &[
-                "Noto Sans CJK SC",
-                "Noto Sans CJK TC",
-                "Noto Sans CJK JP",
-                "Droid Sans Fallback",
-            ]
-        }
-    }
-}
-
-#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
-impl cosmic_text::Fallback for AndroidFallback {
-    fn common_fallback(&self) -> &'static [&'static str] {
-        &[
-            "Roboto",
-            "Noto Sans",
-            "Noto Sans CJK SC",
-            "Noto Sans Symbols",
-            "Noto Sans Symbols2",
-            "Noto Color Emoji",
-            "Droid Sans Fallback",
-        ]
-    }
-
-    fn forbidden_fallback(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    fn script_fallback(
-        &self,
-        script: unicode_script::Script,
-        locale: &str,
-    ) -> &'static [&'static str] {
-        use unicode_script::Script;
-        match script {
-            Script::Adlam => &["Noto Sans Adlam"],
-            Script::Arabic => &["Noto Sans Arabic", "Noto Naskh Arabic"],
-            Script::Armenian => &["Noto Sans Armenian"],
-            Script::Bengali => &["Noto Sans Bengali"],
-            Script::Bopomofo | Script::Han => Self::han_unification(locale),
-            Script::Cherokee => &["Noto Sans Cherokee"],
-            Script::Devanagari => &["Noto Sans Devanagari"],
-            Script::Ethiopic => &["Noto Sans Ethiopic"],
-            Script::Georgian => &["Noto Sans Georgian"],
-            Script::Gujarati => &["Noto Sans Gujarati"],
-            Script::Gurmukhi => &["Noto Sans Gurmukhi"],
-            Script::Hangul => &["Noto Sans CJK KR", "Noto Sans CJK SC"],
-            Script::Hebrew => &["Noto Sans Hebrew"],
-            Script::Hiragana | Script::Katakana => &["Noto Sans CJK JP", "Noto Sans CJK SC"],
-            Script::Javanese => &["Noto Sans Javanese"],
-            Script::Kannada => &["Noto Sans Kannada"],
-            Script::Khmer => &["Noto Sans Khmer"],
-            Script::Lao => &["Noto Sans Lao"],
-            Script::Malayalam => &["Noto Sans Malayalam"],
-            Script::Mongolian => &["Noto Sans Mongolian"],
-            Script::Myanmar => &["Noto Sans Myanmar"],
-            Script::Oriya => &["Noto Sans Oriya"],
-            Script::Sinhala => &["Noto Sans Sinhala"],
-            Script::Syriac => &["Noto Sans Syriac"],
-            Script::Tamil => &["Noto Sans Tamil"],
-            Script::Telugu => &["Noto Sans Telugu"],
-            Script::Thaana => &["Noto Sans Thaana"],
-            Script::Thai => &["Noto Sans Thai"],
-            Script::Tibetan => &["Noto Serif Tibetan"],
-            Script::Yi => &["Noto Sans Yi", "Noto Sans CJK SC"],
-            _ => &[],
-        }
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod android_fallback_tests {
-    use super::AndroidFallback;
-    use cosmic_text::Fallback;
-    use unicode_script::Script;
-
-    #[test]
-    fn han_unification_matches_bcp47_locale_prefixes() {
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "zh-CN")[0],
-            "Noto Sans CJK SC"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "en-US")[0],
-            "Noto Sans CJK SC"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "zh-TW")[0],
-            "Noto Sans CJK TC"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "zh-Hant-TW")[0],
-            "Noto Sans CJK TC"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "zh-HK")[0],
-            "Noto Sans CJK HK"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "ja-JP")[0],
-            "Noto Sans CJK JP"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Han, "ko-KR")[0],
-            "Noto Sans CJK KR"
-        );
-    }
-
-    #[test]
-    fn kana_hangul_and_emoji_fallbacks_present() {
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Hiragana, "en-US")[0],
-            "Noto Sans CJK JP"
-        );
-        assert_eq!(
-            AndroidFallback.script_fallback(Script::Hangul, "en-US")[0],
-            "Noto Sans CJK KR"
-        );
-        assert!(
-            AndroidFallback
-                .common_fallback()
-                .contains(&"Noto Color Emoji")
-        );
-        assert!(
-            AndroidFallback
-                .common_fallback()
-                .contains(&"Noto Sans CJK SC")
-        );
-    }
-}
-
-/// Script-aware fallback list for iOS's Apple system font stack.
-///
-/// `cosmic-text` 0.19 falls through to its Linux (`unix.rs`) `PlatformFallback`
-/// on `target_os = "ios"`, which requests DejaVu/Noto family names that do not
-/// exist on iOS and omits `.LastResort` from `forbidden_fallback()`. This table
-/// maps scripts and BCP-47 Han locales directly to the system families Apple
-/// ships in iOS's Core, CoreAddition, CoreUI, LanguageSupport, UnicodeSupport,
-/// and FontServices CorePrivate directories.
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-#[derive(Debug)]
-struct IosFallback;
-
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-impl IosFallback {
-    fn han_unification(locale: &str) -> &'static [&'static str] {
-        let lower = locale.to_ascii_lowercase();
-        if lower.starts_with("ja") {
-            &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "PingFang SC"]
-        } else if lower.starts_with("ko") {
-            &["Apple SD Gothic Neo", "PingFang SC", "Hiragino Sans"]
-        } else if lower.starts_with("zh-hk") || lower.starts_with("zh-hant-hk") {
-            &["PingFang HK", "PingFang TC", "PingFang SC", "Hiragino Sans"]
-        } else if lower.starts_with("zh-mo") || lower.starts_with("zh-hant-mo") {
-            &["PingFang MO", "PingFang TC", "PingFang SC", "Hiragino Sans"]
-        } else if lower.starts_with("zh-tw") || lower.starts_with("zh-hant") {
-            &["PingFang TC", "PingFang SC", "Hiragino Sans"]
-        } else {
-            &[
-                "PingFang SC",
-                "PingFang TC",
-                "Hiragino Sans",
-                "Apple SD Gothic Neo",
-            ]
-        }
-    }
-}
-
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-impl cosmic_text::Fallback for IosFallback {
-    fn common_fallback(&self) -> &'static [&'static str] {
-        &[
-            ".SF UI",
-            "Menlo",
-            ".SF UI Mono",
-            "Apple Color Emoji",
-            "Apple Symbols",
-            "PingFang SC",
-            "Hiragino Sans",
-        ]
-    }
-
-    fn forbidden_fallback(&self) -> &'static [&'static str] {
-        &[".LastResort"]
-    }
-
-    fn script_fallback(
-        &self,
-        script: unicode_script::Script,
-        locale: &str,
-    ) -> &'static [&'static str] {
-        use unicode_script::Script;
-        match script {
-            Script::Adlam => &["Noto Sans Adlam"],
-            Script::Arabic => &[".SF Arabic", "Geeza Pro"],
-            Script::Armenian => &[".SF Armenian", "Noto Sans Armenian"],
-            Script::Bengali => &["Kohinoor Bangla", ".SF Bangla"],
-            Script::Bopomofo | Script::Han => Self::han_unification(locale),
-            Script::Buhid => &["Noto Sans Buhid"],
-            Script::Canadian_Aboriginal => &["Euphemia UCAS"],
-            Script::Chakma => &["Noto Sans Chakma"],
-            Script::Devanagari => &[
-                "Kohinoor Devanagari",
-                ".SF Devanagari",
-                "Devanagari Sangam MN",
-            ],
-            Script::Ethiopic => &["Kefa III", "Kefa"],
-            Script::Georgian => &[".SF Georgian"],
-            Script::Gothic => &["Noto Sans Gothic"],
-            Script::Grantha => &["Grantha Sangam MN"],
-            Script::Gujarati => &["Kohinoor Gujarati", ".SF Gujarati"],
-            Script::Gurmukhi => &["Mukta Mahee", ".SF Gurmukhi"],
-            Script::Hangul => &["Apple SD Gothic Neo", "PingFang SC"],
-            Script::Hanunoo => &["Noto Sans Hanunoo"],
-            Script::Hebrew => &[".SF Hebrew", "Arial Hebrew"],
-            Script::Hiragana | Script::Katakana => &["Hiragino Sans", "Hiragino Kaku Gothic ProN"],
-            Script::Javanese => &["Noto Sans Javanese"],
-            Script::Kannada => &["Noto Sans Kannada", ".SF Kannada"],
-            Script::Khmer => &["Khmer Sangam MN"],
-            Script::Lao => &["Lao Sangam MN"],
-            Script::Malayalam => &["Malayalam Sangam MN", ".SF Malayalam"],
-            Script::Mongolian => &["Noto Sans Mongolian"],
-            Script::Myanmar => &["Noto Sans Myanmar", "Myanmar Sangam MN"],
-            Script::Oriya => &["Noto Sans Oriya", ".SF Odia"],
-            Script::Sinhala => &["Sinhala Sangam MN"],
-            Script::Syriac => &["Noto Sans Syriac"],
-            Script::Tagalog => &["Noto Sans Tagalog"],
-            Script::Tagbanwa => &["Noto Sans Tagbanwa"],
-            Script::Tai_Le => &["Noto Sans Tai Le"],
-            Script::Tai_Tham => &["Noto Sans Tai Tham"],
-            Script::Tai_Viet => &["Noto Sans Tai Viet"],
-            Script::Tamil => &["Tamil Sangam MN", ".SF Tamil"],
-            Script::Telugu => &["Kohinoor Telugu", ".SF Telugu"],
-            Script::Thaana => &["Noto Sans Thaana"],
-            Script::Thai => &["Thonburi"],
-            Script::Tibetan => &["Kailasa"],
-            Script::Tifinagh => &["Noto Sans Tifinagh"],
-            Script::Vai => &["Noto Sans Vai"],
-            Script::Yi => &["Noto Sans Yi", "PingFang SC"],
-            _ => &[],
-        }
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod ios_fallback_tests {
-    use super::{IosFallback, ios_font_dirs};
-    use cosmic_text::Fallback;
-    use std::path::Path;
-    use unicode_script::Script;
-
-    #[test]
-    fn ios_font_dirs_prefixes_simulator_root_when_present() {
-        let device_dirs = ios_font_dirs(None);
-        assert_eq!(device_dirs[0], Path::new("/System/Library/Fonts/Core"));
-        assert!(
-            device_dirs
-                .iter()
-                .any(|p| p == Path::new("/System/Library/Fonts/CoreAddition"))
-        );
-        assert!(
-            device_dirs
-                .iter()
-                .any(|p| p.ends_with("FontServices.framework/CorePrivate"))
-        );
-
-        let sim_dirs = ios_font_dirs(Some(Path::new("/sim/RuntimeRoot")));
-        assert_eq!(
-            sim_dirs[0],
-            Path::new("/sim/RuntimeRoot/System/Library/Fonts/Core")
-        );
-        assert!(
-            sim_dirs
-                .iter()
-                .any(|p| p == Path::new("/sim/RuntimeRoot/System/Library/Fonts/CoreAddition"))
-        );
-        assert!(sim_dirs.iter().all(|p| p.starts_with("/sim/RuntimeRoot")));
-    }
-
-    #[test]
-    fn han_unification_matches_bcp47_locale_prefixes() {
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "zh-CN")[0],
-            "PingFang SC"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "en-US")[0],
-            "PingFang SC"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "zh-TW")[0],
-            "PingFang TC"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "zh-Hant-TW")[0],
-            "PingFang TC"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "zh-HK")[0],
-            "PingFang HK"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "zh-MO")[0],
-            "PingFang MO"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "ja-JP")[0],
-            "Hiragino Sans"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Han, "ko-KR")[0],
-            "Apple SD Gothic Neo"
-        );
-    }
-
-    #[test]
-    fn apple_scripts_emoji_and_last_resort_rules() {
-        assert_eq!(
-            IosFallback.script_fallback(Script::Hiragana, "en-US")[0],
-            "Hiragino Sans"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Hangul, "en-US")[0],
-            "Apple SD Gothic Neo"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Arabic, "en-US")[0],
-            ".SF Arabic"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Devanagari, "en-US")[0],
-            "Kohinoor Devanagari"
-        );
-        assert_eq!(
-            IosFallback.script_fallback(Script::Thai, "en-US")[0],
-            "Thonburi"
-        );
-        assert!(IosFallback.common_fallback().contains(&"Apple Color Emoji"));
-        assert!(IosFallback.common_fallback().contains(&".SF UI"));
-        assert!(IosFallback.forbidden_fallback().contains(&".LastResort"));
-    }
+    RasterPlacement::on_grid(physical, hinting)
 }

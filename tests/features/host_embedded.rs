@@ -664,26 +664,23 @@ fn shared_font_loading_stays_synchronized_across_compositors() {
         .build(device.clone(), queue.clone(), format)
         .expect("c2");
 
-    let faces_before = c1.text_renderer().unwrap().font_system().db().len();
-    assert_eq!(
-        faces_before,
-        c2.text_renderer().unwrap().font_system().db().len()
-    );
+    let faces_before = c1.text_renderer().unwrap().font_face_count();
+    assert_eq!(faces_before, c2.text_renderer().unwrap().font_face_count());
 
     // Loading a font via c1 propagates to c2 on its next text_renderer_mut() / render.
     assert!(c1.load_font(INTER_REGULAR).expect("load via c1"));
-    let faces_c1 = c1.text_renderer().unwrap().font_system().db().len();
+    let faces_c1 = c1.text_renderer().unwrap().font_face_count();
     assert!(faces_c1 > faces_before);
-    let faces_c2 = c2.text_renderer_mut().unwrap().font_system().db().len();
+    let faces_c2 = c2.text_renderer_mut().unwrap().font_face_count();
     assert_eq!(
         faces_c1, faces_c2,
-        "sibling compositor must replay fonts in identical order to preserve fontdb::IDs"
+        "sibling compositor must observe fonts from the shared collection with identical FontIds"
     );
 
     // Loading via SharedGpuResources::load_font also propagates to both.
     assert!(shared.load_font(INTER_REGULAR));
-    let faces_c1_after = c1.text_renderer_mut().unwrap().font_system().db().len();
-    let faces_c2_after = c2.text_renderer_mut().unwrap().font_system().db().len();
+    let faces_c1_after = c1.text_renderer_mut().unwrap().font_face_count();
+    let faces_c2_after = c2.text_renderer_mut().unwrap().font_face_count();
     assert_eq!(faces_c1_after, faces_c2_after);
     assert!(faces_c1_after > faces_c1);
 }

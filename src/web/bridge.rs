@@ -43,7 +43,7 @@ use crate::backend::web::WebContext;
 use crate::compositor::{Compositor, RenderRequest};
 use crate::layout::ViewTree;
 #[cfg(feature = "text")]
-use cosmic_text::Buffer;
+use crate::text::TextBuffer;
 
 /// Stored closure for event listeners (prevents dropping)
 type JsonEventClosure = Closure<dyn FnMut(web_sys::MouseEvent)>;
@@ -117,7 +117,7 @@ pub struct LuminaApp {
     pending_quads: Vec<Quad>,
     /// Text buffers stored by ID for hit-testing and rendering
     #[cfg(feature = "text")]
-    text_buffers: HashMap<u32, Buffer>,
+    text_buffers: HashMap<u32, TextBuffer>,
     /// Next text buffer ID
     #[cfg(feature = "text")]
     next_buffer_id: u32,
@@ -919,12 +919,7 @@ impl LuminaApp {
         let color = Color::linear(r, g, b, a);
 
         // Get the text content from the buffer
-        let text_content: String = buffer
-            .lines
-            .iter()
-            .map(|line| line.text())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text_content = buffer.text().to_owned();
 
         self.compositor
             .text(&text_content)

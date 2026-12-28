@@ -975,6 +975,8 @@ pub struct PositionedText {
     pub font_style: Option<crate::api::FontStyle>,
     /// OpenType font features. None = font defaults.
     pub font_features: Option<crate::api::FontFeatures>,
+    /// Variable font axis overrides (`wght`, `opsz`, `wdth`, etc.).
+    pub font_variations: Option<crate::api::FontVariations>,
     /// Render layer for compositing order.
     pub render_layer: crate::backend::buffers::RenderLayer,
     /// Subtree scale factor for GPU-level text scaling.
@@ -1033,7 +1035,7 @@ pub struct PositionedText {
     pub direction: crate::api::ResolvedDirection,
     /// Resolved logical horizontal text alignment (`Start`, `Center`, `End`).
     pub align: crate::api::TextAlign,
-    /// Optional explicit paragraph base direction passed to `cosmic-text`
+    /// Optional explicit paragraph base direction passed to text shaping
     /// (`None` allows per-paragraph auto-detection under multi-line `Direction::Auto`).
     pub(crate) paragraph_direction: Option<crate::api::ResolvedDirection>,
     /// When `true`, horizontal alignment is applied per line inside the shaped
@@ -1071,6 +1073,7 @@ impl Default for PositionedText {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             render_layer: crate::backend::buffers::RenderLayer::default(),
             text_scale: 1.0,
             rotation: 0.0,
@@ -1762,6 +1765,7 @@ mod tests {
             font_weight: None,
             font_style: None,
             font_features: None,
+            font_variations: None,
             render_layer: Default::default(),
             text_scale: 1.0,
             rotation: 0.0,
