@@ -336,21 +336,31 @@ pub struct ScrollEvent {
     pub x: f32,
     /// Y position where scroll occurred (logical coordinates).
     pub y: f32,
-    /// Horizontal scroll delta (positive = scroll right).
+    /// Horizontal scroll delta in logical pixels (positive = scroll right).
+    ///
+    /// Discrete mouse-wheel `LineDelta` events are already converted to logical
+    /// pixels via [`ViewTree::line_delta_multiplier`](crate::layout::ViewTree::line_delta_multiplier)
+    /// before this event is dispatched; do not multiply by a line height again.
     pub delta_x: f32,
-    /// Raw vertical scroll delta. Positive scrolls *up*, toward the content's
-    /// top; negative scrolls down. The OS natural-scroll preference is already
-    /// folded into the sign.
+    /// Vertical scroll delta in logical pixels. Positive scrolls *up*, toward
+    /// the content's top; negative scrolls down. The OS natural-scroll
+    /// preference is already folded into the sign, and discrete mouse-wheel
+    /// `LineDelta` events are already scaled into logical pixels via
+    /// [`ViewTree::line_delta_multiplier`](crate::layout::ViewTree::line_delta_multiplier).
     ///
-    /// This is a raw platform value whose sign convention is easy to invert by
-    /// accident. When deciding scroll *direction*, prefer
-    /// [`scroll_up_amount`](Self::scroll_up_amount), which names the convention,
-    /// over reading this field directly.
+    /// Its sign convention is easy to invert by accident. When deciding scroll
+    /// *direction*, prefer [`scroll_up_amount`](Self::scroll_up_amount), which
+    /// names the convention, over reading this field directly.
     pub delta_y: f32,
-    /// Whether this is a precise (trackpad) or line-based (mouse wheel) scroll.
+    /// Whether this event came from a continuous pixel-precise device
+    /// (trackpad/touch, `true`) or a discrete stepped mouse wheel (`false`).
     ///
-    /// When `true`, deltas are in pixels. When `false`, deltas represent
-    /// lines and should be multiplied by a line height.
+    /// Both `delta_x` and `delta_y` are **always in logical pixels** regardless
+    /// of this flag (discrete wheel line deltas are pre-scaled by
+    /// [`ViewTree::line_delta_multiplier`](crate::layout::ViewTree::line_delta_multiplier)).
+    /// Use `precise` only for input-shape behavior such as momentum physics,
+    /// zoom snapping, or discrete numeric steppers — never to rescale deltas
+    /// by a line height.
     pub precise: bool,
     /// Phase of the scroll gesture lifecycle.
     ///
