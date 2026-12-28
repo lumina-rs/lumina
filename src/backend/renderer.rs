@@ -292,6 +292,10 @@ pub struct Renderer<'window> {
     /// on macOS) is currently enabled on the active surface. Cached here so
     /// steady-state per-event sync skips redundant platform calls.
     transactional_present: bool,
+    /// Active native macOS window chrome configuration (re-applied when a
+    /// window attaches in `set_window`, and its traffic-light inset is
+    /// refreshed on `Resized` / `ScaleFactorChanged`).
+    macos_chrome: Option<crate::api::MacosWindowChrome>,
 }
 
 /// Wide-gamut SDR intermediate and resolve pipeline owned by [`Renderer`] when
@@ -957,6 +961,7 @@ impl<'window> Renderer<'window> {
             last_fidelity: crate::compositor::FidelityReport::default(),
             pending_resize: None,
             transactional_present: false,
+            macos_chrome: None,
         })
     }
 
@@ -1002,6 +1007,9 @@ impl<'window> Renderer<'window> {
         {
             self.install_font_fallback_redraw_hook();
             self.follow_page_font_smoothing();
+        }
+        if let Some(chrome) = self.macos_chrome.as_ref() {
+            self.window_driver.apply_macos_chrome(chrome);
         }
     }
 
@@ -1320,6 +1328,32 @@ impl<'window> Renderer<'window> {
     #[inline]
     pub fn is_transactional_present(&self) -> bool {
         self.transactional_present
+    }
+
+    /// Applies native macOS window chrome (unified transparent titlebar,
+    /// custom traffic-light inset, behind-window `NSVisualEffectView` vibrancy,
+    /// and floating utility-window styling) to the attached window.
+    ///
+    /// The configuration is stored on the renderer so attaching or resuming a
+    /// window via [`set_window`](Self::set_window) re-applies it automatically
+    /// and [`handle_window_event`](Self::handle_window_event) refreshes custom
+    /// traffic-light insets on `Resized` and `ScaleFactorChanged` events.
+    ///
+    /// Returns `true` if applied to a live macOS window; returns `false` on
+    /// non-macOS targets, offscreen renderers, or before a window is attached.
+    pub fn apply_macos_chrome(&mut self, chrome: crate::api::MacosWindowChrome) -> bool {
+        self.macos_chrome = Some(chrome);
+        let Some(stored) = self.macos_chrome.as_ref() else {
+            return false;
+        };
+        self.window_driver.apply_macos_chrome(stored)
+    }
+
+    /// Returns the most recent [`MacosWindowChrome`](crate::api::MacosWindowChrome)
+    /// configured via [`apply_macos_chrome`](Self::apply_macos_chrome), if any.
+    #[inline]
+    pub fn macos_chrome(&self) -> Option<&crate::api::MacosWindowChrome> {
+        self.macos_chrome.as_ref()
     }
 
     /// Synchronizes transactional presentation with the window's live-resize
@@ -2211,10 +2245,26 @@ impl<'window> Renderer<'window> {
                     self.window_size = (size.width, size.height);
                     self.pending_resize = Some((size.width, size.height));
                 }
+                if let Some(inset) = self
+                    .macos_chrome
+                    .as_ref()
+                    .and_then(|c| c.titlebar.as_ref())
+                    .and_then(|t| t.traffic_light_inset)
+                {
+                    self.window_driver.reposition_macos_traffic_lights(inset);
+                }
                 true
             }
             winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.set_scale_factor(*scale_factor as f32);
+                if let Some(inset) = self
+                    .macos_chrome
+                    .as_ref()
+                    .and_then(|c| c.titlebar.as_ref())
+                    .and_then(|t| t.traffic_light_inset)
+                {
+                    self.window_driver.reposition_macos_traffic_lights(inset);
+                }
                 true
             }
             winit::event::WindowEvent::CursorMoved { position, .. } => {

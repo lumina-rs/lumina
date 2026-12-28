@@ -2,7 +2,7 @@
 name = "lumina-macos-shell"
 version = "0.1.0"
 edition = "2024"
-description = "Safe macOS AppKit/QuartzCore window hooks for Lumina (CAMetalLayer transactional presentation and live-resize detection)"
+description = "Safe macOS AppKit/QuartzCore window hooks for Lumina (window chrome, vibrancy, transactional presentation, and live-resize detection)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
 rust-version = "1.94"
@@ -14,27 +14,38 @@ raw-window-handle = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSButton",
+    "NSColor",
+    "NSControl",
+    "NSGraphics",
     "NSResponder",
+    "NSUserInterfaceItemIdentification",
     "NSView",
+    "NSVisualEffectView",
     "NSWindow",
+    "objc2-core-foundation",
     "objc2-quartz-core",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
     "NSEnumerator",
+    "NSGeometry",
     "NSObject",
+    "NSString",
+    "objc2-core-foundation",
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "std",
     "CALayer",
     "CAMetalLayer",
+    "objc2-core-foundation",
 ] }
 
 [lints.rust]
-# Only the narrow `AppKitWindowHandle::ns_view` reference cast and
-# `CALayer::sublayers` read carry local `#[allow(unsafe_code)]`; no `unsafe fn`
-# is exported.
+# Only the narrow `AppKitWindowHandle::ns_view` reference cast,
+# `CALayer::sublayers` read, and `NSView::superview` read carry local
+# `#[allow(unsafe_code)]`; no `unsafe fn` is exported.
 unsafe_code = "deny"
 missing_docs = "warn"
 

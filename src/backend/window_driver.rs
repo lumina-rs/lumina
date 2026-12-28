@@ -400,6 +400,129 @@ impl WindowDriver {
             Self::Backend(driver) => driver.backend.set_transactional_present(enabled),
         }
     }
+
+    /// Applies native macOS window chrome (titlebar, traffic lights, vibrancy,
+    /// and utility-window styling) to the attached winit window.
+    pub(crate) fn apply_macos_chrome(&self, chrome: &crate::api::MacosWindowChrome) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let Self::Winit(driver) = self else {
+                return false;
+            };
+            let window = driver.window.as_ref();
+            let mut applied = false;
+
+            if let Some(titlebar) = &chrome.titlebar {
+                let cfg = lumina_macos_shell::TitlebarConfig::build(|c| {
+                    c.full_size_content = titlebar.full_size_content;
+                    c.transparent_titlebar = titlebar.transparent_titlebar;
+                    c.hide_title = titlebar.hide_title;
+                    c.movable_by_background = titlebar.movable_by_background;
+                    c.traffic_light_inset = titlebar.traffic_light_inset;
+                });
+                applied |= lumina_macos_shell::apply_titlebar(window, &cfg);
+            }
+
+            let vibrancy_cfg = chrome.vibrancy.map(|v| {
+                let material = match v.material {
+                    crate::api::MacosVibrancyMaterial::UnderWindowBackground => {
+                        lumina_macos_shell::VibrancyMaterial::UnderWindowBackground
+                    }
+                    crate::api::MacosVibrancyMaterial::Sidebar => {
+                        lumina_macos_shell::VibrancyMaterial::Sidebar
+                    }
+                    crate::api::MacosVibrancyMaterial::HudWindow => {
+                        lumina_macos_shell::VibrancyMaterial::HudWindow
+                    }
+                    crate::api::MacosVibrancyMaterial::Popover => {
+                        lumina_macos_shell::VibrancyMaterial::Popover
+                    }
+                    crate::api::MacosVibrancyMaterial::HeaderView => {
+                        lumina_macos_shell::VibrancyMaterial::HeaderView
+                    }
+                    crate::api::MacosVibrancyMaterial::Titlebar => {
+                        lumina_macos_shell::VibrancyMaterial::Titlebar
+                    }
+                    crate::api::MacosVibrancyMaterial::Menu => {
+                        lumina_macos_shell::VibrancyMaterial::Menu
+                    }
+                    crate::api::MacosVibrancyMaterial::WindowBackground => {
+                        lumina_macos_shell::VibrancyMaterial::WindowBackground
+                    }
+                    crate::api::MacosVibrancyMaterial::ContentBackground => {
+                        lumina_macos_shell::VibrancyMaterial::ContentBackground
+                    }
+                    crate::api::MacosVibrancyMaterial::Sheet => {
+                        lumina_macos_shell::VibrancyMaterial::Sheet
+                    }
+                    crate::api::MacosVibrancyMaterial::FullScreenUI => {
+                        lumina_macos_shell::VibrancyMaterial::FullScreenUI
+                    }
+                };
+                let state = match v.state {
+                    crate::api::MacosVibrancyState::FollowsWindowActiveState => {
+                        lumina_macos_shell::VibrancyState::FollowsWindowActiveState
+                    }
+                    crate::api::MacosVibrancyState::Active => {
+                        lumina_macos_shell::VibrancyState::Active
+                    }
+                    crate::api::MacosVibrancyState::Inactive => {
+                        lumina_macos_shell::VibrancyState::Inactive
+                    }
+                };
+                lumina_macos_shell::VibrancyConfig::build(|c| {
+                    c.material = material;
+                    c.state = state;
+                    c.corner_radius = v.corner_radius;
+                })
+            });
+            applied |= lumina_macos_shell::set_window_vibrancy(window, vibrancy_cfg.as_ref());
+
+            if let Some(utility) = &chrome.utility {
+                let level = match utility.level {
+                    crate::api::MacosWindowLevel::Normal => lumina_macos_shell::WindowLevel::Normal,
+                    crate::api::MacosWindowLevel::Floating => {
+                        lumina_macos_shell::WindowLevel::Floating
+                    }
+                    crate::api::MacosWindowLevel::Status => lumina_macos_shell::WindowLevel::Status,
+                    crate::api::MacosWindowLevel::PopUpMenu => {
+                        lumina_macos_shell::WindowLevel::PopUpMenu
+                    }
+                };
+                let cfg = lumina_macos_shell::UtilityWindowConfig::build(|c| {
+                    c.level = level;
+                    c.join_all_spaces = utility.join_all_spaces;
+                    c.full_screen_auxiliary = utility.full_screen_auxiliary;
+                    c.hides_on_deactivate = utility.hides_on_deactivate;
+                    c.has_shadow = utility.has_shadow;
+                });
+                applied |= lumina_macos_shell::apply_utility_window(window, &cfg);
+            }
+
+            applied
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = chrome;
+            false
+        }
+    }
+
+    /// Re-applies a custom macOS traffic-light inset after resize or scale changes.
+    pub(crate) fn reposition_macos_traffic_lights(&self, inset: [f64; 2]) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let Self::Winit(driver) = self else {
+                return false;
+            };
+            lumina_macos_shell::reposition_traffic_lights(driver.window.as_ref(), inset)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = inset;
+            false
+        }
+    }
 }
 
 /// Native winit window driver (desktop, Android, iOS).

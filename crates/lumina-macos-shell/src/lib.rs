@@ -1,18 +1,31 @@
 //! Safe macOS AppKit / CoreAnimation window hooks for Lumina.
 //!
-//! Isolates the narrow `unsafe` `AppKitWindowHandle::ns_view` pointer cast and
-//! `CALayer::sublayers` read behind a safe, panic-free API so `lumina` itself
-//! keeps `unsafe_code = "forbid"`:
+//! Isolates the narrow `unsafe` `AppKitWindowHandle::ns_view` pointer cast,
+//! `CALayer::sublayers` read, and `NSView::superview` read behind a safe,
+//! panic-free API so `lumina` itself keeps `unsafe_code = "forbid"`:
 //! - [`is_in_live_resize`] reports whether the window or its content view is
 //!   currently inside an interactive AppKit live-resize modal loop.
 //! - [`set_presents_with_transaction`] toggles `CAMetalLayer.presentsWithTransaction`
 //!   on the layer backing `window` (either as the view's root layer or as the
 //!   `CAMetalLayer` sublayer created by `wgpu-hal` / `raw-window-metal`).
 //! - [`is_presenting_with_transaction`] reads the current state of that flag.
+//! - [`apply_titlebar`] and [`reposition_traffic_lights`] configure unified
+//!   transparent titlebars and custom traffic-light placement.
+//! - [`set_window_vibrancy`] installs, updates, or removes a behind-window
+//!   `NSVisualEffectView` vibrancy underlay strictly behind `WinitView`.
+//! - [`apply_utility_window`] configures floating window levels, Spaces
+//!   collection behavior, deactivation hiding, and window shadows.
 //!
 //! On non-macOS targets every function is a safe no-op returning `false`.
 
 use raw_window_handle::HasWindowHandle;
+
+mod chrome;
+pub use chrome::{
+    TitlebarConfig, UtilityWindowConfig, VibrancyConfig, VibrancyMaterial, VibrancyState,
+    WindowLevel, apply_titlebar, apply_utility_window, reposition_traffic_lights,
+    set_window_vibrancy,
+};
 
 /// Returns `true` while `window` (or its backing `NSView`) is inside an
 /// interactive AppKit live-resize drag.
@@ -74,15 +87,18 @@ pub fn is_presenting_with_transaction(window: &impl HasWindowHandle) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-mod macos_impl {
+pub(crate) mod macos_impl {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSView;
     use objc2_quartz_core::{CALayer, CAMetalLayer};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    fn with_ns_view<R>(window: &impl HasWindowHandle, f: impl FnOnce(&NSView) -> R) -> Option<R> {
+    pub(crate) fn with_ns_view<R>(
+        window: &impl HasWindowHandle,
+        f: impl FnOnce(&NSView, MainThreadMarker) -> R,
+    ) -> Option<R> {
         // AppKit views and layers must be queried on the main thread.
-        let _mtm = MainThreadMarker::new()?;
+        let mtm = MainThreadMarker::new()?;
         let handle = window.window_handle().ok()?;
         let ns_view_ptr = match handle.as_raw() {
             RawWindowHandle::AppKit(appkit) => appkit.ns_view.as_ptr().cast::<NSView>(),
@@ -93,10 +109,10 @@ mod macos_impl {
         // `ns_view` points to a live `NSView` for the handle's lifetime.
         #[allow(unsafe_code)]
         let view = unsafe { &*ns_view_ptr };
-        Some(f(view))
+        Some(f(view, mtm))
     }
 
-    pub(super) fn visit_metal_layers(
+    pub(crate) fn visit_metal_layers(
         root_layer: &CALayer,
         mut f: impl FnMut(&CAMetalLayer),
     ) -> usize {
@@ -126,7 +142,7 @@ mod macos_impl {
     }
 
     pub(super) fn is_in_live_resize(window: &impl HasWindowHandle) -> bool {
-        with_ns_view(window, |view| {
+        with_ns_view(window, |view, _| {
             view.inLiveResize() || view.window().is_some_and(|w| w.inLiveResize())
         })
         .unwrap_or(false)
@@ -136,7 +152,7 @@ mod macos_impl {
         window: &impl HasWindowHandle,
         enabled: bool,
     ) -> bool {
-        with_ns_view(window, |view| {
+        with_ns_view(window, |view, _| {
             let Some(root_layer) = view.layer() else {
                 return false;
             };
@@ -148,7 +164,7 @@ mod macos_impl {
     }
 
     pub(super) fn is_presenting_with_transaction(window: &impl HasWindowHandle) -> bool {
-        with_ns_view(window, |view| {
+        with_ns_view(window, |view, _| {
             let Some(root_layer) = view.layer() else {
                 return false;
             };
@@ -183,6 +199,95 @@ mod tests {
         assert!(!is_in_live_resize(&handle));
         assert!(!set_presents_with_transaction(&handle, true));
         assert!(!is_presenting_with_transaction(&handle));
+        assert!(!apply_titlebar(&handle, &TitlebarConfig::unified()));
+        assert!(!reposition_traffic_lights(&handle, [14.0, 14.0]));
+        assert!(!set_window_vibrancy(
+            &handle,
+            Some(&VibrancyConfig::new(VibrancyMaterial::Sidebar))
+        ));
+        assert!(!set_window_vibrancy(&handle, None));
+        assert!(!apply_utility_window(
+            &handle,
+            &UtilityWindowConfig::default()
+        ));
+    }
+
+    #[test]
+    fn config_builders_and_defaults() {
+        let titlebar = TitlebarConfig::unified().with(|t| {
+            t.movable_by_background = true;
+            t.traffic_light_inset = Some([14.0, 14.0]);
+        });
+        assert!(titlebar.full_size_content);
+        assert!(titlebar.transparent_titlebar);
+        assert!(titlebar.hide_title);
+        assert!(titlebar.movable_by_background);
+        assert_eq!(titlebar.traffic_light_inset, Some([14.0, 14.0]));
+
+        let vibrancy = VibrancyConfig::build(|v| {
+            v.material = VibrancyMaterial::HudWindow;
+            v.state = VibrancyState::Active;
+            v.corner_radius = Some(12.0);
+        });
+        assert_eq!(vibrancy.material, VibrancyMaterial::HudWindow);
+        assert_eq!(vibrancy.state, VibrancyState::Active);
+        assert_eq!(vibrancy.corner_radius, Some(12.0));
+
+        let utility = UtilityWindowConfig::default();
+        assert_eq!(utility.level, WindowLevel::Normal);
+        assert!(!utility.join_all_spaces);
+        assert!(!utility.full_screen_auxiliary);
+        assert!(!utility.hides_on_deactivate);
+        assert!(utility.has_shadow);
+    }
+
+    #[test]
+    fn traffic_light_origin_math_handles_flipped_and_unflipped_superviews() {
+        // Non-flipped AppKit superview (44pt tall) with 16pt buttons at [14, 14]:
+        // top edge is at y = 44, so button bottom is at 44 - 14 - 16 = 14.
+        let origins = chrome::compute_traffic_light_origins(
+            44.0,
+            false,
+            [14.0, 14.0],
+            [16.0, 16.0, 16.0],
+            20.0,
+        )
+        .unwrap();
+        assert_eq!(origins, [(14.0, 14.0), (34.0, 14.0), (54.0, 14.0)]);
+
+        // Flipped superview: y increases downward, so origin_y == inset.y.
+        let flipped = chrome::compute_traffic_light_origins(
+            44.0,
+            true,
+            [14.0, 14.0],
+            [16.0, 16.0, 16.0],
+            20.0,
+        )
+        .unwrap();
+        assert_eq!(flipped, [(14.0, 14.0), (34.0, 14.0), (54.0, 14.0)]);
+
+        // Out-of-range measured pitch falls back to standard 20pt pitch.
+        let fallback = chrome::compute_traffic_light_origins(
+            28.0,
+            false,
+            [12.0, 6.0],
+            [16.0, 16.0, 16.0],
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(fallback, [(12.0, 6.0), (32.0, 6.0), (52.0, 6.0)]);
+
+        // Non-finite insets are rejected cleanly.
+        assert!(
+            chrome::compute_traffic_light_origins(
+                44.0,
+                false,
+                [f64::NAN, 14.0],
+                [16.0, 16.0, 16.0],
+                20.0,
+            )
+            .is_none()
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -194,11 +299,18 @@ mod tests {
                 is_in_live_resize(&handle),
                 set_presents_with_transaction(&handle, true),
                 is_presenting_with_transaction(&handle),
+                apply_titlebar(&handle, &TitlebarConfig::unified()),
+                reposition_traffic_lights(&handle, [14.0, 14.0]),
+                set_window_vibrancy(
+                    &handle,
+                    Some(&VibrancyConfig::new(VibrancyMaterial::Sidebar)),
+                ),
+                apply_utility_window(&handle, &UtilityWindowConfig::default()),
             )
         })
         .join()
         .unwrap();
-        assert_eq!(result, (false, false, false));
+        assert_eq!(result, (false, false, false, false, false, false, false));
     }
 
     #[cfg(target_os = "macos")]

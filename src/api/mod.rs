@@ -31,6 +31,7 @@ mod gpu_canvas;
 pub mod ime;
 #[doc(hidden)]
 pub mod ime_driver;
+mod macos_chrome;
 mod mask;
 mod path;
 mod perspective;
@@ -88,6 +89,10 @@ pub use ime::{
     ImeSurroundingText, PreeditStyle,
 };
 pub use ime_driver::{TextEditOp, TextInputEvent};
+pub use macos_chrome::{
+    MacosTitlebarStyle, MacosUtilityWindow, MacosVibrancy, MacosVibrancyMaterial,
+    MacosVibrancyState, MacosWindowChrome, MacosWindowLevel,
+};
 pub use mask::{MAX_MASK_BLUR_RADIUS, MaskFit, MaskMode, TextureMaskConfig};
 pub use path::{
     FillRule, PATH_MAX_SEGMENTS, PathError, PathMode, PathStroke, VectorPath, VectorPathBuilder,

@@ -20,7 +20,7 @@ Versions were checked on 2026-09-21.
 | DRM dumb buffers, PRIME, page flips, master | `drm` 0.15 | none |
 | evdev devices from session fds | `evdev` 0.13 (`Device::from_fd(OwnedFd)`) | none |
 | Zero-copy wgpu → KMS scanout | nothing | 3 calls (below) |
-| macOS transactional present on live resize | `crates/lumina-macos-shell` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 2 calls (`ns_view` ref cast + `CALayer::sublayers`) |
+| macOS transactional present & window chrome | `crates/lumina-macos-shell` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 3 calls (`ns_view` ref cast + `CALayer::sublayers` + `NSView::superview`) |
 | Native menu bar on macOS | `muda` (`init_for_nsapp`) | none; planned, macOS only |
 | macOS display preferences | `objc2-app-kit` / `objc2-foundation` 0.3 reads, taken every frame | none; a live subscription would own 3 calls (below), not built by decision |
 | Windows display preferences | `windows` 0.62: WinRT `UISettings` and `AccessibilitySettings` reads and change events | none |
@@ -92,11 +92,24 @@ resize/`setNeedsDisplay`), breaking `winit`'s redraw callbacks and discarding
 
 Therefore `wgpu-hal` / `raw-window-metal`'s sublayer stays untouched and
 `crates/lumina-macos-shell` (`unsafe_code = "deny"`, zero exported `unsafe fn`)
-isolates the two narrow `unsafe` calls behind safe functions:
-`AppKitWindowHandle::ns_view` → `&NSView` (main-thread-checked, bounded to the
-borrowed `&impl HasWindowHandle`) and `CALayer::sublayers` (read-only traversal
-to locate `CAMetalLayer` sublayers alongside root `CAMetalLayer` hosts).
-`lumina` itself remains `unsafe_code = "forbid"`.
+isolates the narrow `unsafe` calls behind safe functions:
+- `AppKitWindowHandle::ns_view` → `&NSView` (main-thread-checked, bounded to the
+  borrowed `&impl HasWindowHandle`);
+- `CALayer::sublayers` (read-only traversal to locate `CAMetalLayer` sublayers
+  alongside root `CAMetalLayer` hosts);
+- `NSView::superview` (main-thread-checked strong retain of the view's parent
+  used to place behind-window `NSVisualEffectView` vibrancy strictly below
+  `WinitView` in `NSThemeFrame` and to reposition standard traffic-light buttons
+  inside `NSTitlebarView` / `NSTitlebarContainerView`).
+
+All other macOS window chrome calls (`NSWindow::setStyleMask`,
+`setTitlebarAppearsTransparent`, `setTitleVisibility`,
+`setMovableByWindowBackground`, `standardWindowButton`, `setOpaque`,
+`setBackgroundColor`, `setLevel`, `setCollectionBehavior`, `setHidesOnDeactivate`,
+`setHasShadow`, `NSVisualEffectView`, `NSView::addSubview_positioned_relativeTo`,
+`CALayer::setCornerRadius`, `CALayer::setOpaque`) are safe methods in
+`objc2-app-kit` / `objc2-quartz-core` 0.3.2. `lumina` itself remains
+`unsafe_code = "forbid"`.
 
 ## macOS: display preferences
 
