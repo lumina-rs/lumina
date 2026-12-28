@@ -261,7 +261,7 @@ async-channel = "2.5"
 # is the clipboard's and the tray's.
 [target.'cfg(target_os = "macos")'.dependencies]
 lumina-macos-shell = { version = "0.1", path = "crates/lumina-macos-shell" }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSColor", "NSColorSpace", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 
 # Windows display preferences: WinRT's UISettings and AccessibilitySettings,

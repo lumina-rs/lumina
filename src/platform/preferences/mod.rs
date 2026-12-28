@@ -210,7 +210,7 @@ impl PreferenceSource {
 
 /// The preferences a renderer acts on: the system's latest reading, with the
 /// app's overrides over it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct PreferenceState {
     system: SystemPreferences,
     overrides: PreferenceOverrides,
@@ -220,7 +220,7 @@ impl PreferenceState {
     /// The state of a renderer that has read `system` and has no overrides.
     pub(crate) fn new(system: SystemPreferences) -> Self {
         Self {
-            system,
+            system: system.sanitized(),
             overrides: PreferenceOverrides::default(),
         }
     }
@@ -245,7 +245,7 @@ impl PreferenceState {
     /// reach them.
     pub(crate) fn observe(&mut self, reading: SystemPreferences) -> bool {
         let before = self.effective();
-        self.system = reading;
+        self.system = reading.sanitized();
         self.effective() != before
     }
 
@@ -253,7 +253,7 @@ impl PreferenceState {
     /// changed.
     pub(crate) fn set_overrides(&mut self, overrides: PreferenceOverrides) -> bool {
         let before = self.effective();
-        self.overrides = overrides;
+        self.overrides = overrides.sanitized();
         self.effective() != before
     }
 }
@@ -261,14 +261,12 @@ impl PreferenceState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ColorScheme, ContrastPreference, MotionPreference, TransparencyPreference};
+    use crate::api::{Color, ColorScheme, MotionPreference, TransparencyPreference};
 
-    const REDUCED: SystemPreferences = SystemPreferences {
-        color_scheme: ColorScheme::Light,
-        motion: MotionPreference::Reduce,
-        transparency: TransparencyPreference::Reduce,
-        contrast: ContrastPreference::NoPreference,
-    };
+    const REDUCED: SystemPreferences = SystemPreferences::new()
+        .with_color_scheme(ColorScheme::Light)
+        .with_motion(MotionPreference::Reduce)
+        .with_transparency(TransparencyPreference::Reduce);
 
     #[test]
     fn the_same_reading_changes_nothing() {
@@ -288,11 +286,9 @@ mod tests {
     #[test]
     fn a_change_on_an_overridden_axis_is_kept_but_not_acted_on() {
         let mut state = PreferenceState::new(SystemPreferences::default());
-        let overrides = PreferenceOverrides {
-            motion: Some(MotionPreference::NoPreference),
-            transparency: Some(TransparencyPreference::NoPreference),
-            ..PreferenceOverrides::default()
-        };
+        let overrides = PreferenceOverrides::new()
+            .with_motion(MotionPreference::NoPreference)
+            .with_transparency(TransparencyPreference::NoPreference);
         assert!(!state.set_overrides(overrides), "they restate the system");
         assert!(!state.observe(REDUCED), "both changed axes are overridden");
         assert_eq!(state.system(), REDUCED);
@@ -301,5 +297,16 @@ mod tests {
             "lifting the overrides reveals the system's reading"
         );
         assert_eq!(state.effective(), REDUCED);
+    }
+
+    #[test]
+    fn non_finite_readings_are_sanitized_and_never_trigger_spurious_changes() {
+        let mut state = PreferenceState::new(SystemPreferences::default());
+        let mut bad = SystemPreferences::new();
+        bad.text_scale = f32::NAN;
+        bad.accent_color = Some(Color::linear(f32::NAN, 0.2, 0.3, 1.0));
+        assert!(!state.observe(bad));
+        assert!(!state.observe(bad));
+        assert_eq!(state.effective(), SystemPreferences::default());
     }
 }

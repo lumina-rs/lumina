@@ -8,7 +8,7 @@ use futures_lite::future::block_on;
 use zbus::connection::Builder;
 use zbus::object_server::SignalEmitter;
 
-use Setting::{Flag, Level, Text};
+use Setting::{Accent, Flag, Float, Level, Text};
 
 const PATH: &str = "/org/freedesktop/portal/desktop";
 
@@ -17,12 +17,14 @@ const PATH: &str = "/org/freedesktop/portal/desktop";
 /// out.
 const DELIVERY: Duration = Duration::from_secs(10);
 
-/// A setting in the type the portal reports it: the standard keys' levels,
-/// GNOME's flags, kdeglobals' text.
+/// A setting in the type the portal reports it: the standard keys' levels and
+/// RGB accent tuples, GNOME's flags and text-scaling doubles, kdeglobals' text.
 #[derive(Debug, Clone, Copy)]
 enum Setting {
     Level(u32),
     Flag(bool),
+    Float(f64),
+    Accent(f64, f64, f64),
     Text(&'static str),
 }
 
@@ -31,6 +33,8 @@ impl Setting {
         match self {
             Level(level) => Value::U32(level),
             Flag(flag) => Value::Bool(flag),
+            Float(factor) => Value::F64(factor),
+            Accent(r, g, b) => Value::from((r, g, b)),
             Text(text) => Value::from(text),
         }
     }
@@ -64,29 +68,16 @@ const ALL_STANDARD_KEYS_SET: [Entry; 3] = [
     (APPEARANCE, "reduced-motion", Level(1)),
 ];
 
-const ALL_SET: SystemPreferences = SystemPreferences {
-    color_scheme: ColorScheme::Dark,
-    motion: MotionPreference::Reduce,
-    transparency: TransparencyPreference::NoPreference,
-    contrast: ContrastPreference::More,
-};
+const ALL_SET: SystemPreferences = SystemPreferences::new()
+    .with_color_scheme(ColorScheme::Dark)
+    .with_motion(MotionPreference::Reduce)
+    .with_contrast(ContrastPreference::More);
 
-const REDUCED_MOTION: SystemPreferences = SystemPreferences {
-    motion: MotionPreference::Reduce,
-    ..NOTHING_SET
-};
+const REDUCED_MOTION: SystemPreferences = NOTHING_SET.with_motion(MotionPreference::Reduce);
 
-const MORE_CONTRAST: SystemPreferences = SystemPreferences {
-    contrast: ContrastPreference::More,
-    ..NOTHING_SET
-};
+const MORE_CONTRAST: SystemPreferences = NOTHING_SET.with_contrast(ContrastPreference::More);
 
-const NOTHING_SET: SystemPreferences = SystemPreferences {
-    color_scheme: ColorScheme::Light,
-    motion: MotionPreference::NoPreference,
-    transparency: TransparencyPreference::NoPreference,
-    contrast: ContrastPreference::NoPreference,
-};
+const NOTHING_SET: SystemPreferences = SystemPreferences::new();
 
 #[test]
 fn nothing_reported_reads_as_the_defaults() {
@@ -156,7 +147,6 @@ fn a_value_of_the_wrong_type_reads_as_no_preference() {
 fn keys_the_reader_does_not_read_change_nothing() {
     let mut entries = ALL_STANDARD_KEYS_SET.to_vec();
     entries.extend([
-        (APPEARANCE, "accent-color", Level(0)),
         (APPEARANCE, "reduced-transparency", Level(0)),
         (APPEARANCE, "Color-Scheme", Level(0)),
         (GNOME_INTERFACE, "reduced-motion", Level(0)),
@@ -167,6 +157,108 @@ fn keys_the_reader_does_not_read_change_nothing() {
         ),
     ]);
     assert_eq!(preferences(&entries), ALL_SET);
+}
+
+#[test]
+fn accent_color_reads_valid_srgb_tuples_and_ignores_out_of_range() {
+    let expected = NOTHING_SET.with_accent_color(Some(Color::srgb(0.2, 0.5, 0.9)));
+    assert_eq!(
+        preferences(&[(APPEARANCE, "accent-color", Accent(0.2, 0.5, 0.9))]),
+        expected
+    );
+
+    // Out-of-range, non-finite, or wrong-type values clear the accent per XDG spec.
+    for invalid in [
+        Accent(-0.1, 0.5, 0.5),
+        Accent(0.5, 1.1, 0.5),
+        Accent(0.5, 0.5, f64::NAN),
+        Accent(f64::INFINITY, 0.5, 0.5),
+        Level(0),
+        Text("#ff0000"),
+    ] {
+        assert_eq!(
+            preferences(&[
+                (APPEARANCE, "accent-color", Accent(0.2, 0.5, 0.9)),
+                (APPEARANCE, "accent-color", invalid),
+            ]),
+            NOTHING_SET,
+            "{invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn gnome_text_scaling_factor_reads_clamps_and_sanitizes() {
+    assert_eq!(
+        preferences(&[(GNOME_INTERFACE, "text-scaling-factor", Float(1.25))]),
+        NOTHING_SET.with_text_scale(1.25)
+    );
+    assert_eq!(
+        preferences(&[(GNOME_INTERFACE, "text-scaling-factor", Float(0.25))]),
+        NOTHING_SET.with_text_scale(crate::api::MIN_TEXT_SCALE)
+    );
+    assert_eq!(
+        preferences(&[(GNOME_INTERFACE, "text-scaling-factor", Float(6.0))]),
+        NOTHING_SET.with_text_scale(crate::api::MAX_TEXT_SCALE)
+    );
+    for invalid in [
+        Float(0.0),
+        Float(-1.0),
+        Float(f64::NAN),
+        Float(f64::INFINITY),
+        Text("1.25"),
+    ] {
+        assert_eq!(
+            preferences(&[(GNOME_INTERFACE, "text-scaling-factor", invalid)]),
+            NOTHING_SET,
+            "{invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn accent_color_and_text_scale_changes_wake_once_and_suppress_restatements() {
+    let portal = FakePortal::answering(&[
+        (APPEARANCE, "accent-color", Accent(0.2, 0.4, 0.8)),
+        (GNOME_INTERFACE, "text-scaling-factor", Float(1.25)),
+    ]);
+    let (watcher, peer) = watch(Some(portal));
+    assert_eq!(
+        watcher.first_reading(),
+        NOTHING_SET
+            .with_accent_color(Some(Color::srgb(0.2, 0.4, 0.8)))
+            .with_text_scale(1.25)
+    );
+    let (count, wakes) = count_wakes(&watcher);
+
+    // Restatements wake nothing.
+    peer.emit(APPEARANCE, "accent-color", Accent(0.2, 0.4, 0.8));
+    peer.emit(GNOME_INTERFACE, "text-scaling-factor", Float(1.25));
+    // A real text-scale update wakes once.
+    peer.emit(GNOME_INTERFACE, "text-scaling-factor", Float(1.5));
+    wakes
+        .recv_timeout(DELIVERY)
+        .expect("text scale change wakes the owner");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        watcher.take_change(),
+        Some(
+            NOTHING_SET
+                .with_accent_color(Some(Color::srgb(0.2, 0.4, 0.8)))
+                .with_text_scale(1.5)
+        )
+    );
+
+    // An out-of-range accent clears back to None and wakes once.
+    peer.emit(APPEARANCE, "accent-color", Accent(-1.0, -1.0, -1.0));
+    wakes
+        .recv_timeout(DELIVERY)
+        .expect("clearing accent wakes the owner");
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        watcher.take_change(),
+        Some(NOTHING_SET.with_text_scale(1.5))
+    );
 }
 
 #[test]

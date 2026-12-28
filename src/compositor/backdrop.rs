@@ -915,10 +915,7 @@ mod transparency_fallback_tests {
 
     /// The default preferences with `transparency` set.
     fn under(transparency: TransparencyPreference) -> SystemPreferences {
-        SystemPreferences {
-            transparency,
-            ..SystemPreferences::default()
-        }
+        SystemPreferences::new().with_transparency(transparency)
     }
 
     fn need(quad: &QuadInstance, preference: TransparencyPreference) -> BackdropNeed {
@@ -991,11 +988,9 @@ mod transparency_fallback_tests {
         let unset = BackdropConfig::default();
         assert_eq!(unset.solid_fallback_color, None);
         for (scheme, grey) in [(ColorScheme::Light, 246), (ColorScheme::Dark, 51)] {
-            let preferences = SystemPreferences {
-                color_scheme: scheme,
-                transparency: TransparencyPreference::Reduce,
-                ..SystemPreferences::default()
-            };
+            let preferences = SystemPreferences::new()
+                .with_color_scheme(scheme)
+                .with_transparency(TransparencyPreference::Reduce);
             assert_eq!(
                 BackdropNeed::of(&quad, None, unset, preferences),
                 BackdropNeed::Fallback(Color::rgb(grey, grey, grey)),
@@ -1003,11 +998,9 @@ mod transparency_fallback_tests {
             );
         }
         let named = unset.with_solid_fallback(solid_colour());
-        let dark = SystemPreferences {
-            color_scheme: ColorScheme::Dark,
-            transparency: TransparencyPreference::Reduce,
-            ..SystemPreferences::default()
-        };
+        let dark = SystemPreferences::new()
+            .with_color_scheme(ColorScheme::Dark)
+            .with_transparency(TransparencyPreference::Reduce);
         assert_eq!(
             BackdropNeed::of(&quad, None, named, dark),
             BackdropNeed::Fallback(solid_colour()),

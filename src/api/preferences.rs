@@ -1,5 +1,5 @@
-//! The user's display preferences: colour scheme, motion, transparency and
-//! contrast, CSS's user-preference media features axis for axis.
+//! The user's display preferences: colour scheme, motion, transparency,
+//! contrast, text scale, and system accent colour.
 //!
 //! [`SystemPreferences::detect`] reads them from the operating system or the
 //! browser. A [`Renderer`](crate::Renderer) holds the effective preferences,
@@ -10,6 +10,47 @@
 //! it runs on, so a test renders the same everywhere.
 
 use std::fmt;
+
+use crate::api::Color;
+
+/// Smallest text scale factor accepted by [`SystemPreferences`] and
+/// [`TypeScale::scaled`](crate::TypeScale::scaled).
+pub const MIN_TEXT_SCALE: f32 = 0.5;
+
+/// Largest text scale factor accepted by [`SystemPreferences`] and
+/// [`TypeScale::scaled`](crate::TypeScale::scaled).
+pub const MAX_TEXT_SCALE: f32 = 4.0;
+
+/// Sanitizes a text scale factor: non-finite or non-positive values fall back
+/// to `1.0`; finite positive values are clamped to
+/// `[MIN_TEXT_SCALE, MAX_TEXT_SCALE]`.
+pub(crate) const fn sanitize_text_scale(scale: f32) -> f32 {
+    if !scale.is_finite() || scale <= 0.0 {
+        1.0
+    } else if scale < MIN_TEXT_SCALE {
+        MIN_TEXT_SCALE
+    } else if scale > MAX_TEXT_SCALE {
+        MAX_TEXT_SCALE
+    } else {
+        scale
+    }
+}
+
+/// Drops a color whose channels are non-finite so equality comparisons remain
+/// deterministic and never trigger spurious preference changes.
+pub(crate) const fn sanitize_accent_color(color: Option<Color>) -> Option<Color> {
+    match color {
+        Some(c)
+            if c.linear_r().is_finite()
+                && c.linear_g().is_finite()
+                && c.linear_b().is_finite()
+                && c.alpha().is_finite() =>
+        {
+            Some(c)
+        }
+        _ => None,
+    }
+}
 
 /// The user's preferred colour scheme: CSS `prefers-color-scheme`.
 ///
@@ -174,14 +215,20 @@ impl fmt::Display for ContrastPreference {
 /// # Example
 ///
 /// ```rust
-/// use lumina::SystemPreferences;
+/// use lumina::{ColorScheme, SystemPreferences};
 ///
 /// let prefs = SystemPreferences::detect();
 /// if prefs.motion.prefers_reduced() {
 ///     // Cross-fade instead of sliding.
 /// }
+///
+/// let custom = SystemPreferences::new()
+///     .with_color_scheme(ColorScheme::Dark)
+///     .with_text_scale(1.25);
+/// assert_eq!(custom.text_scale, 1.25);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SystemPreferences {
     /// Light or dark.
     pub color_scheme: ColorScheme,
@@ -191,9 +238,90 @@ pub struct SystemPreferences {
     pub transparency: TransparencyPreference,
     /// More, less or the design's own contrast.
     pub contrast: ContrastPreference,
+    /// The user's preferred text scale factor (`1.0` at default size, clamped
+    /// to `[MIN_TEXT_SCALE, MAX_TEXT_SCALE]`).
+    pub text_scale: f32,
+    /// The operating system's accent colour in sRGB, or `None` where the
+    /// platform reports none.
+    pub accent_color: Option<Color>,
+}
+
+impl Default for SystemPreferences {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SystemPreferences {
+    /// Creates preferences with every axis at its default (`Light`, no
+    /// preference for motion, transparency, or contrast, `text_scale: 1.0`,
+    /// and `accent_color: None`).
+    pub const fn new() -> Self {
+        Self {
+            color_scheme: ColorScheme::Light,
+            motion: MotionPreference::NoPreference,
+            transparency: TransparencyPreference::NoPreference,
+            contrast: ContrastPreference::NoPreference,
+            text_scale: 1.0,
+            accent_color: None,
+        }
+    }
+
+    /// Returns these preferences with `color_scheme` set.
+    #[must_use]
+    pub const fn with_color_scheme(mut self, color_scheme: ColorScheme) -> Self {
+        self.color_scheme = color_scheme;
+        self
+    }
+
+    /// Returns these preferences with `motion` set.
+    #[must_use]
+    pub const fn with_motion(mut self, motion: MotionPreference) -> Self {
+        self.motion = motion;
+        self
+    }
+
+    /// Returns these preferences with `transparency` set.
+    #[must_use]
+    pub const fn with_transparency(mut self, transparency: TransparencyPreference) -> Self {
+        self.transparency = transparency;
+        self
+    }
+
+    /// Returns these preferences with `contrast` set.
+    #[must_use]
+    pub const fn with_contrast(mut self, contrast: ContrastPreference) -> Self {
+        self.contrast = contrast;
+        self
+    }
+
+    /// Returns these preferences with `text_scale` set.
+    ///
+    /// Non-finite or non-positive values fall back to `1.0`; finite positive
+    /// values are clamped to `[MIN_TEXT_SCALE, MAX_TEXT_SCALE]`.
+    #[must_use]
+    pub const fn with_text_scale(mut self, text_scale: f32) -> Self {
+        self.text_scale = sanitize_text_scale(text_scale);
+        self
+    }
+
+    /// Returns these preferences with `accent_color` set.
+    ///
+    /// Colors with non-finite channels are normalized to `None`.
+    #[must_use]
+    pub const fn with_accent_color(mut self, accent_color: Option<Color>) -> Self {
+        self.accent_color = sanitize_accent_color(accent_color);
+        self
+    }
+
+    /// Normalizes `text_scale` and `accent_color` in case fields were mutated
+    /// directly with non-finite or out-of-range values.
+    pub(crate) const fn sanitized(mut self) -> Self {
+        self.text_scale = sanitize_text_scale(self.text_scale);
+        self.accent_color = sanitize_accent_color(self.accent_color);
+        self
+    }
+
     /// Reads every preference from the operating system or the browser. An
     /// axis the platform does not report reads as its default.
     ///
@@ -203,7 +331,7 @@ impl SystemPreferences {
     /// [`Renderer`](crate::Renderer) reads once as it starts and follows
     /// changes from then on, so this is for code that draws without one.
     pub fn detect() -> Self {
-        crate::platform::preferences::detect()
+        crate::platform::preferences::detect().sanitized()
     }
 
     /// These preferences with each axis `overrides` sets replaced.
@@ -214,6 +342,10 @@ impl SystemPreferences {
             motion: overrides.motion.unwrap_or(self.motion),
             transparency: overrides.transparency.unwrap_or(self.transparency),
             contrast: overrides.contrast.unwrap_or(self.contrast),
+            text_scale: sanitize_text_scale(overrides.text_scale.unwrap_or(self.text_scale)),
+            accent_color: sanitize_accent_color(
+                overrides.accent_color.unwrap_or(self.accent_color),
+            ),
         }
     }
 }
@@ -226,14 +358,15 @@ impl SystemPreferences {
 /// ```rust
 /// use lumina::{PreferenceOverrides, SystemPreferences, TransparencyPreference};
 ///
-/// let overrides = PreferenceOverrides {
-///     transparency: Some(TransparencyPreference::Reduce),
-///     ..PreferenceOverrides::default()
-/// };
+/// let overrides = PreferenceOverrides::new()
+///     .with_transparency(TransparencyPreference::Reduce)
+///     .with_text_scale(1.5);
 /// let prefs = SystemPreferences::default().with_overrides(overrides);
 /// assert!(prefs.transparency.prefers_reduced());
+/// assert_eq!(prefs.text_scale, 1.5);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub struct PreferenceOverrides {
     /// The colour scheme, or `None` to follow the system.
     pub color_scheme: Option<ColorScheme>,
@@ -243,26 +376,121 @@ pub struct PreferenceOverrides {
     pub transparency: Option<TransparencyPreference>,
     /// The contrast preference, or `None` to follow the system.
     pub contrast: Option<ContrastPreference>,
+    /// The text scale factor, or `None` to follow the system.
+    pub text_scale: Option<f32>,
+    /// The accent colour override: `None` follows the system,
+    /// `Some(Some(color))` pins `color`, and `Some(None)` clears any
+    /// OS-reported accent back to `None` (the theme's own default).
+    pub accent_color: Option<Option<Color>>,
+}
+
+impl PreferenceOverrides {
+    /// Creates empty overrides where every axis follows the system.
+    pub const fn new() -> Self {
+        Self {
+            color_scheme: None,
+            motion: None,
+            transparency: None,
+            contrast: None,
+            text_scale: None,
+            accent_color: None,
+        }
+    }
+
+    /// Overrides the colour scheme.
+    #[must_use]
+    pub const fn with_color_scheme(mut self, color_scheme: ColorScheme) -> Self {
+        self.color_scheme = Some(color_scheme);
+        self
+    }
+
+    /// Overrides the motion preference.
+    #[must_use]
+    pub const fn with_motion(mut self, motion: MotionPreference) -> Self {
+        self.motion = Some(motion);
+        self
+    }
+
+    /// Overrides the transparency preference.
+    #[must_use]
+    pub const fn with_transparency(mut self, transparency: TransparencyPreference) -> Self {
+        self.transparency = Some(transparency);
+        self
+    }
+
+    /// Overrides the contrast preference.
+    #[must_use]
+    pub const fn with_contrast(mut self, contrast: ContrastPreference) -> Self {
+        self.contrast = Some(contrast);
+        self
+    }
+
+    /// Overrides the text scale factor.
+    ///
+    /// Non-finite or non-positive values fall back to `1.0`; finite positive
+    /// values are clamped to `[MIN_TEXT_SCALE, MAX_TEXT_SCALE]`.
+    #[must_use]
+    pub const fn with_text_scale(mut self, text_scale: f32) -> Self {
+        self.text_scale = Some(sanitize_text_scale(text_scale));
+        self
+    }
+
+    /// Overrides the accent colour with `accent_color`.
+    ///
+    /// Colors with non-finite channels are normalized to `Some(None)`.
+    #[must_use]
+    pub const fn with_accent_color(mut self, accent_color: Color) -> Self {
+        self.accent_color = Some(sanitize_accent_color(Some(accent_color)));
+        self
+    }
+
+    /// Overrides any OS-reported accent colour back to `None` (the theme's own
+    /// default accent). To stop overriding and follow the system again, set
+    /// `self.accent_color = None`.
+    #[must_use]
+    pub const fn clear_accent_color(mut self) -> Self {
+        self.accent_color = Some(None);
+        self
+    }
+
+    /// Normalizes `text_scale` and `accent_color` in case fields were mutated
+    /// directly with non-finite or out-of-range values.
+    pub(crate) const fn sanitized(mut self) -> Self {
+        if let Some(scale) = self.text_scale {
+            self.text_scale = Some(sanitize_text_scale(scale));
+        }
+        if let Some(accent) = self.accent_color {
+            self.accent_color = Some(sanitize_accent_color(accent));
+        }
+        self
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL_SET: SystemPreferences = SystemPreferences {
-        color_scheme: ColorScheme::Dark,
-        motion: MotionPreference::Reduce,
-        transparency: TransparencyPreference::Reduce,
-        contrast: ContrastPreference::More,
-    };
+    const ACCENT: Color = Color::hex(0x007AFF);
+    const ALT_ACCENT: Color = Color::hex(0xE11D48);
+
+    const ALL_SET: SystemPreferences = SystemPreferences::new()
+        .with_color_scheme(ColorScheme::Dark)
+        .with_motion(MotionPreference::Reduce)
+        .with_transparency(TransparencyPreference::Reduce)
+        .with_contrast(ContrastPreference::More)
+        .with_text_scale(1.5)
+        .with_accent_color(Some(ACCENT));
 
     #[test]
     fn defaults_are_no_preference_and_light() {
         let prefs = SystemPreferences::default();
+        assert_eq!(prefs, SystemPreferences::new());
         assert_eq!(prefs.color_scheme, ColorScheme::Light);
         assert!(!prefs.motion.prefers_reduced());
         assert!(!prefs.transparency.prefers_reduced());
         assert!(!prefs.contrast.prefers_more());
+        assert_eq!(prefs.text_scale, 1.0);
+        assert_eq!(prefs.accent_color, None);
     }
 
     #[test]
@@ -278,44 +506,28 @@ mod tests {
         let system = SystemPreferences::default();
         let cases = [
             (
-                PreferenceOverrides {
-                    color_scheme: Some(ColorScheme::Dark),
-                    ..Default::default()
-                },
-                SystemPreferences {
-                    color_scheme: ColorScheme::Dark,
-                    ..system
-                },
+                PreferenceOverrides::new().with_color_scheme(ColorScheme::Dark),
+                system.with_color_scheme(ColorScheme::Dark),
             ),
             (
-                PreferenceOverrides {
-                    motion: Some(MotionPreference::Reduce),
-                    ..Default::default()
-                },
-                SystemPreferences {
-                    motion: MotionPreference::Reduce,
-                    ..system
-                },
+                PreferenceOverrides::new().with_motion(MotionPreference::Reduce),
+                system.with_motion(MotionPreference::Reduce),
             ),
             (
-                PreferenceOverrides {
-                    transparency: Some(TransparencyPreference::Reduce),
-                    ..Default::default()
-                },
-                SystemPreferences {
-                    transparency: TransparencyPreference::Reduce,
-                    ..system
-                },
+                PreferenceOverrides::new().with_transparency(TransparencyPreference::Reduce),
+                system.with_transparency(TransparencyPreference::Reduce),
             ),
             (
-                PreferenceOverrides {
-                    contrast: Some(ContrastPreference::Less),
-                    ..Default::default()
-                },
-                SystemPreferences {
-                    contrast: ContrastPreference::Less,
-                    ..system
-                },
+                PreferenceOverrides::new().with_contrast(ContrastPreference::Less),
+                system.with_contrast(ContrastPreference::Less),
+            ),
+            (
+                PreferenceOverrides::new().with_text_scale(1.75),
+                system.with_text_scale(1.75),
+            ),
+            (
+                PreferenceOverrides::new().with_accent_color(ALT_ACCENT),
+                system.with_accent_color(Some(ALT_ACCENT)),
             ),
         ];
         for (overrides, expected) in cases {
@@ -325,15 +537,76 @@ mod tests {
 
     #[test]
     fn an_override_can_restore_the_default_over_a_set_system_value() {
-        let overrides = PreferenceOverrides {
-            color_scheme: Some(ColorScheme::Light),
-            motion: Some(MotionPreference::NoPreference),
-            transparency: Some(TransparencyPreference::NoPreference),
-            contrast: Some(ContrastPreference::NoPreference),
-        };
+        let overrides = PreferenceOverrides::new()
+            .with_color_scheme(ColorScheme::Light)
+            .with_motion(MotionPreference::NoPreference)
+            .with_transparency(TransparencyPreference::NoPreference)
+            .with_contrast(ContrastPreference::NoPreference)
+            .with_text_scale(1.0)
+            .clear_accent_color();
         assert_eq!(
             ALL_SET.with_overrides(overrides),
             SystemPreferences::default()
+        );
+    }
+
+    #[test]
+    fn text_scale_clamps_to_bounds_and_sanitizes_invalid_values() {
+        assert_eq!(
+            SystemPreferences::new().with_text_scale(0.1).text_scale,
+            MIN_TEXT_SCALE
+        );
+        assert_eq!(
+            SystemPreferences::new().with_text_scale(10.0).text_scale,
+            MAX_TEXT_SCALE
+        );
+        for invalid in [0.0, -1.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                SystemPreferences::new().with_text_scale(invalid).text_scale,
+                1.0,
+                "{invalid}"
+            );
+            assert_eq!(
+                PreferenceOverrides::new()
+                    .with_text_scale(invalid)
+                    .text_scale,
+                Some(1.0),
+                "{invalid}"
+            );
+        }
+
+        // Direct field mutation with invalid values is sanitized by with_overrides.
+        let mut raw = SystemPreferences::new();
+        raw.text_scale = f32::NAN;
+        assert_eq!(
+            raw.with_overrides(PreferenceOverrides::default())
+                .text_scale,
+            1.0
+        );
+        let mut raw_override = PreferenceOverrides::new();
+        raw_override.text_scale = Some(MAX_TEXT_SCALE + 2.0);
+        assert_eq!(
+            SystemPreferences::default()
+                .with_overrides(raw_override)
+                .text_scale,
+            MAX_TEXT_SCALE
+        );
+    }
+
+    #[test]
+    fn non_finite_accent_color_is_sanitized_to_none() {
+        let nan_color = Color::linear(f32::NAN, 0.5, 0.5, 1.0);
+        assert_eq!(
+            SystemPreferences::new()
+                .with_accent_color(Some(nan_color))
+                .accent_color,
+            None
+        );
+        assert_eq!(
+            PreferenceOverrides::new()
+                .with_accent_color(nan_color)
+                .accent_color,
+            Some(None)
         );
     }
 

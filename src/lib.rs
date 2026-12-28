@@ -274,7 +274,8 @@ pub use api::{
 pub use api::{BoxFuture, set_task_spawner, set_task_waker};
 // The user's display preferences
 pub use api::{
-    ColorScheme, ContrastPreference, PreferenceOverrides, SystemPreferences, TransparencyPreference,
+    ColorScheme, ContrastPreference, MAX_TEXT_SCALE, MIN_TEXT_SCALE, PreferenceOverrides,
+    SystemPreferences, TransparencyPreference,
 };
 // Design tokens
 pub use api::{

@@ -1,5 +1,8 @@
-//! Browser readers for the user's display preferences: each axis is a CSS
-//! media query, and each query's `change` event says when to read again.
+//! Browser readers for the user's display preferences: media queries for
+//! colour scheme, motion, transparency and contrast, and the root element's
+//! computed `font-size` relative to the browser's `16px` default for
+//! `text_scale`. Browsers do not expose a side-effect-free OS accent colour
+//! API, so `accent_color` reads as `None`.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -17,6 +20,9 @@ const REDUCED_TRANSPARENCY: &str = "(prefers-reduced-transparency: reduce)";
 const MORE_CONTRAST: &str = "(prefers-contrast: more)";
 const LESS_CONTRAST: &str = "(prefers-contrast: less)";
 
+/// Standard browser default root font size in CSS pixels.
+const BROWSER_DEFAULT_ROOT_FONT_PX: f32 = 16.0;
+
 /// Every query a reader asks: a change to any of them may change a reading.
 const QUERIES: [&str; 5] = [
     DARK,
@@ -27,12 +33,39 @@ const QUERIES: [&str; 5] = [
 ];
 
 pub(crate) fn detect() -> SystemPreferences {
-    SystemPreferences {
-        color_scheme: color_scheme(),
-        motion: motion(),
-        transparency: transparency(),
-        contrast: contrast(),
-    }
+    SystemPreferences::new()
+        .with_color_scheme(color_scheme())
+        .with_motion(motion())
+        .with_transparency(transparency())
+        .with_contrast(contrast())
+        .with_text_scale(text_scale())
+}
+
+fn text_scale() -> f32 {
+    let Some(window) = web_sys::window() else {
+        return 1.0;
+    };
+    let Some(root) = window.document().and_then(|doc| doc.document_element()) else {
+        return 1.0;
+    };
+    let Some(style) = window.get_computed_style(&root).ok().flatten() else {
+        return 1.0;
+    };
+    let Ok(font_size) = style.get_property_value("font-size") else {
+        return 1.0;
+    };
+    parse_css_font_size_scale(&font_size)
+}
+
+fn parse_css_font_size_scale(css_value: &str) -> f32 {
+    let Some(px) = css_value
+        .trim()
+        .strip_suffix("px")
+        .and_then(|n| n.trim().parse::<f32>().ok())
+    else {
+        return 1.0;
+    };
+    crate::api::sanitize_text_scale(px / BROWSER_DEFAULT_ROOT_FONT_PX)
 }
 
 fn color_scheme() -> ColorScheme {
@@ -81,10 +114,12 @@ fn matches(query: &str) -> bool {
         .is_some_and(|list| list.matches())
 }
 
-/// Listens to every query the readers ask, notes when one changes, and calls
-/// `wake` so a page that is not drawing draws again and reads the change.
-/// Dropping it removes its listeners.
+/// Listens to every query the readers ask (plus `window` `resize` for root
+/// font-size / zoom updates), notes when one changes, and calls `wake` so a
+/// page that is not drawing draws again and reads the change. Dropping it
+/// removes its listeners.
 pub(crate) struct PreferenceWatcher {
+    window: web_sys::Window,
     lists: Vec<web_sys::MediaQueryList>,
     on_change: Closure<dyn FnMut()>,
     changed: Rc<Cell<bool>>,
@@ -111,7 +146,16 @@ impl PreferenceWatcher {
                 tracing::warn!(query = %list.media(), ?error, "a preference change will go unnoticed");
             }
         }
+        if let Err(error) =
+            window.add_event_listener_with_callback("resize", on_change.as_ref().unchecked_ref())
+        {
+            tracing::warn!(
+                ?error,
+                "a browser text-scale resize change will go unnoticed"
+            );
+        }
         Some(Self {
+            window,
             lists,
             on_change,
             changed,
@@ -126,6 +170,9 @@ impl PreferenceWatcher {
 
 impl Drop for PreferenceWatcher {
     fn drop(&mut self) {
+        let _ = self
+            .window
+            .remove_event_listener_with_callback("resize", self.on_change.as_ref().unchecked_ref());
         for list in &self.lists {
             let _ = list.remove_event_listener_with_callback(
                 "change",
@@ -230,6 +277,20 @@ mod tests {
             assert!(watcher.take_change(), "{query} is noted");
             assert!(!watcher.take_change(), "{query} is noted once");
         }
+    }
+
+    #[wasm_bindgen_test]
+    fn css_font_size_parses_to_sanitized_scale() {
+        assert_eq!(parse_css_font_size_scale("16px"), 1.0);
+        assert_eq!(parse_css_font_size_scale("24px"), 1.5);
+        assert_eq!(parse_css_font_size_scale("12px"), 0.75);
+        assert_eq!(parse_css_font_size_scale("4px"), crate::api::MIN_TEXT_SCALE);
+        assert_eq!(
+            parse_css_font_size_scale("96px"),
+            crate::api::MAX_TEXT_SCALE
+        );
+        assert_eq!(parse_css_font_size_scale("0px"), 1.0);
+        assert_eq!(parse_css_font_size_scale("medium"), 1.0);
     }
 
     /// A dropped watcher takes its listeners with it. One left behind would

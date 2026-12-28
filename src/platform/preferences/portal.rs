@@ -1,8 +1,9 @@
 //! Linux reader: the XDG desktop portal's Settings interface, whose
 //! `SettingChanged` signal announces a change to any key it reads. Its
-//! standard keys under `org.freedesktop.appearance` are the colour scheme, the
-//! contrast and reduced motion; there is no transparency key, so transparency
-//! reads as no preference.
+//! standard keys under `org.freedesktop.appearance` are the colour scheme,
+//! contrast, reduced motion, and accent colour; there is no transparency key,
+//! so transparency reads as no preference. Text scaling is read from GNOME's
+//! `org.gnome.desktop.interface` `text-scaling-factor` key.
 //!
 //! The standard keys are younger than the desktops that answer them: GNOME's
 //! portal added `contrast` in 2024 and `reduced-motion` late in 2025, KDE's
@@ -34,7 +35,8 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::Wake;
 use crate::api::{
-    ColorScheme, ContrastPreference, MotionPreference, SystemPreferences, TransparencyPreference,
+    Color, ColorScheme, ContrastPreference, MotionPreference, SystemPreferences,
+    TransparencyPreference,
 };
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -82,17 +84,38 @@ pub(crate) fn detect() -> SystemPreferences {
 /// What the portal has reported of the keys the reader reads. A standard key
 /// is `None` until the portal reports it; the desktops' own keys read as
 /// their defaults until then.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Reported {
     color_scheme: Option<ColorScheme>,
     contrast: Option<ContrastPreference>,
     motion: Option<MotionPreference>,
+    accent_color: Option<Color>,
+    text_scale: Option<f32>,
     /// GNOME's `enable-animations` is off.
     gnome_animations_off: bool,
     /// GNOME's `high-contrast` is on.
     gnome_high_contrast: bool,
     /// KDE's `AnimationDurationFactor` is 0: every animation is instant.
     kde_animations_off: bool,
+}
+
+/// Parses an XDG portal `accent-color` value: a D-Bus `(ddd)` sRGB tuple with
+/// every channel finite and within `[0.0, 1.0]`. Per the XDG spec, any
+/// out-of-range channel means "no accent colour".
+fn parse_accent_color(value: &Value<'_>) -> Option<Color> {
+    let Value::Structure(structure) = value else {
+        return None;
+    };
+    let [Value::F64(r), Value::F64(g), Value::F64(b)] = structure.fields() else {
+        return None;
+    };
+    if ![*r, *g, *b]
+        .into_iter()
+        .all(|c| c.is_finite() && (0.0..=1.0).contains(&c))
+    {
+        return None;
+    }
+    Some(Color::srgb(*r as f32, *g as f32, *b as f32))
 }
 
 impl Reported {
@@ -128,8 +151,19 @@ impl Reported {
                     MotionPreference::NoPreference
                 });
             }
+            (APPEARANCE, "accent-color") => {
+                self.accent_color = parse_accent_color(value);
+            }
             (GNOME_INTERFACE, "enable-animations") => {
                 self.gnome_animations_off = matches!(value, Value::Bool(false));
+            }
+            (GNOME_INTERFACE, "text-scaling-factor") => {
+                self.text_scale = match value {
+                    Value::F64(factor) if factor.is_finite() && *factor > 0.0 => {
+                        Some(crate::api::sanitize_text_scale(*factor as f32))
+                    }
+                    _ => None,
+                };
             }
             (GNOME_ACCESSIBILITY, "high-contrast") => {
                 self.gnome_high_contrast = matches!(value, Value::Bool(true));
@@ -172,12 +206,13 @@ impl Reported {
         } else {
             ContrastPreference::NoPreference
         };
-        SystemPreferences {
-            color_scheme: self.color_scheme.unwrap_or_default(),
-            motion: self.motion.unwrap_or(desktop_motion),
-            transparency: TransparencyPreference::NoPreference,
-            contrast: self.contrast.unwrap_or(desktop_contrast),
-        }
+        SystemPreferences::new()
+            .with_color_scheme(self.color_scheme.unwrap_or_default())
+            .with_motion(self.motion.unwrap_or(desktop_motion))
+            .with_transparency(TransparencyPreference::NoPreference)
+            .with_contrast(self.contrast.unwrap_or(desktop_contrast))
+            .with_text_scale(self.text_scale.unwrap_or(1.0))
+            .with_accent_color(self.accent_color)
     }
 }
 

@@ -14,7 +14,7 @@
 //! - [`FileDropHandler`], [`FileDropState`]: OS-level file drag and drop
 //! - [`PointerEvent`], [`KeyEvent`], [`ScrollEvent`], [`ImeEvent`]: Input event types
 //! - [`EventResult`]: Event propagation control
-//! - [`SystemPreferences`]: The user's colour scheme, motion, transparency and contrast preferences
+//! - [`SystemPreferences`]: The user's colour scheme, motion, transparency, contrast, text scale, and accent colour preferences
 
 mod child_animation;
 mod color;
@@ -94,9 +94,10 @@ pub use path::{
 };
 pub use perspective::{BackfaceVisibility, PerspectiveCamera, TransformStyle};
 pub use platform_output::PlatformOutput;
+pub(crate) use preferences::sanitize_text_scale;
 pub use preferences::{
-    ColorScheme, ContrastPreference, MotionPreference, PreferenceOverrides, SystemPreferences,
-    TransparencyPreference,
+    ColorScheme, ContrastPreference, MAX_TEXT_SCALE, MIN_TEXT_SCALE, MotionPreference,
+    PreferenceOverrides, SystemPreferences, TransparencyPreference,
 };
 pub use quad::{OUTLINE_Z_LIFT, Quad};
 pub use rotation3d::Rotation3D;

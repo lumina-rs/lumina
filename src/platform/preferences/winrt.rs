@@ -2,8 +2,9 @@
 //! process and followed through their change events. The colour scheme is
 //! the test Microsoft documents for desktop apps, dark where the system's
 //! foreground colour is light; motion is Settings' Animation effects switch,
-//! transparency its Transparency effects switch, and contrast whether a
-//! contrast theme is on.
+//! transparency its Transparency effects switch, contrast whether a contrast
+//! theme is on, text scale is `UISettings::TextScaleFactor`, and accent colour
+//! is `UISettings::GetColorValue(UIColorType::Accent)`.
 //!
 //! The system raises each event on a thread of its own, and the handler takes
 //! a whole reading there, so a renderer learns of a change without a WinRT
@@ -15,18 +16,19 @@
 //! `HighContrastChanged` needs a `CoreWindow` on the subscribing thread, which
 //! a desktop window never has, so subscribing fails with "Element not found";
 //! switching a contrast theme on or off raises `ColorValuesChanged`, whose
-//! handler reads the contrast with everything else.
+//! handler reads the contrast and accent colour with everything else.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Foundation::TypedEventHandler;
-use windows::UI::Color;
+use windows::UI::Color as WinColor;
 use windows::UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings};
 use windows::core::RuntimeType;
 
 use super::Wake;
 use crate::api::{
-    ColorScheme, ContrastPreference, MotionPreference, SystemPreferences, TransparencyPreference,
+    Color, ColorScheme, ContrastPreference, MotionPreference, SystemPreferences,
+    TransparencyPreference,
 };
 
 /// Every axis as the system reports it now: the defaults where WinRT's
@@ -72,22 +74,37 @@ impl Settings {
             Ok(true) => ContrastPreference::More,
             _ => ContrastPreference::NoPreference,
         };
-        SystemPreferences {
-            color_scheme: self
-                .ui
-                .GetColorValue(UIColorType::Foreground)
-                .map_or(ColorScheme::default(), scheme_with_foreground),
-            motion,
-            transparency,
-            contrast,
-        }
+        let color_scheme = self
+            .ui
+            .GetColorValue(UIColorType::Foreground)
+            .map_or(ColorScheme::default(), scheme_with_foreground);
+        let text_scale = self
+            .ui
+            .TextScaleFactor()
+            .map_or(1.0, |factor| factor as f32);
+        let accent_color = self
+            .ui
+            .GetColorValue(UIColorType::Accent)
+            .ok()
+            .map(accent_from_winrt);
+        SystemPreferences::new()
+            .with_color_scheme(color_scheme)
+            .with_motion(motion)
+            .with_transparency(transparency)
+            .with_contrast(contrast)
+            .with_text_scale(text_scale)
+            .with_accent_color(accent_color)
     }
+}
+
+fn accent_from_winrt(color: WinColor) -> Color {
+    Color::rgb(color.R, color.G, color.B)
 }
 
 /// The scheme whose text is `foreground`: dark where it is light. The test
 /// Microsoft documents for desktop apps (`IsColorLight`): red, green and blue
 /// weighted 2 : 5 : 1, light above half of full scale, 8 × 128.
-fn scheme_with_foreground(foreground: Color) -> ColorScheme {
+fn scheme_with_foreground(foreground: WinColor) -> ColorScheme {
     let weighted =
         2 * u32::from(foreground.R) + 5 * u32::from(foreground.G) + u32::from(foreground.B);
     if weighted > 8 * 128 {
@@ -217,6 +234,7 @@ struct Subscriptions {
     color_values: Option<i64>,
     advanced_effects: Option<i64>,
     animations: Option<i64>,
+    text_scale: Option<i64>,
 }
 
 impl Subscriptions {
@@ -234,6 +252,10 @@ impl Subscriptions {
             animations: token(
                 "AnimationsEnabledChanged",
                 ui.AnimationsEnabledChanged(&handler(shared)),
+            ),
+            text_scale: token(
+                "TextScaleFactorChanged",
+                ui.TextScaleFactorChanged(&handler(shared)),
             ),
             ui,
         })
@@ -257,6 +279,11 @@ impl Drop for Subscriptions {
                 "AnimationsEnabledChanged",
                 self.animations
                     .map(|token| self.ui.RemoveAnimationsEnabledChanged(token)),
+            ),
+            (
+                "TextScaleFactorChanged",
+                self.text_scale
+                    .map(|token| self.ui.RemoveTextScaleFactorChanged(token)),
             ),
         ];
         for (event, removal) in removed {
@@ -296,20 +323,26 @@ mod tests {
 
     use super::*;
 
-    const REDUCED: SystemPreferences = SystemPreferences {
-        color_scheme: ColorScheme::Dark,
-        motion: MotionPreference::Reduce,
-        transparency: TransparencyPreference::Reduce,
-        contrast: ContrastPreference::More,
-    };
+    const REDUCED: SystemPreferences = SystemPreferences::new()
+        .with_color_scheme(ColorScheme::Dark)
+        .with_motion(MotionPreference::Reduce)
+        .with_transparency(TransparencyPreference::Reduce)
+        .with_contrast(ContrastPreference::More)
+        .with_text_scale(1.5)
+        .with_accent_color(Some(Color::rgb(0, 120, 212)));
 
-    fn rgb(r: u8, g: u8, b: u8) -> Color {
-        Color {
+    fn rgb(r: u8, g: u8, b: u8) -> WinColor {
+        WinColor {
             A: 255,
             R: r,
             G: g,
             B: b,
         }
+    }
+
+    #[test]
+    fn winrt_accent_maps_srgb_channels() {
+        assert_eq!(accent_from_winrt(rgb(0, 120, 212)), Color::rgb(0, 120, 212));
     }
 
     /// A shared state whose wake counts its calls.
@@ -385,6 +418,7 @@ mod tests {
         assert!(subscriptions.color_values.is_some());
         assert!(subscriptions.advanced_effects.is_some());
         assert!(subscriptions.animations.is_some());
+        assert!(subscriptions.text_scale.is_some());
         assert_eq!(watcher.read(), detect());
         assert_eq!(
             watcher.take_change(),

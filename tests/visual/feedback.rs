@@ -508,10 +508,9 @@ fn feedback_backdrop_blurs_trails_and_honors_reduced_transparency() {
     let config = BackdropConfig::frosted_glass();
     let region = BackdropRegion::new(100.0, 75.0, 200.0, 150.0, config).with_corner_radius(16.0);
     reset_feedback(&mut harness, FeedbackConfig::default());
-    harness.compositor_mut().set_preferences(SystemPreferences {
-        transparency: TransparencyPreference::Reduce,
-        ..SystemPreferences::default()
-    });
+    harness.compositor_mut().set_preferences(
+        SystemPreferences::new().with_transparency(TransparencyPreference::Reduce),
+    );
     let frame = harness
         .render_with_backdrop(&scene(), &[region], &[], CLEAR)
         .expect("nothing is dropped under the preference");

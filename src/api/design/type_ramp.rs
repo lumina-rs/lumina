@@ -150,6 +150,26 @@ impl TextTierStyle {
     pub const fn fixed(self) -> Self {
         self.density_step(0.0)
     }
+
+    /// Returns this tier with its pixel metrics (`size`, `letter_spacing`, and
+    /// `density_step`) multiplied by `factor`.
+    ///
+    /// `line_height` is a ratio of `size` and stays unchanged so resolved
+    /// leading (`size * line_height`) scales proportionally. Non-finite or
+    /// non-positive factors fall back to `1.0`, and finite positive factors
+    /// are clamped to `[MIN_TEXT_SCALE, MAX_TEXT_SCALE]`. When `factor == 1.0`,
+    /// the tier is returned untouched.
+    #[must_use]
+    pub const fn scaled(mut self, factor: f32) -> Self {
+        let factor = crate::api::sanitize_text_scale(factor);
+        if factor == 1.0 {
+            return self;
+        }
+        self.size *= factor;
+        self.letter_spacing *= factor;
+        self.density_step *= factor;
+        self
+    }
 }
 
 /// A tier resolved against a type scale's weights and a density: the values
@@ -315,12 +335,20 @@ impl TypeRamp {
     /// proportions read from further away, as on a kiosk or a television.
     /// Tracking and the density step scale with the size they are measured
     /// against; leading is a ratio and needs nothing.
+    ///
+    /// Non-finite or non-positive factors fall back to `1.0`, and finite
+    /// positive factors are clamped to
+    /// `[MIN_TEXT_SCALE, MAX_TEXT_SCALE](crate::MAX_TEXT_SCALE)`. When
+    /// `factor == 1.0`, the ramp is returned untouched.
+    #[must_use]
     pub const fn scaled(mut self, factor: f32) -> Self {
+        let factor = crate::api::sanitize_text_scale(factor);
+        if factor == 1.0 {
+            return self;
+        }
         let mut i = 0;
         while i < self.0.len() {
-            self.0[i].size *= factor;
-            self.0[i].letter_spacing *= factor;
-            self.0[i].density_step *= factor;
+            self.0[i] = self.0[i].scaled(factor);
             i += 1;
         }
         self
@@ -386,6 +414,19 @@ impl TypeScale {
             TextWeightRole::Heading => self.heading_weight,
             TextWeightRole::Label => self.label_weight,
         }
+    }
+
+    /// Returns this scale with its [`ramp`](Self::ramp) multiplied by `factor`,
+    /// keeping its font weights unchanged.
+    ///
+    /// Non-finite or non-positive factors fall back to `1.0`, and finite
+    /// positive factors are clamped to
+    /// `[MIN_TEXT_SCALE, MAX_TEXT_SCALE](crate::MAX_TEXT_SCALE)`. When
+    /// `factor == 1.0`, the scale is returned untouched.
+    #[must_use]
+    pub const fn scaled(mut self, factor: f32) -> Self {
+        self.ramp = self.ramp.scaled(factor);
+        self
     }
 
     /// Resolves a tier against `density`: size stepped by the tier's
@@ -574,6 +615,66 @@ mod tests {
         let ramp = TypeRamp::neutral().with(TextTier::Display, style);
         assert_eq!(ramp[TextTier::Display], style);
         assert_eq!(ramp[TextTier::Title], TypeRamp::neutral()[TextTier::Title]);
+    }
+
+    #[test]
+    fn text_tier_style_and_type_scale_scaled_preserve_identity_and_sanitize() {
+        let tier = TextTierStyle::new(14.0, TextWeightRole::Body)
+            .line_height(1.4)
+            .letter_spacing(-0.25)
+            .density_step(1.0);
+        assert_eq!(tier.scaled(1.0), tier);
+
+        let grown = tier.scaled(1.5);
+        assert_eq!(grown.size, 21.0);
+        assert_eq!(grown.line_height, 1.4);
+        assert_eq!(grown.letter_spacing, -0.375);
+        assert_eq!(grown.density_step, 1.5);
+        assert_eq!(grown.weight, tier.weight);
+
+        let scale = TypeScale {
+            body_weight: 400,
+            heading_weight: 700,
+            label_weight: 500,
+            ramp: TypeRamp::neutral(),
+        };
+        assert_eq!(scale.scaled(1.0), scale);
+        let scaled = scale.scaled(1.5);
+        assert_eq!(scaled.body_weight, 400);
+        assert_eq!(scaled.heading_weight, 700);
+        assert_eq!(scaled.label_weight, 500);
+
+        let d = Density::default();
+        for t in TextTier::ALL {
+            let base = scale.resolve(t, &d);
+            let larger = scaled.resolve(t, &d);
+            assert!((larger.size - base.size * 1.5).abs() < 1e-4, "{t:?} size");
+            assert!(
+                (larger.line_height - base.line_height * 1.5).abs() < 1e-4,
+                "{t:?} leading"
+            );
+            assert!(
+                (larger.letter_spacing - base.letter_spacing * 1.5).abs() < 1e-4,
+                "{t:?} tracking"
+            );
+            assert_eq!(larger.weight, base.weight, "{t:?} weight");
+        }
+
+        // Invalid factors fall back to identity; extreme factors clamp.
+        for invalid in [0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(tier.scaled(invalid), tier, "tier {invalid}");
+            assert_eq!(scale.scaled(invalid), scale, "scale {invalid}");
+        }
+        assert_eq!(
+            scale.scaled(0.05),
+            scale.scaled(crate::api::MIN_TEXT_SCALE),
+            "clamps at MIN_TEXT_SCALE"
+        );
+        assert_eq!(
+            scale.scaled(100.0),
+            scale.scaled(crate::api::MAX_TEXT_SCALE),
+            "clamps at MAX_TEXT_SCALE"
+        );
     }
 
     #[test]

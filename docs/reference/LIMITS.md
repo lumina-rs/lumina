@@ -1680,3 +1680,17 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** the `[base_z, base_z + 0.0005)` sub-band (half of `OUTLINE_Z_LIFT = 0.001`) fits 4 slots of width `0.00010` separated by `0.00001` gaps (`0.00001 + 4 × 0.00011 = 0.00045 < 0.0005`), leaving `base_z + 0.0005` for DOM-later flat siblings
 - **Past it:** a 5th+ sibling `preserve-3d` container sharing the exact same `base_z` reuses the 4th micro-z slot (`slot = 3`); all atoms still paint and DOM-later non-3D siblings still sort after them at `base_z + 0.0005`
 - **Tested by:** `preserve_3d_sibling_z_slots_preserve_order_past_limit`
+
+## Display preferences
+
+### `MAX_TEXT_SCALE`
+
+`src/api/preferences.rs`
+
+- **Value:** `4.0`
+- **Unit:** multiplier (ratio of scaled font size to neutral font size)
+- **Bounds:** upper clamp on `SystemPreferences::text_scale`, `PreferenceOverrides::text_scale`, `TextTierStyle::scaled`, `TypeRamp::scaled`, and `TypeScale::scaled`
+- **Derived from:** WCAG 2.1 SC 1.4.10 Reflow requires legibility up to 400% zoom (`4.0×`), exceeding iOS Dynamic Type AX5 (~3.1×), Android `fontScale`, and GNOME `text-scaling-factor`, while keeping the largest neutral tier (`Display` 28 px × 4.0 = 112 logical px, 336 physical px at 3× HiDPI) well within `PORTABLE_TEXTURE_LIMIT` (4096 px) so glyph rasterization never overflows the atlas
+- **Past it:** finite scale factors above `4.0` clamp to `4.0` (and below `MIN_TEXT_SCALE` = `0.5` clamp to `0.5`); non-finite or non-positive values fall back to `1.0`
+- **Tested by:** `text_scale_clamps_to_bounds_and_sanitizes_invalid_values`,
+  `text_tier_style_and_type_scale_scaled_preserve_identity_and_sanitize`

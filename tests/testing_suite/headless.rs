@@ -879,12 +879,11 @@ mod preferences {
 
     const SIZE: f32 = 200.0;
 
-    const REDUCED: SystemPreferences = SystemPreferences {
-        color_scheme: ColorScheme::Dark,
-        motion: MotionPreference::Reduce,
-        transparency: TransparencyPreference::Reduce,
-        contrast: ContrastPreference::More,
-    };
+    const REDUCED: SystemPreferences = SystemPreferences::new()
+        .with_color_scheme(ColorScheme::Dark)
+        .with_motion(MotionPreference::Reduce)
+        .with_transparency(TransparencyPreference::Reduce)
+        .with_contrast(ContrastPreference::More);
 
     fn context(preferences: Option<SystemPreferences>) -> HeadlessContext {
         let config = HeadlessConfig::new(SIZE as u32, SIZE as u32).with_text();

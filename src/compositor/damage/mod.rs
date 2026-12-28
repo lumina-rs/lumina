@@ -38,7 +38,7 @@ pub(crate) struct PaintedItem {
 }
 
 /// Frame-wide rendering settings whose change invalidates the entire scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SceneFrameGlobals {
     pub physical_size: (u32, u32),
     pub scale_bits: u32,

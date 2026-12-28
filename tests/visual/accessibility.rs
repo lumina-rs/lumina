@@ -25,11 +25,9 @@ const H: u32 = 300;
 
 /// Reduced transparency under `scheme`, every other axis left alone.
 fn reduced(color_scheme: ColorScheme) -> SystemPreferences {
-    SystemPreferences {
-        color_scheme,
-        transparency: TransparencyPreference::Reduce,
-        ..SystemPreferences::default()
-    }
+    SystemPreferences::new()
+        .with_color_scheme(color_scheme)
+        .with_transparency(TransparencyPreference::Reduce)
 }
 
 fn harness() -> CompositorTestHarness {
