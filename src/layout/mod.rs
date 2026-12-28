@@ -103,7 +103,6 @@ pub use shared_element::{
     SHARED_ELEMENT_Z, SharedElementMorph, SharedElementSnapshot, SharedElementTransition,
     collect_shared_element_clipped, collect_shared_element_render_data,
 };
-pub use taffy_layout::{Layout, NodeContext};
 pub use text_measurer::TextMeasurer;
 pub use timer::TimerHandle;
 pub use tree_helpers::DiffStats;
@@ -111,7 +110,7 @@ pub(crate) use types::FADE_OPACITY_MIN;
 pub(crate) use types::SceneDrops;
 pub use types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterAncestorClip, FilterRegion,
-    FocusDirection, IsolatedLayer, LayoutError, NodeTransform, PositionedText, Rect,
+    FocusDirection, IsolatedLayer, LayoutError, LayoutNodeId, NodeTransform, PositionedText, Rect,
     RenderTransform, SceneOutput, ScrollContainerInfo,
 };
 pub use view_tree::ViewTree;

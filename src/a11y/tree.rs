@@ -15,21 +15,20 @@ use crate::layout::{Rect, ViewTree};
 
 /// The node of the window every published tree hangs from
 /// ([`PublishedNodeId::WINDOW`]).
-// Read by the AccessKit bridge, which is native-only.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub const WINDOW_NODE_ID: NodeId = NodeId(PublishedNodeId::WINDOW.0);
+pub(crate) const WINDOW_NODE_ID: NodeId = NodeId(PublishedNodeId::WINDOW.0);
 
 /// The AccessKit node id for a view of the main tree (`layer: None`) or of the
 /// overlay layer with that key — [`PublishedNodeId::for_view`] as AccessKit
 /// names it.
-pub fn node_id_for(layer: Option<&str>, view: &View) -> NodeId {
+pub(crate) fn node_id_for(layer: Option<&str>, view: &View) -> NodeId {
     NodeId(PublishedNodeId::for_view(layer, view).0)
 }
 
 /// The AccessKit node id of the view keyed `key` in the main tree
 /// (`layer: None`) or in that overlay layer — [`PublishedNodeId::for_key`] as
 /// AccessKit names it.
-pub fn node_id_for_key(layer: Option<&str>, key: &str) -> NodeId {
+#[cfg(test)]
+pub(crate) fn node_id_for_key(layer: Option<&str>, key: &str) -> NodeId {
     NodeId(PublishedNodeId::for_key(layer, key).0)
 }
 
@@ -37,7 +36,7 @@ pub fn node_id_for_key(layer: Option<&str>, key: &str) -> NodeId {
 ///
 /// Note: For TextField, this returns TextInput by default. Call
 /// `convert_text_field_role` if you need to handle multiline text areas.
-pub fn convert_role(role: Role) -> AkRole {
+fn convert_role(role: Role) -> AkRole {
     match role {
         Role::GenericContainer => AkRole::GenericContainer,
         Role::Button => AkRole::Button,
@@ -85,7 +84,7 @@ pub fn convert_role(role: Role) -> AkRole {
 /// The AccessKit role of a text field: a password input, a multiline input, or
 /// a single-line one. A password is never also announced as multiline — what
 /// matters about it is that it is obscured.
-pub fn convert_text_field_role(multiline: bool, password: bool) -> AkRole {
+fn convert_text_field_role(multiline: bool, password: bool) -> AkRole {
     match (password, multiline) {
         (true, _) => AkRole::PasswordInput,
         (false, true) => AkRole::MultilineTextInput,
@@ -94,7 +93,7 @@ pub fn convert_text_field_role(multiline: bool, password: bool) -> AkRole {
 }
 
 /// Converts a Lumina popup kind to AccessKit's.
-pub fn convert_has_popup(popup: HasPopup) -> accesskit::HasPopup {
+fn convert_has_popup(popup: HasPopup) -> accesskit::HasPopup {
     match popup {
         HasPopup::Menu => accesskit::HasPopup::Menu,
         HasPopup::Listbox => accesskit::HasPopup::Listbox,
@@ -105,7 +104,7 @@ pub fn convert_has_popup(popup: HasPopup) -> accesskit::HasPopup {
 }
 
 /// Converts a Lumina sort direction to AccessKit's.
-pub fn convert_sort_direction(direction: SortDirection) -> accesskit::SortDirection {
+fn convert_sort_direction(direction: SortDirection) -> accesskit::SortDirection {
     match direction {
         SortDirection::Ascending => accesskit::SortDirection::Ascending,
         SortDirection::Descending => accesskit::SortDirection::Descending,
@@ -114,7 +113,7 @@ pub fn convert_sort_direction(direction: SortDirection) -> accesskit::SortDirect
 }
 
 /// Converts Lumina Live region to AccessKit Live.
-pub fn convert_live(live: Live) -> accesskit::Live {
+pub(crate) fn convert_live(live: Live) -> accesskit::Live {
     match live {
         Live::Off => accesskit::Live::Off,
         Live::Polite => accesskit::Live::Polite,
@@ -129,7 +128,7 @@ pub fn convert_live(live: Live) -> accesskit::Live {
 /// `scale_factor` converts from logical to physical coordinates.
 ///
 /// Lumina uses `(x, y, width, height)` while AccessKit uses `(x0, y0, x1, y1)`.
-pub fn layout_rect_to_accesskit(rect: &Rect, scale_factor: f64) -> accesskit::Rect {
+pub(crate) fn layout_rect_to_accesskit(rect: &Rect, scale_factor: f64) -> accesskit::Rect {
     accesskit::Rect {
         x0: rect.x as f64 * scale_factor,
         y0: rect.y as f64 * scale_factor,
@@ -144,7 +143,7 @@ pub fn layout_rect_to_accesskit(rect: &Rect, scale_factor: f64) -> accesskit::Re
 /// assistive technology (e.g. VoiceOver) can draw a focus highlight.
 /// `scale_factor` converts logical layout pixels to the physical pixels
 /// expected by AccessKit.
-pub fn build_node(
+pub(crate) fn build_node(
     attrs: &AccessibilityAttrs,
     children: Vec<NodeId>,
     bounds: Option<&Rect>,
@@ -304,7 +303,7 @@ pub(crate) struct TextRunOffsets {
 ///
 /// This struct maintains the mapping between ViewIds and NodeIds,
 /// and generates TreeUpdates for the accessibility system.
-pub struct AccessibilityTreeBuilder {
+pub(crate) struct AccessibilityTreeBuilder {
     /// Mapping from ViewId to generated NodeId
     node_map: HashMap<ViewId, NodeId>,
     /// The layer and key each keyed node was built from, so an action request
@@ -327,7 +326,7 @@ struct NodeKey {
 
 impl AccessibilityTreeBuilder {
     /// Creates a new tree builder.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             node_map: HashMap::new(),
             node_keys: HashMap::new(),
@@ -341,25 +340,26 @@ impl AccessibilityTreeBuilder {
     ///
     /// Kept across [`clear`](Self::clear), which resets node identity for a
     /// fresh update and not what the window is called.
-    pub fn set_window_label(&mut self, label: impl Into<String>) {
+    pub(crate) fn set_window_label(&mut self, label: impl Into<String>) {
         let label = label.into();
         self.window_label = (!label.is_empty()).then_some(label);
     }
 
     /// The window node's name, if it has one.
-    pub fn window_label(&self) -> Option<&str> {
+    pub(crate) fn window_label(&self) -> Option<&str> {
         self.window_label.as_deref()
     }
 
     /// Clears the node mapping.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.node_map.clear();
         self.node_keys.clear();
     }
 
     /// Gets the NodeId for a view of the main tree (`layer: None`) or of an
     /// overlay layer, recording it (see [`node_id_for`]).
-    pub fn get_or_create_node_id(&mut self, layer: Option<&str>, view: &View) -> NodeId {
+    #[cfg(test)]
+    pub(crate) fn get_or_create_node_id(&mut self, layer: Option<&str>, view: &View) -> NodeId {
         let node_id = node_id_for(layer, view);
         self.record_published_node(node_id, layer, view);
         node_id
@@ -370,7 +370,6 @@ impl AccessibilityTreeBuilder {
     /// Primary nodes (matching `node_id_for(layer, view)`) register their key so
     /// action requests survive rebuilds; disambiguated duplicate-key nodes stay
     /// addressable by `ViewId` via `node_map` without clobbering the primary key.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn record_published_node(
         &mut self,
         node_id: NodeId,
@@ -389,19 +388,13 @@ impl AccessibilityTreeBuilder {
     }
 
     /// The NodeId recorded for a view in the last build, if any.
-    pub fn node_id(&self, view_id: ViewId) -> Option<NodeId> {
+    pub(crate) fn node_id(&self, view_id: ViewId) -> Option<NodeId> {
         self.node_map.get(&view_id).copied()
-    }
-
-    /// Returns the current node mapping.
-    pub fn node_map(&self) -> &HashMap<ViewId, NodeId> {
-        &self.node_map
     }
 
     /// Replaces the published text-run offset table with the runs sent in the
     /// latest AccessKit update. Kept across [`clear`](Self::clear) so a
     /// discarded frame never wipes the run map AccessKit still holds.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn set_text_runs(&mut self, runs: HashMap<NodeId, TextRunOffsets>) {
         self.text_runs = runs;
     }
@@ -424,7 +417,7 @@ impl AccessibilityTreeBuilder {
     /// or an action Lumina does not perform. Whether the view is still within
     /// reach is decided when the action is performed
     /// ([`ViewTree::perform_accessibility_action`]).
-    pub fn resolve_action(
+    pub(crate) fn resolve_action(
         &self,
         tree: &ViewTree,
         request: &ActionRequest,
@@ -488,7 +481,7 @@ impl Default for AccessibilityTreeBuilder {
 /// Advertises the actions a view answers ([`Advertised`]), which the node's
 /// attributes alone do not show. Screen readers only offer what a node
 /// advertises.
-pub fn advertise_actions(node: &mut Node, actions: &Advertised) {
+pub(crate) fn advertise_actions(node: &mut Node, actions: &Advertised) {
     if actions.click {
         node.add_action(accesskit::Action::Click);
     }

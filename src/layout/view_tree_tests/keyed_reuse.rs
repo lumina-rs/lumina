@@ -474,8 +474,8 @@ fn for_each_reorder_items() {
     let mut tree = ViewTree::new(root).expect("failed to create tree");
     tree.compute_layout(800.0, 600.0).unwrap();
 
-    // Collect old NodeIds
-    let mut old_node_ids: std::collections::HashMap<u64, taffy::NodeId> = Default::default();
+    // Collect old LayoutNodeIds
+    let mut old_node_ids: std::collections::HashMap<u64, LayoutNodeId> = Default::default();
     for i in 0..5u64 {
         let key = format!("fe-{i}");
         let vid = tree.id_for_key(&key).unwrap();

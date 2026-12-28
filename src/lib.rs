@@ -72,8 +72,6 @@ pub mod testing;
 // Accessibility re-exports (requires a11y feature)
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 pub use a11y::AccessibilityBridge;
-#[cfg(feature = "a11y")]
-pub use a11y::AccessibilityTreeBuilder;
 pub use a11y::{AccessibilityAttrs, Live, Role};
 
 // Core API re-exports (always available)
@@ -394,12 +392,12 @@ pub use layout::{
     AlphaMaskRegion, Backdrop, ClipRegion, ClippedQuadGroup, DECELERATION_FAST,
     DECELERATION_NORMAL, DEFAULT_RELEASE_THRESHOLD, DISMISS_THRESHOLD, FLING_DECISIVE,
     FocusDirection, FocusState, GpuCanvasRequest, INPUT_GRACE_PERIOD, InteractionContext,
-    InteractiveDismiss, LayerTransform, Layout, LayoutError, MAX_MOMENTUM_VELOCITY, NavDirection,
-    NodeTransform, OverlayFocus, OverlayLayer, OverlayResolver, OverscrollMode, PositionedText,
-    RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, ResolvedOverlay, SCREEN_TRANSITION_LAYER_SPAN,
-    SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition, ScreenTransitionResolution,
-    ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle, TransitionState,
-    VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
+    InteractiveDismiss, LayerTransform, LayoutError, LayoutNodeId, MAX_MOMENTUM_VELOCITY,
+    NavDirection, NodeTransform, OverlayFocus, OverlayLayer, OverlayResolver, OverscrollMode,
+    PositionedText, RUBBER_BAND_COEFFICIENT, Rect, RenderTransform, ResolvedOverlay,
+    SCREEN_TRANSITION_LAYER_SPAN, SCREEN_TRANSITION_Z, ScreenRole, ScreenTransition,
+    ScreenTransitionResolution, ScreenTransitionStyle, Scroller, TextMeasurer, TimerHandle,
+    TransitionState, VELOCITY_THRESHOLD, VELOCITY_WINDOW, ViewAnimationState, ViewTree,
 };
 
 // Ripple re-exports (always available)

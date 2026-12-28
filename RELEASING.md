@@ -16,7 +16,7 @@ Because of that, never bump `0.x` minor for bug fixes, and never ship a breaking
 | Bump | Example | Allowed changes |
 |---|---|---|
 | **Patch** | `0.1.0` → `0.1.1` | Bug fixes, rendering/performance improvements, internal refactors, doc fixes, and **strictly additive** public API (new methods, widgets, or opt-in features that cannot break any compiling caller). **No** MSRV (`rust-version`) bump. **No** breaking upgrade of a publicly exposed dependency. |
-| **Minor** | `0.1.x` → `0.2.0` | Any breaking public API change (renames, removals, signature changes, tightened trait bounds, changed default features), bumping `rust-version`, or upgrading a dependency whose types appear in the public API (e.g., `wgpu`, `winit`, `taffy`, `glam`). |
+| **Minor** | `0.1.x` → `0.2.0` | Any breaking public API change (renames, removals, signature changes, tightened trait bounds, changed default features), bumping `rust-version`, or upgrading a dependency whose types appear in the public API (e.g., `wgpu`, `winit`, `glam`). |
 | **Major** | `0.x` → `1.0.0` | Reserved for when the public API is stable enough for a multi-year compatibility guarantee. Once at `1.0.0`, the rules shift one digit left (`1.0.x` = fixes, `1.x.0` = additive features, `2.0.0` = breaking). |
 
 ### Common Rust SemVer Traps

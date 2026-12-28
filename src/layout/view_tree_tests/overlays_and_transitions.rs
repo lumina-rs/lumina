@@ -2013,8 +2013,6 @@ fn pointer_move_and_cursor_left_drive_overlay_aware_resolver_hover() {
 
     struct RecordingResolver {
         targets: TargetLog,
-        legacy: Rc<RefCell<Vec<Option<crate::api::ViewId>>>>,
-        use_default_target: bool,
     }
 
     impl OverlayResolver for RecordingResolver {
@@ -2027,31 +2025,14 @@ fn pointer_move_and_cursor_left_drive_overlay_aware_resolver_hover() {
             Vec::new()
         }
 
-        fn set_hovered(&self, view_id: Option<crate::api::ViewId>) {
-            self.legacy.borrow_mut().push(view_id);
-        }
-
-        fn set_hovered_target(
-            &self,
-            overlay_key: Option<&str>,
-            view_id: Option<crate::api::ViewId>,
-        ) {
-            if self.use_default_target {
-                if overlay_key.is_none() {
-                    self.set_hovered(view_id);
-                } else {
-                    self.set_hovered(None);
-                }
-            } else {
-                self.targets
-                    .borrow_mut()
-                    .push((overlay_key.map(str::to_owned), view_id));
-            }
+        fn set_hovered(&self, overlay_key: Option<&str>, view_id: Option<crate::api::ViewId>) {
+            self.targets
+                .borrow_mut()
+                .push((overlay_key.map(str::to_owned), view_id));
         }
     }
 
     let targets: TargetLog = Rc::new(RefCell::new(Vec::new()));
-    let legacy = Rc::new(RefCell::new(Vec::new()));
 
     let top_btn = View::new()
         .key("top-btn")
@@ -2063,8 +2044,6 @@ fn pointer_move_and_cursor_left_drive_overlay_aware_resolver_hover() {
     let mut tree = ViewTree::new(root).unwrap();
     tree.set_overlay_resolver(Some(Box::new(RecordingResolver {
         targets: Rc::clone(&targets),
-        legacy: Rc::clone(&legacy),
-        use_default_target: false,
     })));
     let mut measurer = MockMeasurer;
     tree.compute_layout_with_text(800.0, 600.0, &mut measurer)
@@ -2124,44 +2103,14 @@ fn pointer_move_and_cursor_left_drive_overlay_aware_resolver_hover() {
     assert_eq!(ctx.hovered(), None);
     assert_eq!(targets.borrow().last(), Some(&(None, None)));
 
-    // A legacy 0.3.x resolver that only overrides `set_hovered` gets `None`
-    // through the default `set_hovered_target` implementation when over an overlay
-    // or scrim, and `Some(top_btn_id)` only on unoccluded main-tree hits.
-    struct LegacyOnlyResolver(Rc<RefCell<Vec<Option<crate::api::ViewId>>>>);
-    impl OverlayResolver for LegacyOnlyResolver {
-        fn resolve(
-            &self,
-            _tree: &ViewTree,
-            _measurer: &mut dyn crate::layout::TextMeasurer,
-            _viewport: (f32, f32),
-        ) -> Vec<OverlayLayer> {
-            Vec::new()
-        }
-        fn set_hovered(&self, view_id: Option<crate::api::ViewId>) {
-            self.0.borrow_mut().push(view_id);
-        }
-    }
-
-    tree.set_overlay_resolver(Some(Box::new(LegacyOnlyResolver(Rc::clone(&legacy)))));
-    tree.handle_pointer_event(
-        &mut ctx,
-        PointerEvent::new(50.0, 20.0),
-        PointerEventKind::Move,
-    );
-    assert_eq!(legacy.borrow().last(), Some(&None));
-    tree.handle_pointer_event(
-        &mut ctx,
-        PointerEvent::new(350.0, 250.0),
-        PointerEventKind::Move,
-    );
-    assert_eq!(legacy.borrow().last(), Some(&None));
+    // Removing the modal restores unoccluded main-tree hover tracking.
     tree.remove_overlay("modal");
     tree.handle_pointer_event(
         &mut ctx,
         PointerEvent::new(50.0, 20.0),
         PointerEventKind::Move,
     );
-    assert_eq!(legacy.borrow().last(), Some(&Some(top_btn_id)));
+    assert_eq!(targets.borrow().last(), Some(&(None, Some(top_btn_id))));
 }
 
 // === Alpha Mask Tests ===

@@ -838,21 +838,21 @@ impl ViewTree {
             return;
         };
         if self.has_pointer_capture() {
-            resolver.set_hovered_target(None, None);
+            resolver.set_hovered(None, None);
             return;
         }
         match self.hit_test_overlay_aware(x, y) {
             Some((overlay_key, view_id)) => {
-                resolver.set_hovered_target(overlay_key, Some(view_id));
+                resolver.set_hovered(overlay_key, Some(view_id));
             }
-            None => resolver.set_hovered_target(None, None),
+            None => resolver.set_hovered(None, None),
         }
     }
 
     /// Clears the overlay resolver's hover target.
     pub(super) fn clear_resolver_hover(&self) {
         if let Some(resolver) = self.overlay_resolver.as_deref() {
-            resolver.set_hovered_target(None, None);
+            resolver.set_hovered(None, None);
         }
     }
 

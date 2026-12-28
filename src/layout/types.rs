@@ -1150,17 +1150,28 @@ pub enum FocusDirection {
     Down,
 }
 
+/// Opaque identifier for a node in a [`ViewTree`](super::ViewTree)'s internal
+/// layout tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayoutNodeId(u64);
+
+impl LayoutNodeId {
+    pub(crate) fn from_taffy(node: NodeId) -> Self {
+        Self(u64::from(node))
+    }
+}
+
 /// Errors that can occur during layout operations.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LayoutError {
     /// Failed to create a layout node.
     #[error("Failed to create layout node: {0}")]
-    NodeCreation(#[from] taffy::TaffyError),
+    NodeCreation(String),
 
     /// The specified node was not found in the layout tree.
     #[error("Node not found in layout tree: {0:?}")]
-    NodeNotFound(NodeId),
+    NodeNotFound(LayoutNodeId),
 
     /// Layout computation failed.
     #[error("Layout computation failed: {0}")]
@@ -1176,6 +1187,12 @@ pub enum LayoutError {
     /// The specified key was not found in the view tree.
     #[error("Key not found in view tree: {0}")]
     KeyNotFound(String),
+}
+
+impl LayoutError {
+    pub(crate) fn from_taffy(err: taffy::TaffyError) -> Self {
+        Self::NodeCreation(err.to_string())
+    }
 }
 
 /// Accumulated position state threaded through recursive tree traversal.

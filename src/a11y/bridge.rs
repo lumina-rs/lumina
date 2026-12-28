@@ -320,9 +320,8 @@ impl AccessibilityBridge {
     }
 
     /// Drains pending action requests from assistive technology, resolved
-    /// against `tree` (see [`AccessibilityTreeBuilder::resolve_action`]).
-    /// Requests for nodes no longer present, or actions Lumina does not
-    /// perform, are dropped.
+    /// against `tree`. Requests for nodes no longer present, or actions
+    /// Lumina does not perform, are dropped.
     pub fn drain_actions(&mut self, tree: &ViewTree) -> Vec<AccessibilityAction> {
         let requests = self
             .pending_actions

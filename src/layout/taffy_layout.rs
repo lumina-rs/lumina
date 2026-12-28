@@ -9,15 +9,14 @@ use std::collections::HashSet;
 
 use crate::hash::FastHashMap;
 
-use super::LayoutError;
+use super::{LayoutError, LayoutNodeId};
 
 /// Context attached to layout nodes that need custom measurement.
 ///
 /// Used for text nodes with wrapping enabled, where the size depends
 /// on the available width determined during layout.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum NodeContext {
+pub(crate) enum NodeContext {
     /// A text node that needs measurement during layout.
     Text {
         /// The text content to measure.
@@ -49,7 +48,6 @@ pub enum NodeContext {
     },
     /// A text node with run-level letter spacing (tracking) that needs
     /// measurement during layout.
-    #[non_exhaustive]
     TrackedText {
         /// The text content to measure.
         text: String,
@@ -83,7 +81,7 @@ pub enum NodeContext {
 }
 
 /// Layout context that manages the Taffy layout tree.
-pub struct Layout {
+pub(crate) struct Layout {
     taffy: TaffyTree<NodeContext>,
     /// The set of node ids currently live in `taffy`.
     ///
@@ -98,8 +96,7 @@ pub struct Layout {
     /// [`Layout::remove_node`] be *total* over node existence — a missing id
     /// reads as "no parent" / "nothing to remove" instead of panicking. Every
     /// node enters via the `create_*` methods and leaves via `remove_node`, so
-    /// this set stays in lockstep with `taffy` (nothing mutates the tree
-    /// through `taffy_mut`).
+    /// this set stays in lockstep with `taffy`.
     live: HashSet<NodeId>,
     /// Cumulative pixel-rounded layouts produced by [`Self::round_tree`].
     ///
@@ -132,7 +129,7 @@ pub(crate) fn cap_lines(height: f32, line_height: f32, max_lines: Option<u32>) -
 
 impl Layout {
     /// Creates a new layout context.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut taffy = TaffyTree::new();
         taffy.disable_rounding();
         Self {
@@ -145,7 +142,7 @@ impl Layout {
 
     /// Sets the display scale factor used for cumulative device-pixel layout
     /// rounding. Non-positive or non-finite values fall back to `1.0`.
-    pub fn set_scale_factor(&mut self, scale: f32) {
+    pub(crate) fn set_scale_factor(&mut self, scale: f32) {
         self.scale_factor = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -153,14 +150,9 @@ impl Layout {
         };
     }
 
-    /// Returns the display scale factor used for layout rounding.
-    pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
-    }
-
     /// Re-runs the cumulative device-pixel rounding pass over an already
     /// computed layout tree (e.g. after a display scale factor change).
-    pub fn reround(&mut self, root: NodeId) {
+    pub(crate) fn reround(&mut self, root: NodeId) {
         if !self.rounded.is_empty() {
             self.round_tree(root);
         }
@@ -171,8 +163,11 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
-    pub fn create_node(&mut self, style: Style) -> Result<NodeId, LayoutError> {
-        let node = self.taffy.new_leaf(style)?;
+    pub(crate) fn create_node(&mut self, style: Style) -> Result<NodeId, LayoutError> {
+        let node = self
+            .taffy
+            .new_leaf(style)
+            .map_err(LayoutError::from_taffy)?;
         self.live.insert(node);
         Ok(node)
     }
@@ -185,12 +180,15 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
-    pub fn create_node_with_context(
+    pub(crate) fn create_node_with_context(
         &mut self,
         style: Style,
         context: NodeContext,
     ) -> Result<NodeId, LayoutError> {
-        let node = self.taffy.new_leaf_with_context(style, context)?;
+        let node = self
+            .taffy
+            .new_leaf_with_context(style, context)
+            .map_err(LayoutError::from_taffy)?;
         self.live.insert(node);
         Ok(node)
     }
@@ -200,7 +198,7 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the node could not be created.
-    pub fn create_node_with_children(
+    pub(crate) fn create_node_with_children(
         &mut self,
         style: Style,
         children: &[NodeId],
@@ -217,7 +215,10 @@ impl Layout {
                 let _ = self.taffy.remove_child(old_parent, child);
             }
         }
-        let node = self.taffy.new_with_children(style, children)?;
+        let node = self
+            .taffy
+            .new_with_children(style, children)
+            .map_err(LayoutError::from_taffy)?;
         self.live.insert(node);
         Ok(node)
     }
@@ -228,8 +229,10 @@ impl Layout {
     ///
     /// Returns [`LayoutError::NodeCreation`] if the style could not be set
     /// (e.g., if the node doesn't exist).
-    pub fn set_style(&mut self, node: NodeId, style: Style) -> Result<(), LayoutError> {
-        self.taffy.set_style(node, style)?;
+    pub(crate) fn set_style(&mut self, node: NodeId, style: Style) -> Result<(), LayoutError> {
+        self.taffy
+            .set_style(node, style)
+            .map_err(LayoutError::from_taffy)?;
         Ok(())
     }
 
@@ -238,33 +241,16 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the layout computation failed.
-    pub fn compute(
+    pub(crate) fn compute(
         &mut self,
         root: NodeId,
         available_space: Size<AvailableSpace>,
     ) -> Result<(), LayoutError> {
-        self.taffy.compute_layout(root, available_space)?;
+        self.taffy
+            .compute_layout(root, available_space)
+            .map_err(LayoutError::from_taffy)?;
         self.round_tree(root);
         Ok(())
-    }
-
-    /// Computes layout using a [`TextMeasurer`](super::TextMeasurer) for text nodes.
-    ///
-    /// Text nodes carrying [`StyledSpan`](crate::api::StyledSpan) overrides,
-    /// font style, or OpenType features are measured via
-    /// [`TextMeasurer::measure_rich_text`](super::TextMeasurer::measure_rich_text);
-    /// uniform plain text delegates to [`TextMeasurer::measure_text`](super::TextMeasurer::measure_text).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LayoutError::ComputationFailed`] if layout computation failed.
-    pub fn compute_with_text_measurer<M: super::TextMeasurer>(
-        &mut self,
-        root: NodeId,
-        available_space: Size<AvailableSpace>,
-        measurer: &mut M,
-    ) -> Result<(), LayoutError> {
-        self.compute_with_dyn_text_measurer(root, available_space, measurer)
     }
 
     // Erase `M` before entering Taffy so `compute_layout_with_measure` (and
@@ -276,35 +262,21 @@ impl Layout {
         available_space: Size<AvailableSpace>,
         measurer: &mut dyn super::TextMeasurer,
     ) -> Result<(), LayoutError> {
-        self.taffy.compute_layout_with_measure(
-            root,
-            available_space,
-            |inputs, _node_id, node_context, style| {
-                // `compute_leaf_layout` applies the leaf's own size, min/max,
-                // padding, and border around the measured content; the
-                // closure only sizes the content. Lumina has no `calc()`
-                // lengths, so the calc resolver never runs.
-                taffy::compute::compute_leaf_layout(
-                    inputs,
-                    style,
-                    |_, _| 0.0,
-                    |known_dimensions, available_space| {
-                        let (
-                            text,
-                            spans,
-                            font_size,
-                            line_height,
-                            wrap,
-                            max_lines,
-                            intrinsic,
-                            min_content,
-                            font_weight,
-                            font_family,
-                            font_style,
-                            font_features,
-                            ls,
-                        ) = match node_context {
-                            Some(NodeContext::Text {
+        self.taffy
+            .compute_layout_with_measure(
+                root,
+                available_space,
+                |inputs, _node_id, node_context, style| {
+                    // `compute_leaf_layout` applies the leaf's own size, min/max,
+                    // padding, and border around the measured content; the
+                    // closure only sizes the content. Lumina has no `calc()`
+                    // lengths, so the calc resolver never runs.
+                    taffy::compute::compute_leaf_layout(
+                        inputs,
+                        style,
+                        |_, _| 0.0,
+                        |known_dimensions, available_space| {
+                            let (
                                 text,
                                 spans,
                                 font_size,
@@ -317,119 +289,143 @@ impl Layout {
                                 font_family,
                                 font_style,
                                 font_features,
-                            }) => (
-                                text,
-                                spans,
-                                font_size,
-                                line_height,
-                                wrap,
-                                max_lines,
-                                intrinsic,
-                                min_content,
-                                font_weight,
-                                font_family,
-                                font_style,
-                                font_features,
-                                0.0,
-                            ),
-                            Some(NodeContext::TrackedText {
-                                text,
-                                spans,
-                                font_size,
-                                line_height,
-                                wrap,
-                                max_lines,
-                                intrinsic,
-                                min_content,
-                                font_weight,
-                                font_family,
-                                font_style,
-                                font_features,
-                                letter_spacing,
-                            }) => (
-                                text,
-                                spans,
-                                font_size,
-                                line_height,
-                                wrap,
-                                max_lines,
-                                intrinsic,
-                                min_content,
-                                font_weight,
-                                font_family,
-                                font_style,
-                                font_features,
-                                *letter_spacing,
-                            ),
-                            None => {
-                                // No context or non-text node - return zero size
-                                return Size {
-                                    width: 0.0,
-                                    height: 0.0,
-                                };
-                            }
-                        };
-
-                        // The width a wrapping run breaks at: the width taffy
-                        // has already settled on when it has one (a stretched
-                        // or flexed box asking for its height), else the space
-                        // on offer.
-                        let max_width = if *wrap {
-                            known_dimensions.width.or(match available_space.width {
-                                AvailableSpace::Definite(w) => Some(w),
-                                AvailableSpace::MinContent => Some(0.0),
-                                AvailableSpace::MaxContent => None,
-                            })
-                        } else {
-                            None
-                        };
-
-                        let fw = *font_weight;
-                        let ff = font_family.as_deref();
-                        let fs = *font_style;
-                        let feats = font_features.as_ref();
-                        let mut do_measure = |w_opt| {
-                            if spans.is_empty() && fs.is_none() && feats.is_none() && ls == 0.0 {
-                                measurer.measure_text(text, *font_size, *line_height, w_opt, fw, ff)
-                            } else {
-                                measurer.measure_text_styled(
+                                ls,
+                            ) = match node_context {
+                                Some(NodeContext::Text {
                                     text,
                                     spans,
-                                    *font_size,
-                                    *line_height,
-                                    w_opt,
-                                    fw,
-                                    ff,
-                                    fs,
-                                    feats,
-                                    ls,
-                                )
-                            }
-                        };
+                                    font_size,
+                                    line_height,
+                                    wrap,
+                                    max_lines,
+                                    intrinsic,
+                                    min_content,
+                                    font_weight,
+                                    font_family,
+                                    font_style,
+                                    font_features,
+                                }) => (
+                                    text,
+                                    spans,
+                                    font_size,
+                                    line_height,
+                                    wrap,
+                                    max_lines,
+                                    intrinsic,
+                                    min_content,
+                                    font_weight,
+                                    font_family,
+                                    font_style,
+                                    font_features,
+                                    0.0,
+                                ),
+                                Some(NodeContext::TrackedText {
+                                    text,
+                                    spans,
+                                    font_size,
+                                    line_height,
+                                    wrap,
+                                    max_lines,
+                                    intrinsic,
+                                    min_content,
+                                    font_weight,
+                                    font_family,
+                                    font_style,
+                                    font_features,
+                                    letter_spacing,
+                                }) => (
+                                    text,
+                                    spans,
+                                    font_size,
+                                    line_height,
+                                    wrap,
+                                    max_lines,
+                                    intrinsic,
+                                    min_content,
+                                    font_weight,
+                                    font_family,
+                                    font_style,
+                                    font_features,
+                                    *letter_spacing,
+                                ),
+                                None => {
+                                    // No context or non-text node - return zero size
+                                    return Size {
+                                        width: 0.0,
+                                        height: 0.0,
+                                    };
+                                }
+                            };
 
-                        // A run only re-measures where it truly wraps: a
-                        // width it fits on one line is answered by the
-                        // pre-pass, and its longest word is measured once.
-                        // Taffy probes each leaf several times per layout,
-                        // so this is what keeps hugging text at one measure.
-                        let (w, h) = match max_width {
-                            None => *intrinsic,
-                            Some(w) if w + 0.5 >= intrinsic.0 => *intrinsic,
-                            Some(w) if w <= 0.0 => {
-                                *min_content.get_or_insert_with(|| do_measure(Some(0.0)))
-                            }
-                            Some(w) => do_measure(Some(w)),
-                        };
-                        let width = known_dimensions.width.unwrap_or(w);
-                        let height = known_dimensions
-                            .height
-                            .unwrap_or_else(|| cap_lines(h, *line_height, *max_lines));
+                            // The width a wrapping run breaks at: the width taffy
+                            // has already settled on when it has one (a stretched
+                            // or flexed box asking for its height), else the space
+                            // on offer.
+                            let max_width = if *wrap {
+                                known_dimensions.width.or(match available_space.width {
+                                    AvailableSpace::Definite(w) => Some(w),
+                                    AvailableSpace::MinContent => Some(0.0),
+                                    AvailableSpace::MaxContent => None,
+                                })
+                            } else {
+                                None
+                            };
 
-                        Size { width, height }
-                    },
-                )
-            },
-        )?;
+                            let fw = *font_weight;
+                            let ff = font_family.as_deref();
+                            let fs = *font_style;
+                            let feats = font_features.as_ref();
+                            let mut do_measure = |w_opt| {
+                                if spans.is_empty() && fs.is_none() && feats.is_none() && ls == 0.0
+                                {
+                                    measurer.measure_text(
+                                        text,
+                                        *font_size,
+                                        *line_height,
+                                        w_opt,
+                                        fw,
+                                        ff,
+                                    )
+                                } else {
+                                    measurer.measure_text_styled(
+                                        text,
+                                        spans,
+                                        *font_size,
+                                        *line_height,
+                                        w_opt,
+                                        fw,
+                                        ff,
+                                        fs,
+                                        feats,
+                                        ls,
+                                    )
+                                }
+                            };
+
+                            // A run only re-measures where it truly wraps: a
+                            // width it fits on one line is answered by the
+                            // pre-pass, and its longest word is measured once.
+                            // Taffy probes each leaf several times per layout,
+                            // so this is what keeps hugging text at one measure.
+                            let (w, h) = match max_width {
+                                None => *intrinsic,
+                                Some(w) if w + 0.5 >= intrinsic.0 => *intrinsic,
+                                Some(w) if w <= 0.0 => {
+                                    *min_content.get_or_insert_with(|| do_measure(Some(0.0)))
+                                }
+                                Some(w) => do_measure(Some(w)),
+                            };
+                            let width = known_dimensions.width.unwrap_or(w);
+                            let height = known_dimensions
+                                .height
+                                .unwrap_or_else(|| cap_lines(h, *line_height, *max_lines));
+
+                            Size { width, height }
+                        },
+                    )
+                },
+            )
+            .map_err(LayoutError::from_taffy)?;
         self.round_tree(root);
         Ok(())
     }
@@ -439,7 +435,7 @@ impl Layout {
     /// Total over node existence: a node that is no longer in the tree reads
     /// as having no parent rather than panicking inside taffy's slotmap. See
     /// the `live` field for why this matters.
-    pub fn parent(&self, node: NodeId) -> Option<NodeId> {
+    pub(crate) fn parent(&self, node: NodeId) -> Option<NodeId> {
         if !self.live.contains(&node) {
             return None;
         }
@@ -455,7 +451,7 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the node could not be removed.
-    pub fn remove_node(&mut self, node: NodeId) -> Result<NodeId, LayoutError> {
+    pub(crate) fn remove_node(&mut self, node: NodeId) -> Result<NodeId, LayoutError> {
         // Idempotent: a node can surface in an orphan set more than once
         // (e.g. `patch_subtree` drains its orphans into a `Vec`), and a second
         // `taffy.remove` of the same id panics on the freed slotmap key.
@@ -463,7 +459,7 @@ impl Layout {
             return Ok(node);
         }
         self.rounded.remove(&node);
-        Ok(self.taffy.remove(node)?)
+        self.taffy.remove(node).map_err(LayoutError::from_taffy)
     }
 
     /// Sets the children of an existing node, replacing any previous children.
@@ -474,8 +470,14 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the children could not be set.
-    pub fn set_children(&mut self, parent: NodeId, children: &[NodeId]) -> Result<(), LayoutError> {
-        self.taffy.set_children(parent, children)?;
+    pub(crate) fn set_children(
+        &mut self,
+        parent: NodeId,
+        children: &[NodeId],
+    ) -> Result<(), LayoutError> {
+        self.taffy
+            .set_children(parent, children)
+            .map_err(LayoutError::from_taffy)?;
         Ok(())
     }
 
@@ -484,10 +486,10 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
-    pub fn style(&self, node: NodeId) -> Result<&Style, LayoutError> {
+    pub(crate) fn style(&self, node: NodeId) -> Result<&Style, LayoutError> {
         self.taffy
             .style(node)
-            .map_err(|_| LayoutError::NodeNotFound(node))
+            .map_err(|_| LayoutError::NodeNotFound(LayoutNodeId::from_taffy(node)))
     }
 
     /// Sets the context of an existing node (e.g., for wrapping text).
@@ -495,17 +497,20 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeCreation`] if the context could not be set.
-    pub fn set_node_context(
+    pub(crate) fn set_node_context(
         &mut self,
         node: NodeId,
         context: Option<NodeContext>,
     ) -> Result<(), LayoutError> {
-        self.taffy.set_node_context(node, context)?;
+        self.taffy
+            .set_node_context(node, context)
+            .map_err(LayoutError::from_taffy)?;
         Ok(())
     }
 
     /// Returns the total number of nodes in the Taffy tree.
-    pub fn total_node_count(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn total_node_count(&self) -> usize {
         self.taffy.total_node_count()
     }
 
@@ -514,16 +519,16 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
-    pub fn get_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
+    pub(crate) fn get_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
         if !self.live.contains(&node) {
-            return Err(LayoutError::NodeNotFound(node));
+            return Err(LayoutError::NodeNotFound(LayoutNodeId::from_taffy(node)));
         }
         if let Some(layout) = self.rounded.get(&node) {
             return Ok(layout);
         }
         self.taffy
             .layout(node)
-            .map_err(|_| LayoutError::NodeNotFound(node))
+            .map_err(|_| LayoutError::NodeNotFound(LayoutNodeId::from_taffy(node)))
     }
 
     /// Returns the unrounded Taffy layout for a node.
@@ -536,18 +541,18 @@ impl Layout {
     /// # Errors
     ///
     /// Returns [`LayoutError::NodeNotFound`] if the node doesn't exist.
-    pub fn get_unrounded_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
+    pub(crate) fn get_unrounded_layout(&self, node: NodeId) -> Result<&taffy::Layout, LayoutError> {
         if !self.live.contains(&node) {
-            return Err(LayoutError::NodeNotFound(node));
+            return Err(LayoutError::NodeNotFound(LayoutNodeId::from_taffy(node)));
         }
         self.taffy
             .layout(node)
-            .map_err(|_| LayoutError::NodeNotFound(node))
+            .map_err(|_| LayoutError::NodeNotFound(LayoutNodeId::from_taffy(node)))
     }
 
     /// Runs Taffy's cumulative pixel-rounding pass through [`SafeRoundTree`],
     /// populating [`Self::rounded`] in physical pixels (scaled by
-    /// [`Self::scale_factor`]) without indexing stale hoisted child keys.
+    /// `self.scale_factor`) without indexing stale hoisted child keys.
     fn round_tree(&mut self, root: NodeId) {
         self.rounded.clear();
         if !self.live.contains(&root) {
@@ -564,11 +569,6 @@ impl Layout {
             scaled,
         };
         taffy::round_layout(&mut adapter, root);
-    }
-
-    /// Returns a mutable reference to the underlying TaffyTree.
-    pub fn taffy_mut(&mut self) -> &mut TaffyTree<NodeContext> {
-        &mut self.taffy
     }
 }
 

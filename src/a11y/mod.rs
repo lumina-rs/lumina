@@ -56,7 +56,7 @@ pub(crate) mod publish;
 pub(crate) mod text_layout;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod text_runs;
-#[cfg(feature = "a11y")]
+#[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 mod tree;
 
 #[cfg(target_arch = "wasm32")]
@@ -69,11 +69,6 @@ pub use node::{
     AccessibilityAttrs, HasPopup, Live, Role, ScrollAxis, ScrollPositionSource, SortDirection,
 };
 pub use publish::{Advertised, PublishedNodeId, published_attrs};
-#[cfg(feature = "a11y")]
-pub use tree::{
-    AccessibilityTreeBuilder, advertise_actions, build_node, convert_live, convert_role,
-    convert_text_field_role, node_id_for, node_id_for_key,
-};
 
 #[cfg(target_arch = "wasm32")]
 pub use web::{

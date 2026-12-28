@@ -203,7 +203,7 @@ pub struct ScrollPositionSource {
 
 /// Which way a sortable column is currently sorted.
 ///
-/// Mirrors [`accesskit::SortDirection`] and ARIA's `aria-sort`. A column that
+/// Mirrors `accesskit::SortDirection` and ARIA's `aria-sort`. A column that
 /// can be sorted but is not carries no direction at all — `aria-sort="none"`
 /// is the absence of this attribute, not a fourth value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +219,7 @@ pub enum SortDirection {
 /// What a control opens when it is activated, announced with its label so a
 /// reader knows a menu is coming rather than an action being taken.
 ///
-/// Mirrors [`accesskit::HasPopup`] and ARIA's `aria-haspopup`, whose values
+/// Mirrors `accesskit::HasPopup` and ARIA's `aria-haspopup`, whose values
 /// are the same: a trigger says what *kind* of thing appears, not merely that
 /// something does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

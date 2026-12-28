@@ -24,7 +24,8 @@ use super::tree_helpers::{
     build_node_with_text_recursive_with_reuse, measure_text_runs, measure_wrapped_runs,
 };
 use super::types::{
-    ClippedQuadGroup, LayoutError, NodeTransform, PositionedText, Rect, RenderTransform,
+    ClippedQuadGroup, LayoutError, LayoutNodeId, NodeTransform, PositionedText, Rect,
+    RenderTransform,
 };
 use super::view_tree_hit_test;
 use crate::api::events::{Modifiers, ScrollPhase};

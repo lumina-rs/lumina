@@ -811,14 +811,19 @@ impl ViewTree {
         Some(node)
     }
 
-    /// Gets the NodeId for a ViewId.
-    pub fn view_to_node_id(&self, view_id: ViewId) -> Option<NodeId> {
-        self.view_to_node.get(&view_id).copied()
+    /// Gets the opaque layout node identifier for a [`ViewId`].
+    pub fn view_to_node_id(&self, view_id: ViewId) -> Option<LayoutNodeId> {
+        self.view_to_node
+            .get(&view_id)
+            .copied()
+            .map(LayoutNodeId::from_taffy)
     }
 
-    /// Returns an iterator over all (ViewId, NodeId) pairs in the tree.
-    pub fn view_node_pairs(&self) -> impl Iterator<Item = (&ViewId, &NodeId)> {
-        self.view_to_node.iter()
+    /// Returns an iterator over all `(ViewId, LayoutNodeId)` pairs in the tree.
+    pub fn view_node_pairs(&self) -> impl Iterator<Item = (&ViewId, LayoutNodeId)> {
+        self.view_to_node
+            .iter()
+            .map(|(view_id, &node)| (view_id, LayoutNodeId::from_taffy(node)))
     }
 
     // ==========================================================================

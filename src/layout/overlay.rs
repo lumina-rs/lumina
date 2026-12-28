@@ -792,12 +792,6 @@ pub trait OverlayResolver {
         ScreenTransitionResolution::Clear
     }
 
-    /// Updates the currently hovered view for tooltip tracking.
-    ///
-    /// Prefer overriding [`set_hovered_target`](Self::set_hovered_target) so
-    /// hits inside overlay layers are scoped to their owning overlay.
-    fn set_hovered(&self, _view_id: Option<crate::api::ViewId>) {}
-
     /// Updates the currently hovered view, scoped to the overlay layer that
     /// received the pointer (`None` for the main tree).
     ///
@@ -811,17 +805,7 @@ pub trait OverlayResolver {
     /// - `(None, None)` — pointer left the window, is over empty space, is
     ///   captured by a drag, or was intercepted by a blocking overlay's
     ///   backdrop.
-    ///
-    /// The default implementation forwards main-tree hits to
-    /// [`set_hovered`](Self::set_hovered) and passes `None` whenever an overlay
-    /// owns or blocks the pointer.
-    fn set_hovered_target(&self, overlay_key: Option<&str>, view_id: Option<crate::api::ViewId>) {
-        if overlay_key.is_none() {
-            self.set_hovered(view_id);
-        } else {
-            self.set_hovered(None);
-        }
-    }
+    fn set_hovered(&self, _overlay_key: Option<&str>, _view_id: Option<crate::api::ViewId>) {}
 
     /// Returns the next time the resolver needs a redraw (e.g., pending tooltip delay).
     ///
