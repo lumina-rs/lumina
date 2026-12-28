@@ -492,7 +492,7 @@ impl WinitDriver {
             fallback_scale
         };
         if let Some(app) = &self.android_app
-            && let Some(insets) = lumina_android_insets::window_insets(app)
+            && let Some(insets) = lumina_android_platform::window_insets(app)
             && scale.is_finite()
             && scale > 0.0
         {
@@ -527,7 +527,7 @@ impl WinitDriver {
 
     #[cfg(target_os = "ios")]
     fn safe_area_insets(&self) -> SafeAreaInsets {
-        let mut insets = lumina_ios_insets::safe_area_insets(&self.window)
+        let mut insets = lumina_ios_platform::safe_area_insets(&self.window)
             .map(|i| SafeAreaInsets {
                 top: i.top,
                 right: i.right,

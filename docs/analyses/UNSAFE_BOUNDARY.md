@@ -28,7 +28,8 @@ Versions were checked on 2026-09-21.
 | Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
 | Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
-| Android JNI: the current Activity | nothing | 1 call each in `android-text-input` and `crates/lumina-android-insets` |
+| iOS UIKit: safe-area insets & `UIScene` lifecycle bridge | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | `ui_view` ref cast, `LuminaIosSceneDelegate` registration, main-thread dispatch |
+| Android JNI: the current Activity | nothing | 1 call each in `android-text-input` and `crates/lumina-android-platform` |
 | Killing a process group (devtools) | `nix` 0.30 `killpg` | none |
 | Persistent mapped GPU buffers | wgpu `Queue::write_buffer_with` | none |
 | Memory-mapped font files | reading the file instead | none |

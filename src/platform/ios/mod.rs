@@ -10,5 +10,5 @@ pub(crate) mod ime;
 /// `winit 0.30` in `UIApplicationSceneManifest` apps (enforced on iOS 27+).
 #[cfg(target_os = "ios")]
 pub fn install_scene_lifecycle_bridge() {
-    lumina_ios_insets::install_scene_lifecycle_bridge();
+    lumina_ios_platform::install_scene_lifecycle_bridge();
 }

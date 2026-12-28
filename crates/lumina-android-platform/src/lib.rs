@@ -1,12 +1,18 @@
-//! Safe Android `WindowInsets` reader for Lumina.
+//! Safe Android JNI Activity platform bridge for Lumina.
 //!
-//! On Android 15 (API 35) and edge-to-edge activities, `NativeActivity`'s
-//! `content_rect()` reports the full window surface rather than subtracting
-//! status bars, navigation/gesture bars, display cutouts, or the soft keyboard.
-//! Reading the real insets requires querying `DecorView.getRootWindowInsets()`
-//! via JNI, which needs one `unsafe` cast to borrow `AndroidApp`'s Activity
-//! reference. This tiny crate isolates that single cast behind a safe,
-//! panic-free API so `lumina` itself stays `unsafe_code = "forbid"`.
+//! Isolates the single `unsafe` JNI cast needed to borrow `AndroidApp`'s
+//! Activity global reference behind a safe, panic-free API (zero exported
+//! `unsafe fn`) so `lumina` itself stays `unsafe_code = "forbid"`:
+//! - `window_insets` queries `DecorView.getRootWindowInsets()` (`systemBars() |
+//!   displayCutout() | ime()` on API 30+, `getSystemWindowInset*` on API
+//!   26–29) so Android 15 edge-to-edge layouts clear status/navigation bars,
+//!   display cutouts, and the soft keyboard where `NativeActivity`'s
+//!   `content_rect()` reports the full surface.
+//! - `move_task_to_back` invokes `Activity.moveTaskToBack(true)` for Android
+//!   12+ root-back behavior without terminating `NativeActivity`.
+//! - Future Android Activity JNI bridges (`Configuration` display preferences,
+//!   haptics, clipboard, and share sheets) live here under the same safe
+//!   boundary.
 
 /// Window insets in physical pixels (the coordinate space Android's
 /// `WindowInsets` reports).

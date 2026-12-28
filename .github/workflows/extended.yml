@@ -41,7 +41,7 @@ jobs:
 
   # Every job in ci.yml runs on Linux, leaving macOS AppKit/QuartzCore/Metal
   # arms (`lumina-macos-shell`, display preferences, live resize) and iOS
-  # Simulator UIKit arms (`lumina-ios-insets`, iOS safe-area/IME plumbing)
+  # Simulator UIKit arms (`lumina-ios-platform`, iOS safe-area/IME plumbing)
   # uncompiled. This job lints and tests the macOS shell crate, lints the
   # library and examples on macOS, and checks iOS Simulator compilation.
   macos:
@@ -58,7 +58,7 @@ jobs:
       - run: cargo clippy -p lumina-macos-shell --all-targets -- -D warnings
       - run: cargo test -p lumina-macos-shell
       - run: cargo clippy --all-features --lib --examples -- -D warnings
-      - run: cargo clippy -p lumina-ios-insets --target aarch64-apple-ios-sim -- -D warnings
+      - run: cargo clippy -p lumina-ios-platform --target aarch64-apple-ios-sim -- -D warnings
       - run: cargo check --target aarch64-apple-ios-sim --no-default-features --features text,default-fonts,svg,raster-images
         env: { RUSTFLAGS: "-D warnings" }
 

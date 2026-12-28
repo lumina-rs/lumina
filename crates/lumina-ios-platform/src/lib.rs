@@ -1,18 +1,20 @@
-//! Safe iOS UIKit window-inset reader and `UIScene` lifecycle bridge for Lumina.
+//! Safe iOS UIKit platform bridge for Lumina.
 //!
-//! Isolates the narrow `unsafe` pointer casts and Objective-C scene delegate
-//! registration behind a safe, panic-free API so `lumina` itself stays
-//! `unsafe_code = "forbid"`:
-//! - [`safe_area_insets`] reads `UIView.safeAreaInsets` (Dynamic Island, status
+//! Isolates the narrow `unsafe` pointer casts and Objective-C runtime bridges
+//! behind a safe, panic-free API (zero exported `unsafe fn`) so `lumina`
+//! itself stays `unsafe_code = "forbid"`:
+//! - `safe_area_insets` reads `UIView.safeAreaInsets` (Dynamic Island, status
 //!   bar, rounded corners, home indicator) in UIKit logical points.
-//! - [`install_scene_lifecycle_bridge`] registers the Objective-C
+//! - `install_scene_lifecycle_bridge` registers the Objective-C
 //!   `LuminaIosSceneDelegate` (`UIWindowSceneDelegate`) class referenced by
 //!   `UIApplicationSceneManifest` in `Info.plist` (mandatory on iOS 27+) and
 //!   forwards scene activation/deactivation to `winit 0.30`'s notification
 //!   observers.
-//! - [`attach_to_window_scene`] attaches `winit 0.30`'s `UIWindow` to the
-//!   active `UIWindowScene` and keeps the scene delegate's `window` property in
-//!   sync.
+//! - `attach_to_window_scene` attaches `winit 0.30`'s `UIWindow` to the active
+//!   `UIWindowScene` and keeps the scene delegate's `window` property in sync.
+//! - Future UIKit platform integrations (`UITraitCollection` preferences,
+//!   haptics, clipboard, share sheets, and accessibility) live here under the
+//!   same safe boundary.
 
 /// Safe-area insets in UIKit logical points.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

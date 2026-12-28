@@ -968,7 +968,7 @@ impl<'window> Renderer<'window> {
     pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
         self.transactional_present = false;
         #[cfg(target_os = "ios")]
-        if lumina_ios_insets::attach_to_window_scene(window.as_ref()) {
+        if lumina_ios_platform::attach_to_window_scene(window.as_ref()) {
             let new_size = window.inner_size();
             if new_size.width > 0 && new_size.height > 0 {
                 self.resize(new_size.width, new_size.height);
@@ -2449,7 +2449,7 @@ impl<'window> Renderer<'window> {
             super::window_driver::WindowDriver::Winit(driver) => driver
                 .android_app
                 .as_ref()
-                .is_some_and(lumina_android_insets::move_task_to_back),
+                .is_some_and(lumina_android_platform::move_task_to_back),
             _ => false,
         }
     }
@@ -3715,7 +3715,7 @@ impl Renderer<'static> {
         let visible = attrs.visible;
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
         #[cfg(target_os = "ios")]
-        let _ = lumina_ios_insets::attach_to_window_scene(window.as_ref());
+        let _ = lumina_ios_platform::attach_to_window_scene(window.as_ref());
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;
@@ -3818,7 +3818,7 @@ impl Renderer<'static> {
         let visible = attrs.visible;
         let window = Arc::new(event_loop.create_window(attrs.with_visible(false))?);
         #[cfg(target_os = "ios")]
-        let _ = lumina_ios_insets::attach_to_window_scene(window.as_ref());
+        let _ = lumina_ios_platform::attach_to_window_scene(window.as_ref());
 
         let size = window.inner_size();
         let scale_factor = window.scale_factor() as f32;

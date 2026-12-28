@@ -514,7 +514,7 @@ Bug reports and feature requests are welcome without a patch — open an [issue]
 
 ### Quick Reference
 
-- `unsafe_code = "forbid"` across `lumina-engine` (every target); unavoidable OS FFI isolated in small, zero-`unsafe fn` platform bridge crates (`crates/lumina-macos-shell`, `crates/lumina-ios-insets`, `crates/lumina-android-insets`)
+- `unsafe_code = "forbid"` across `lumina-engine` (every target); unavoidable OS FFI isolated in small, zero-`unsafe fn` platform bridge crates (`crates/lumina-macos-shell`, `crates/lumina-ios-platform`, `crates/lumina-android-platform`)
 - `missing_docs = "warn"` for all public items
 - `unwrap_used` / `expect_used` / `panic` denied in library code via `Cargo.toml` + `clippy.toml` (`cargo lint`)
 - Pure logic in `math/` for GPU-free testing

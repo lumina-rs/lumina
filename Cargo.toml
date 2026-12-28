@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/lumina-android-insets", "crates/lumina-ios-insets", "crates/lumina-macos-shell", "crates/lumina-macros"]
+members = [".", "crates/lumina-android-platform", "crates/lumina-ios-platform", "crates/lumina-macos-shell", "crates/lumina-macros"]
 
 [package]
 name = "lumina-engine"
@@ -272,17 +272,18 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 windows = { version = "0.62.2", features = ["Foundation", "UI", "UI_ViewManagement"] }
 
 # Android activity glue — gradle-free NativeActivity path (paired with
-# `android-text-input` for IME and `lumina-android-insets` for edge-to-edge
-# WindowInsets). Zero cost on non-Android targets.
+# `android-text-input` for IME and `lumina-android-platform` for edge-to-edge
+# WindowInsets / Activity JNI bridge). Zero cost on non-Android targets.
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
-lumina-android-insets = { version = "0.1", path = "crates/lumina-android-insets" }
+lumina-android-platform = { version = "0.1", path = "crates/lumina-android-platform" }
 android-text-input = "0.1"
 
 # iOS UIKit glue — `ios-text-input` for soft-keyboard IME + keyboard occlusion
-# and `lumina-ios-insets` for `UIView.safeAreaInsets`. Zero cost on non-iOS targets.
+# and `lumina-ios-platform` for `UIView.safeAreaInsets` / `UIScene` lifecycle
+# bridge. Zero cost on non-iOS targets.
 [target.'cfg(target_os = "ios")'.dependencies]
-lumina-ios-insets = { version = "0.1", path = "crates/lumina-ios-insets" }
+lumina-ios-platform = { version = "0.1", path = "crates/lumina-ios-platform" }
 ios-text-input = "0.1"
 
 # Native non-web runtime dependencies (desktop, Android, and iOS — never compiled on wasm32)
