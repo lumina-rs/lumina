@@ -10,9 +10,41 @@
 //!   `content_rect()` reports the full surface.
 //! - `move_task_to_back` invokes `Activity.moveTaskToBack(true)` for Android
 //!   12+ root-back behavior without terminating `NativeActivity`.
-//! - Future Android Activity JNI bridges (`Configuration` display preferences,
-//!   haptics, clipboard, and share sheets) live here under the same safe
-//!   boundary.
+//! - [`preferences`] reads `Configuration` (`uiMode`, `fontScale`),
+//!   `Settings.Global` (`animator_duration_scale`), `Settings.Secure`
+//!   (`high_text_contrast_enabled`), and Material You dynamic accent
+//!   (`android.R.color.system_accent1_500` on API 31+) into [`AndroidPreferences`].
+//! - [`haptics`] triggers native haptic feedback via
+//!   `DecorView.performHapticFeedback(int)`.
+//! - [`clipboard`] reads, writes (plain text and HTML), and clears Android's
+//!   `ClipboardManager`.
+//! - [`share`] presents Android's system Share Sheet via `Intent.ACTION_SEND`
+//!   and `Intent.createChooser`.
+
+pub mod clipboard;
+pub mod haptics;
+pub mod preferences;
+pub mod share;
+
+pub use clipboard::{CLEAR_PRIMARY_CLIP_MIN_SDK, uses_clear_primary_clip};
+#[cfg(target_os = "android")]
+pub use clipboard::{clear_clipboard, get_clipboard_text, set_clipboard_html, set_clipboard_text};
+#[cfg(target_os = "android")]
+pub use haptics::trigger_haptic;
+pub use haptics::{
+    CONFIRM_REJECT_MIN_SDK, HAPTIC_CLOCK_TICK, HAPTIC_CONFIRM, HAPTIC_CONTEXT_CLICK,
+    HAPTIC_KEYBOARD_TAP, HAPTIC_LONG_PRESS, HAPTIC_REJECT, HAPTIC_VIRTUAL_KEY, HapticKind,
+    haptic_constant_for_kind,
+};
+#[cfg(target_os = "android")]
+pub use preferences::read_preferences;
+pub use preferences::{
+    AndroidPreferences, MATERIAL_YOU_MIN_SDK, UI_MODE_NIGHT_MASK, UI_MODE_NIGHT_YES, argb_to_srgb,
+    read_preferences_default, sanitize_font_scale, ui_mode_is_dark,
+};
+pub use share::SharePayload;
+#[cfg(target_os = "android")]
+pub use share::present_share_sheet;
 
 /// Window insets in physical pixels (the coordinate space Android's
 /// `WindowInsets` reports).
@@ -82,7 +114,7 @@ pub fn move_task_to_back(app: &android_activity::AndroidApp) -> bool {
 }
 
 #[cfg(target_os = "android")]
-mod android_impl {
+pub(crate) mod android_impl {
     use android_activity::AndroidApp;
     use jni::objects::{JObject, JValue};
     use jni::refs::Global;
@@ -92,7 +124,7 @@ mod android_impl {
 
     /// Borrows `app`'s JNI Activity global reference inside an attached JNI
     /// thread and clears any pending Java exception if `f` raises one.
-    fn with_activity<T>(
+    pub(crate) fn with_activity<T>(
         app: &AndroidApp,
         default: T,
         f: impl FnOnce(&mut Env, &JObject<'_>) -> Result<T, jni::errors::Error>,

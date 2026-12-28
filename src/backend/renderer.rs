@@ -2518,14 +2518,19 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Captures the Android `AndroidApp` handle from the active event loop and
-    /// initializes the `AndroidIme` driver on the active `WinitDriver`.
+    /// Captures the Android `AndroidApp` handle from the active event loop,
+    /// registers it for Android platform services, initializes the
+    /// `AndroidIme` driver on the active `WinitDriver`, and refreshes system
+    /// preferences now that the `Activity` is reachable.
     #[cfg(target_os = "android")]
     fn attach_android_app(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
         use winit::platform::android::ActiveEventLoopExtAndroid;
+        let app = event_loop.android_app().clone();
+        crate::platform::android::register_android_app(app.clone());
         if let super::window_driver::WindowDriver::Winit(driver) = &mut self.window_driver {
-            driver.attach_android_app(event_loop.android_app().clone());
+            driver.attach_android_app(app);
         }
+        self.observe_preferences(crate::platform::preferences::detect());
     }
 
     /// Drains queued text input from the active platform driver into `tree`.

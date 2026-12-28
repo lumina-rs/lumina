@@ -2,7 +2,7 @@
 name = "lumina-android-platform"
 version = "0.1.0"
 edition = "2024"
-description = "Safe Android JNI Activity platform bridge for Lumina (WindowInsets, moveTaskToBack, and future Configuration/haptics/clipboard/share)"
+description = "Safe Android JNI Activity platform bridge for Lumina (WindowInsets, moveTaskToBack, Configuration/Material You preferences, haptics, clipboard, share sheet)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
 rust-version = "1.94"

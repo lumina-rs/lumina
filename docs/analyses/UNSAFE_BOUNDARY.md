@@ -29,7 +29,7 @@ Versions were checked on 2026-09-21.
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
 | Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
 | iOS UIKit: safe-area insets, `UIScene` lifecycle, `UITraitCollection` preferences, haptics, `UIPasteboard`, share sheet, and native pickers | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | `ui_view` ref cast, main-thread dispatch, `UITraitCollection`/`UIColor`/`UIPasteboard`/`UIActivityViewController` UIKit calls, and ObjC delegate classes (`LuminaIosSceneDelegate`, `LuminaDocumentPickerDelegate`, `LuminaImagePickerDelegate`) |
-| Android JNI: the current Activity | nothing | 1 call each in `android-text-input` and `crates/lumina-android-platform` |
+| Android JNI: `WindowInsets`, `moveTaskToBack`, `Configuration` / Material You preferences, haptics, `ClipboardManager`, and Share Sheet | `crates/lumina-android-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 1 call (`with_activity`'s `env.as_cast_raw`), shared by every module; plus 1 call in `android-text-input` |
 | Killing a process group (devtools) | `nix` 0.30 `killpg` | none |
 | Persistent mapped GPU buffers | wgpu `Queue::write_buffer_with` | none |
 | Memory-mapped font files | reading the file instead | none |
@@ -243,6 +243,18 @@ and exports no `unsafe fn`:
   `dex::activity_of`, behind a safe signature that borrows the `AndroidApp`
   whose documented contract keeps the reference valid. It is the crate's only
   `unsafe` (`unsafe_code = "deny"`, one local `#[allow]`).
+- **Platform bridge (`crates/lumina-android-platform`):** carries
+  `unsafe_code = "deny"` and zero exported `unsafe fn`, with **only 1 narrow
+  `unsafe` site** in the entire crate — `android_impl::with_activity`'s
+  `env.as_cast_raw::<Global<JObject>>(&raw)` borrowing `AndroidApp`'s Activity
+  global reference for the duration of an attached JNI call and clearing any
+  pending `JavaException`. Every Android Activity bridge (`window_insets`,
+  `move_task_to_back`, `preferences` for `Configuration` / `Settings.Global` /
+  `Settings.Secure` / Material You accent, `haptics` for
+  `DecorView.performHapticFeedback`, `clipboard` for `ClipboardManager` /
+  `ClipData`, and `share` for `Intent.ACTION_SEND` + `Intent.createChooser`)
+  reuses that single helper with zero additional `unsafe` blocks, keeping
+  `lumina` `unsafe_code = "forbid"`.
 - **Not covered:** a custom activity outside android-activity. No crate hands
   out a typed Activity, and taking a raw pointer would put `unsafe` back in
   the public API.

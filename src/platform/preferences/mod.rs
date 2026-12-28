@@ -4,10 +4,14 @@
 //!
 //! macOS reads in process from AppKit, iOS reads in process from UIKit
 //! (`UITraitCollection`, `UIAccessibility`, Dynamic Type, and `tintColor` via
-//! `lumina-ios-platform`), Windows reads from WinRT's UI settings and Linux
+//! `lumina-ios-platform`), Android reads in process via JNI (`Configuration`,
+//! `Settings.Global`, `Settings.Secure`, and Material You dynamic accent via
+//! `lumina-android-platform`), Windows reads from WinRT's UI settings and Linux
 //! from the XDG desktop portal, each on every build; the web reads through the
 //! browser's media queries. Any other target reports every axis as its default.
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "macos")]
@@ -26,12 +30,20 @@ use crate::api::{PreferenceOverrides, SystemPreferences};
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Whether a reading is cheap enough to take on every frame, which is how a
-/// renderer notices a change the platform does not announce. macOS and iOS
-/// both read in-process from AppKit / UIKit values the OS keeps current.
-const POLLED: bool = cfg!(any(target_os = "macos", target_os = "ios"));
+/// renderer notices a change the platform does not announce. macOS, iOS, and
+/// Android all read in-process from values the OS keeps current.
+const POLLED: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "android"
+));
 
 /// Every axis, as the system reports it now.
 pub(crate) fn detect() -> SystemPreferences {
+    #[cfg(target_os = "android")]
+    {
+        android::detect()
+    }
     #[cfg(target_os = "ios")]
     {
         ios::detect()
@@ -53,6 +65,7 @@ pub(crate) fn detect() -> SystemPreferences {
         winrt::detect()
     }
     #[cfg(not(any(
+        target_os = "android",
         target_os = "ios",
         target_os = "macos",
         target_os = "linux",

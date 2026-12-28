@@ -23,7 +23,8 @@ pub(crate) mod ime;
 /// Default Uniform Type Identifier matching any file item (`"public.item"`).
 pub const DEFAULT_DOCUMENT_UTI: &str = "public.item";
 
-/// Tactile feedback pattern mapped to iOS UIKit feedback generators.
+/// Tactile feedback pattern mapped to iOS UIKit feedback generators and
+/// Android `HapticFeedbackConstants`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HapticKind {

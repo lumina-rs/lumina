@@ -7,10 +7,12 @@
 //!   immediately.
 //! - On iOS, writes synchronously through `UIPasteboard::generalPasteboard()`
 //!   and invokes `on_result` immediately.
+//! - On Android, writes synchronously through `ClipboardManager`
+//!   (`ClipData.newPlainText`) and invokes `on_result` immediately.
 //! - On `wasm32`, spawns the browser's async `navigator.clipboard.writeText`
 //!   promise and invokes `on_result` when it settles.
-//! - On targets without clipboard support (such as Android or desktop builds
-//!   with `--no-default-features`), invokes `on_result` with a descriptive error.
+//! - On targets without clipboard support (such as desktop builds with
+//!   `--no-default-features`), invokes `on_result` with a descriptive error.
 
 pub use crate::api::RichClipboardPayload;
 
@@ -53,6 +55,16 @@ pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), Str
         on_result(result);
     }
 
+    #[cfg(target_os = "android")]
+    {
+        let result = if crate::platform::android::clipboard_set_text(&text) {
+            Ok(())
+        } else {
+            Err("failed to write to Android clipboard".to_string())
+        };
+        on_result(result);
+    }
+
     #[cfg(target_arch = "wasm32")]
     {
         wasm_bindgen_futures::spawn_local(async move {
@@ -67,6 +79,7 @@ pub fn write_text(text: impl Into<String>, on_result: impl FnOnce(Result<(), Str
     #[cfg(not(any(
         target_arch = "wasm32",
         target_os = "ios",
+        target_os = "android",
         all(
             not(any(target_os = "android", target_os = "ios")),
             feature = "clipboard"

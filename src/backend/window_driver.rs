@@ -632,6 +632,7 @@ impl WinitDriver {
         &mut self,
         app: winit::platform::android::activity::AndroidApp,
     ) {
+        crate::platform::android::register_android_app(app.clone());
         if self.android_ime.is_none() {
             let mut ime = crate::platform::android::ime::AndroidIme::new(app.clone());
             let wake = Arc::clone(&self.window);

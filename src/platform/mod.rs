@@ -91,9 +91,10 @@
 // Winit integration (always available since winit is a core dependency)
 pub mod winit;
 
-// Android soft-keyboard IME driver (translator also compiled for host tests).
-#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
-pub(crate) mod android;
+// Android platform services (haptics, ClipboardManager, share sheet) available
+// cross-platform as safe no-ops on non-Android targets; soft-keyboard IME
+// driver compiles on Android and host tests.
+pub mod android;
 
 // iOS platform services (haptics, UIPasteboard, share sheet, native pickers)
 // available cross-platform as safe no-ops on non-iOS targets; soft-keyboard
@@ -156,6 +157,27 @@ pub use desktop::{
     FileDialog, FileDialogConfig, FileFilter, RevealError, SystemTray, TrayConfig, TrayError,
     TrayMenuEntry, TrayMenuItem, reveal_in_file_manager,
 };
+
+/// Triggers a native mobile haptic feedback pulse (iOS UIKit feedback
+/// generators on iOS, `DecorView.performHapticFeedback` on Android).
+///
+/// Returns `true` when the active mobile platform performed the feedback, or
+/// `false` on desktop/web targets (safe no-op).
+pub fn trigger_haptic(kind: ios::HapticKind) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::trigger_haptic(kind)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::trigger_haptic(kind)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let _ = kind;
+        false
+    }
+}
 
 /// Whether the host follows Apple keyboard conventions: ⌘ as the primary
 /// shortcut modifier, ⌥ for word-wise movement, ⌘+arrows for line/document
