@@ -99,13 +99,13 @@ mod runtime {
     }
 
     pub(super) fn set_spawner(spawner: Option<TaskSpawner>) {
-        CUSTOM_SPAWNER.with(|slot| {
+        let _ = CUSTOM_SPAWNER.try_with(|slot| {
             *slot.borrow_mut() = spawner;
         });
     }
 
     pub(super) fn set_waker(waker: Option<Arc<dyn Fn() + Send + Sync>>) {
-        TASK_QUEUE.with(|q| {
+        let _ = TASK_QUEUE.try_with(|q| {
             q.borrow_mut().waker = waker;
         });
     }
@@ -119,7 +119,7 @@ mod runtime {
         let result_slot: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
         let slot_for_apply = Arc::clone(&result_slot);
 
-        let (task_id, tx, waker) = TASK_QUEUE.with(|q| {
+        let Ok((task_id, tx, waker)) = TASK_QUEUE.try_with(|q| {
             let mut q = q.borrow_mut();
             let id = q.next_task_id;
             q.next_task_id = q.next_task_id.wrapping_add(1);
@@ -133,7 +133,11 @@ mod runtime {
                 }),
             );
             (id, q.tx.clone(), q.waker.clone())
-        });
+        }) else {
+            // Thread-local storage is already tearing down; skip spawning a
+            // detached task that can never be drained.
+            return 0;
+        };
 
         let task: BoxFuture = Box::pin(async move {
             let outcome = fut.await;
@@ -146,7 +150,10 @@ mod runtime {
             }
         });
 
-        let custom = CUSTOM_SPAWNER.with(|slot| slot.borrow().clone());
+        let custom = CUSTOM_SPAWNER
+            .try_with(|slot| slot.borrow().clone())
+            .ok()
+            .flatten();
         if let Some(spawner) = custom {
             spawner(task);
         } else {
@@ -162,7 +169,7 @@ mod runtime {
     /// Removes a superseded or disposed task's applier so abandoned futures
     /// never leak closures in the thread-local queue.
     pub(super) fn cancel(task_id: u64) {
-        TASK_QUEUE.with(|q| {
+        let _ = TASK_QUEUE.try_with(|q| {
             q.borrow_mut().appliers.remove(&task_id);
         });
     }
@@ -173,26 +180,30 @@ mod runtime {
     }
 
     pub(super) fn drain() -> usize {
-        let ready_ids: Vec<u64> = TASK_QUEUE.with(|q| {
+        let Ok(ready_ids) = TASK_QUEUE.try_with(|q| {
             let q = q.borrow();
             let mut ids = Vec::new();
             while let Ok(id) = q.rx.try_recv() {
                 ids.push(id);
             }
             ids
-        });
+        }) else {
+            return 0;
+        };
 
         if ready_ids.is_empty() {
             return 0;
         }
 
-        let appliers: Vec<Box<dyn FnOnce()>> = TASK_QUEUE.with(|q| {
+        let Ok(appliers) = TASK_QUEUE.try_with(|q| {
             let mut q = q.borrow_mut();
             ready_ids
                 .into_iter()
                 .filter_map(|id| q.appliers.remove(&id))
-                .collect()
-        });
+                .collect::<Vec<Box<dyn FnOnce()>>>()
+        }) else {
+            return 0;
+        };
 
         let count = appliers.len();
         if count > 0 {

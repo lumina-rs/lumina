@@ -95,7 +95,7 @@ struct OwnerScope {
 
 impl Drop for OwnerScope {
     fn drop(&mut self) {
-        CURRENT_OWNER.with(|slot| {
+        let _ = CURRENT_OWNER.try_with(|slot| {
             *slot.borrow_mut() = self.prev.take();
         });
     }
@@ -103,25 +103,36 @@ impl Drop for OwnerScope {
 
 /// Runs `f` with `owner` installed as the current ownership scope, restoring
 /// the previous scope on return or unwind.
+///
+/// Falls back to running `f` directly without an active owner if thread-local
+/// storage is already tearing down (for example when an `Owner` or `Effect`
+/// held inside another `thread_local!` drops at thread exit).
 pub(super) fn run_with_owner<R>(owner: Option<Rc<OwnerNode>>, f: impl FnOnce() -> R) -> R {
-    let prev = CURRENT_OWNER.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), owner));
-    let _guard = OwnerScope { prev };
-    f()
+    let installed = CURRENT_OWNER.try_with(|slot| std::mem::replace(&mut *slot.borrow_mut(), owner));
+    match installed {
+        Ok(prev) => {
+            let _guard = OwnerScope { prev };
+            f()
+        }
+        Err(_) => f(),
+    }
 }
 
 /// Attaches a disposable resource (such as a child `Effect`) to the currently
 /// active owner, if one exists and is not yet disposed. Returns `true` if
 /// attached to an active parent.
 pub(super) fn attach_disposable(disposable: Box<dyn Disposable>) -> bool {
-    CURRENT_OWNER.with(|slot| {
-        if let Some(parent) = slot.borrow().as_ref()
-            && !parent.is_disposed()
-        {
-            parent.disposables.borrow_mut().push(disposable);
-            return true;
-        }
-        false
-    })
+    CURRENT_OWNER
+        .try_with(|slot| {
+            if let Some(parent) = slot.borrow().as_ref()
+                && !parent.is_disposed()
+            {
+                parent.disposables.borrow_mut().push(disposable);
+                return true;
+            }
+            false
+        })
+        .unwrap_or(false)
 }
 
 /// RAII handle to a reactive ownership scope created by [`create_root`].
@@ -236,7 +247,9 @@ pub fn on_cleanup<F>(f: F)
 where
     F: FnOnce() + 'static,
 {
-    let registered = CURRENT_OWNER.with(|slot| {
+    // Skip registration and avoid tripping the debug assert if thread-local
+    // storage is already tearing down inside a TLS destructor.
+    if let Ok(registered) = CURRENT_OWNER.try_with(|slot| {
         if let Some(owner) = slot.borrow().as_ref()
             && !owner.is_disposed()
         {
@@ -244,9 +257,10 @@ where
             return true;
         }
         false
-    });
-    debug_assert!(
-        registered,
-        "on_cleanup() called outside any reactive owner (Effect, Computed, or create_root)"
-    );
+    }) {
+        debug_assert!(
+            registered,
+            "on_cleanup() called outside any reactive owner (Effect, Computed, or create_root)"
+        );
+    }
 }

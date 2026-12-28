@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Prevented TLS destruction-order abort when reactive handles drop at thread exit (`src/api/state/{owner,node,resource}.rs`, `src/engine/activity.rs`):** switched reactive ownership, dependency-tracking, flush-queue, async-resource cancellation, and dirty-flag `thread_local!` accesses in `Drop` / teardown paths from `.with(...)` to `.try_with(...)` so `Owner`, `Effect`, `Computed`, and `Resource` handles dropped during thread-local destruction (including cleanups that write signals) execute safely without panicking with `AccessError` and aborting the process.
+
 ## [0.4.0] - 2026-12-28
 
 ### Breaking

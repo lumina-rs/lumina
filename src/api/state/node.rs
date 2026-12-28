@@ -116,7 +116,7 @@ thread_local! {
 /// active. The recorded version must be the node's *settled* version, so
 /// derived nodes resolve before calling this.
 pub(super) fn track_read(node: Rc<dyn ReactiveNode>) {
-    ACTIVE_SOURCES.with(|active| {
+    let _ = ACTIVE_SOURCES.try_with(|active| {
         if let Some(sources) = active.borrow_mut().as_mut() {
             let already = sources.iter().any(|e| Rc::ptr_eq(&e.node, &node));
             if !already {
@@ -132,18 +132,33 @@ pub(super) fn track_read(node: Rc<dyn ReactiveNode>) {
 /// tracking for unrelated code.
 struct TrackingScope {
     prev: Option<Vec<SourceEdge>>,
+    installed: bool,
 }
 
 impl TrackingScope {
     fn push() -> Self {
-        let prev = ACTIVE_SOURCES.with(|a| a.borrow_mut().replace(Vec::new()));
-        Self { prev }
+        match ACTIVE_SOURCES.try_with(|a| a.borrow_mut().replace(Vec::new())) {
+            Ok(prev) => Self {
+                prev,
+                installed: true,
+            },
+            Err(_) => Self {
+                prev: None,
+                installed: false,
+            },
+        }
     }
 
     /// Ends the scope normally, returning the sources it recorded.
     fn pop(mut self) -> Vec<SourceEdge> {
-        let sources =
-            ACTIVE_SOURCES.with(|a| std::mem::replace(&mut *a.borrow_mut(), self.prev.take()));
+        let sources = if self.installed {
+            ACTIVE_SOURCES
+                .try_with(|a| std::mem::replace(&mut *a.borrow_mut(), self.prev.take()))
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         // Drop would restore `prev` a second time (it is now None, which
         // would wipe the scope we just reinstated), so skip it.
         std::mem::forget(self);
@@ -153,9 +168,11 @@ impl TrackingScope {
 
 impl Drop for TrackingScope {
     fn drop(&mut self) {
-        ACTIVE_SOURCES.with(|a| {
-            *a.borrow_mut() = self.prev.take();
-        });
+        if self.installed {
+            let _ = ACTIVE_SOURCES.try_with(|a| {
+                *a.borrow_mut() = self.prev.take();
+            });
+        }
     }
 }
 
@@ -180,15 +197,19 @@ pub(super) fn run_untracked<R>(f: impl FnOnce() -> R) -> R {
 
     impl Drop for UntrackScope {
         fn drop(&mut self) {
-            ACTIVE_SOURCES.with(|a| {
+            let _ = ACTIVE_SOURCES.try_with(|a| {
                 *a.borrow_mut() = self.prev.take();
             });
         }
     }
 
-    let prev = ACTIVE_SOURCES.with(|a| a.borrow_mut().take());
-    let _guard = UntrackScope { prev };
-    f()
+    match ACTIVE_SOURCES.try_with(|a| a.borrow_mut().take()) {
+        Ok(prev) => {
+            let _guard = UntrackScope { prev };
+            f()
+        }
+        Err(_) => f(),
+    }
 }
 
 /// Reconciles a node's observer back-edges after a run: newly-read sources
@@ -264,7 +285,7 @@ pub(super) fn resolve_stale_sources(sources: &RefCell<Vec<SourceEdge>>) {
 /// observer list it is already iterating.
 pub(super) fn mark_dirty(node: Rc<dyn ReactiveNode>) {
     #[cfg(test)]
-    MARK_VISITS.with(|c| c.set(c.get() + 1));
+    let _ = MARK_VISITS.try_with(|c| c.set(c.get() + 1));
 
     match node.state() {
         NodeState::Clean => {
@@ -288,7 +309,7 @@ pub(super) fn mark_dirty(node: Rc<dyn ReactiveNode>) {
 /// changed. Stops at nodes that already carry a mark.
 pub(super) fn mark_check(node: Rc<dyn ReactiveNode>) {
     #[cfg(test)]
-    MARK_VISITS.with(|c| c.set(c.get() + 1));
+    let _ = MARK_VISITS.try_with(|c| c.set(c.get() + 1));
 
     if node.state() == NodeState::Clean {
         node.set_state(NodeState::Check);
@@ -300,7 +321,7 @@ pub(super) fn mark_check(node: Rc<dyn ReactiveNode>) {
 /// Appends an effect to the flush queue. Called only from
 /// [`ReactiveNode::enqueue_if_effect`] implementations.
 pub(super) fn enqueue_effect(effect: Weak<dyn ReactiveNode>) {
-    FLUSH_QUEUE.with(|q| q.borrow_mut().push(effect));
+    let _ = FLUSH_QUEUE.try_with(|q| q.borrow_mut().push(effect));
 }
 
 /// Backstop for divergent effect cascades: the most waves one `flush()`
@@ -327,24 +348,29 @@ const MAX_FLUSH_WAVES: usize = 100;
 /// them. The counter is local to one `flush()` call — separate
 /// transactions each get a fresh budget.
 pub(super) fn flush() {
-    if FLUSHING.with(Cell::get) {
+    if FLUSHING.try_with(Cell::get).unwrap_or(true) {
         return;
     }
-    FLUSHING.with(|f| f.set(true));
+    if FLUSHING.try_with(|f| f.set(true)).is_err() {
+        return;
+    }
 
     // Clears the flag even if an effect callback panics (tests only), so
     // one bad callback cannot permanently disable flushing on this thread.
     struct FlushGuard;
     impl Drop for FlushGuard {
         fn drop(&mut self) {
-            FLUSHING.with(|f| f.set(false));
+            let _ = FLUSHING.try_with(|f| f.set(false));
         }
     }
     let _guard = FlushGuard;
 
     let mut waves = 0;
     loop {
-        if FLUSH_QUEUE.with(|q| q.borrow().is_empty()) {
+        if FLUSH_QUEUE
+            .try_with(|q| q.borrow().is_empty())
+            .unwrap_or(true)
+        {
             break;
         }
         waves += 1;
@@ -357,7 +383,9 @@ pub(super) fn flush() {
         if waves > MAX_FLUSH_WAVES {
             break;
         }
-        let wave = FLUSH_QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        let Ok(wave) = FLUSH_QUEUE.try_with(|q| std::mem::take(&mut *q.borrow_mut())) else {
+            break;
+        };
         for weak in wave {
             // Effects dropped after being queued simply skip.
             if let Some(node) = weak.upgrade() {
@@ -370,7 +398,7 @@ pub(super) fn flush() {
 /// Flushes unless a batch is open (the outermost batch exit flushes) —
 /// every unbatched write is its own transaction.
 pub(super) fn maybe_flush() {
-    let batching = BATCH_DEPTH.with(Cell::get) > 0;
+    let batching = BATCH_DEPTH.try_with(Cell::get).unwrap_or(0) > 0;
     if !batching {
         flush();
     }
@@ -380,18 +408,20 @@ pub(super) fn maybe_flush() {
 /// lives. Dropping it lowers the depth and does nothing else, so a batch
 /// whose closure panics closes on the unwind without running an effect, and
 /// does not leave every later write on this thread deferred.
-pub(super) struct BatchScope(());
+pub(super) struct BatchScope(bool);
 
 impl BatchScope {
     pub(super) fn enter() -> Self {
-        BATCH_DEPTH.with(|d| d.set(d.get() + 1));
-        Self(())
+        let installed = BATCH_DEPTH.try_with(|d| d.set(d.get() + 1)).is_ok();
+        Self(installed)
     }
 }
 
 impl Drop for BatchScope {
     fn drop(&mut self) {
-        BATCH_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        if self.0 {
+            let _ = BATCH_DEPTH.try_with(|d| d.set(d.get().saturating_sub(1)));
+        }
     }
 }
 

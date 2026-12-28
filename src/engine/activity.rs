@@ -51,12 +51,12 @@ use std::cell::Cell;
 /// provides a zero-cost communication channel between the signal system and the
 /// frame scheduler without requiring any coupling.
 pub(crate) fn mark_signals_dirty() {
-    SIGNALS_DIRTY.with(|d| d.set(true));
+    let _ = SIGNALS_DIRTY.try_with(|d| d.set(true));
 }
 
 /// Returns and clears the signals-dirty flag.
 pub(crate) fn take_signals_dirty() -> bool {
-    SIGNALS_DIRTY.with(|d| d.replace(false))
+    SIGNALS_DIRTY.try_with(|d| d.replace(false)).unwrap_or(false)
 }
 
 thread_local! {

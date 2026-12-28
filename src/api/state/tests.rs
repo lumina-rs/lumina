@@ -2613,3 +2613,106 @@ fn resource_created_inside_parent_effect_cancels_when_parent_reruns() {
     assert_eq!(drain_async_tasks(), 1);
     assert_eq!(captured.borrow()[1].state(), ResourceState::Ready(200));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reactive_handles_in_thread_local_drop_cleanly_at_thread_exit() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct HeldHandles {
+        _owner: Owner,
+        _effect: Effect,
+        _computed: Computed<i32>,
+        _resource: Resource<i32, String>,
+    }
+
+    // Because `HOLDER` is touched *before* any reactive primitive on the spawned
+    // thread, Rust registers its TLS destructor first and runs it *last* (LIFO)
+    // — after `CURRENT_OWNER`, `ACTIVE_SOURCES`, `FLUSH_QUEUE`, `TASK_QUEUE`,
+    // and `SIGNALS_DIRTY` have already been destroyed. Dropping live handles
+    // with `on_cleanup` callbacks that write signals must not panic with TLS
+    // `AccessError` (which would abort the process).
+    thread_local! {
+        static HOLDER: RefCell<Option<HeldHandles>> = const { RefCell::new(None) };
+    }
+
+    let cleanup_runs = Arc::new(AtomicUsize::new(0));
+    let cleanup_runs_thread = Arc::clone(&cleanup_runs);
+
+    let handle = std::thread::spawn(move || {
+        // Touch `HOLDER` first so its TLS destructor runs after reactive TLS keys.
+        HOLDER.with(|slot| {
+            assert!(slot.borrow().is_none());
+        });
+
+        set_task_spawner(Some(Rc::new(|_abandoned| {})));
+        let sig = Signal::new(1_i32);
+
+        let computed = Computed::new({
+            let sig = sig.clone();
+            let runs = Arc::clone(&cleanup_runs_thread);
+            move || {
+                let s = sig.clone();
+                let r = Arc::clone(&runs);
+                on_cleanup(move || {
+                    r.fetch_add(1, Ordering::SeqCst);
+                    s.set(99);
+                });
+                sig.get() * 2
+            }
+        });
+        assert_eq!(computed.get(), 2);
+
+        let ((), owner) = create_root({
+            let sig = sig.clone();
+            let runs = Arc::clone(&cleanup_runs_thread);
+            move || {
+                let s = sig.clone();
+                let r = Arc::clone(&runs);
+                on_cleanup(move || {
+                    r.fetch_add(1, Ordering::SeqCst);
+                    s.set(100);
+                });
+            }
+        });
+
+        let effect = Effect::new({
+            let sig = sig.clone();
+            let runs = Arc::clone(&cleanup_runs_thread);
+            move || {
+                let _ = sig.get();
+                let r = Arc::clone(&runs);
+                on_cleanup(move || {
+                    r.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let resource = Resource::new(
+            {
+                let sig = sig.clone();
+                move || sig.get()
+            },
+            |n| async move { Ok::<i32, String>(n) },
+        );
+
+        HOLDER.with(|slot| {
+            *slot.borrow_mut() = Some(HeldHandles {
+                _owner: owner,
+                _effect: effect,
+                _computed: computed,
+                _resource: resource,
+            });
+        });
+    });
+
+    handle
+        .join()
+        .expect("thread holding reactive handles in TLS must exit cleanly");
+    assert_eq!(
+        cleanup_runs.load(Ordering::SeqCst),
+        3,
+        "all registered on_cleanup callbacks must still execute during TLS drop"
+    );
+}
