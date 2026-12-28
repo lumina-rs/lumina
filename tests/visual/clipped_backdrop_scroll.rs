@@ -178,12 +178,7 @@ pub(crate) fn check_scroll_clipped_and_nested(harness: &mut CompositorTestHarnes
         let key = "masked_scroll".to_string();
         let clip = [100.0, 70.0, 200.0, 100.0];
         let mask_bounds = [120.0, 90.0, 160.0, 120.0];
-        let mask = AlphaMaskRegion {
-            shape: Shape::RoundedRect,
-            bounds: mask_bounds,
-            corner_radii: [20.0; 4],
-            feather: 0.0,
-        };
+        let mask = AlphaMaskRegion::new(Shape::RoundedRect, mask_bounds, [20.0; 4], 0.0);
         let card_glass = glass(Rounded {
             x: mask_bounds[0],
             y: mask_bounds[1],

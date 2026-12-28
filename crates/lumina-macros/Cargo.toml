@@ -6,7 +6,7 @@ description = "Procedural macros for Lumina (derive(Store) fine-grained reactive
 license = "MIT OR Apache-2.0"
 homepage = "https://lumina-rs.org"
 repository = "https://github.com/lumina-rs/lumina"
-rust-version = "1.94"
+rust-version = "1.96"
 
 [lib]
 proc-macro = true

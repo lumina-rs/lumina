@@ -151,4 +151,4 @@ pub use undo::{DEFAULT_GROUP_TIMEOUT_MS, DEFAULT_MAX_HISTORY, UndoManager};
 pub use sdf_atlas::{SdfAtlas, SdfAtlasError, SdfCacheKey, SdfGlyphLocation, SdfGlyphMetrics};
 
 #[cfg(feature = "text-sdf")]
-pub use sdf_generator::{GeneratedSdfGlyph, SdfGenerator, SdfGeneratorConfig};
+pub use sdf_generator::{GeneratedSdfGlyph, GlyphPlaneBounds, SdfGenerator, SdfGeneratorConfig};

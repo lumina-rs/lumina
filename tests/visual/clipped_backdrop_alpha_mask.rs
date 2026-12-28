@@ -53,12 +53,8 @@ fn masked_filtered_group(
 /// the mask the panel is gone and the checkerboard bare, inside it the
 /// frost is the unmasked panel's.
 pub(crate) fn check_alpha_mask(harness: &mut CompositorTestHarness, bare: &Frame) {
-    let mask_region = AlphaMaskRegion {
-        shape: Shape::RoundedRect,
-        bounds: MASK.bounds(),
-        corner_radii: [MASK.radius; 4],
-        feather: 0.0,
-    };
+    let mask_region =
+        AlphaMaskRegion::new(Shape::RoundedRect, MASK.bounds(), [MASK.radius; 4], 0.0);
     let masked = render(
         harness,
         &[
@@ -164,12 +160,8 @@ pub(crate) fn check_alpha_mask(harness: &mut CompositorTestHarness, bare: &Frame
     );
 
     // TextureMask path (feathered mask): verify lazy mask write + mid-set flush.
-    let feathered_mask = AlphaMaskRegion {
-        shape: Shape::RoundedRect,
-        bounds: MASK.bounds(),
-        corner_radii: [MASK.radius; 4],
-        feather: 2.0,
-    };
+    let feathered_mask =
+        AlphaMaskRegion::new(Shape::RoundedRect, MASK.bounds(), [MASK.radius; 4], 2.0);
     let feathered_scrim_glass = render(
         harness,
         &[

@@ -48,12 +48,7 @@ fn stencil_group(
 ) -> ClippedQuadGroup {
     let mut g = ClippedQuadGroup::default();
     g.clip_rect = Some(bounds);
-    g.clip_shapes = vec![ClipRegion {
-        shape: clip_shape,
-        bounds,
-        corner_radii,
-        depth: 1,
-    }];
+    g.clip_shapes = vec![ClipRegion::new(clip_shape, bounds, corner_radii, 1)];
     g.quads = quads;
     g
 }

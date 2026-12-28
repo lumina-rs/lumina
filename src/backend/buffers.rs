@@ -933,6 +933,7 @@ impl QuadVertex {
 /// whose appearance lives in a deduplicated [`InstanceStyle`] row.
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
+#[non_exhaustive]
 pub struct QuadInstance {
     // === Geometry (3D-ready) ===
     /// Position [x, y, z] in logical pixels. Z controls depth ordering.

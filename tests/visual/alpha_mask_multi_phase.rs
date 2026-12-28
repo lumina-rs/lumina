@@ -44,18 +44,18 @@ fn alpha_mask_main_and_overlay_dont_clobber_each_other() {
     let mut harness = pollster::block_on(CompositorTestHarness::new(W, H))
         .expect("Failed to create test harness");
 
-    let main_mask = AlphaMaskRegion {
-        shape: Shape::RoundedRect,
-        bounds: [50.0, 50.0, 100.0, 100.0], // large center region
-        corner_radii: [0.0; 4],
-        feather: 1.0,
-    };
-    let overlay_mask = AlphaMaskRegion {
-        shape: Shape::RoundedRect,
-        bounds: [10.0, 10.0, 30.0, 30.0], // small corner region
-        corner_radii: [0.0; 4],
-        feather: 1.0,
-    };
+    let main_mask = AlphaMaskRegion::new(
+        Shape::RoundedRect,
+        [50.0, 50.0, 100.0, 100.0], // large center region
+        [0.0; 4],
+        1.0,
+    );
+    let overlay_mask = AlphaMaskRegion::new(
+        Shape::RoundedRect,
+        [10.0, 10.0, 30.0, 30.0], // small corner region
+        [0.0; 4],
+        1.0,
+    );
 
     let mut main_group = ClippedQuadGroup::default();
     main_group.alpha_mask = Some(main_mask);

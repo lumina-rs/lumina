@@ -22,12 +22,7 @@ fn plain_group(x: f32, y: f32, w: f32, h: f32, color: Color) -> ClippedQuadGroup
 fn stencil_group(bounds: [f32; 4], corner_radii: [f32; 4], quads: Vec<Quad>) -> ClippedQuadGroup {
     let mut g = ClippedQuadGroup::default();
     g.clip_rect = Some(bounds);
-    g.clip_shapes = vec![ClipRegion {
-        shape: Shape::RoundedRect,
-        bounds,
-        corner_radii,
-        depth: 1,
-    }];
+    g.clip_shapes = vec![ClipRegion::new(Shape::RoundedRect, bounds, corner_radii, 1)];
     g.quads = quads;
     g
 }
@@ -199,12 +194,7 @@ fn empty_stencil_group_keeps_later_clip_shapes_aligned() {
 
     let clipped_to = |bounds: [f32; 4], quads: Vec<Quad>| {
         let mut g = ClippedQuadGroup::default();
-        g.clip_shapes = vec![ClipRegion {
-            shape: Shape::RoundedRect,
-            bounds,
-            corner_radii: [0.0; 4],
-            depth: 1,
-        }];
+        g.clip_shapes = vec![ClipRegion::new(Shape::RoundedRect, bounds, [0.0; 4], 1)];
         g.quads = quads;
         g
     };

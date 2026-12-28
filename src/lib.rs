@@ -434,8 +434,8 @@ pub use text::{
 pub use backend::buffers::SdfTextInstance;
 #[cfg(feature = "text-sdf")]
 pub use text::{
-    GeneratedSdfGlyph, SdfAtlas, SdfCacheKey, SdfGenerator, SdfGeneratorConfig, SdfGlyphLocation,
-    SdfGlyphMetrics,
+    GeneratedSdfGlyph, GlyphPlaneBounds, SdfAtlas, SdfCacheKey, SdfGenerator, SdfGeneratorConfig,
+    SdfGlyphLocation, SdfGlyphMetrics,
 };
 
 // Platform integration re-exports (Linux DRM/KMS only)

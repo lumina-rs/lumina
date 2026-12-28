@@ -20,6 +20,7 @@ use crate::api::{Color, FilterChain, Quad, Shape, ViewId};
 /// Contains all the information needed to render a clip mask to the stencil buffer:
 /// the shape primitive, its position/size in logical pixels, and corner radii.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ClipRegion {
     /// The shape to clip to.
     pub shape: Shape,
@@ -31,12 +32,31 @@ pub struct ClipRegion {
     pub depth: u8,
 }
 
+impl ClipRegion {
+    /// Creates a new stencil [`ClipRegion`].
+    pub const fn new(shape: Shape, bounds: [f32; 4], corner_radii: [f32; 4], depth: u8) -> Self {
+        Self {
+            shape,
+            bounds,
+            corner_radii,
+            depth,
+        }
+    }
+
+    /// Mutates this clip region in place and returns it.
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+}
+
 /// Configuration for an alpha mask region.
 ///
 /// Contains the information needed to render an SDF shape to an R8 mask texture
 /// and composite children through it. Unlike [`ClipRegion`] (binary stencil),
 /// alpha masks produce smooth falloff at the mask boundary.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct AlphaMaskRegion {
     /// The shape to mask to.
     pub shape: Shape,
@@ -48,9 +68,28 @@ pub struct AlphaMaskRegion {
     pub feather: f32,
 }
 
+impl AlphaMaskRegion {
+    /// Creates a new [`AlphaMaskRegion`].
+    pub const fn new(shape: Shape, bounds: [f32; 4], corner_radii: [f32; 4], feather: f32) -> Self {
+        Self {
+            shape,
+            bounds,
+            corner_radii,
+            feather,
+        }
+    }
+
+    /// Mutates this alpha mask region in place and returns it.
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+}
+
 /// Inherited clip state from ancestors *outside* a [`FilterRegion`]
 /// ("filter first, ancestor clip second").
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub enum FilterAncestorClip {
     /// Inherit the composite-time clip from the filtered group's own
     /// `clip_rect` and `alpha_mask` (default for direct [`FilterRegion::new`]

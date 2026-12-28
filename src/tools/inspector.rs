@@ -101,7 +101,7 @@ pub struct InspectorData {
     pub margin: [f32; 4],
     /// Number of direct children
     pub children_count: usize,
-    /// Hierarchical path to this node (e.g., "Root > child[0] > Button")
+    /// Hierarchical path to this node (e.g., `"Root > child[0] > Button"`)
     pub path: Option<String>,
 
     // === Appearance ===
@@ -905,7 +905,7 @@ impl Inspector {
 
     /// Generates debug overlay quads for rendering (legacy API, quads only).
     ///
-    /// Prefer [`render_overlay`] for the complete inspector experience.
+    /// Prefer [`Self::render_overlay`] for the complete inspector experience.
     pub fn render(&self, view_tree: &ViewTree) -> Vec<Quad> {
         self.render_highlights(view_tree).0
     }

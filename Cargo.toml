@@ -260,7 +260,7 @@ async-channel = "2.5"
 # bindings. objc2-foundation is already wgpu's Metal dependency; objc2-app-kit
 # is the clipboard's and the tray's.
 [target.'cfg(target_os = "macos")'.dependencies]
-lumina-macos-shell = { version = "0.1", path = "crates/lumina-macos-shell" }
+lumina-macos-shell = { version = "0.2", path = "crates/lumina-macos-shell" }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSColor", "NSColorSpace", "NSWorkspace", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 
@@ -364,7 +364,7 @@ raster-images-extra = [
 
 # Accessibility support (AccessKit on desktop, ARIA on web)
 # Disabled for embedded builds where screen readers aren't available
-a11y = ["accesskit", "accesskit_winit"]
+a11y = ["dep:accesskit", "dep:accesskit_winit"]
 
 # Text rendering via Parley + HarfRust + Fontique
 # Disabled only for embedded-minimal builds with pre-rendered text assets
@@ -418,10 +418,10 @@ gles = ["wgpu/gles"]
 
 # DRM/KMS direct rendering - for kiosk, embedded, and compositor use cases
 # Includes evdev input handling. No C library dependencies.
-platform-drm = ["drm", "drm-fourcc", "evdev", "nix"]
+platform-drm = ["dep:drm", "dep:drm-fourcc", "dep:evdev", "dep:nix"]
 # GBM buffer support for zero-copy GPU rendering on DRM/KMS
 # Requires libgbm system library (part of Mesa)
-platform-gbm = ["platform-drm", "gbm"]
+platform-gbm = ["platform-drm", "dep:gbm"]
 # Session handling for the DRM route through logind (D-Bus): devices come from
 # TakeDevice instead of the video/input groups, and VT switches arrive as
 # pause/resume. Without it the route owns the console it started on.
@@ -433,10 +433,10 @@ platform-full = ["platform-gbm", "platform-logind"]
 
 # System clipboard (text and images) on its own — an embedded/kiosk build with
 # a text field can paste without dragging in tray icons, menus, and dialogs
-clipboard = ["arboard"]
+clipboard = ["dep:arboard"]
 # Desktop integration features (file dialogs, system tray, clipboard)
 # Not available on wasm32
-desktop = ["rfd", "tray-icon", "clipboard"]
+desktop = ["dep:rfd", "dep:tray-icon", "clipboard"]
 
 # === Text Rendering ===
 

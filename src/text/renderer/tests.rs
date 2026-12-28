@@ -826,7 +826,6 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
     let scale_y = 1.5;
     let transform = TextTransform::italic(-0.25).with_scale(1.0, scale_y);
     let line = buffer.layout.lines().next().expect("one line");
-    let line_baseline = line.metrics().baseline;
 
     let origin = snap_origin(position, 1.0).position;
     let PositionedLayoutItem::GlyphRun(gr) = line.items().next().expect("one run") else {
@@ -880,6 +879,7 @@ fn a_skew_pivots_every_glyph_on_the_baseline() {
 
     #[cfg(feature = "text-sdf")]
     {
+        let line_baseline = line.metrics().baseline;
         let mut sdf_atlas = SdfAtlas::new(ctx.device(), 512, 1024);
         let generator = SdfGenerator::new();
         let target_size = 48.0;

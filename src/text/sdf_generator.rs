@@ -127,6 +127,63 @@ impl SdfGeneratorConfig {
     }
 }
 
+/// Glyph plane bounds in em units relative to the typographic origin (pen
+/// position on the baseline, Y-up).
+///
+/// To position a glyph quad at render time in Y-down screen coordinates:
+/// ```ignore
+/// let x = pen_x + plane_bounds.left * font_size;
+/// let y = baseline_y - plane_bounds.top * font_size;
+/// let w = plane_bounds.width() * font_size;
+/// let h = plane_bounds.height() * font_size;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GlyphPlaneBounds {
+    /// Left edge in em units from the pen origin.
+    pub left: f32,
+    /// Bottom edge in em units from the baseline (Y-up; descenders are negative).
+    pub bottom: f32,
+    /// Right edge in em units from the pen origin.
+    pub right: f32,
+    /// Top edge in em units from the baseline (Y-up).
+    pub top: f32,
+}
+
+impl GlyphPlaneBounds {
+    /// Creates glyph plane bounds in em units.
+    #[inline]
+    pub const fn new(left: f32, bottom: f32, right: f32, top: f32) -> Self {
+        Self {
+            left,
+            bottom,
+            right,
+            top,
+        }
+    }
+
+    /// Width in em units (`right - left`).
+    #[inline]
+    pub const fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    /// Height in em units (`top - bottom`).
+    #[inline]
+    pub const fn height(&self) -> f32 {
+        self.top - self.bottom
+    }
+
+    #[inline]
+    pub(crate) const fn from_fontdf(bounds: PlaneBounds) -> Self {
+        Self {
+            left: bounds.left,
+            bottom: bounds.bottom,
+            right: bounds.right,
+            top: bounds.top,
+        }
+    }
+}
+
 /// Result of generating an SDF glyph.
 #[non_exhaustive]
 pub struct GeneratedSdfGlyph {
@@ -145,7 +202,7 @@ pub struct GeneratedSdfGlyph {
     /// let w = plane_bounds.width() * font_size;
     /// let h = plane_bounds.height() * font_size;
     /// ```
-    pub plane_bounds: PlaneBounds,
+    pub plane_bounds: GlyphPlaneBounds,
 }
 
 /// SDF glyph generator.
@@ -281,7 +338,7 @@ impl SdfGenerator {
             data: result.bitmap.into_data(),
             width,
             height,
-            plane_bounds: result.plane_bounds,
+            plane_bounds: GlyphPlaneBounds::from_fontdf(result.plane_bounds),
         })
     }
 
@@ -808,7 +865,7 @@ mod tests {
             data: vec![0, 1, 2, 3],
             width: 32,
             height: 48,
-            plane_bounds: fontdf::PlaneBounds::new(0.1, 0.2, 0.9, 0.8),
+            plane_bounds: GlyphPlaneBounds::new(0.1, 0.2, 0.9, 0.8),
         };
 
         assert_eq!(glyph.data.len(), 4);
@@ -818,7 +875,7 @@ mod tests {
 
     #[test]
     fn generated_sdf_glyph_plane_bounds() {
-        let bounds = fontdf::PlaneBounds::new(0.1, 0.2, 0.9, 0.8);
+        let bounds = GlyphPlaneBounds::new(0.1, 0.2, 0.9, 0.8);
         let glyph = GeneratedSdfGlyph {
             data: Vec::new(),
             width: 48,

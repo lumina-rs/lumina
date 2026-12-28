@@ -1322,12 +1322,12 @@ fn multi_group_filter_layer_preserves_inner_clips_and_text_over_cards() {
                 .color(Color::rgb(40, 240, 60)),
         ]);
         g1.clip_rect = Some(card1_box);
-        g1.alpha_mask = Some(AlphaMaskRegion {
-            shape: Shape::RoundedRect,
-            bounds: card1_box,
-            corner_radii: [8.0; 4],
-            feather: 0.0,
-        });
+        g1.alpha_mask = Some(AlphaMaskRegion::new(
+            Shape::RoundedRect,
+            card1_box,
+            [8.0; 4],
+            0.0,
+        ));
         g1.filter = Some(region.clone());
 
         // Group 2: second inner rectangular-clipped dark green card.

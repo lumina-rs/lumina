@@ -728,7 +728,7 @@ impl Compositor {
     ///
     /// Call this when render targets are resized or recreated to avoid
     /// holding references to stale texture views.
-    pub fn clear_bind_group_caches(&mut self) {
+    pub(crate) fn clear_bind_group_caches(&mut self) {
         if let Some(ref mut resources) = self.resources {
             // Kawase and DualFilter no longer hold pointer-keyed bind-group
             // caches — their isolated encode paths build fresh bind groups per

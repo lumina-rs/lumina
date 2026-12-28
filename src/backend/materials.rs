@@ -88,7 +88,7 @@ pub struct QuadMaterial {
     // only has 4-byte alignment in Rust, causing size mismatches.
     /// Per-edge border thicknesses `[top, right, bottom, left]` in logical
     /// pixels. Zero on an edge = no border on that edge.
-    pub border_widths: [f32; 4],
+    pub(crate) border_widths: [f32; 4],
     /// Gradient painted into the border annulus, as an index into
     /// [`GradientBuffer`](crate::GradientBuffer). 0 = flat border colours only.
     ///
@@ -97,27 +97,27 @@ pub struct QuadMaterial {
     /// *over* the edge border colours just as the fill gradient composites
     /// over the background — an opaque gradient replaces the colour, a
     /// translucent one tints it.
-    pub border_gradient_id: u32,
+    pub(crate) border_gradient_id: u32,
     /// Padding for GPU alignment (completes the 16-byte row).
-    pub _pad0: [u32; 3],
+    pub(crate) _pad0: [u32; 3],
     /// Top border color [r, g, b, a].
-    pub border_color_top: [f32; 4],
+    pub(crate) border_color_top: [f32; 4],
     /// Right border color [r, g, b, a].
-    pub border_color_right: [f32; 4],
+    pub(crate) border_color_right: [f32; 4],
     /// Bottom border color [r, g, b, a].
-    pub border_color_bottom: [f32; 4],
+    pub(crate) border_color_bottom: [f32; 4],
     /// Left border color [r, g, b, a].
-    pub border_color_left: [f32; 4],
+    pub(crate) border_color_left: [f32; 4],
 
     // === Shadows (zero count = disabled) ===
     /// Index of this material's first `ShadowInstance` in the shadow buffer.
     /// Only meaningful when `shadow_count > 0`.
-    pub shadow_offset: u32,
+    pub(crate) shadow_offset: u32,
     /// Number of stacked shadows (0 = none). Outer + inset shadows are stored
     /// contiguously in list order starting at `shadow_offset`.
-    pub shadow_count: u32,
+    pub(crate) shadow_count: u32,
     /// Padding for GPU alignment (completes the 16-byte row).
-    pub _pad1: [u32; 2],
+    pub(crate) _pad1: [u32; 2],
 
     // === Caustic Shadows (backdrop-tinted shadows) ===
     /// Shadow rendering mode: 0 = solid color (default), 1 = caustic.
@@ -126,30 +126,30 @@ pub struct QuadMaterial {
     /// light passing through picks up the backdrop's color and focuses it
     /// under the shape. Applies to all outer shadows of this material.
     /// See [`ShadowMode`].
-    pub shadow_mode: u32,
+    pub(crate) shadow_mode: u32,
     /// Caustic saturation boost (1.0 = neutral, 1.2 = vibrant).
     /// Only read when `shadow_mode == 1`.
-    pub shadow_saturation_boost: f32,
+    pub(crate) shadow_saturation_boost: f32,
     /// Caustic brightness boost (0.0 = neutral, 0.1 = slight brightening).
     /// Only read when `shadow_mode == 1`.
-    pub shadow_brightness_boost: f32,
+    pub(crate) shadow_brightness_boost: f32,
     /// Padding for GPU alignment (completes the 16-byte row).
-    pub _pad_shadow_mode: f32,
+    pub(crate) _pad_shadow_mode: f32,
 
     // === Gradient (zero alpha on both colors = disabled) ===
     /// Simple gradient start color [r, g, b, a].
     ///
     /// Used when `gradient_id == 0`. For multi-stop gradients, use `gradient_id`
     /// to reference a [`GradientBuffer`](crate::GradientBuffer) entry instead.
-    pub gradient_start: [f32; 4],
+    pub(crate) gradient_start: [f32; 4],
     /// Simple gradient end color [r, g, b, a].
     ///
     /// Used when `gradient_id == 0`.
-    pub gradient_end: [f32; 4],
+    pub(crate) gradient_end: [f32; 4],
     /// Simple gradient angle in radians. 0 = left-to-right, PI/2 = top-to-bottom.
     ///
     /// Used when `gradient_id == 0`.
-    pub gradient_angle: f32,
+    pub(crate) gradient_angle: f32,
     /// Advanced gradient ID into [`GradientBuffer`](crate::GradientBuffer).
     ///
     /// When non-zero, the shader uses the referenced gradient definition instead
@@ -160,117 +160,117 @@ pub struct QuadMaterial {
     /// - Tile modes (repeat, mirror)
     ///
     /// Set to 0 to use the simple 2-color gradient above.
-    pub gradient_id: u32,
+    pub(crate) gradient_id: u32,
     /// Simple gradient type: `0.0` = linear (default), `1.0` = conic.
     ///
     /// Conic gradients sweep angularly around the element center, interpolating
     /// from `gradient_start` to `gradient_end` over a full rotation. Use
     /// `gradient_angle` to offset the starting position.
-    pub gradient_type: f32,
+    pub(crate) gradient_type: f32,
     /// Padding for GPU alignment.
-    pub _pad3: f32,
+    pub(crate) _pad3: f32,
 
     // === Style Transforms ===
     /// Horizontal and vertical skew factors [x, y].
-    pub skew: [f32; 2],
+    pub(crate) skew: [f32; 2],
     /// SDF distortion strength for wobbly edges.
-    pub distortion: f32,
+    pub(crate) distortion: f32,
     /// Padding for GPU alignment.
-    pub _pad4: f32,
+    pub(crate) _pad4: f32,
 
     // === Texture (texture_id 0 = disabled) ===
     /// Texture array index. 0 = no texture.
-    pub texture_id: u32,
+    pub(crate) texture_id: u32,
     /// Template rendering mode. 0 = normal blend, 1 = use texture alpha as stencil for fill color.
-    pub texture_is_template: u32,
+    pub(crate) texture_is_template: u32,
     /// How the texture maps onto the quad: an
     /// [`ImageFit::material_code`](crate::api::ImageFit::material_code).
     /// 0 stretches the texture over the quad.
-    pub image_fit: u32,
+    pub(crate) image_fit: u32,
     /// 1 when the texture is one of Lumina's own render targets: its texels
     /// are premultiplied, in the encoding the frame renders in (gamma-encoded
     /// bytes on a raw target), and the shader converts them to straight
     /// linear colour. 0 for an image.
-    pub texture_is_render_target: u32,
+    pub(crate) texture_is_render_target: u32,
     /// Texture blend factor. 0 = pure color, 1 = pure texture.
-    pub texture_blend: f32,
+    pub(crate) texture_blend: f32,
     /// Texture tiling scale [x, y].
-    pub texture_scale: [f32; 2],
+    pub(crate) texture_scale: [f32; 2],
     /// Padding for GPU alignment.
-    pub _pad6: f32,
+    pub(crate) _pad6: f32,
 
     // === Backdrop Blur (full config embedded) ===
     /// Whether backdrop blur is enabled. 0 = disabled, 1 = enabled.
-    pub backdrop_blur_enabled: u32,
+    pub(crate) backdrop_blur_enabled: u32,
     /// Blur radius in pixels. Default 24.0.
-    pub backdrop_blur_radius: f32,
+    pub(crate) backdrop_blur_radius: f32,
     /// Vibrancy multiplier. 1.0 = neutral, higher = more saturated.
-    pub backdrop_vibrancy: f32,
+    pub(crate) backdrop_vibrancy: f32,
     /// Brightness offset. 0.0 = neutral, -1.0 = black, +1.0 = 2x. Applied as `color *= 1 + brightness`.
-    pub backdrop_brightness: f32,
+    pub(crate) backdrop_brightness: f32,
     /// Noise intensity for texture. 0.0 = none.
-    pub backdrop_noise: f32,
+    pub(crate) backdrop_noise: f32,
     /// Padding for GPU alignment (3 floats to complete vec4).
-    pub _pad7: [f32; 3],
+    pub(crate) _pad7: [f32; 3],
     /// Tint laid over the finished backdrop blur [r, g, b, a]; alpha is the
     /// overlay's opacity, 0 = no tint.
-    pub backdrop_tint: [f32; 4],
+    pub(crate) backdrop_tint: [f32; 4],
 
     // === Optical Material Effects ===
     /// Specular highlight intensity (0.0 = disabled).
     /// Higher values create brighter highlights. Typical: 0.4-0.8.
-    pub specular_intensity: f32,
+    pub(crate) specular_intensity: f32,
     /// Specular highlight sharpness (higher = tighter highlight).
     /// 1.0 = diffuse glow, 64.0 = mirror-like. Typical: 8.0-24.0.
-    pub specular_power: f32,
+    pub(crate) specular_power: f32,
     /// Light source X position in normalized coords (0-1).
     /// 0.5 = centered horizontally.
-    pub light_position_x: f32,
+    pub(crate) light_position_x: f32,
     /// Light source Y position in normalized coords (0-1).
     /// 0.0 = top, 1.0 = bottom.
-    pub light_position_y: f32,
+    pub(crate) light_position_y: f32,
 
     /// Surface effect intensity (0.0 = disabled).
     /// Controls the strength of animated procedural overlays. Typical: 0.1-0.4.
-    pub surface_effect_intensity: f32,
+    pub(crate) surface_effect_intensity: f32,
     /// Chromatic aberration amount for surface effects.
     /// 1.0 = no color separation, 1.5 = moderate, 2.0 = heavy.
     /// (Also used as IOR for true displacement in Phase 2.)
-    pub surface_effect_chromatic: f32,
+    pub(crate) surface_effect_chromatic: f32,
     /// Surface effect animation mode:
     /// 0 = static, 1 = shimmer, 2 = pulse, 3 = ripple.
-    pub surface_effect: u32,
+    pub(crate) surface_effect: u32,
     /// Animation speed multiplier for surface effects.
     /// Default speeds: Shimmer=2.0, Pulse=1.5, Ripple=1.0.
-    pub surface_effect_speed: f32,
+    pub(crate) surface_effect_speed: f32,
 
     /// Bevel intensity (0.0 = disabled). A directional, light-driven edge
     /// shading (highlight on the lit edge, shadow on the away edge) that fakes
     /// a 3-D bevelled rim — it does not change geometry. Typical: 0.2-0.5.
     /// (Not to be confused with a CSS inset *shadow* — see `Shadow`.)
-    pub bevel_intensity: f32,
+    pub(crate) bevel_intensity: f32,
     /// Bevel spread: how far from the edge the shading extends, in pixels.
     /// Typical: 8.0-32.0.
-    pub bevel_spread: f32,
+    pub(crate) bevel_spread: f32,
     /// Fresnel rim intensity (0.0 = default 0.3 weight, >0 = explicit weight).
     ///
     /// Controls the Fresnel reflection component of specular highlights.
     /// - 0.0 = use default (0.3 Fresnel / 0.7 Gaussian)
     /// - 0.1-1.0 = explicit Fresnel weight (higher = more edge glow)
-    pub fresnel_intensity: f32,
+    pub(crate) fresnel_intensity: f32,
     /// Padding for GPU alignment.
-    pub _pad_bevel_b: f32,
+    pub(crate) _pad_bevel_b: f32,
     /// Bevel shading colour [r, g, b, a] (the shadow side; the lit side is white).
-    pub bevel_color: [f32; 4],
+    pub(crate) bevel_color: [f32; 4],
 
     /// Dynamic lighting mode:
     /// 0 = static, 1 = cursor-relative, 2 = time-animated.
-    pub lighting_mode: u32,
+    pub(crate) lighting_mode: u32,
     /// Dynamic lighting strength (how much cursor/time affects highlights).
     /// 0.0 = no effect, 1.0 = full effect. Typical: 0.2-0.6.
-    pub lighting_strength: f32,
+    pub(crate) lighting_strength: f32,
     /// Padding for GPU alignment.
-    pub _pad_lighting: [f32; 2],
+    pub(crate) _pad_lighting: [f32; 2],
 
     // === Corner Smoothing (squircle) ===
     /// Corner smoothing for squircle geometry (G3 continuity).
@@ -282,73 +282,73 @@ pub struct QuadMaterial {
     /// - `0.0` = standard corners (default)
     /// - `0.6` = squircle (recommended for UI)
     /// - `1.0` = full superellipse
-    pub corner_smoothing: f32,
+    pub(crate) corner_smoothing: f32,
     /// Padding for GPU alignment.
-    pub _pad_corner: [f32; 3],
+    pub(crate) _pad_corner: [f32; 3],
 
     // === UV Displacement (lens effect) ===
     /// Displacement shape for UV refraction.
     ///
     /// 0 = None (disabled), 1 = ConvexLens (center magnifies).
     /// See [`DisplacementShape`] for full documentation.
-    pub displacement_shape: u32,
+    pub(crate) displacement_shape: u32,
     /// Displacement strength (magnification amount).
     ///
     /// For ConvexLens: 0.0 = no effect, 0.1-0.2 = subtle glass, 0.3+ = heavy distortion.
-    pub displacement_strength: f32,
+    pub(crate) displacement_strength: f32,
     /// Index of refraction for displacement calculations.
     ///
     /// 1.0 = air (no refraction), 1.5 = glass, 2.0 = heavy crystal.
     /// Higher values increase the magnification effect.
-    pub displacement_ior: f32,
+    pub(crate) displacement_ior: f32,
     /// Displacement edge refraction strength.
     ///
     /// Controls edge refraction independently from center magnification.
     /// Only applies to lens shapes (ConvexLens, ConcaveLens).
     /// When 0.0, the shader uses `displacement_strength` for both center and edge.
-    pub displacement_edge_strength: f32,
+    pub(crate) displacement_edge_strength: f32,
     /// [`DisplacementShape::EdgeBand`] parameters in logical px:
     /// `x` = e-fold width, `y` = pull at the edge; `z`, `w` unused.
-    pub displacement_edge_band: [f32; 4],
+    pub(crate) displacement_edge_band: [f32; 4],
 
     // === Glass Fill & Tint (glass presets) ===
     /// Glass fill color [r, g, b, a] blended over blurred backdrop before processing.
     /// Provides the semi-opaque base for glass opacity control.
     /// Alpha controls blend strength. Default `[0,0,0,0]` = no fill.
-    pub backdrop_glass_fill_color: [f32; 4],
+    pub(crate) backdrop_glass_fill_color: [f32; 4],
     /// `x` = `BackdropConfig::effect_strength`, valid when flags bit 6 is
     /// set; the rest is padding. Carried for `from_material`; the shader
     /// never reads it.
-    pub backdrop_effect: [f32; 4],
+    pub(crate) backdrop_effect: [f32; 4],
 
     // === Interaction Ripple (Material Design ink splash) ===
     /// Number of active ripples (0–3). 0 = disabled.
-    pub ripple_count: u32,
+    pub(crate) ripple_count: u32,
     /// Padding for GPU alignment.
-    pub _pad_ripple_count: [f32; 3],
+    pub(crate) _pad_ripple_count: [f32; 3],
 
     /// Shared ripple overlay color [r, g, b, a].
     /// Typically `text_color.with_alpha(0.12)`.
-    pub ripple_color: [f32; 4],
+    pub(crate) ripple_color: [f32; 4],
 
     /// Ripple 0: [origin_x, origin_y, progress, opacity].
     /// Origin is in normalized view coordinates (0–1).
     /// Progress is 0.0 (just started) to 1.0 (fully expanded).
     /// Opacity is 0.0 (invisible) to 1.0 (fully visible).
-    pub ripple_0: [f32; 4],
+    pub(crate) ripple_0: [f32; 4],
     /// Ripple 1: [origin_x, origin_y, progress, opacity].
-    pub ripple_1: [f32; 4],
+    pub(crate) ripple_1: [f32; 4],
     /// Ripple 2: [origin_x, origin_y, progress, opacity].
-    pub ripple_2: [f32; 4],
+    pub(crate) ripple_2: [f32; 4],
 
     // === Reveal Highlight (Windows Fluent cursor-tracking light) ===
     /// Reveal highlight: [position_x, position_y, opacity, radius].
     /// Position is in normalized view coordinates (0–1).
     /// Opacity controls fade in/out. Radius is in normalized coordinates.
     /// Disabled when opacity == 0.0.
-    pub reveal: [f32; 4],
+    pub(crate) reveal: [f32; 4],
     /// Reveal highlight color [r, g, b, a].
-    pub reveal_color: [f32; 4],
+    pub(crate) reveal_color: [f32; 4],
 
     // === Blur Dispatch (CPU-only, not read by the shader) ===
     // These carry BackdropConfig fields consumed by the compositor when
@@ -356,53 +356,53 @@ pub struct QuadMaterial {
     // via `BackdropConfig::from_material`. The shader never reads them —
     // layout assertions include them purely so Rust/WGSL sizes match.
     /// Blur algorithm (`BlurAlgorithm as u32`). `0` = Kawase (default).
-    pub backdrop_algorithm: u32,
+    pub(crate) backdrop_algorithm: u32,
     /// Capture density for the blur slot. `0.0` is the sentinel for "use
     /// the library default" (0.5); non-zero stores the explicit
     /// `BackdropConfig::capture_scale`.
-    pub backdrop_capture_scale: f32,
+    pub(crate) backdrop_capture_scale: f32,
     /// Backdrop boolean flags, bit-packed: bit 0 = `noise_stable`,
     /// bit 1 = `blue_noise`, bit 2 = `reduced_transparency`,
     /// bit 3 = adaptive vibrancy enabled (`adaptive.is_some()`).
-    pub backdrop_flags: u32,
+    pub(crate) backdrop_flags: u32,
     /// Backdrop stacking layer (`BackdropConfig::layer`).
-    pub backdrop_layer: u32,
+    pub(crate) backdrop_layer: u32,
     /// Solid color used when `reduced_transparency` is set [r, g, b, a].
-    pub backdrop_solid_fallback: [f32; 4],
+    pub(crate) backdrop_solid_fallback: [f32; 4],
     /// Adaptive vibrancy sample radius (valid when flags bit 3 is set).
-    pub adaptive_sample_radius: f32,
+    pub(crate) adaptive_sample_radius: f32,
     /// Adaptive vibrancy boost (additive to base vibrancy).
-    pub adaptive_vibrancy_boost: f32,
+    pub(crate) adaptive_vibrancy_boost: f32,
     /// Adaptive vibrancy border blend (0 = feathered, 1 = hard).
-    pub adaptive_border_blend: f32,
+    pub(crate) adaptive_border_blend: f32,
     /// Adaptive vibrancy temporal blend factor.
-    pub adaptive_temporal_blend: f32,
+    pub(crate) adaptive_temporal_blend: f32,
     /// Adaptive vibrancy blend mode (`VibrancyBlendMode as u32`).
-    pub adaptive_blend_mode: u32,
+    pub(crate) adaptive_blend_mode: u32,
     /// Padding for GPU alignment — keeps total size a multiple of 16.
-    pub _pad_backdrop_ext: [f32; 3],
+    pub(crate) _pad_backdrop_ext: [f32; 3],
     /// Progressive-blur ramp for the backdrop (valid when flags bit 4 is
     /// set): `[from.x, from.y, to.x, to.y]` for a linear ramp, or
     /// `[center.x, center.y, inner, outer]` when bit 5 marks it radial.
     /// Carried for `BackdropConfig::from_material`; the shader never reads it.
-    pub backdrop_ramp: [f32; 4],
+    pub(crate) backdrop_ramp: [f32; 4],
     /// `BackdropConfig::rim`: `x` = width in logical px (0 = none), `y` =
     /// brightness inside the band; `z`, `w` unused. Carried for
     /// `from_material`; the material shader reads it from its own uniforms.
-    pub backdrop_rim: [f32; 4],
+    pub(crate) backdrop_rim: [f32; 4],
     /// `BackdropConfig::rim_fill_color` [r, g, b, a].
-    pub backdrop_rim_fill_color: [f32; 4],
+    pub(crate) backdrop_rim_fill_color: [f32; 4],
     /// Backdrop sampling transform for offset/zoom magnifiers:
     /// `[offset_x, offset_y, sample_scale, _pad]`.
     /// `offset_x`/`offset_y` shift the sampled region in logical pixels;
     /// `sample_scale` (`0.0` sentinel → `1.0`) zooms uniformly about the
     /// sampled center. Carried for `BackdropConfig::from_material`; the
     /// shader never reads it directly.
-    pub backdrop_sample: [f32; 4],
+    pub(crate) backdrop_sample: [f32; 4],
     /// Normalized sub-rectangle `[u0, v0, u_span, v_span]` within the bound
     /// texture for atlas-packed textures (such as the SVG icon atlas).
     /// `[0.0, 0.0, 1.0, 1.0]` samples the entire texture.
-    pub texture_uv_rect: [f32; 4],
+    pub(crate) texture_uv_rect: [f32; 4],
 }
 
 /// Backdrop flag bits carried on [`QuadMaterial::backdrop_flags`].
@@ -725,6 +725,192 @@ impl QuadMaterial {
     #[inline]
     pub fn has_border(&self) -> bool {
         self.border_widths.iter().any(|&w| w > 0.0)
+    }
+
+    /// Per-edge border thicknesses `[top, right, bottom, left]` in logical pixels.
+    #[inline]
+    pub const fn border_widths(&self) -> [f32; 4] {
+        self.border_widths
+    }
+
+    /// Top border color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn border_color_top(&self) -> [f32; 4] {
+        self.border_color_top
+    }
+
+    /// Right border color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn border_color_right(&self) -> [f32; 4] {
+        self.border_color_right
+    }
+
+    /// Bottom border color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn border_color_bottom(&self) -> [f32; 4] {
+        self.border_color_bottom
+    }
+
+    /// Left border color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn border_color_left(&self) -> [f32; 4] {
+        self.border_color_left
+    }
+
+    /// Corner smoothing factor (`0.0` = circular corners, `0.6` = squircle, `1.0` = superellipse).
+    #[inline]
+    pub const fn corner_smoothing(&self) -> f32 {
+        self.corner_smoothing
+    }
+
+    /// Specular highlight intensity (`0.0` = disabled).
+    #[inline]
+    pub const fn specular_intensity(&self) -> f32 {
+        self.specular_intensity
+    }
+
+    /// Specular highlight sharpness exponent.
+    #[inline]
+    pub const fn specular_power(&self) -> f32 {
+        self.specular_power
+    }
+
+    /// Fresnel rim weight (`0.0` = default blend).
+    #[inline]
+    pub const fn fresnel_intensity(&self) -> f32 {
+        self.fresnel_intensity
+    }
+
+    /// Normalized light source position `[x, y]`.
+    #[inline]
+    pub const fn light_position(&self) -> [f32; 2] {
+        [self.light_position_x, self.light_position_y]
+    }
+
+    /// Normalized light source X coordinate.
+    #[inline]
+    pub const fn light_position_x(&self) -> f32 {
+        self.light_position_x
+    }
+
+    /// Normalized light source Y coordinate.
+    #[inline]
+    pub const fn light_position_y(&self) -> f32 {
+        self.light_position_y
+    }
+
+    /// Dynamic lighting mode.
+    #[inline]
+    pub const fn lighting_mode(&self) -> LightingMode {
+        LightingMode::from_u32(self.lighting_mode)
+    }
+
+    /// Dynamic lighting strength (`0.0` = no effect, `1.0` = full effect).
+    #[inline]
+    pub const fn lighting_strength(&self) -> f32 {
+        self.lighting_strength
+    }
+
+    /// Bevel shading intensity (`0.0` = disabled).
+    #[inline]
+    pub const fn bevel_intensity(&self) -> f32 {
+        self.bevel_intensity
+    }
+
+    /// Bevel shading spread in logical pixels.
+    #[inline]
+    pub const fn bevel_spread(&self) -> f32 {
+        self.bevel_spread
+    }
+
+    /// Bevel shadow-side color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn bevel_color(&self) -> [f32; 4] {
+        self.bevel_color
+    }
+
+    /// Animated procedural surface effect mode.
+    #[inline]
+    pub const fn surface_effect(&self) -> SurfaceEffect {
+        SurfaceEffect::from_u32(self.surface_effect)
+    }
+
+    /// Surface effect intensity (`0.0` = disabled).
+    #[inline]
+    pub const fn surface_effect_intensity(&self) -> f32 {
+        self.surface_effect_intensity
+    }
+
+    /// Surface effect chromatic separation factor.
+    #[inline]
+    pub const fn surface_effect_chromatic(&self) -> f32 {
+        self.surface_effect_chromatic
+    }
+
+    /// Surface effect animation speed multiplier.
+    #[inline]
+    pub const fn surface_effect_speed(&self) -> f32 {
+        self.surface_effect_speed
+    }
+
+    /// Whether backdrop blur is enabled on this material.
+    #[inline]
+    pub const fn backdrop_blur_enabled(&self) -> bool {
+        self.backdrop_blur_enabled != 0
+    }
+
+    /// Backdrop blur radius in logical pixels.
+    #[inline]
+    pub const fn backdrop_blur_radius(&self) -> f32 {
+        self.backdrop_blur_radius
+    }
+
+    /// Backdrop vibrancy saturation multiplier.
+    #[inline]
+    pub const fn backdrop_vibrancy(&self) -> f32 {
+        self.backdrop_vibrancy
+    }
+
+    /// Backdrop brightness offset.
+    #[inline]
+    pub const fn backdrop_brightness(&self) -> f32 {
+        self.backdrop_brightness
+    }
+
+    /// Backdrop noise intensity.
+    #[inline]
+    pub const fn backdrop_noise(&self) -> f32 {
+        self.backdrop_noise
+    }
+
+    /// Backdrop tint overlay color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn backdrop_tint(&self) -> [f32; 4] {
+        self.backdrop_tint
+    }
+
+    /// Backdrop rim fill color `[r, g, b, a]` in linear RGBA.
+    #[inline]
+    pub const fn backdrop_rim_fill_color(&self) -> [f32; 4] {
+        self.backdrop_rim_fill_color
+    }
+
+    /// UV displacement strength.
+    #[inline]
+    pub const fn displacement_strength(&self) -> f32 {
+        self.displacement_strength
+    }
+
+    /// UV displacement index of refraction.
+    #[inline]
+    pub const fn displacement_ior(&self) -> f32 {
+        self.displacement_ior
+    }
+
+    /// UV displacement edge refraction strength.
+    #[inline]
+    pub const fn displacement_edge_strength(&self) -> f32 {
+        self.displacement_edge_strength
     }
 
     /// Returns true if this material has no effects (equivalent to DEFAULT).

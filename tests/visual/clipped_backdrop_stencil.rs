@@ -42,12 +42,7 @@ pub(crate) fn check_stencil_clip(harness: &mut CompositorTestHarness, bare: &Fra
     let mut quads = checkerboard();
     quads.push(glass(PANEL));
     let mut clipped_group = ClippedQuadGroup::default();
-    clipped_group.clip_shapes = vec![ClipRegion {
-        shape: Shape::Ellipse,
-        bounds: ELLIPSE,
-        corner_radii: [0.0; 4],
-        depth: 1,
-    }];
+    clipped_group.clip_shapes = vec![ClipRegion::new(Shape::Ellipse, ELLIPSE, [0.0; 4], 1)];
     clipped_group.quads = quads.clone();
     let clipped = render(harness, &[clipped_group]);
     clipped.capture("clipped_backdrop_stencil/ellipse");

@@ -395,8 +395,8 @@ impl ViewTree {
     /// and display labels for every node. The result can be serialized to
     /// JSON and sent to external tooling.
     ///
-    /// Requires layout to have been computed first (via [`compute_layout`] or
-    /// [`compute_layout_with_text`]).
+    /// Requires layout to have been computed first (via [`Self::compute_layout`] or
+    /// [`Self::compute_layout_with_text`]).
     ///
     /// # Example
     ///

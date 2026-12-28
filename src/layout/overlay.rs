@@ -329,6 +329,7 @@ pub const DISMISS_THRESHOLD: f32 = 0.5;
 /// instead of running the spring. Setting `released` hands off to the spring —
 /// toward removal or back to fully open — after which the field clears.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct InteractiveDismiss {
     /// Finger-driven progress in `[0, 1]`, in
     /// [`animation_progress`](OverlayLayer::animation_progress)'s sense:
@@ -337,6 +338,32 @@ pub struct InteractiveDismiss {
     /// Release velocity in progress-units/sec once the finger lifts (negative =
     /// toward dismiss); `None` while still dragging.
     pub released: Option<f32>,
+}
+
+impl InteractiveDismiss {
+    /// Creates a new active [`InteractiveDismiss`] at the given `progress`
+    /// (`1.0` = fully open, `0.0` = dismissed) with `released = None`.
+    #[inline]
+    pub const fn new(progress: f32) -> Self {
+        Self {
+            progress,
+            released: None,
+        }
+    }
+
+    /// Sets the release velocity in progress-units/sec (negative = toward dismiss).
+    #[inline]
+    pub const fn with_released(mut self, velocity: Option<f32>) -> Self {
+        self.released = velocity;
+        self
+    }
+
+    /// Mutates this dismiss state in place and returns it.
+    #[inline]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
 }
 
 impl std::fmt::Debug for OverlayLayer {

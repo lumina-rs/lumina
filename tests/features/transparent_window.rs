@@ -2,8 +2,10 @@
 //! and `PostMultiplied` alpha modes, SDR and HDR tonemap) and direct
 //! `wgpu::QuerySet` GPU timestamp profiling.
 
+#[cfg(feature = "hdr")]
+use lumina::Quad;
 use lumina::backend::BlendSpace;
-use lumina::{Color, HeadlessConfig, HeadlessContext, Quad, Style, View, ViewTree};
+use lumina::{Color, HeadlessConfig, HeadlessContext, Style, View, ViewTree};
 
 fn render_clipped_quad(
     blend_space: BlendSpace,

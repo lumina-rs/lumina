@@ -5,7 +5,7 @@ edition = "2024"
 description = "Safe iOS UIKit platform bridge for Lumina (safeAreaInsets, UIScene lifecycle, UITraitCollection preferences, haptics, UIPasteboard, share sheet, and native pickers)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
-rust-version = "1.94"
+rust-version = "1.96"
 
 [dependencies]
 raw-window-handle = "0.6"

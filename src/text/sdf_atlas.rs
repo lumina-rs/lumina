@@ -54,7 +54,7 @@ pub struct SdfGlyphMetrics {
     /// let w = plane_bounds.width() * font_size;
     /// let h = plane_bounds.height() * font_size;
     /// ```
-    pub plane_bounds: fontdf::PlaneBounds,
+    pub plane_bounds: super::GlyphPlaneBounds,
 }
 
 /// Location and metrics for a cached SDF glyph.
@@ -501,7 +501,7 @@ mod tests {
                 height: 128,
                 sdf_size: 48.0,
                 range: 4.0,
-                plane_bounds: fontdf::PlaneBounds::new(0.0, 0.0, 1.0, 1.0),
+                plane_bounds: crate::text::GlyphPlaneBounds::new(0.0, 0.0, 1.0, 1.0),
             },
         };
         assert_eq!(location.uv(), [512.0, 256.0, 768.0, 384.0]);

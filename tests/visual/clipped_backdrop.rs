@@ -247,7 +247,7 @@ fn check_glass_lens_preset(harness: &mut CompositorTestHarness, bare: &Frame) {
     let preset = Material::glass_lens();
     // Measured on the corners the preset draws, which smoothing fills out
     // past a circular arc.
-    let smoothing = preset.quad().corner_smoothing;
+    let smoothing = preset.quad().corner_smoothing();
     let distance = |x: u32, y: u32| {
         let p = [
             x as f32 + 0.5 - (PANEL.x + PANEL.width / 2.0),
@@ -308,7 +308,7 @@ fn check_glass_lens_preset(harness: &mut CompositorTestHarness, bare: &Frame) {
     let magnification = |p: f32| {
         let r = p / (PANEL.width / 2.0);
         let height = (1.0 - r * r).max(0.0);
-        1.0 + (q.displacement_ior - 1.0) * q.displacement_strength * height / 2.0
+        1.0 + (q.displacement_ior() - 1.0) * q.displacement_strength() * height / 2.0
     };
     let mut edge = CELL / 2.0;
     for _ in 0..8 {

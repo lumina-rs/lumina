@@ -260,6 +260,7 @@ impl AnimatedImageData {
 /// Read-only playback snapshot for an animated texture held by
 /// [`TextureManager`](super::TextureManager).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct AnimatedTextureInfo {
     /// Width of each frame in pixels.
     pub width: u32,

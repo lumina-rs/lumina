@@ -1,11 +1,11 @@
 [package]
 name = "lumina-macos-shell"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Safe macOS AppKit/QuartzCore window hooks for Lumina (window chrome, vibrancy, transactional presentation, and live-resize detection)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
-rust-version = "1.94"
+rust-version = "1.96"
 
 [dependencies]
 raw-window-handle = "0.6"

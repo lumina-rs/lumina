@@ -80,26 +80,6 @@ fn text_pipeline_bind_group_caching() {
     assert_eq!(pipeline.cached_bind_group_count(), 0);
 }
 
-/// Test that Compositor properly clears pipeline caches
-#[test]
-#[ignore = "requires GPU backend - run with --ignored"]
-fn compositor_clears_pipeline_caches() {
-    use lumina::compositor::Compositor;
-
-    let config = HeadlessConfig::new(400, 300).software();
-    let ctx =
-        pollster::block_on(HeadlessContext::new(config)).expect("Failed to create HeadlessContext");
-
-    let mut compositor = Compositor::builder()
-        .size(400, 300)
-        .scale(1.0)
-        .build(ctx.device_arc(), ctx.queue_arc(), ctx.format())
-        .expect("Failed to create compositor");
-
-    // Clear bind group caches should work without error
-    compositor.clear_bind_group_caches();
-}
-
 /// Test that per-region blur pool allocates correctly
 #[test]
 #[ignore = "requires GPU backend - run with --ignored"]

@@ -37,12 +37,12 @@ impl Mask {
     }
 
     fn region(&self) -> AlphaMaskRegion {
-        AlphaMaskRegion {
-            shape: self.shape.shape.clone(),
-            bounds: self.shape.rect,
-            corner_radii: self.shape.radii,
-            feather: self.feather,
-        }
+        AlphaMaskRegion::new(
+            self.shape.shape.clone(),
+            self.shape.rect,
+            self.shape.radii,
+            self.feather,
+        )
     }
 
     /// How much of its content the mask lets through at pixel `(x, y)`. A

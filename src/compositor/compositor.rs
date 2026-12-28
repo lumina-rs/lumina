@@ -1743,7 +1743,9 @@ impl Compositor {
 
     /// Returns a mutable reference to the performance profiler.
     ///
-    /// Needed for calling [`Profiler::begin_frame`] and [`Profiler::end_frame`].
+    /// Needed for calling
+    /// [`Profiler::begin_frame`](super::profiler::Profiler::begin_frame) and
+    /// [`Profiler::end_frame`](super::profiler::Profiler::end_frame).
     ///
     /// Requires the `profiler` feature.
     #[cfg(feature = "profiler")]

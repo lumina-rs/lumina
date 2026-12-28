@@ -36,12 +36,12 @@ fn alpha_mask_group() -> ClippedQuadGroup {
     let x = 160.0;
     let y = (H as f32 - BAR_H) / 2.0;
     let mut g = ClippedQuadGroup::default();
-    g.alpha_mask = Some(AlphaMaskRegion {
-        shape: Shape::RoundedRect,
-        bounds: [x, y, BAR_W, BAR_H],
-        corner_radii: [RADIUS; 4],
-        feather: 0.0, // auto-promote uses 0.0, shader clamps to 0.5px
-    });
+    g.alpha_mask = Some(AlphaMaskRegion::new(
+        Shape::RoundedRect,
+        [x, y, BAR_W, BAR_H],
+        [RADIUS; 4],
+        0.0, // auto-promote uses 0.0, shader clamps to 0.5px
+    ));
     // Child fills the full mask bounds (no own corner_radius)
     g.quads = vec![Quad::new().at(x, y).size(BAR_W, BAR_H).color(PILL)];
     g
@@ -127,12 +127,12 @@ fn alpha_mask_matches_direct_sdf_aa() {
             let sdf = harness.render_clipped_groups(&[sdf_group], bg).unwrap();
 
             let mut mask_group = ClippedQuadGroup::default();
-            mask_group.alpha_mask = Some(AlphaMaskRegion {
-                shape: Shape::RoundedRect,
-                bounds: [pad as f32, pad as f32, bw as f32, bh as f32],
-                corner_radii: [r as f32; 4],
-                feather: 0.0,
-            });
+            mask_group.alpha_mask = Some(AlphaMaskRegion::new(
+                Shape::RoundedRect,
+                [pad as f32, pad as f32, bw as f32, bh as f32],
+                [r as f32; 4],
+                0.0,
+            ));
             mask_group.quads = vec![
                 Quad::new()
                     .at(pad as f32, pad as f32)
