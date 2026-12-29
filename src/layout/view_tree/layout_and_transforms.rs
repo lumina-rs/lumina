@@ -99,6 +99,12 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut dyn TextMeasurer,
     ) {
+        // Re-sync hover against the freshly laid-out main tree before invoking
+        // the resolver so a stationary cursor over a rebuilt subtree resolves
+        // to the live ViewId rather than a retired pre-rebuild ID.
+        if self.has_cursor_position {
+            self.sync_resolver_hover_at(self.cursor_position.0, self.cursor_position.1);
+        }
         if let Some(resolver) = self.overlay_resolver.take() {
             // Call resolver with shared reference to self
             let entries = resolver.resolve_entries(self, text_measurer, (width, height));
@@ -206,6 +212,7 @@ impl ViewTree {
         height: f32,
         text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
+        let had_overlays = !self.overlays.is_empty();
         self.resolve_overlays_with_text(width, height, text_measurer);
 
         // Manually-set overlays are laid out here too, so they get text
@@ -221,7 +228,9 @@ impl ViewTree {
         }
         self.overlays_need_text_layout = false;
 
-        if self.has_cursor_position {
+        // Re-sync once overlays have laid out so newly opened, closed, or
+        // resized layers update hover immediately under a stationary cursor.
+        if self.has_cursor_position && (had_overlays || !self.overlays.is_empty()) {
             self.sync_resolver_hover_at(self.cursor_position.0, self.cursor_position.1);
         }
 

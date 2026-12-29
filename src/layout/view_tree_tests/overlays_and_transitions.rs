@@ -2113,6 +2113,235 @@ fn pointer_move_and_cursor_left_drive_overlay_aware_resolver_hover() {
     assert_eq!(targets.borrow().last(), Some(&(None, Some(top_btn_id))));
 }
 
+#[test]
+fn layout_frame_resyncs_resolver_hover_before_resolve_across_subtree_rebuilds() {
+    use crate::api::events::{PointerEvent, PointerEventKind};
+    use crate::layout::{InteractionContext, OverlayResolver};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct HoverTooltipResolver {
+        hovered: RefCell<Option<(Option<String>, crate::api::ViewId)>>,
+        seen_in_resolve: Rc<RefCell<Vec<Option<crate::api::ViewId>>>>,
+    }
+
+    impl OverlayResolver for HoverTooltipResolver {
+        fn resolve(
+            &self,
+            tree: &ViewTree,
+            _measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            let live_main_id = self
+                .hovered
+                .borrow()
+                .as_ref()
+                .and_then(|(ov, id)| ov.is_none().then_some(*id));
+            self.seen_in_resolve.borrow_mut().push(live_main_id);
+
+            let hovered_tip = live_main_id.is_some_and(|id| {
+                tree.view_at(id)
+                    .and_then(View::get_key)
+                    .is_some_and(|k| k == "tip-btn")
+            });
+            if hovered_tip {
+                let tip_view = View::new()
+                    .key("tip-body")
+                    .style(Style::new().width(80.0).height(24.0).inert());
+                let tip_tree = ViewTree::new(tip_view).unwrap();
+                vec![
+                    OverlayLayer::new("tip-btn", tip_tree)
+                        .blocks_pointer(false)
+                        .hit_test_content(true),
+                ]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn set_hovered(&self, overlay_key: Option<&str>, view_id: Option<crate::api::ViewId>) {
+            *self.hovered.borrow_mut() = view_id.map(|id| (overlay_key.map(str::to_owned), id));
+        }
+    }
+
+    let make_host = || {
+        let btn = View::new()
+            .key("tip-btn")
+            .style(Style::new().width(100.0).height(40.0));
+        let btn_id = btn.id();
+        let host = View::new()
+            .key("host")
+            .style(Style::new().width(200.0).height(100.0))
+            .child(btn);
+        (host, btn_id)
+    };
+
+    let seen_in_resolve = Rc::new(RefCell::new(Vec::new()));
+    let (host0, btn_id0) = make_host();
+    let root = View::new()
+        .style(Style::new().width(400.0).height(300.0))
+        .child(host0);
+    let mut tree = ViewTree::new(root).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(HoverTooltipResolver {
+        hovered: RefCell::new(None),
+        seen_in_resolve: Rc::clone(&seen_in_resolve),
+    })));
+    let mut ctx = InteractionContext::new();
+    let mut measurer = MockMeasurer;
+
+    ctx.layout_frame(&mut tree, 400.0, 300.0, 0.016, &mut measurer)
+        .unwrap();
+    assert!(tree.overlay("tip-btn").is_none());
+
+    // Park the pointer over `tip-btn` and open its tooltip.
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(50.0, 20.0),
+        PointerEventKind::Move,
+    );
+    ctx.layout_frame(&mut tree, 400.0, 300.0, 0.016, &mut measurer)
+        .unwrap();
+    assert_eq!(
+        seen_in_resolve.borrow().last().copied(),
+        Some(Some(btn_id0))
+    );
+    assert!(tree.overlay("tip-btn").is_some_and(|o| !o.is_closing));
+
+    // Repeatedly rebuild the hovered subtree (fresh ViewIds each frame) with no
+    // further pointer events; the resolver must see each new ViewId before
+    // resolving overlays so the tooltip never flickers or resets.
+    for _ in 0..3 {
+        let (next_host, next_btn_id) = make_host();
+        tree.patch_subtree("host", next_host).unwrap();
+        ctx.layout_frame(&mut tree, 400.0, 300.0, 0.016, &mut measurer)
+            .unwrap();
+        assert_eq!(
+            seen_in_resolve.borrow().last().copied(),
+            Some(Some(next_btn_id)),
+            "resolve must see the rebuilt ViewId on the same frame"
+        );
+        assert!(
+            tree.overlay("tip-btn").is_some_and(|o| !o.is_closing),
+            "tooltip overlay must stay open across subtree rebuilds"
+        );
+    }
+
+    // Replacing the entire root via `set_root` and using `compute_layout_with_text`
+    // directly must preserve the same pre-resolve hover sync invariant.
+    let (final_host, final_btn_id) = make_host();
+    let final_root = View::new()
+        .style(Style::new().width(400.0).height(300.0))
+        .child(final_host);
+    tree.set_root(final_root).unwrap();
+    tree.compute_layout_with_text(400.0, 300.0, &mut measurer)
+        .unwrap();
+    assert_eq!(
+        seen_in_resolve.borrow().last().copied(),
+        Some(Some(final_btn_id)),
+        "compute_layout_with_text must sync resolver hover before resolving overlays"
+    );
+    assert!(tree.overlay("tip-btn").is_some_and(|o| !o.is_closing));
+}
+
+#[test]
+fn layout_frame_syncs_resolver_hover_after_overlay_opens_and_closes() {
+    use crate::api::events::{PointerEvent, PointerEventKind};
+    use crate::layout::{InteractionContext, OverlayResolver};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    type HoverTarget = (Option<String>, Option<crate::api::ViewId>);
+
+    struct ToggleModalResolver {
+        modal_open: Rc<Cell<bool>>,
+        modal_btn_id: Rc<Cell<Option<crate::api::ViewId>>>,
+        last_hovered: Rc<RefCell<Option<HoverTarget>>>,
+    }
+
+    impl OverlayResolver for ToggleModalResolver {
+        fn resolve(
+            &self,
+            _tree: &ViewTree,
+            _measurer: &mut dyn crate::layout::TextMeasurer,
+            _viewport: (f32, f32),
+        ) -> Vec<OverlayLayer> {
+            if !self.modal_open.get() {
+                self.modal_btn_id.set(None);
+                return Vec::new();
+            }
+            let modal_btn = View::new()
+                .key("modal-btn")
+                .style(Style::new().width(160.0).height(100.0));
+            self.modal_btn_id.set(Some(modal_btn.id()));
+            let mut modal_tree = ViewTree::new(modal_btn).unwrap();
+            modal_tree.set_transform(RenderTransform::with_offset(200.0, 120.0));
+            vec![OverlayLayer::new("modal", modal_tree).blocks_pointer(true)]
+        }
+
+        fn set_hovered(&self, overlay_key: Option<&str>, view_id: Option<crate::api::ViewId>) {
+            *self.last_hovered.borrow_mut() = Some((overlay_key.map(str::to_owned), view_id));
+        }
+    }
+
+    let modal_open = Rc::new(Cell::new(false));
+    let modal_btn_id = Rc::new(Cell::new(None));
+    let last_hovered = Rc::new(RefCell::new(None));
+
+    let bg = View::new()
+        .key("bg")
+        .style(Style::new().width(400.0).height(300.0));
+    let bg_id = bg.id();
+    let mut tree = ViewTree::new(bg).unwrap();
+    tree.set_overlay_resolver(Some(Box::new(ToggleModalResolver {
+        modal_open: Rc::clone(&modal_open),
+        modal_btn_id: Rc::clone(&modal_btn_id),
+        last_hovered: Rc::clone(&last_hovered),
+    })));
+    let mut ctx = InteractionContext::new();
+    let mut measurer = MockMeasurer;
+
+    ctx.layout_frame(&mut tree, 400.0, 300.0, 0.016, &mut measurer)
+        .unwrap();
+
+    // Park pointer inside the future modal's bounds (240, 160).
+    tree.handle_pointer_event(
+        &mut ctx,
+        PointerEvent::new(240.0, 160.0),
+        PointerEventKind::Move,
+    );
+    assert_eq!(*last_hovered.borrow(), Some((None, Some(bg_id))));
+
+    // Open the blocking modal without moving the cursor: post-layout sync must
+    // immediately retarget resolver hover to the newly laid-out modal button.
+    modal_open.set(true);
+    ctx.layout_frame(&mut tree, 400.0, 300.0, 0.016, &mut measurer)
+        .unwrap();
+    let live_modal_btn = modal_btn_id.get().expect("modal opened");
+    assert_eq!(
+        *last_hovered.borrow(),
+        Some((Some("modal".to_owned()), Some(live_modal_btn))),
+        "opening an overlay under a stationary cursor must retarget hover during layout_frame"
+    );
+
+    // Close the modal (and settle its exit): once removed, post-layout sync
+    // must restore hover to the uncovered main-tree view without a mouse move.
+    modal_open.set(false);
+    for _ in 0..120 {
+        tree.update_overlay_animations(0.016);
+        ctx.layout_frame(&mut tree, 400.0, 300.0, 0.016, &mut measurer)
+            .unwrap();
+        if tree.overlay("modal").is_none() {
+            break;
+        }
+    }
+    assert!(tree.overlay("modal").is_none());
+    assert_eq!(
+        *last_hovered.borrow(),
+        Some((None, Some(bg_id))),
+        "closing an overlay under a stationary cursor must restore main-tree hover"
+    );
+}
+
 // === Alpha Mask Tests ===
 
 #[test]

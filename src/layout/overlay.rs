@@ -823,8 +823,10 @@ pub trait OverlayResolver {
     /// received the pointer (`None` for the main tree).
     ///
     /// Called automatically by [`ViewTree`] during pointer dispatch, cursor
-    /// leave, and overlay layout using the same `blocks_pointer` and
-    /// content-hit-test rules as pointer event routing:
+    /// leave, and overlay resolution/layout (both before [`resolve`](Self::resolve)
+    /// so rebuilt subtrees carry fresh [`ViewId`](crate::api::ViewId)s and
+    /// after overlay layout when layers open, close, or resize) using the same
+    /// `blocks_pointer` and content-hit-test rules as pointer event routing:
     ///
     /// - `(None, Some(id))` — pointer is over `id` in the main tree (not
     ///   occluded by any overlay).

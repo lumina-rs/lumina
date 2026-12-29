@@ -286,6 +286,7 @@ impl InteractionContext {
         text_measurer: &mut dyn TextMeasurer,
     ) -> Result<(), LayoutError> {
         let flip_bounds = layout_tree_with_sizes(tree, width, height, dt, text_measurer)?;
+        let had_overlays = !tree.overlays.is_empty();
         tree.resolve_overlays_with_text(width, height, text_measurer);
         let mut overlay_flips: Vec<Option<HashMap<Cow<'static, str>, Rect>>> = Vec::new();
         for overlay in tree.overlays_mut() {
@@ -299,6 +300,9 @@ impl InteractionContext {
             )?);
         }
         tree.overlays_need_text_layout = false;
+        if tree.has_cursor_position && (had_overlays || !tree.overlays.is_empty()) {
+            tree.sync_resolver_hover_at(tree.cursor_position.0, tree.cursor_position.1);
+        }
         tree.reconcile_overlay_focus(self);
 
         let ambient = tree.design_tokens().motion.transition();
