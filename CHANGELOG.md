@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Pure-Rust, zero-GPU vector PDF 1.7 export (`pdf` feature, `lumina::pdf`, `PdfDocument`, `PdfExportOptions`, `PdfPageSize`, `PdfMargins`, `PdfFitMode`, `PdfMetadata`, `PdfExportError`, `export_view`, `export_view_tree`, `write_view_tree_to_pdf`):**
+  - Added an opt-in `pdf` feature (`miniz_oxide` `FlateDecode` compression, `unsafe_code = "forbid"`, zero C dependencies, native + `wasm32-unknown-unknown`) that walks laid-out `ViewTree`s directly on the CPU into crisp vector PDF 1.7 documents with multi-page composition and automatic vertical pagination (`PdfDocument::add_paginated_view_tree`).
+  - Emits exact vector paths for all seven Lumina shapes (`RoundedRect`, `Ellipse`, `Line`, `Polygon`, `Polyline`, `Arc`, `Path`), linear and radial `/Shading` gradients, uniform and per-edge borders with dash patterns, box shadows, focus outlines, clip regions, opacity & CSS `BlendMode` `/ExtGState` resources, inline `View::raster_image` / `View::svg_image` `/Image` XObjects with `/SMask` transparency, and `swash`-extracted vector glyph outlines (honoring variable font axes, OpenType features, and rich-text spans/underlines) paired with an aligned invisible (`3 Tr`) searchable/copyable text layer (falling back cleanly to built-in Type 1 fonts under `--no-default-features --features pdf`).
+- **`serde` serialization for `FontVariations` (`src/api/text_content.rs`):** implemented `Serialize` and `Deserialize` on `FontVariations` (as a sorted 4-character axis tag map, matching `FontFeatures`) behind the `serde` feature.
+
 ### Changed
 - **Enabled OpenType tabular figures (`tnum`) in the built-in profiler overlay and F12 inspector (`src/compositor/profiler/overlay.rs`, `src/backend/renderer/frame.rs`, `src/tools/inspector.rs`):** live FPS/frame-time/CPU/GPU readouts, hovered element dimension tooltips, and inspector property rows now shape digits with fixed tabular advances to prevent horizontal jitter during updates.
 

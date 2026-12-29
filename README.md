@@ -58,6 +58,7 @@ Build on it and rendering stops being your problem. You build your application.
 - **Transparent window compositing** (`RendererConfig::transparent`, `AppLoop::transparent`) with premultiplied alpha negotiation across Metal, Wayland, X11, and WebGPU
 - **Host-embedded rendering & shared GPU resources** (`PlatformBackend`, `Renderer::with_platform_backend`, `SharedGpuResources`, `CompositorBuilder::shared`): embed Lumina inside game engines, DAW plugins (VST3/CLAP), or custom `raw-window-handle` hosts with cursor, IME, resize negotiation, and redraw wakeups, and share compiled pipelines, glyph atlases, and baseline font databases across N compositors on one `wgpu::Device`
 - **Display P3 wide-gamut SDR & HDR support** (`ColorGamut::DisplayP3`, `Color::display_p3`, `RendererConfig::with_color_gamut`, `AppLoop::color_gamut`, plus the optional `hdr` feature): opt-in Display P3 swapchain negotiation across Metal (10-bit `Rgb10a2Unorm` when opaque, 8-bit sRGB when transparent), Vulkan/Wayland, WebGPU (`"display-p3"`), and DX12 (P3-clamped scRGB) without enabling `hdr`, keeping existing sRGB colors and images color-accurate via an `Rgba16Float` linear extended-sRGB intermediate and gamut-resolve pass
+- **Pure-Rust, zero-GPU vector PDF 1.7 export (`pdf` feature)** (`lumina::pdf`, `PdfDocument`, `PdfExportOptions`, `export_view`, `export_view_tree`, `write_view_tree_to_pdf`): walks laid-out `ViewTree`s directly on the CPU across desktop, mobile, headless CI, and `wasm32` into compressed vector PDFs — supporting all seven Lumina shapes, linear/radial gradients, per-edge borders, clip paths, inline raster/SVG images, multi-page composition & automatic vertical pagination, and `swash`-extracted vector glyph outlines with an optional searchable (`3 Tr`) text layer
 - **120fps+ rendering** with proper frame pacing
 
 ### Linux as a First-Class Platform
@@ -551,6 +552,7 @@ Found a security issue? Please report it privately via GitHub Security Advisorie
 | `resvg` | Pure-Rust SVG rasterization (optional, `svg` feature) |
 | `fontdf` | Pure-Rust SDF font atlas generation (optional, `text-sdf` feature) |
 | `skrifa` + `tiny-skia` | COLRv1 color emoji & color-font rendering (optional, `color-fonts` feature) |
+| `miniz_oxide` | Pure-Rust `FlateDecode` compression for vector PDF 1.7 export (optional, `pdf` feature) |
 | `arboard` | Clipboard (optional, `clipboard` / `desktop` feature) |
 | `rfd` | Native file dialogs (optional, `file-dialogs` / `desktop` feature) |
 | `tray-icon` | System tray (optional, `desktop` feature; links GTK3 on Linux) |

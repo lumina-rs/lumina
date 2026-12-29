@@ -521,6 +521,58 @@ mod font_features_serde {
             deserializer.deserialize_map(FeaturesVisitor)
         }
     }
+
+    impl Serialize for super::FontVariations {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut sorted: BTreeMap<String, f32> = BTreeMap::new();
+            for var in &self.variations {
+                let tag = String::from_utf8_lossy(&var.tag).into_owned();
+                sorted.insert(tag, var.value);
+            }
+            let mut map = serializer.serialize_map(Some(sorted.len()))?;
+            for (tag, val) in sorted {
+                map.serialize_entry(&tag, &val)?;
+            }
+            map.end()
+        }
+    }
+
+    impl<'de> Deserialize<'de> for super::FontVariations {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct VariationsVisitor;
+
+            impl<'de> Visitor<'de> for VariationsVisitor {
+                type Value = super::FontVariations;
+
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str(
+                        "a map of 4-character OpenType variation axis tags to finite numbers",
+                    )
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut sorted: BTreeMap<super::VariationTag, f32> = BTreeMap::new();
+                    while let Some((key, val)) = map.next_entry::<String, f32>()? {
+                        let tag = parse_tag(&key)?;
+                        if !val.is_finite() {
+                            return Err(de::Error::custom(format!(
+                                "OpenType variation axis '{key}' value must be finite"
+                            )));
+                        }
+                        sorted.insert(tag, val);
+                    }
+                    Ok(super::FontVariations {
+                        variations: sorted
+                            .into_iter()
+                            .map(|(tag, value)| super::FontVariation { tag, value })
+                            .collect(),
+                    })
+                }
+            }
+
+            deserializer.deserialize_map(VariationsVisitor)
+        }
+    }
 }
 
 /// Text shadow configuration.

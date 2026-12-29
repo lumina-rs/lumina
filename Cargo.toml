@@ -130,6 +130,10 @@ notify = { version = "8.0.0", optional = true }
 unicode-segmentation = "1.12.0"
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 
+# Pure-Rust zlib compression for opt-in vector PDF export (`pdf` feature).
+# Already in the dependency tree via `png`/`flate2`; zero C deps, wasm32-safe.
+miniz_oxide = { version = "0.9", optional = true, default-features = false, features = ["with-alloc"] }
+
 # Derive macros (e.g. `#[derive(Store)]`)
 lumina-macros = { package = "lumina-engine-macros", version = "0.1", path = "crates/lumina-macros", optional = true }
 
@@ -378,6 +382,10 @@ default-fonts = []
 # Enables TextureManager::load_svg() for rendering SVG files to textures
 svg = ["dep:resvg"]
 
+# Pure-Rust vector PDF 1.7 export (`lumina::pdf`) — zero GPU, zero unsafe,
+# works on native and wasm32 with FlateDecode stream compression.
+pdf = ["dep:miniz_oxide"]
+
 # Derive Serialize/Deserialize on core style types (Dimension, AlignItems, etc.)
 serde = ["dep:serde"]
 
@@ -453,7 +461,7 @@ embedded = ["platform-drm", "text"]
 # Minimal embedded (pre-rendered UIs, icon-only displays, extreme constraints)
 embedded-minimal = ["platform-drm"]
 # Full desktop experience with all features
-full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "profiler", "raster-images-extra", "parallel"]
+full = ["desktop", "a11y", "text", "color-fonts", "devtools", "platform-full", "text-sdf", "svg", "pdf", "profiler", "raster-images-extra", "parallel"]
 
 [lints.rust]
 # `forbid`, not `deny`: no `#[allow]` inside the crate can lift it, and the

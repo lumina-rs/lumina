@@ -53,6 +53,10 @@ pub(crate) mod web_interop;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+// Pure-Rust vector PDF export (requires pdf feature)
+#[cfg(feature = "pdf")]
+pub mod pdf;
+
 // Platform integration module
 // Always available: winit helpers and the system preference readers the
 // Renderer needs. Feature-gated sub-modules: desktop (file dialogs, tray,
@@ -470,6 +474,15 @@ pub use platform::ios::{
     HapticKind, MobileDocumentPickerConfig, MobilePhotoResult, MobilePickerResult, ShareItem,
 };
 pub use platform::trigger_haptic;
+
+// Pure-Rust vector PDF export (requires `pdf` feature)
+#[cfg(all(feature = "pdf", not(target_arch = "wasm32")))]
+pub use pdf::write_view_tree_to_pdf;
+#[cfg(feature = "pdf")]
+pub use pdf::{
+    DEFAULT_PDF_SCALE, PdfDocument, PdfExportError, PdfExportOptions, PdfFitMode, PdfMargins,
+    PdfMetadata, PdfPageSize, export_view, export_view_tree,
+};
 
 // Developer tooling re-exports (requires devtools feature)
 #[cfg(feature = "devtools")]

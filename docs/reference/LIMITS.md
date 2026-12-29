@@ -1821,3 +1821,16 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Derived from:** Windows 10/11 WinRT `ToastNotification.Tag` contract, which enforces a hard 64-character (UTF-16 code unit) ceiling and rejects longer tags with `E_INVALIDARG`
 - **Past it:** `truncate_toast_tag` trims the identifier on a Unicode scalar boundary at or below 64 UTF-16 code units (never splitting a UTF-16 surrogate pair) so replacement delivery succeeds instead of failing WinRT validation
 - **Tested by:** `truncate_toast_tag_respects_utf16_limit_and_surrogate_pairs`
+
+## Vector PDF export
+
+### `MAX_PDF_SVG_RASTER_DIM`
+
+`src/pdf/geometry.rs`
+
+- **Value:** `2048.0`
+- **Unit:** pixels (maximum width or height when rasterizing an inline SVG into a PDF `/Image` XObject)
+- **Bounds:** per-axis pixel dimensions passed to `resvg::tiny_skia::Pixmap::new` inside `decode_view_image`, capping a single inline SVG's temporary RGBA allocation at `2048 × 2048 × 4` = 16 MiB before RGB/SMask Flate compression
+- **Derived from:** 2× print density on up to a 1024 logical-px SVG (exceeding a full US Letter / A4 page width at ~250–300 DPI) while preventing a pathological multi-thousand-pixel SVG container from causing an OOM spike during headless or WASM PDF export
+- **Past it:** `clamp_pdf_svg_raster_dim` clamps either edge above `2048.0` down to `2048` px (and below `1.0` up to `2` px) so the SVG still embeds at full 2048 px detail without allocation failure
+- **Tested by:** `svg_raster_dim_clamps_to_max_pdf_svg_raster_dim`
