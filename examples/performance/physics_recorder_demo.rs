@@ -363,6 +363,7 @@ impl RecorderApp {
                 .at(tx, ty)
                 .size(12.0)
                 .color(Color::WHITE)
+                .font_features(lumina::FontFeatures::new().tabular_figures())
                 .queue();
         }
 

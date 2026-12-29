@@ -228,12 +228,15 @@ pub fn overlay_text(
 
     let tl = text_layout(origin, z_index);
 
+    let tabular = crate::api::FontFeatures::new().tabular_figures();
+
     compositor
         .text(&fps_line)
         .at(tl.fps_origin[0], tl.fps_origin[1])
         .z(tl.z_index)
         .size(tl.font_size)
         .color(tl.color)
+        .font_features(tabular.clone())
         .layer(tl.layer)
         .queue();
 
@@ -243,6 +246,7 @@ pub fn overlay_text(
         .z(tl.z_index)
         .size(tl.font_size)
         .color(tl.color)
+        .font_features(tabular)
         .layer(tl.layer)
         .queue();
 }
@@ -257,12 +261,14 @@ pub fn overlay_text(
 ///
 /// ```ignore
 /// let layout = overlay::text_layout(origin, z);
+/// let tabular = lumina::FontFeatures::new().tabular_figures();
 /// if let Some((fps, detail)) = overlay::text_lines(&profiler) {
 ///     renderer.text(&fps)
 ///         .at(layout.fps_origin[0], layout.fps_origin[1])
 ///         .z(layout.z_index)
 ///         .size(layout.font_size)
 ///         .color(layout.color)
+///         .font_features(tabular.clone())
 ///         .layer(layout.layer)
 ///         .queue();
 ///     renderer.text(&detail)
@@ -270,6 +276,7 @@ pub fn overlay_text(
 ///         .z(layout.z_index)
 ///         .size(layout.font_size)
 ///         .color(layout.color)
+///         .font_features(tabular)
 ///         .layer(layout.layer)
 ///         .queue();
 /// }
@@ -856,5 +863,38 @@ mod tests {
         let profiler = Profiler::new();
         let api_quads = render_quads(&profiler, [0.0, 0.0], 60.0, 0.0);
         assert!(api_quads.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires GPU"]
+    #[cfg(all(feature = "text", feature = "testing", not(target_arch = "wasm32")))]
+    fn overlay_text_enables_tabular_figures() {
+        let profiler = profiler_with_times(&[8000.0, 9000.0, 10000.0]);
+        let mut harness = pollster::block_on(crate::testing::CompositorTestHarness::new_with_text(
+            320, 120,
+        ))
+        .expect("harness");
+        overlay_text(
+            &profiler,
+            harness.compositor_mut(),
+            [10.0, 10.0],
+            60.0,
+            100.0,
+        );
+
+        let queued = &harness.compositor().state.text.queued_text;
+        assert_eq!(queued.len(), 2, "expected FPS line and CPU/GPU detail line");
+        for item in queued {
+            let has_tnum = item.font_features.as_ref().is_some_and(|f| {
+                f.as_slice()
+                    .iter()
+                    .any(|feat| feat.tag == *b"tnum" && feat.value == 1)
+            });
+            assert!(
+                has_tnum,
+                "profiler overlay text {:?} should enable tabular figures",
+                item.content
+            );
+        }
     }
 }

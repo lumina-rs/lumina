@@ -32,7 +32,7 @@
 
 use crate::api::design::{Radius, Space};
 use crate::api::{
-    AlignContent, AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow,
+    AlignContent, AlignItems, Color, Dimension, Display, FlexDirection, FontFeatures, GridAutoFlow,
     GridPlacement, GridTrack, JustifyContent, Key, Overflow, Position, Quad, Shape, Style, View,
     ViewId,
 };
@@ -944,14 +944,16 @@ impl Inspector {
         );
 
         // Tooltip text
-        text.push(positioned_text(
+        let mut tooltip = positioned_text(
             &label,
             tooltip_x + padding_h,
             tooltip_y + padding_v,
             approx_width,
             font_size,
             Color::linear(0.9, 0.92, 0.95, 1.0),
-        ));
+        );
+        tooltip.font_features = Some(FontFeatures::new().tabular_figures());
+        text.push(tooltip);
     }
 
     fn render_inspection_data(
@@ -1670,6 +1672,7 @@ fn info_row(
     View::new()
         .text(format!("{}: {}", label, value))
         .font_size(font_size)
+        .font_features(FontFeatures::new().tabular_figures())
         .text_color(label_color)
         .wrap()
 }
@@ -2852,5 +2855,58 @@ mod tests {
         let tree = create_test_tree();
         let style = tree.get_style(ViewId(999999));
         assert!(style.is_none());
+    }
+
+    #[test]
+    fn render_overlay_enables_tabular_figures_on_tooltip_and_info_rows() {
+        let tree = create_test_tree();
+        let mut inspector = Inspector::new();
+        inspector.enable();
+        inspector.update_hover(15.0, 15.0, &tree);
+
+        let mut measurer = MockMeasurer;
+        let overlay = inspector.render_overlay(&tree, 800.0, 600.0, &mut measurer);
+
+        let has_tnum = |t: &PositionedText| {
+            t.font_features.as_ref().is_some_and(|f| {
+                f.as_slice()
+                    .iter()
+                    .any(|feat| feat.tag == *b"tnum" && feat.value == 1)
+            })
+        };
+
+        let tooltip = overlay
+            .text
+            .iter()
+            .find(|t| t.text.contains('×') && t.text.contains('·'))
+            .expect("hovered element tooltip should be emitted");
+        assert!(
+            has_tnum(tooltip),
+            "element tooltip {:?} should enable tabular figures",
+            tooltip.text
+        );
+
+        for prefix in ["ID:", "Position:", "Size:"] {
+            let row = overlay
+                .text
+                .iter()
+                .find(|t| t.text.starts_with(prefix))
+                .unwrap_or_else(|| panic!("info panel row starting with {prefix} should exist"));
+            assert!(
+                has_tnum(row),
+                "info panel row {:?} should enable tabular figures",
+                row.text
+            );
+        }
+
+        let badge = overlay
+            .text
+            .iter()
+            .find(|t| t.text == "INSPECTOR")
+            .expect("badge text should exist");
+        assert!(
+            !has_tnum(badge),
+            "static INSPECTOR badge should not force tabular figures"
+        );
     }
 }

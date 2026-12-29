@@ -532,6 +532,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                 #[cfg(feature = "text")]
                 if let Some((fps_line, detail_line)) = overlay.lines {
                     let tl = overlay.text_layout;
+                    let tabular = crate::api::FontFeatures::new().tabular_figures();
                     self.renderer
                         .compositor
                         .text(&fps_line)
@@ -539,6 +540,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                         .z(tl.z_index)
                         .size(tl.font_size)
                         .color(tl.color)
+                        .font_features(tabular.clone())
                         .layer(tl.layer)
                         .call_order(order)
                         .queue();
@@ -549,6 +551,7 @@ impl<'r, 'window> Frame<'r, 'window> {
                         .z(tl.z_index)
                         .size(tl.font_size)
                         .color(tl.color)
+                        .font_features(tabular)
                         .layer(tl.layer)
                         .call_order(order)
                         .queue();
