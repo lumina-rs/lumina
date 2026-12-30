@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
 ### Added
 - **Pure-Rust, zero-GPU vector PDF 1.7 export (`pdf` feature, `lumina::pdf`, `PdfDocument`, `PdfExportOptions`, `PdfPageSize`, `PdfMargins`, `PdfFitMode`, `PdfMetadata`, `PdfExportError`, `export_view`, `export_view_tree`, `write_view_tree_to_pdf`):**
   - Added an opt-in `pdf` feature (`miniz_oxide` `FlateDecode` compression, `unsafe_code = "forbid"`, zero C dependencies, native + `wasm32-unknown-unknown`) that walks laid-out `ViewTree`s directly on the CPU into crisp vector PDF 1.7 documents with multi-page composition and automatic vertical pagination (`PdfDocument::add_paginated_view_tree`).
