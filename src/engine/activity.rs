@@ -56,7 +56,9 @@ pub(crate) fn mark_signals_dirty() {
 
 /// Returns and clears the signals-dirty flag.
 pub(crate) fn take_signals_dirty() -> bool {
-    SIGNALS_DIRTY.try_with(|d| d.replace(false)).unwrap_or(false)
+    SIGNALS_DIRTY
+        .try_with(|d| d.replace(false))
+        .unwrap_or(false)
 }
 
 thread_local! {

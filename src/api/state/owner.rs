@@ -108,7 +108,8 @@ impl Drop for OwnerScope {
 /// storage is already tearing down (for example when an `Owner` or `Effect`
 /// held inside another `thread_local!` drops at thread exit).
 pub(super) fn run_with_owner<R>(owner: Option<Rc<OwnerNode>>, f: impl FnOnce() -> R) -> R {
-    let installed = CURRENT_OWNER.try_with(|slot| std::mem::replace(&mut *slot.borrow_mut(), owner));
+    let installed =
+        CURRENT_OWNER.try_with(|slot| std::mem::replace(&mut *slot.borrow_mut(), owner));
     match installed {
         Ok(prev) => {
             let _guard = OwnerScope { prev };
