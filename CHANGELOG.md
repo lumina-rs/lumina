@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Non-blocking desktop `FileDialog` APIs (`src/platform/desktop/dialogs.rs`, `src/api/state/resource.rs`):**
+  - Added `Future`-returning `*_async` methods (`open_file_async`, `open_files_async`, `open_directory_async`, `save_file_async`, `message_async`, `error_async`, `warning_async`, `confirm_async`, `yes_no_async` — each returning `Send + 'static` futures and constructing native handles on the calling thread for AppKit main-thread safety) and UI-thread callback `present_*` helpers (`present_open_file`, `present_open_files`, `present_open_directory`, `present_save_file`, `present_message`, `present_error`, `present_warning`, `present_confirm`, `present_yes_no`) that deliver results back onto the UI thread inside a reactive `batch()` via `drain_async_tasks()`.
+  - Works across macOS (`beginSheetModalForWindow:completionHandler:` sheets and off-main-thread `CFUserNotification`, preventing the macOS `winit#3992` `runModal()` event-handler re-entrancy abort inside `window_event` / `about_to_wait`), Linux/BSD (async XDG Desktop Portal / `zenity`), and Windows (worker-thread COM / Win32 dialogs) without freezing the UI render loop.
+
 ## [0.4.1] - 2026-12-29
 
 ### Added

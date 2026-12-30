@@ -110,13 +110,12 @@ mod runtime {
         });
     }
 
-    pub(super) fn spawn<T, E, Fut>(fut: Fut, apply: impl FnOnce(Result<T, E>) + 'static) -> u64
+    pub(super) fn spawn<T, Fut>(fut: Fut, apply: impl FnOnce(T) + 'static) -> u64
     where
         T: Send + 'static,
-        E: Send + 'static,
-        Fut: Future<Output = Result<T, E>> + Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
     {
-        let result_slot: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
+        let result_slot: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
         let slot_for_apply = Arc::clone(&result_slot);
 
         let Ok((task_id, tx, waker)) = TASK_QUEUE.try_with(|q| {
@@ -158,7 +157,7 @@ mod runtime {
             spawner(task);
         } else {
             let _ = std::thread::Builder::new()
-                .name("lumina-resource".into())
+                .name("lumina-async".into())
                 .spawn(move || {
                     pollster::block_on(task);
                 });
@@ -217,10 +216,30 @@ mod runtime {
     }
 }
 
+/// Spawns a `Send` future on Lumina's native async task runtime and runs
+/// `apply` on the UI thread inside a reactive [`batch`] when it completes.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(
+        test,
+        all(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "desktop"
+        )
+    )
+))]
+pub(crate) fn spawn_ui_task<T, Fut>(fut: Fut, apply: impl FnOnce(T) + 'static) -> u64
+where
+    T: Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+{
+    runtime::spawn(fut, apply)
+}
+
 /// Installs (or clears, with `None`) a custom native task spawner for
-/// [`Resource`] futures.
+/// [`Resource`] and non-blocking platform task futures.
 ///
-/// When no custom spawner is installed, native [`Resource`]s run each future on
+/// When no custom spawner is installed, native async tasks run each future on
 /// a background thread via `pollster::block_on` and deliver results back to the
 /// UI thread via [`drain_async_tasks`]. Applications already running an async
 /// executor (such as Tokio or smol) can call this once at startup to spawn
@@ -231,7 +250,7 @@ pub fn set_task_spawner(spawner: Option<Rc<dyn Fn(BoxFuture)>>) {
 }
 
 /// Installs (or clears, with `None`) a thread-safe wake callback fired whenever
-/// a native [`Resource`] future finishes on a background thread.
+/// a native async task future finishes on a background thread.
 ///
 /// Runners (`AppLoop`, `lumina-ui::AppRunner`) wire this to their
 /// `EventLoopProxy` so idle windows wake immediately to drain results.
@@ -240,8 +259,10 @@ pub fn set_task_waker(waker: Option<Arc<dyn Fn() + Send + Sync>>) {
     runtime::set_waker(waker);
 }
 
-/// Drains completed async [`Resource`] results onto the UI thread inside a
-/// single [`batch`](super::batch), returning the number of completions applied.
+/// Drains completed native async task results (such as [`Resource`] fetches and
+/// non-blocking [`FileDialog`](crate::FileDialog) presentations) onto the UI
+/// thread inside a single [`batch`](super::batch), returning the number of
+/// completions applied.
 ///
 /// Called automatically every frame by `AppLoop` and `lumina-ui::AppRunner`.
 /// On `wasm32`, futures already run on the browser UI thread via `spawn_local`,
@@ -260,7 +281,7 @@ pub fn drain_async_tasks() -> usize {
 /// Test-only introspection: number of live pending applier closures in the
 /// native thread-local task queue.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) fn pending_applier_count() -> usize {
+pub(crate) fn pending_applier_count() -> usize {
     runtime::pending_applier_count()
 }
 

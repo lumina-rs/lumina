@@ -73,6 +73,19 @@ pub use computed::Computed;
 pub use effect::Effect;
 pub use linked::{LinkedSignal, linked_signal};
 pub use owner::{Owner, create_root, on_cleanup};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use resource::pending_applier_count;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(
+        test,
+        all(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "desktop"
+        )
+    )
+))]
+pub(crate) use resource::spawn_ui_task;
 #[cfg(not(target_arch = "wasm32"))]
 pub use resource::{BoxFuture, set_task_spawner, set_task_waker};
 pub use resource::{Resource, ResourceState, drain_async_tasks};

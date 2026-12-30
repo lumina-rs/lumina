@@ -123,6 +123,19 @@ pub use shape::{
     TriangleDirection,
 };
 pub use shortcuts::{Key, Modifier, Shortcut, ShortcutRegistry};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use state::pending_applier_count;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(
+        test,
+        all(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "desktop"
+        )
+    )
+))]
+pub(crate) use state::spawn_ui_task;
 #[cfg(not(target_arch = "wasm32"))]
 pub use state::{BoxFuture, set_task_spawner, set_task_waker};
 pub use state::{

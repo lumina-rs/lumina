@@ -22,14 +22,16 @@
 //! ```rust,ignore
 //! use lumina::{FileDialog, FileDialogConfig, FileFilter, Clipboard};
 //!
-//! // Open a file dialog
+//! // Open a file dialog without blocking the UI event loop
 //! let config = FileDialogConfig::new()
 //!     .title("Open Image")
 //!     .filter(FileFilter::IMAGE);
 //!
-//! if let Some(path) = FileDialog::open_file(config) {
-//!     println!("Selected: {:?}", path);
-//! }
+//! FileDialog::present_open_file(config, |path| {
+//!     if let Some(path) = path {
+//!         println!("Selected: {:?}", path);
+//!     }
+//! });
 //!
 //! // Access clipboard
 //! let mut clipboard = Clipboard::new()?;

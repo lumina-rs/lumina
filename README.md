@@ -437,7 +437,7 @@ Lumina is a **GPU-only compositor** built in safe Rust. Different tools in the e
 - **Accessibility** via AccessKit (desktop) and ARIA (web)
 - **WASM/Web** with TypeScript definitions and framework guides (React/Vue/Svelte)
 - **DRM/KMS** direct rendering for embedded and kiosk (Linux)
-- **Desktop integration** — file dialogs, system tray, menus, clipboard, keyboard shortcuts
+- **Desktop integration** — non-blocking and blocking file dialogs, system tray, menus, clipboard, keyboard shortcuts
 - **IME support** — ImeEvent, winit/web bridges, preedit styling for CJK and international input
 - **GPU profiling** — per-pass GPU timestamps (`wgpu::QuerySet`), frame profiler with rolling p95 stats and in-engine overlay
 - **Visual debugging** — F12 element inspector, z-index/layer/material/wireframe debug overlays, theme hot reload, animation timeline scrubber
