@@ -464,6 +464,26 @@ impl View {
         self
     }
 
+    /// Sets the view's width to `fit-content` ([`Dimension::FitContent`](crate::api::Dimension::FitContent)).
+    ///
+    /// Shrink-wraps to content width without stretching in a column container
+    /// while preserving cross-axis alignment in rows. Equivalent to
+    /// `.with_style(|s| s.width_fit_content())`.
+    #[inline]
+    pub fn fit_width(mut self) -> Self {
+        self.style = self.style.width_fit_content();
+        self
+    }
+
+    /// Sets the view's height to `fit-content` ([`Dimension::FitContent`](crate::api::Dimension::FitContent)).
+    ///
+    /// Equivalent to `.with_style(|s| s.height_fit_content())`.
+    #[inline]
+    pub fn fit_height(mut self) -> Self {
+        self.style = self.style.height_fit_content();
+        self
+    }
+
     /// Grows this view to fill remaining main-axis space while allowing it to
     /// shrink below its content's intrinsic width.
     ///

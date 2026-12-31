@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::design::{Radius, Space};
 use crate::api::{
-    AlignContent, AlignItems, Color, Dimension, Display, FlexDirection, GridAutoFlow,
+    AlignContent, AlignItems, Color, Dimension, Display, FlexDirection, FlexWrap, GridAutoFlow,
     GridPlacement, GridTrack, JustifyContent, RepeatCount, Style, TextureId, TrackBound,
 };
 use crate::backend::materials::Shadow;
@@ -262,12 +262,13 @@ impl ColorPalette {
 /// Dimension fields accept strings in these formats:
 /// - Fixed pixels: `"100px"` or `"100"`
 /// - Percentage: `"50%"`
+/// - Intrinsic content sizing: `"min-content"`, `"max-content"`, `"fit-content"`
 /// - Auto sizing: `"auto"`
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[non_exhaustive]
 pub struct StyleDef {
     // === Layout Properties ===
-    /// Width of the view. Examples: `"100px"`, `"50%"`, `"auto"`
+    /// Width of the view. Examples: `"100px"`, `"50%"`, `"fit-content"`, `"auto"`
     pub width: Option<String>,
 
     /// Height of the view.
@@ -287,6 +288,9 @@ pub struct StyleDef {
 
     /// Flex direction: `"row"`, `"column"`, `"row-reverse"`, `"column-reverse"`
     pub flex_direction: Option<String>,
+
+    /// Flex line wrapping: `"nowrap"` (default), `"wrap"`, `"wrap-reverse"`, `"balance"`, `"balance-reverse"`
+    pub flex_wrap: Option<String>,
 
     /// Main axis alignment: `"start"`, `"end"`, `"center"`, `"space-between"`, `"space-around"`, `"space-evenly"`
     pub justify_content: Option<String>,
@@ -479,6 +483,9 @@ impl StyleDef {
         }
         if let Some(fd) = &self.flex_direction {
             style.flex_direction = parse_flex_direction(fd);
+        }
+        if let Some(fw) = &self.flex_wrap {
+            style.flex_wrap = parse_flex_wrap(fw);
         }
         if let Some(jc) = &self.justify_content {
             style.justify_content = parse_justify_content(jc);
@@ -895,12 +902,19 @@ fn each<T>(values: &[ScaleValue; 4], f: impl Fn(&ScaleValue) -> Option<T>) -> Op
 /// Supported formats:
 /// - `"100px"` or `"100"` -> `Dimension::Px(100.0)`
 /// - `"50%"` -> `Dimension::Percent(50.0)`
+/// - `"min-content"` -> `Dimension::MinContent`
+/// - `"max-content"` -> `Dimension::MaxContent`
+/// - `"fit-content"` -> `Dimension::FitContent`
 /// - `"auto"` -> `Dimension::Auto`
 fn parse_dimension(s: &str) -> Dimension {
     let s = s.trim().to_lowercase();
 
-    if s == "auto" {
-        return Dimension::Auto;
+    match s.as_str() {
+        "auto" => return Dimension::Auto,
+        "min-content" => return Dimension::MinContent,
+        "max-content" => return Dimension::MaxContent,
+        "fit-content" => return Dimension::FitContent,
+        _ => {}
     }
 
     if let Some(percent) = s.strip_suffix('%')
@@ -926,6 +940,18 @@ fn parse_flex_direction(s: &str) -> FlexDirection {
         "row-reverse" | "rowreverse" => FlexDirection::RowReverse,
         "column-reverse" | "columnreverse" | "col-reverse" => FlexDirection::ColumnReverse,
         _ => FlexDirection::Row,
+    }
+}
+
+/// Parses a flex wrap string.
+fn parse_flex_wrap(s: &str) -> FlexWrap {
+    match s.trim().to_lowercase().as_str() {
+        "nowrap" | "no-wrap" => FlexWrap::NoWrap,
+        "wrap" => FlexWrap::Wrap,
+        "wrap-reverse" | "wrapreverse" => FlexWrap::WrapReverse,
+        "balance" | "wrap balance" => FlexWrap::Balance,
+        "balance-reverse" | "balancereverse" | "wrap-reverse balance" => FlexWrap::BalanceReverse,
+        _ => FlexWrap::NoWrap,
     }
 }
 
@@ -1353,6 +1379,13 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_dimension_intrinsic() {
+        assert_eq!(parse_dimension("min-content"), Dimension::MinContent);
+        assert_eq!(parse_dimension("MAX-CONTENT"), Dimension::MaxContent);
+        assert_eq!(parse_dimension(" fit-content "), Dimension::FitContent);
+    }
+
+    #[test]
     fn test_parse_dimension_invalid() {
         assert!(matches!(parse_dimension("invalid"), Dimension::Auto));
     }
@@ -1362,6 +1395,17 @@ mod tests {
     #[test]
     fn test_parse_flex_direction_row() {
         assert!(matches!(parse_flex_direction("row"), FlexDirection::Row));
+    }
+
+    #[test]
+    fn test_parse_flex_wrap() {
+        assert_eq!(parse_flex_wrap("nowrap"), FlexWrap::NoWrap);
+        assert_eq!(parse_flex_wrap("wrap"), FlexWrap::Wrap);
+        assert_eq!(parse_flex_wrap("wrap-reverse"), FlexWrap::WrapReverse);
+        assert_eq!(parse_flex_wrap("balance"), FlexWrap::Balance);
+        assert_eq!(parse_flex_wrap("wrap balance"), FlexWrap::Balance);
+        assert_eq!(parse_flex_wrap("balance-reverse"), FlexWrap::BalanceReverse);
+        assert_eq!(parse_flex_wrap("unknown"), FlexWrap::NoWrap);
     }
 
     #[test]

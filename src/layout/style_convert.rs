@@ -5,8 +5,8 @@
 use taffy::prelude::*;
 
 use crate::api::{
-    AlignContent, AlignItems, BoxSizing, DeferredShape, Dimension, Edge, FlexDirection, GridTrack,
-    JustifyContent, Overflow, Position, ResolvedDirection, TrackBound,
+    AlignContent, AlignItems, BoxSizing, DeferredShape, Dimension, Edge, FlexDirection, FlexWrap,
+    GridTrack, JustifyContent, Overflow, Position, ResolvedDirection, TrackBound,
 };
 
 /// Maximum logical pixel magnitude forwarded to Taffy layout nodes.
@@ -109,6 +109,7 @@ pub fn convert_style_to_taffy_with_direction(
             height: convert_length_auto(style.max_height),
         },
         flex_direction: convert_flex_direction(style.flex_direction),
+        flex_wrap: convert_flex_wrap(style.flex_wrap),
         justify_content: convert_justify_content(style.justify_content),
         align_items: convert_align_items(style.align_items),
         align_content: convert_align_content(style.align_content),
@@ -376,7 +377,11 @@ pub fn convert_inset(inset: crate::api::Dimension) -> LengthPercentageAuto {
         }
         crate::api::Dimension::Percent(p) => sanitize_percent_ratio(p)
             .map_or_else(LengthPercentageAuto::auto, LengthPercentageAuto::percent),
-        crate::api::Dimension::Px(_) | crate::api::Dimension::Auto => LengthPercentageAuto::auto(),
+        crate::api::Dimension::Px(_)
+        | crate::api::Dimension::Auto
+        | crate::api::Dimension::MinContent
+        | crate::api::Dimension::MaxContent
+        | crate::api::Dimension::FitContent => LengthPercentageAuto::auto(),
     }
 }
 
@@ -390,6 +395,9 @@ pub fn convert_dimension(dim: Dimension) -> taffy::Dimension {
         Dimension::Percent(p) => {
             sanitize_percent_ratio(p).map_or_else(taffy::Dimension::auto, taffy::Dimension::percent)
         }
+        Dimension::MinContent => taffy::Dimension::min_content(),
+        Dimension::MaxContent => taffy::Dimension::max_content(),
+        Dimension::FitContent => taffy::Dimension::fit_content(),
         Dimension::Px(_) => taffy::Dimension::auto(),
     }
 }
@@ -399,7 +407,9 @@ pub fn convert_dimension(dim: Dimension) -> taffy::Dimension {
 /// [`taffy::Dimension`].
 pub fn convert_length_auto(dim: Dimension) -> taffy::LengthPercentageAuto {
     match dim {
-        Dimension::Auto => taffy::LengthPercentageAuto::auto(),
+        Dimension::Auto | Dimension::MinContent | Dimension::MaxContent | Dimension::FitContent => {
+            taffy::LengthPercentageAuto::auto()
+        }
         Dimension::Px(px) if px.is_finite() => {
             taffy::LengthPercentageAuto::length(sanitize_non_negative_px(px))
         }
@@ -418,6 +428,17 @@ pub fn convert_flex_direction(dir: FlexDirection) -> taffy::FlexDirection {
         FlexDirection::Column => taffy::FlexDirection::Column,
         FlexDirection::RowReverse => taffy::FlexDirection::RowReverse,
         FlexDirection::ColumnReverse => taffy::FlexDirection::ColumnReverse,
+    }
+}
+
+/// Converts Lumina FlexWrap to Taffy FlexWrap.
+pub fn convert_flex_wrap(wrap: FlexWrap) -> taffy::FlexWrap {
+    match wrap {
+        FlexWrap::NoWrap => taffy::FlexWrap::NoWrap,
+        FlexWrap::Wrap => taffy::FlexWrap::Wrap,
+        FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
+        FlexWrap::Balance => taffy::FlexWrap::Balance,
+        FlexWrap::BalanceReverse => taffy::FlexWrap::BalanceReverse,
     }
 }
 
@@ -1338,5 +1359,172 @@ mod tests {
             240.0,
             "scrollable extent covers every implicit row"
         );
+    }
+
+    #[test]
+    fn fit_content_width_shrink_wraps_in_column_and_centers_in_row() {
+        use taffy::TaffyTree;
+
+        assert_eq!(
+            convert_dimension(Dimension::MinContent),
+            taffy::Dimension::min_content()
+        );
+        assert_eq!(
+            convert_dimension(Dimension::MaxContent),
+            taffy::Dimension::max_content()
+        );
+        assert_eq!(
+            convert_dimension(Dimension::FitContent),
+            taffy::Dimension::fit_content()
+        );
+
+        let build_track = |tree: &mut TaffyTree<()>| {
+            let seg_a = tree
+                .new_leaf(convert_style_to_taffy(
+                    &ApiStyle::new().size(40.0, 20.0),
+                    Overflow::Visible,
+                ))
+                .unwrap();
+            let seg_b = tree
+                .new_leaf(convert_style_to_taffy(
+                    &ApiStyle::new().size(50.0, 20.0),
+                    Overflow::Visible,
+                ))
+                .unwrap();
+            let track_style = ApiStyle::new()
+                .row()
+                .width_fit_content()
+                .height(24.0)
+                .padding(Space::Px(2.0))
+                .gap(Space::Px(2.0));
+            tree.new_with_children(
+                convert_style_to_taffy(&track_style, Overflow::Visible),
+                &[seg_a, seg_b],
+            )
+            .unwrap()
+        };
+
+        // 1. Default column (AlignItems::Stretch): shrink-wraps horizontally to 96px instead of 300px.
+        {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+            let track = build_track(&mut tree);
+            let col = tree
+                .new_with_children(
+                    convert_style_to_taffy(
+                        &ApiStyle::new()
+                            .column()
+                            .align(AlignItems::Stretch)
+                            .size(300.0, 100.0),
+                        Overflow::Visible,
+                    ),
+                    &[track],
+                )
+                .unwrap();
+            tree.compute_layout(col, Size::MAX_CONTENT).unwrap();
+            let l = tree.layout(track).unwrap();
+            assert_eq!(l.size.width, 96.0);
+            assert_eq!(l.location.x, 0.0);
+        }
+
+        // 2. Centered column (AlignItems::Center): horizontally centered at (300 - 96) / 2 = 102px.
+        {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+            let track = build_track(&mut tree);
+            let col = tree
+                .new_with_children(
+                    convert_style_to_taffy(
+                        &ApiStyle::new()
+                            .column()
+                            .align(AlignItems::Center)
+                            .size(300.0, 100.0),
+                        Overflow::Visible,
+                    ),
+                    &[track],
+                )
+                .unwrap();
+            tree.compute_layout(col, Size::MAX_CONTENT).unwrap();
+            let l = tree.layout(track).unwrap();
+            assert_eq!(l.size.width, 96.0);
+            assert_eq!(l.location.x, 102.0);
+        }
+
+        // 3. Centered row (toolbar / hstack): vertically centered at (44 - 24) / 2 = 10px.
+        {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+            let track = build_track(&mut tree);
+            let row = tree
+                .new_with_children(
+                    convert_style_to_taffy(
+                        &ApiStyle::new()
+                            .row()
+                            .align(AlignItems::Center)
+                            .size(300.0, 44.0),
+                        Overflow::Visible,
+                    ),
+                    &[track],
+                )
+                .unwrap();
+            tree.compute_layout(row, Size::MAX_CONTENT).unwrap();
+            let l = tree.layout(track).unwrap();
+            assert_eq!(l.size.width, 96.0);
+            assert_eq!(l.location.y, 10.0);
+        }
+    }
+
+    #[test]
+    fn flex_wrap_wraps_and_balances_lines() {
+        use taffy::TaffyTree;
+
+        let layout_four = |wrap: FlexWrap| {
+            let mut tree: TaffyTree<()> = TaffyTree::new();
+            let children: Vec<_> = (0..4)
+                .map(|_| {
+                    tree.new_leaf(convert_style_to_taffy(
+                        &ApiStyle::new().size(60.0, 20.0).flex_shrink(0.0),
+                        Overflow::Visible,
+                    ))
+                    .unwrap()
+                })
+                .collect();
+            let container = tree
+                .new_with_children(
+                    convert_style_to_taffy(
+                        &ApiStyle::new()
+                            .row()
+                            .flex_wrap(wrap)
+                            .align_content(AlignContent::Start)
+                            .size(200.0, 100.0),
+                        Overflow::Visible,
+                    ),
+                    &children,
+                )
+                .unwrap();
+            tree.compute_layout(container, Size::MAX_CONTENT).unwrap();
+            children
+                .into_iter()
+                .map(|id| {
+                    let l = tree.layout(id).unwrap();
+                    (l.location.x, l.location.y)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // NoWrap keeps all 4 items on y = 0.
+        let nowrap = layout_four(FlexWrap::NoWrap);
+        assert!(nowrap.iter().all(|&(_, y)| y == 0.0));
+
+        // Wrap packs greedily: 3 items (180px <= 200px) on row 0, 1 orphan on row 1.
+        let wrapped = layout_four(FlexWrap::Wrap);
+        assert_eq!(wrapped[0], (0.0, 0.0));
+        assert_eq!(wrapped[1], (60.0, 0.0));
+        assert_eq!(wrapped[2], (120.0, 0.0));
+        assert_eq!(wrapped[3], (0.0, 20.0));
+
+        // Balance splits 4 items evenly: 2 on row 0, 2 on row 1.
+        let balanced = layout_four(FlexWrap::Balance);
+        assert_eq!(balanced[0], (0.0, 0.0));
+        assert_eq!(balanced[1], (60.0, 0.0));
+        assert_eq!(balanced[2], (0.0, 20.0));
+        assert_eq!(balanced[3], (60.0, 20.0));
     }
 }

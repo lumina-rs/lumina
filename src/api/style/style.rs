@@ -8,7 +8,8 @@ use crate::backend::materials::{Material, Shadow};
 
 use super::enums::{
     AlignContent, AlignItems, BlendMode, BoxSizing, ContentFit, Dimension, Direction, Display,
-    FlexDirection, ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
+    FlexDirection, FlexWrap, ImageFit, JustifyContent, Overflow, Position, ResolvedDirection,
+    TextureId,
 };
 use super::grid::{GridAutoFlow, GridPlacement, GridTrack};
 use super::resolved::{Resolved, neutral_radii, neutral_spaces, px_radii, px4, steps4};
@@ -72,6 +73,8 @@ pub struct Style {
     logical_edges: LogicalEdgeFlags,
     /// Flex direction for children.
     pub flex_direction: FlexDirection,
+    /// Flex line wrapping behavior for children (CSS `flex-wrap`).
+    pub flex_wrap: FlexWrap,
     /// Main axis alignment.
     pub justify_content: JustifyContent,
     /// Cross axis alignment.
@@ -193,6 +196,7 @@ impl Style {
             direction: None,
             logical_edges: LogicalEdgeFlags::EMPTY,
             flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
             align_content: AlignContent::Stretch,
@@ -758,6 +762,53 @@ impl Style {
         self
     }
 
+    /// Sets width to CSS `fit-content` ([`Dimension::FitContent`]).
+    ///
+    /// Shrink-wraps to content width up to the available space without
+    /// stretching under a column container's [`AlignItems::Stretch`], while
+    /// leaving `align_self` untouched so row containers can vertically center
+    /// the view.
+    #[inline]
+    pub const fn width_fit_content(mut self) -> Self {
+        self.width = Dimension::FitContent;
+        self
+    }
+
+    /// Sets height to CSS `fit-content` ([`Dimension::FitContent`]).
+    #[inline]
+    pub const fn height_fit_content(mut self) -> Self {
+        self.height = Dimension::FitContent;
+        self
+    }
+
+    /// Sets width to CSS `min-content` ([`Dimension::MinContent`]).
+    #[inline]
+    pub const fn width_min_content(mut self) -> Self {
+        self.width = Dimension::MinContent;
+        self
+    }
+
+    /// Sets height to CSS `min-content` ([`Dimension::MinContent`]).
+    #[inline]
+    pub const fn height_min_content(mut self) -> Self {
+        self.height = Dimension::MinContent;
+        self
+    }
+
+    /// Sets width to CSS `max-content` ([`Dimension::MaxContent`]).
+    #[inline]
+    pub const fn width_max_content(mut self) -> Self {
+        self.width = Dimension::MaxContent;
+        self
+    }
+
+    /// Sets height to CSS `max-content` ([`Dimension::MaxContent`]).
+    #[inline]
+    pub const fn height_max_content(mut self) -> Self {
+        self.height = Dimension::MaxContent;
+        self
+    }
+
     /// Sets how `width` and `height` are measured relative to padding and
     /// borders (CSS `box-sizing`). Defaults to [`BoxSizing::BorderBox`].
     #[inline]
@@ -937,6 +988,20 @@ impl Style {
     #[inline]
     pub const fn column(mut self) -> Self {
         self.flex_direction = FlexDirection::Column;
+        self
+    }
+
+    /// Sets flex line wrapping behavior (`flex-wrap`).
+    #[inline]
+    pub const fn flex_wrap(mut self, wrap: FlexWrap) -> Self {
+        self.flex_wrap = wrap;
+        self
+    }
+
+    /// Enables multi-line flex wrapping ([`FlexWrap::Wrap`]).
+    #[inline]
+    pub const fn wrap(mut self) -> Self {
+        self.flex_wrap = FlexWrap::Wrap;
         self
     }
 

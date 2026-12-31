@@ -135,6 +135,7 @@ pub use api::{
     FilterResult,
     FilterSegment,
     FlexDirection,
+    FlexWrap,
     FontFeature,
     FontFeatures,
     FontStyle,

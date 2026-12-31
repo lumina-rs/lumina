@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **CSS intrinsic sizing keywords on `Dimension`, `Style`, and `View` (`Dimension::{MinContent, MaxContent, FitContent}`, `Style::{width_fit_content, height_fit_content, width_min_content, height_min_content, width_max_content, height_max_content}`, `View::{fit_width, fit_height}`, `style_format` `"min-content"` / `"max-content"` / `"fit-content"`):** wired `Dimension` directly to Taffy's intrinsic sizing keywords so views can shrink-wrap to content width inside `AlignItems::Stretch` columns without overriding `align_self` (preserving cross-axis alignment inside rows and centered columns).
+- **Flexbox line wrapping (`FlexWrap::{NoWrap, Wrap, WrapReverse, Balance, BalanceReverse}`, `Style::{flex_wrap, wrap}`, `style_format` `flex_wrap`):** exposed Taffy's full CSS `flex-wrap` support — including balanced multi-line wrapping (`Balance` / `BalanceReverse`) — on `Style` with layout hashing and serialization support.
+
 ## [0.4.2] - 2026-12-30
 
 ### Added

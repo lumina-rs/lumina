@@ -154,6 +154,7 @@ fn fill_request(child: &Style, parent: &Style, axis: Axis) -> Option<FillRequest
 fn is_statically_definite(node: &Style, parent: Option<&Style>, axis: Axis) -> bool {
     match axis.size_of(node) {
         Dimension::Px(_) | Dimension::Percent(_) => true,
+        Dimension::MinContent | Dimension::MaxContent | Dimension::FitContent => false,
         Dimension::Auto => {
             let Some(parent) = parent else {
                 return false;
@@ -273,10 +274,17 @@ impl ViewTree {
             .is_some_and(|tc| !tc.text.is_empty())
             && let Some(layout) = self.layout_of(view)
         {
-            let zero_auto_w =
-                matches!(view.style.width, Dimension::Auto) && layout.size.width <= 0.0;
-            let zero_auto_h =
-                matches!(view.style.height, Dimension::Auto) && layout.size.height <= 0.0;
+            let is_content_sized = |d| {
+                matches!(
+                    d,
+                    Dimension::Auto
+                        | Dimension::MinContent
+                        | Dimension::MaxContent
+                        | Dimension::FitContent
+                )
+            };
+            let zero_auto_w = is_content_sized(view.style.width) && layout.size.width <= 0.0;
+            let zero_auto_h = is_content_sized(view.style.height) && layout.size.height <= 0.0;
             if zero_auto_w || zero_auto_h {
                 let finding = Finding::UnmeasuredText;
                 if self.is_new_finding(path, finding) {

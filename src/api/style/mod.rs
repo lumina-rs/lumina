@@ -4,7 +4,7 @@
 //!
 //! - [`Style`] - The main style struct with layout, visual, and transform properties
 //! - [`StyleOverride`] - Partial overrides for interactive states (hover, pressed, etc.)
-//! - Layout enums: [`Display`], [`FlexDirection`], [`JustifyContent`], [`AlignItems`], [`AlignContent`], [`Dimension`], [`Position`]
+//! - Layout enums: [`Display`], [`FlexDirection`], [`FlexWrap`], [`JustifyContent`], [`AlignItems`], [`AlignContent`], [`Dimension`], [`Position`]
 //! - Grid types: [`GridTrack`], [`TrackBound`], [`RepeatCount`], [`GridPlacement`], [`GridAutoFlow`]
 //! - Visual enums: [`BlendMode`], [`Overflow`], [`TextureId`]
 
@@ -17,7 +17,8 @@ mod style_override;
 
 pub use enums::{
     AlignContent, AlignItems, BlendMode, BoxSizing, ContentFit, Dimension, Direction, Display,
-    FlexDirection, ImageFit, JustifyContent, Overflow, Position, ResolvedDirection, TextureId,
+    FlexDirection, FlexWrap, ImageFit, JustifyContent, Overflow, Position, ResolvedDirection,
+    TextureId,
 };
 pub use grid::{GridAutoFlow, GridPlacement, GridTrack, RepeatCount, TrackBound};
 #[cfg(feature = "devtools")]

@@ -520,6 +520,25 @@ pub enum FlexDirection {
     ColumnReverse,
 }
 
+/// Flex line wrapping mode for children (CSS `flex-wrap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum FlexWrap {
+    /// All items stay on a single line (CSS `nowrap`, default).
+    #[default]
+    NoWrap,
+    /// Items wrap onto multiple lines along the cross axis (CSS `wrap`).
+    Wrap,
+    /// Items wrap onto multiple lines in reverse cross-axis order (CSS `wrap-reverse`).
+    WrapReverse,
+    /// Items wrap and are balanced into roughly equal-length lines (CSS `wrap balance`).
+    Balance,
+    /// Items wrap in reverse cross-axis order and are balanced into roughly equal-length lines.
+    BalanceReverse,
+}
+
 /// Alignment along the main axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -582,19 +601,32 @@ pub enum AlignContent {
     SpaceEvenly,
 }
 
-/// Dimension value (fixed, percentage, or auto).
+/// Dimension value (fixed, percentage, intrinsic content-sized, or auto).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum Dimension {
-    /// Automatic sizing based on content.
+    /// Automatic sizing based on layout context (may stretch on a flex
+    /// container's cross axis under [`AlignItems::Stretch`]).
     #[default]
     Auto,
     /// Fixed size in pixels.
     Px(f32),
     /// Percentage of parent size.
     Percent(f32),
+    /// Minimum intrinsic size of the element's content (CSS `min-content`).
+    MinContent,
+    /// Maximum intrinsic size of the element's content (CSS `max-content`).
+    MaxContent,
+    /// Content-fitted size clamped to the available space (CSS `fit-content`:
+    /// `max(min-content, min(max-content, available))`).
+    ///
+    /// Unlike [`Auto`](Self::Auto), a `FitContent` dimension does not stretch
+    /// to fill its flex container's cross axis under [`AlignItems::Stretch`],
+    /// so shrink-wrapped views inside a column stack do not need an
+    /// `align_self` override that would clobber centering in a row.
+    FitContent,
 }
 
 impl Dimension {
@@ -613,6 +645,9 @@ impl Dimension {
                 2u8.hash(hasher);
                 p.to_bits().hash(hasher);
             }
+            Dimension::MinContent => 3u8.hash(hasher),
+            Dimension::MaxContent => 4u8.hash(hasher),
+            Dimension::FitContent => 5u8.hash(hasher),
         }
     }
 }

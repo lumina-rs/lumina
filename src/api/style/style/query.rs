@@ -477,6 +477,7 @@ impl Style {
 
         // Flex properties
         discriminant(&self.flex_direction).hash(hasher);
+        discriminant(&self.flex_wrap).hash(hasher);
         discriminant(&self.justify_content).hash(hasher);
         discriminant(&self.align_items).hash(hasher);
         discriminant(&self.align_content).hash(hasher);

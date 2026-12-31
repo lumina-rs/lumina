@@ -207,6 +207,9 @@ fn sanitize_dimension(dim: Dimension) -> Option<Dimension> {
         Dimension::Auto => Some(Dimension::Auto),
         Dimension::Px(v) if v.is_finite() => Some(Dimension::Px(v.max(0.0))),
         Dimension::Percent(v) if v.is_finite() => Some(Dimension::Percent(v.max(0.0))),
+        Dimension::MinContent => Some(Dimension::MinContent),
+        Dimension::MaxContent => Some(Dimension::MaxContent),
+        Dimension::FitContent => Some(Dimension::FitContent),
         Dimension::Px(_) | Dimension::Percent(_) => None,
     }
 }

@@ -146,9 +146,9 @@ pub use state::{
 pub(crate) use style::{Adjustments, VisualStyleSnapshot};
 pub use style::{
     AlignContent, AlignItems, BlendMode, BoxSizing, ContentFit, Dimension, Direction, Display,
-    EdgeBorders, FlexDirection, GridAutoFlow, GridPlacement, GridStyle, GridTrack, ImageFit,
-    JustifyContent, Overflow, Position, RepeatCount, ResolvedDirection, Style, StyleEffects,
-    StyleOverride, TextureId, TrackBound,
+    EdgeBorders, FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridStyle, GridTrack,
+    ImageFit, JustifyContent, Overflow, Position, RepeatCount, ResolvedDirection, Style,
+    StyleEffects, StyleOverride, TextureId, TrackBound,
 };
 pub use text_content::{
     CaretInfo, FontFeature, FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight,

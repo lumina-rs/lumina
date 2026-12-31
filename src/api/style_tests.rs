@@ -4,8 +4,8 @@
 
 use crate::api::design::{Radius, Space};
 use crate::api::style::{
-    AlignItems, BlendMode, Dimension, Direction, FlexDirection, JustifyContent, Overflow, Position,
-    ResolvedDirection, Style, StyleOverride, TextureId,
+    AlignItems, BlendMode, Dimension, Direction, FlexDirection, FlexWrap, JustifyContent, Overflow,
+    Position, ResolvedDirection, Style, StyleOverride, TextureId,
 };
 use crate::api::{Color, Shape};
 
@@ -268,6 +268,62 @@ fn dimension_from_f32() {
     assert_eq!(dim, Dimension::Px(16.0));
 }
 
+#[test]
+fn flex_wrap_builders_and_layout_hash() {
+    let base = Style::new();
+    let wrapped = Style::new().wrap();
+    let balanced = Style::new().flex_wrap(FlexWrap::Balance);
+    assert_eq!(base.flex_wrap, FlexWrap::NoWrap);
+    assert_eq!(wrapped.flex_wrap, FlexWrap::Wrap);
+    assert_eq!(balanced.flex_wrap, FlexWrap::Balance);
+    assert_ne!(base.layout_hash(), wrapped.layout_hash());
+    assert_ne!(wrapped.layout_hash(), balanced.layout_hash());
+
+    let view = crate::api::View::new().fit_width().fit_height();
+    assert_eq!(view.get_style().width, Dimension::FitContent);
+    assert_eq!(view.get_style().height, Dimension::FitContent);
+}
+
+#[test]
+fn dimension_intrinsic_builders_and_layout_hash() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hasher;
+
+    let s = Style::new().width_fit_content().height_min_content();
+    assert_eq!(s.width, Dimension::FitContent);
+    assert_eq!(s.height, Dimension::MinContent);
+
+    let s2 = Style::new().width_max_content().height_fit_content();
+    assert_eq!(s2.width, Dimension::MaxContent);
+    assert_eq!(s2.height, Dimension::FitContent);
+
+    let s3 = Style::new().width_min_content().height_max_content();
+    assert_eq!(s3.width, Dimension::MinContent);
+    assert_eq!(s3.height, Dimension::MaxContent);
+
+    let hash_of = |d: Dimension| {
+        let mut h = DefaultHasher::new();
+        d.layout_hash(&mut h);
+        h.finish()
+    };
+    let hashes = [
+        hash_of(Dimension::Auto),
+        hash_of(Dimension::Px(0.0)),
+        hash_of(Dimension::Percent(0.0)),
+        hash_of(Dimension::MinContent),
+        hash_of(Dimension::MaxContent),
+        hash_of(Dimension::FitContent),
+    ];
+    for i in 0..hashes.len() {
+        for j in (i + 1)..hashes.len() {
+            assert_ne!(
+                hashes[i], hashes[j],
+                "variants {i} and {j} must hash distinctly"
+            );
+        }
+    }
+}
+
 // === Position Tests ===
 
 #[test]
@@ -291,6 +347,7 @@ fn style_new_defaults() {
     assert_eq!(style.background, Color::TRANSPARENT);
     assert_eq!(style.corner_radii_px(), [0.0; 4]);
     assert_eq!(style.flex_direction, FlexDirection::Row);
+    assert_eq!(style.flex_wrap, FlexWrap::NoWrap);
     assert_eq!(style.justify_content, JustifyContent::Start);
     assert_eq!(style.align_items, AlignItems::Stretch);
     assert_eq!(style.flex_grow, 0.0);
