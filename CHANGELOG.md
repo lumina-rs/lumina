@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2027-01-02
+
 ### Added
 - **Nested stencil masks & view-masking-view (`MAX_STENCIL_MASK_DEPTH`, `ViewMaskConfig`, `View::mask`, `View::mask_with`, `View::mask_view`, `View::mask_config`, `ViewTree::mask_view_of`, `ViewMaskData`, `ClipRegion::rotation`, `PositionedText::clip_shapes`, `Dropped::StencilMaskDepth`):**
   - Replaced single-level stencil replacement with single-pass `CompareFunction::Equal` + `StencilOperation::IncrementClamp` stencil intersection across nested `Style::clip_shape` hierarchies (up to the 8-bit `Stencil8` hardware limit `MAX_STENCIL_MASK_DEPTH = 255`, degrading gracefully past the limit via `Dropped::StencilMaskDepth`), honoring container 2D rotations (`ClipRegion::rotation`), cleanly isolating siblings after pop, and extending hardware stencil clipping to all glyph lanes (plain, color, styled, and scalable SDF text).

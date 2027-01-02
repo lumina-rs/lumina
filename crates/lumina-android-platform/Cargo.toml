@@ -1,6 +1,6 @@
 [package]
 name = "lumina-android-platform"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Safe Android JNI Activity platform bridge for Lumina (WindowInsets, moveTaskToBack, Configuration/Material You preferences, TalkBack accessibility, SAF document/photo pickers, haptics, clipboard, share sheet)"
 license = "MIT OR Apache-2.0"

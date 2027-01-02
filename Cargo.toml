@@ -3,7 +3,7 @@ members = [".", "crates/lumina-android-platform", "crates/lumina-ios-platform", 
 
 [package]
 name = "lumina-engine"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "A high-fidelity, pure Rust UI compositor for the post-C++ era"
 license = "MIT OR Apache-2.0"
@@ -286,14 +286,14 @@ windows = { version = "0.62.2", features = [
 # WindowInsets / Activity JNI bridge). Zero cost on non-Android targets.
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
-lumina-android-platform = { version = "0.1", path = "crates/lumina-android-platform" }
+lumina-android-platform = { version = "0.1.1", path = "crates/lumina-android-platform" }
 android-text-input = "0.1"
 
 # iOS UIKit glue — `ios-text-input` for soft-keyboard IME + keyboard occlusion
 # and `lumina-ios-platform` for `UIView.safeAreaInsets` / `UIScene` lifecycle
 # bridge. Zero cost on non-iOS targets.
 [target.'cfg(target_os = "ios")'.dependencies]
-lumina-ios-platform = { version = "0.1", path = "crates/lumina-ios-platform" }
+lumina-ios-platform = { version = "0.1.1", path = "crates/lumina-ios-platform" }
 ios-text-input = "0.1"
 
 # Native non-web runtime dependencies (desktop, Android, and iOS — never compiled on wasm32)
