@@ -17,7 +17,8 @@ struct TextureMaskUniforms {
     offset: vec2<f32>,
     // 0 = Fill, 1 = Cover, 2 = Contain, 3 = None.
     fit: u32,
-    // 0 = Alpha, 1 = Luminance (linear Rec. 709 * alpha).
+    // 0 = Alpha, 1 = Straight Luminance (Rec. 709 * alpha),
+    // 2 = Premultiplied Luminance (Rec. 709 on premultiplied RTT).
     mode: u32,
     // 0 = normal, 1 = inverted (1.0 - mask).
     invert: u32,
@@ -95,10 +96,14 @@ fn evaluate_mask(in: VertexOutput) -> f32 {
         && sample_uv.y >= 0.0
         && sample_uv.y <= 1.0;
 
-    // CSS Masking Level 1 luminance: Rec. 709 weighted by alpha so transparent
-    // bright texels still evaluate to 0.0.
-    let lum = dot(sample.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * sample.a;
-    let raw_value = select(sample.a, lum, uniforms.mode == 1u);
+    // CSS Masking Level 1 luminance: Rec. 709 weighted by alpha.
+    // Mode 1 samples straight-alpha user textures (`dot(rgb, REC709) * a`);
+    // Mode 2 samples premultiplied offscreen view-mask RTTs where `rgb` is
+    // already multiplied by alpha (`dot(premult_rgb, REC709)`).
+    let lum_base = dot(sample.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lum_straight = lum_base * sample.a;
+    let raw_alpha_or_straight = select(sample.a, lum_straight, uniforms.mode == 1u);
+    let raw_value = select(raw_alpha_or_straight, lum_base, uniforms.mode == 2u);
     let bounded = select(0.0, raw_value, in_bounds);
     let evaluated = select(bounded, sample.a, uniforms.pre_evaluated == 1u);
     let final_val = select(evaluated, 1.0 - evaluated, uniforms.invert == 1u);

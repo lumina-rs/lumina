@@ -1152,6 +1152,12 @@ fn hash_view_visual(
         }
     }
     view.animation.is_some().hash(hasher);
+    if let Some(ref vm) = view.view_mask {
+        1u8.hash(hasher);
+        vm.visual_hash.hash(hasher);
+    } else {
+        0u8.hash(hasher);
+    }
 }
 
 /// Test-only public wrapper for [`hash_view_visual`].

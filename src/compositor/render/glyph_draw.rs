@@ -77,6 +77,20 @@ pub(crate) fn draw_glyph_pass(
     spec: GlyphPassSpec<'_>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> Result<(), CompositorError> {
+    draw_glyph_pass_stenciled(resources, device, encoder, spec, None, timestamp_writes)
+}
+
+/// Encodes one glyph render pass into `encoder`, optionally testing against a
+/// populated `Stencil8` attachment (`stencil == reference`) for `clip_shape`
+/// clipped text.
+pub(crate) fn draw_glyph_pass_stenciled(
+    resources: &CompositorResources,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    spec: GlyphPassSpec<'_>,
+    stencil: Option<(&crate::backend::render_targets::DepthStencilBuffer, u32)>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> Result<(), CompositorError> {
     if spec.instances.is_empty() {
         return Ok(());
     }
@@ -184,9 +198,15 @@ pub(crate) fn draw_glyph_pass(
                 viewport,
                 spec.explicit_viewport,
                 clamped_scissor,
+                stencil.map(|(ds, _)| ds),
                 timestamp_writes,
             );
-            pass.set_pipeline(pipeline.pipeline());
+            if let Some((_, reference)) = stencil {
+                pass.set_pipeline(pipeline.stencil_pipeline(device));
+                pass.set_stencil_reference(reference);
+            } else {
+                pass.set_pipeline(pipeline.pipeline());
+            }
             pass.set_bind_group(0, &uniform_bg, &[]);
             pass.set_bind_group(1, &atlas_bg, &[]);
             pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
@@ -229,9 +249,15 @@ pub(crate) fn draw_glyph_pass(
                 viewport,
                 spec.explicit_viewport,
                 clamped_scissor,
+                stencil.map(|(ds, _)| ds),
                 timestamp_writes,
             );
-            pass.set_pipeline(pipeline.pipeline());
+            if let Some((_, reference)) = stencil {
+                pass.set_pipeline(pipeline.stencil_pipeline(device));
+                pass.set_stencil_reference(reference);
+            } else {
+                pass.set_pipeline(pipeline.pipeline());
+            }
             pass.set_bind_group(0, &uniform_bg, &[]);
             pass.set_bind_group(1, &atlas_bg, &[]);
             pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
@@ -296,9 +322,15 @@ pub(crate) fn draw_glyph_pass(
                     viewport,
                     spec.explicit_viewport,
                     clamped_scissor,
+                    stencil.map(|(ds, _)| ds),
                     timestamp_writes,
                 );
-                pass.set_pipeline(pipeline.pipeline());
+                if let Some((_, reference)) = stencil {
+                    pass.set_pipeline(pipeline.stencil_pipeline(device));
+                    pass.set_stencil_reference(reference);
+                } else {
+                    pass.set_pipeline(pipeline.pipeline());
+                }
                 pass.set_bind_group(0, &uniform_bg, &[]);
                 pass.set_bind_group(1, &atlas_bg, &[]);
                 pass.set_bind_group(2, &style_bg, &[]);
@@ -328,9 +360,15 @@ pub(crate) fn draw_glyph_pass(
                             viewport,
                             spec.explicit_viewport,
                             clamped_scissor,
+                            stencil.map(|(ds, _)| ds),
                             ts_writes.take(),
                         );
-                        pass.set_pipeline(pipeline.pipeline());
+                        if let Some((_, reference)) = stencil {
+                            pass.set_pipeline(pipeline.stencil_pipeline(device));
+                            pass.set_stencil_reference(reference);
+                        } else {
+                            pass.set_pipeline(pipeline.pipeline());
+                        }
                         pass.set_bind_group(0, &direct_uniform_bg, &[]);
                         pass.set_bind_group(1, &atlas_bg, &[]);
                         pass.set_bind_group(2, &style_bg, &[]);
@@ -364,9 +402,15 @@ pub(crate) fn draw_glyph_pass(
                                 viewport,
                                 spec.explicit_viewport,
                                 clamped_scissor,
+                                stencil.map(|(ds, _)| ds),
                                 ts_writes.take(),
                             );
-                            pass.set_pipeline(pipeline.pipeline());
+                            if let Some((_, reference)) = stencil {
+                                pass.set_pipeline(pipeline.stencil_pipeline(device));
+                                pass.set_stencil_reference(reference);
+                            } else {
+                                pass.set_pipeline(pipeline.pipeline());
+                            }
                             pass.set_bind_group(0, &direct_uniform_bg, &[]);
                             pass.set_bind_group(1, &atlas_bg, &[]);
                             pass.set_bind_group(2, &style_bg, &[]);
@@ -393,6 +437,7 @@ pub(crate) fn draw_glyph_pass(
                                 cov_viewport,
                                 true,
                                 Some((0, 0, bounds.width, bounds.height)),
+                                None,
                                 None,
                             );
                             pass.set_pipeline(pipeline.shadow_coverage_pipeline());
@@ -427,9 +472,15 @@ pub(crate) fn draw_glyph_pass(
                             viewport,
                             spec.explicit_viewport,
                             clamped_scissor,
+                            stencil.map(|(ds, _)| ds),
                             ts_writes.take(),
                         );
-                        pass.set_pipeline(pipeline.shadow_composite_pipeline());
+                        if let Some((_, reference)) = stencil {
+                            pass.set_pipeline(pipeline.shadow_composite_stencil_pipeline(device));
+                            pass.set_stencil_reference(reference);
+                        } else {
+                            pass.set_pipeline(pipeline.shadow_composite_pipeline());
+                        }
                         pass.set_bind_group(0, &comp_uniform_bg, &[]);
                         pass.set_bind_group(1, &coverage_bg, &[]);
                         pass.set_vertex_buffer(0, pipeline.vertex_buffer().slice(..));
@@ -448,6 +499,7 @@ pub(crate) fn draw_glyph_pass(
                     viewport,
                     spec.explicit_viewport,
                     clamped_scissor,
+                    None,
                     ts_writes.take(),
                 );
             }
@@ -503,9 +555,15 @@ pub(crate) fn draw_glyph_pass(
                 viewport,
                 spec.explicit_viewport,
                 clamped_scissor,
+                stencil.map(|(ds, _)| ds),
                 timestamp_writes,
             );
-            pass.set_pipeline(pipeline.pipeline());
+            if let Some((_, reference)) = stencil {
+                pass.set_pipeline(pipeline.stencil_pipeline(device));
+                pass.set_stencil_reference(reference);
+            } else {
+                pass.set_pipeline(pipeline.pipeline());
+            }
             pass.set_bind_group(0, &uniform_bg, &[]);
             pass.set_bind_group(1, &atlas_bg, &[]);
             pass.set_bind_group(2, &style_bg, &[]);
@@ -560,6 +618,7 @@ pub(crate) fn draw_glyph_pass(
                 viewport,
                 spec.explicit_viewport,
                 clamped_scissor,
+                None,
                 timestamp_writes,
             );
             pass.set_pipeline(pipeline.pipeline());
@@ -583,6 +642,7 @@ fn begin_glyph_pass<'e>(
     viewport: [f32; 2],
     explicit_viewport: bool,
     clamped_scissor: Option<(u32, u32, u32, u32)>,
+    stencil: Option<&crate::backend::render_targets::DepthStencilBuffer>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -596,7 +656,7 @@ fn begin_glyph_pass<'e>(
             },
             depth_slice: None,
         })],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: stencil.map(|ds| ds.as_stencil_attachment(false)),
         timestamp_writes,
         occlusion_query_set: None,
         multiview_mask: None,

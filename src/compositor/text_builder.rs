@@ -700,6 +700,8 @@ impl<'c> TextBuilder<'c> {
             align_in_buffer: true,
             call_order: self.call_order,
             plane_3d: None,
+            clip_shapes: Vec::new(),
+            prepared_stencil_range: None,
         });
     }
 }

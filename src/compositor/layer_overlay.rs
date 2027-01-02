@@ -258,6 +258,8 @@ mod tests {
                 align_in_buffer: false,
                 call_order: 0,
                 plane_3d: None,
+                clip_shapes: Vec::new(),
+                prepared_stencil_range: None,
             }
         }
 

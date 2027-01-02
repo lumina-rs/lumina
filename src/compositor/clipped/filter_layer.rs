@@ -33,6 +33,13 @@ use super::{ClippedSurface, clear_to_transparent, ensure_surface_cleared};
 /// layer draws into the same targets and a frame holds any number of layers.
 const TARGETS_PER_FILTER: usize = 3;
 
+/// Targets a [`View::mask`](crate::View::mask) takes at once from
+/// `view_mask_pool`: one element-sized offscreen RTT holding the rendered mask
+/// subtree while [`TextureMaskPipeline`] samples it into the host filter
+/// layer's scratch targets. Each masked layer releases the previous one before
+/// acquiring, so a frame holds any number of view-masked layers.
+const TARGETS_PER_VIEW_MASK: usize = 1;
+
 /// The views the layer-filter arm needs of one scratch target: the base level
 /// to draw into and sample from, and — for a chain with a progressive blur —
 /// the whole mip chain the pyramid passes read and write.
@@ -86,6 +93,7 @@ impl Compositor {
             cache_key,
             ancestor_clip,
             ancestor_alpha_mask,
+            prepared_view_mask,
             ..
         } = filter_layer;
         let layer = *layer;
@@ -154,6 +162,11 @@ impl Compositor {
             .texture_mask()
             .copied()
             .filter(|m| m.texture != crate::api::TextureId::NONE);
+        let active_view_mask_cfg = filter_region.view_mask().map(|vm| vm.config);
+        let has_any_mask = active_texture_mask.is_some()
+            || (active_view_mask_cfg.is_some() && prepared_view_mask.is_some());
+        let any_mask_blurred = active_texture_mask.is_some_and(|m| m.effective_blur_radius() > 0.0)
+            || active_view_mask_cfg.is_some_and(|m| m.effective_blur_radius() > 0.0);
 
         // The pool, blur, and composite all work at the compositor render
         // format — the format the SDF pipeline renders to, so the subtree pass
@@ -174,6 +187,14 @@ impl Compositor {
                     ViewTreeTargetPool::with_capacity(render_format, TARGETS_PER_FILTER)
                 })
                 .set_idle_limit(idle_scratch);
+            if active_view_mask_cfg.is_some() {
+                resources
+                    .view_mask_pool
+                    .get_or_insert_with(|| {
+                        ViewTreeTargetPool::with_capacity(render_format, TARGETS_PER_VIEW_MASK)
+                    })
+                    .set_idle_limit(idle_scratch);
+            }
             if resources.blur_pipeline.is_none() {
                 resources.blur_pipeline = Some(BlurPipeline::new(&device, render_format));
             }
@@ -198,7 +219,7 @@ impl Compositor {
                 resources.layer_filter_pyramid =
                     Some(MipPyramidPipeline::new(&device, render_format));
             }
-            if active_texture_mask.is_some() && resources.layer_filter_texture_mask.is_none() {
+            if has_any_mask && resources.layer_filter_texture_mask.is_none() {
                 resources.layer_filter_texture_mask =
                     Some(TextureMaskPipeline::new(&device, render_format));
             }
@@ -230,11 +251,9 @@ impl Compositor {
             // its RTT is its result. Exact sizing means the RTT viewport
             // matches its texture, so the composite samples the whole texture
             // (source_rect = full).
-            let target_count = if segments.is_empty() && active_texture_mask.is_none() {
+            let target_count = if segments.is_empty() && !has_any_mask {
                 1
-            } else if segments.is_empty()
-                && active_texture_mask.is_some_and(|m| m.effective_blur_radius() <= 0.0)
-            {
+            } else if segments.is_empty() && !any_mask_blurred {
                 2
             } else {
                 TARGETS_PER_FILTER
@@ -300,7 +319,17 @@ impl Compositor {
             let any_inner_stencil = needs_stencil
                 && span_indices.iter().any(|&gi| {
                     let g = &group_ranges[gi];
-                    g.has_stencil && g.stencil_count > 0
+                    let text_has_stencil = {
+                        #[cfg(feature = "text")]
+                        {
+                            g.filter_text.iter().any(|r| r.stencil_range.is_some())
+                        }
+                        #[cfg(not(feature = "text"))]
+                        {
+                            false
+                        }
+                    };
+                    (g.has_stencil && g.stencil_count > 0) || text_has_stencil
                 });
             let filter_stencil = if any_inner_stencil {
                 DepthStencilBuffer::new(
@@ -496,18 +525,15 @@ impl Compositor {
                         clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
                         rtt_cleared = true;
                     }
-                    let resources = self
-                        .resources
-                        .as_ref()
-                        .ok_or(CompositorError::NotInitialized)?;
-                    super::text::draw_glyph_runs(
-                        resources,
+                    self.draw_layer_glyph_runs(
                         &device,
                         encoder,
                         &rtt_view,
                         &gr.filter_text,
                         rtt_w,
                         rtt_h,
+                        &rtt_frame_bind_group,
+                        filter_stencil.as_ref(),
                     )?;
                 }
             }
@@ -516,38 +542,40 @@ impl Compositor {
                 clear_to_transparent(encoder, &rtt_view, "Layer Filter RTT Clear");
             }
 
+            // Render any attached `View::mask` subtree into a pooled element-sized
+            // offscreen mask RTT before Pass 2 runs the filter chain.
+            let rendered_view_mask: Option<(wgpu::TextureView, (u32, u32))> =
+                if let (Some(_cfg), Some(pvm)) =
+                    (active_view_mask_cfg, prepared_view_mask.as_deref())
+                {
+                    let mask_view = self.render_view_mask_rtt(
+                        encoder,
+                        &device,
+                        pvm,
+                        frame_uniforms,
+                        textures,
+                        needs_stencil,
+                    )?;
+                    Some((mask_view, pvm.dims))
+                } else {
+                    None
+                };
+
             // --- Pass 2: run the chain over fungible scratch targets ---
-            // When a `texture_mask` is attached, apply it right before the first
-            // `DropShadow` segment (so drop shadows follow the masked silhouette)
-            // or after all segments when there is no `DropShadow` (so inner blur
-            // stays crisp against the mask edge).
+            // When a `texture_mask` or `View::mask` is attached, apply it right
+            // before the first `DropShadow` segment (so drop shadows follow the
+            // masked silhouette) or after all segments when there is no
+            // `DropShadow` (so inner blur stays crisp against the mask edge).
             let mut cur = 0usize;
             let mut mask_applied = false;
-            let apply_texture_mask =
+            let apply_mask_view =
                 |cur: &mut usize,
                  encoder: &mut wgpu::CommandEncoder,
-                 resources: &crate::compositor::resources::CompositorResources|
+                 resources: &crate::compositor::resources::CompositorResources,
+                 mask_view: &wgpu::TextureView,
+                 base_uniforms: TextureMaskUniforms,
+                 blur_radius: f32|
                  -> Result<(), CompositorError> {
-                    let Some(mask_cfg) = active_texture_mask else {
-                        return Ok(());
-                    };
-                    let Some(tm) = textures else {
-                        tracing::warn!(
-                            texture = ?mask_cfg.texture,
-                            "texture_mask ignored because no TextureManager was provided"
-                        );
-                        return Ok(());
-                    };
-                    let (Some(mask_view), Some((mw, mh))) = (
-                        tm.texture_view(mask_cfg.texture),
-                        tm.dimensions(mask_cfg.texture),
-                    ) else {
-                        tracing::warn!(
-                            texture = ?mask_cfg.texture,
-                            "texture_mask references an unknown or removed TextureId"
-                        );
-                        return Ok(());
-                    };
                     let mask_pipeline =
                         resources
                             .layer_filter_texture_mask
@@ -557,22 +585,7 @@ impl Compositor {
                                     "texture mask pipeline not initialized".into(),
                                 )
                             })?;
-                    let [ex, ey, ew, eh] = filter_region.element;
-                    let base_uniforms = TextureMaskUniforms {
-                        element_rect: [
-                            ex * scale - origin_x,
-                            ey * scale - origin_y,
-                            ew * scale,
-                            eh * scale,
-                        ],
-                        mask_size: [mw as f32 * scale, mh as f32 * scale],
-                        offset: [mask_cfg.offset.0 * scale, mask_cfg.offset.1 * scale],
-                        fit: mask_cfg.fit.to_u32(),
-                        mode: mask_cfg.mode.to_u32(),
-                        invert: u32::from(mask_cfg.invert),
-                        pre_evaluated: 0,
-                    };
-                    let blur_sigma_px = (mask_cfg.effective_blur_radius() / 2.0) * scale;
+                    let blur_sigma_px = (blur_radius / 2.0) * scale;
                     if blur_sigma_px > 0.0 && bufs.len() >= 3 {
                         let mid = (*cur + 1) % bufs.len();
                         let out = (*cur + 2) % bufs.len();
@@ -654,16 +667,103 @@ impl Compositor {
                     Ok(())
                 };
 
+            let apply_all_masks =
+                |cur: &mut usize,
+                 encoder: &mut wgpu::CommandEncoder,
+                 resources: &crate::compositor::resources::CompositorResources|
+                 -> Result<(), CompositorError> {
+                    let [ex, ey, ew, eh] = filter_region.element;
+                    if let Some(mask_cfg) = active_texture_mask {
+                        match textures {
+                            None => {
+                                tracing::warn!(
+                                    texture = ?mask_cfg.texture,
+                                    "texture_mask ignored because no TextureManager was provided"
+                                );
+                            }
+                            Some(tm) => {
+                                if let (Some(mask_view), Some((mw, mh))) = (
+                                    tm.texture_view(mask_cfg.texture),
+                                    tm.dimensions(mask_cfg.texture),
+                                ) {
+                                    let base_uniforms = TextureMaskUniforms {
+                                        element_rect: [
+                                            ex * scale - origin_x,
+                                            ey * scale - origin_y,
+                                            ew * scale,
+                                            eh * scale,
+                                        ],
+                                        mask_size: [mw as f32 * scale, mh as f32 * scale],
+                                        offset: [
+                                            mask_cfg.offset.0 * scale,
+                                            mask_cfg.offset.1 * scale,
+                                        ],
+                                        fit: mask_cfg.fit.to_u32(),
+                                        mode: mask_cfg.mode.to_u32(),
+                                        invert: u32::from(mask_cfg.invert),
+                                        pre_evaluated: 0,
+                                    };
+                                    apply_mask_view(
+                                        cur,
+                                        encoder,
+                                        resources,
+                                        mask_view,
+                                        base_uniforms,
+                                        mask_cfg.effective_blur_radius(),
+                                    )?;
+                                } else {
+                                    tracing::warn!(
+                                        texture = ?mask_cfg.texture,
+                                        "texture_mask references an unknown or removed TextureId"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(vm_cfg), Some((mask_view, (mw, mh)))) =
+                        (active_view_mask_cfg, &rendered_view_mask)
+                    {
+                        // Mode 2 = premultiplied Rec. 709 luminance for offscreen RTTs.
+                        let mode_u32 = match vm_cfg.mode {
+                            crate::api::MaskMode::Alpha => 0,
+                            crate::api::MaskMode::Luminance => 2,
+                        };
+                        let base_uniforms = TextureMaskUniforms {
+                            element_rect: [
+                                ex * scale - origin_x,
+                                ey * scale - origin_y,
+                                ew * scale,
+                                eh * scale,
+                            ],
+                            mask_size: [*mw as f32, *mh as f32],
+                            offset: [vm_cfg.offset.0 * scale, vm_cfg.offset.1 * scale],
+                            fit: crate::api::MaskFit::Fill.to_u32(),
+                            mode: mode_u32,
+                            invert: u32::from(vm_cfg.invert),
+                            pre_evaluated: 0,
+                        };
+                        apply_mask_view(
+                            cur,
+                            encoder,
+                            resources,
+                            mask_view,
+                            base_uniforms,
+                            vm_cfg.effective_blur_radius(),
+                        )?;
+                    }
+                    Ok(())
+                };
+
             for segment in &segments {
                 if !mask_applied
                     && matches!(segment, crate::api::FilterSegment::DropShadow { .. })
-                    && active_texture_mask.is_some()
+                    && has_any_mask
                 {
                     let resources = self
                         .resources
                         .as_ref()
                         .ok_or(CompositorError::NotInitialized)?;
-                    apply_texture_mask(&mut cur, encoder, resources)?;
+                    apply_all_masks(&mut cur, encoder, resources)?;
                     mask_applied = true;
                 }
                 match segment {
@@ -848,12 +948,12 @@ impl Compositor {
                     }
                 }
             }
-            if !mask_applied && active_texture_mask.is_some() {
+            if !mask_applied && has_any_mask {
                 let resources = self
                     .resources
                     .as_ref()
                     .ok_or(CompositorError::NotInitialized)?;
-                apply_texture_mask(&mut cur, encoder, resources)?;
+                apply_all_masks(&mut cur, encoder, resources)?;
             }
             let current = bufs[cur].base.clone();
 
@@ -953,5 +1053,245 @@ impl Compositor {
         }
 
         Ok(())
+    }
+
+    /// Renders a prepared [`View::mask`](crate::View::mask) subtree into an
+    /// offscreen target acquired from `resources.view_mask_pool` and returns
+    /// its base [`wgpu::TextureView`].
+    #[allow(clippy::too_many_arguments)]
+    fn render_view_mask_rtt(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        pvm: &crate::compositor::clip_planning::PreparedViewMask,
+        frame_uniforms: &SdfFrameUniforms,
+        textures: Option<&crate::backend::textures::TextureManager>,
+        needs_stencil: bool,
+    ) -> Result<wgpu::TextureView, CompositorError> {
+        let (mask_w, mask_h) = pvm.dims;
+        let mask_scale = pvm.mask_scale;
+        let target_idx = {
+            let resources = self
+                .resources
+                .as_mut()
+                .ok_or(CompositorError::NotInitialized)?;
+            let pool = resources.view_mask_pool.as_mut().ok_or_else(|| {
+                CompositorError::RenderFailed("view mask pool not initialized".into())
+            })?;
+            pool.release_active();
+            pool.acquire(device, mask_w, mask_h, 1)
+                .map_err(|e| CompositorError::RenderFailed(format!("a view mask target: {e}")))?
+        };
+        let mask_view = {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            let pool = resources.view_mask_pool.as_ref().ok_or_else(|| {
+                CompositorError::RenderFailed("view mask pool not available".into())
+            })?;
+            pool.get(target_idx).level_views[0].clone()
+        };
+
+        let mask_uniforms = frame_uniforms.for_rtt([mask_w as f32, mask_h as f32], [0.0, 0.0]);
+        let mask_frame_bg = {
+            let resources = self
+                .resources
+                .as_ref()
+                .ok_or(CompositorError::NotInitialized)?;
+            resources
+                .sdf_pipeline
+                .create_frame_bind_group(device, &mask_uniforms, None)
+        };
+        let mask_surface = ClippedSurface::Layer {
+            view: &mask_view,
+            raw_view: None,
+            width: mask_w,
+            height: mask_h,
+            origin: [0.0, 0.0],
+            scissor: None,
+        };
+        let mask_stencil = if pvm.needs_stencil && needs_stencil {
+            DepthStencilBuffer::new(
+                device,
+                mask_w,
+                mask_h,
+                DepthStencilMode::StencilOnly,
+                Some("View Mask Stencil Buffer"),
+            )
+            .ok()
+        } else {
+            None
+        };
+
+        let mut cleared = false;
+        for mg in &pvm.groups {
+            if mg.content_count == 0 {
+                continue;
+            }
+            if mg.stencil_count > 0 && needs_stencil {
+                if let Some(ds) = mask_stencil.as_ref() {
+                    if !cleared {
+                        clear_to_transparent(encoder, &mask_view, "View Mask RTT Clear");
+                        cleared = true;
+                    }
+                    let temp = ClippedGroupRange {
+                        clip_rect: mg.clip_rect,
+                        has_stencil: true,
+                        has_alpha_mask: false,
+                        alpha_mask: None,
+                        filter: None,
+                        stencil_start: mg.stencil_start,
+                        stencil_count: mg.stencil_count,
+                        strata: vec![crate::compositor::clip_planning::Stratum {
+                            start: mg.content_start,
+                            count: mg.content_count,
+                            backdrop_regions: Vec::new(),
+                            region_indices: Vec::new(),
+                        }],
+                        overlay_index: None,
+                        screen_layer: None,
+                        shared_element: false,
+                        isolated_layer: None,
+                        scroll_container_key: None,
+                        z_band: 0,
+                        #[cfg(feature = "text")]
+                        min_z: 0.0,
+                        #[cfg(feature = "text")]
+                        filter_text: Vec::new(),
+                        #[cfg(feature = "text")]
+                        layer_text: Vec::new(),
+                    };
+                    self.render_stencil_clipped_group(
+                        encoder,
+                        mask_surface,
+                        &temp,
+                        &mask_uniforms,
+                        &mask_frame_bg,
+                        Some(ds),
+                        false,
+                        mask_scale,
+                        textures,
+                        None,
+                    )?;
+                }
+            } else if let Some(ref am) = mg.alpha_mask {
+                if (am.bounds[2] * mask_scale).ceil() >= 1.0
+                    && (am.bounds[3] * mask_scale).ceil() >= 1.0
+                {
+                    if !cleared {
+                        clear_to_transparent(encoder, &mask_view, "View Mask RTT Clear");
+                        cleared = true;
+                    }
+                    let temp = [ClippedGroupRange {
+                        clip_rect: mg.clip_rect,
+                        has_stencil: false,
+                        has_alpha_mask: true,
+                        alpha_mask: Some(am.clone()),
+                        filter: None,
+                        stencil_start: 0,
+                        stencil_count: 0,
+                        strata: vec![crate::compositor::clip_planning::Stratum {
+                            start: mg.content_start,
+                            count: mg.content_count,
+                            backdrop_regions: Vec::new(),
+                            region_indices: Vec::new(),
+                        }],
+                        overlay_index: None,
+                        screen_layer: None,
+                        shared_element: false,
+                        isolated_layer: None,
+                        scroll_container_key: None,
+                        z_band: 0,
+                        #[cfg(feature = "text")]
+                        min_z: 0.0,
+                        #[cfg(feature = "text")]
+                        filter_text: Vec::new(),
+                        #[cfg(feature = "text")]
+                        layer_text: Vec::new(),
+                    }];
+                    self.render_alpha_mask_group_standalone(
+                        encoder,
+                        mask_surface,
+                        &temp,
+                        0,
+                        mask_scale,
+                        frame_uniforms,
+                        textures,
+                        None,
+                    )?;
+                }
+            } else {
+                let load = if cleared {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                };
+                cleared = true;
+                let resources = self
+                    .resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?;
+                let ranges = [(mg.content_start, mg.content_count)];
+                let draws = crate::compositor::blend_draw::draw_blended_quad_ranges(
+                    resources,
+                    device,
+                    encoder,
+                    crate::compositor::blend_draw::BlendDrawParams {
+                        target: &mask_view,
+                        target_size: (mask_w, mask_h),
+                        target_opaque: false,
+                        load_op: load,
+                        scissor: None,
+                        explicit_viewport: None,
+                        stencil: None,
+                        frame_uniforms: &mask_uniforms,
+                        frame_bind_group: &mask_frame_bg,
+                        buffer_slot: crate::compositor::blend_draw::QuadBufferSlot::Background,
+                        instance_base: 0,
+                        instances: &self.state.scaled_quad_buffer,
+                        ranges: &ranges,
+                        scale: mask_scale,
+                        instances_are_physical: true,
+                        textures,
+                        fallback_texture: None,
+                        pass_label: "View Mask RTT Pass",
+                        profiler_label: "view_mask_rtt",
+                        gpu_timestamps: None,
+                    },
+                )?;
+                self.add_capture_render_target();
+                self.record_capture_phase(
+                    "view_mask_rtt",
+                    draws,
+                    mg.content_count,
+                    (mask_w, mask_h),
+                );
+            }
+        }
+
+        #[cfg(feature = "text")]
+        if !pvm.text_runs.is_empty() {
+            if !cleared {
+                clear_to_transparent(encoder, &mask_view, "View Mask RTT Clear");
+                cleared = true;
+            }
+            self.draw_layer_glyph_runs(
+                device,
+                encoder,
+                &mask_view,
+                &pvm.text_runs,
+                mask_w,
+                mask_h,
+                &mask_frame_bg,
+                mask_stencil.as_ref(),
+            )?;
+        }
+
+        if !cleared {
+            clear_to_transparent(encoder, &mask_view, "View Mask RTT Clear");
+        }
+
+        Ok(mask_view)
     }
 }

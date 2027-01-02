@@ -1049,10 +1049,7 @@ impl Compositor {
                 if need_stencil_write
                     && tx
                         .send(WarmedPipeline::SdfStencilWrite(
-                            sdf_ctx.create_stencil_variant(
-                                &device,
-                                crate::backend::pipelines::StencilMode::write(1),
-                            ),
+                            sdf_ctx.create_stencil_increment_variant(&device),
                         ))
                         .is_err()
                 {

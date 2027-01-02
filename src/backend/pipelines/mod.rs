@@ -903,6 +903,29 @@ impl GlyphPipelineCommon {
 }
 
 /// Instanced unit-quad render pipeline for glyph shaders (`vs_main` + `fs_entry`).
+/// Returns a read-only `Stencil8` test state (`CompareFunction::Equal`,
+/// `write_mask: 0x00`) shared by stencil-clipped glyph and composite passes.
+pub(crate) fn stencil_equal_test_state() -> wgpu::DepthStencilState {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Equal,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Keep,
+    };
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Stencil8,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Always),
+        stencil: wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: 0xFF,
+            write_mask: 0x00,
+        },
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glyph_render_pipeline(
     device: &wgpu::Device,
@@ -913,6 +936,31 @@ pub(crate) fn glyph_render_pipeline(
     instance_layout: wgpu::VertexBufferLayout<'static>,
     format: wgpu::TextureFormat,
     blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    glyph_render_pipeline_with_depth_stencil(
+        device,
+        label,
+        layout,
+        shader,
+        fs_entry,
+        instance_layout,
+        format,
+        blend,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn glyph_render_pipeline_with_depth_stencil(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    fs_entry: &str,
+    instance_layout: wgpu::VertexBufferLayout<'static>,
+    format: wgpu::TextureFormat,
+    blend: wgpu::BlendState,
+    depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -945,7 +993,7 @@ pub(crate) fn glyph_render_pipeline(
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: None,
+        depth_stencil,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,

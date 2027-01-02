@@ -2006,8 +2006,13 @@ pub struct CompositorResources {
 
     /// Texture-based alpha/luminance mask evaluation and premultiplied
     /// application pass for layer-masked subtrees. Lazily built at the
-    /// compositor render format on first `texture_mask` use.
+    /// compositor render format on first `texture_mask` or `View::mask` use.
     pub layer_filter_texture_mask: Option<crate::backend::pipelines::TextureMaskPipeline>,
+
+    /// Scratch target pool for rendering [`View::mask`](crate::View::mask)
+    /// mask subtrees into an element-sized offscreen RTT before applying them
+    /// through [`layer_filter_texture_mask`](Self::layer_filter_texture_mask).
+    pub view_mask_pool: Option<ViewTreeTargetPool>,
 
     /// Mip-pyramid passes for a ramped backdrop region, at the region blur
     /// pool's format (which can differ from the layer-filter render format).
@@ -2185,6 +2190,7 @@ impl CompositorResources {
             layer_filter_shadow: None,
             layer_filter_pyramid: None,
             layer_filter_texture_mask: None,
+            view_mask_pool: None,
             backdrop_pyramid: None,
             blur_pipeline: None,
             kawase_pipeline: None,

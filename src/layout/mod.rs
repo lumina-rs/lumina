@@ -111,7 +111,7 @@ pub(crate) use types::SceneDrops;
 pub use types::{
     AlphaMaskRegion, ClipRegion, ClippedQuadGroup, FilterAncestorClip, FilterRegion,
     FocusDirection, IsolatedLayer, LayoutError, LayoutNodeId, NodeTransform, PositionedText, Rect,
-    RenderTransform, SceneOutput, ScrollContainerInfo,
+    RenderTransform, SceneOutput, ScrollContainerInfo, ViewMaskData,
 };
 pub use view_tree::ViewTree;
 pub use view_tree_render::GpuCanvasRequest;
@@ -921,5 +921,169 @@ mod tests {
         assert_eq!(shown.size, [400.0, 300.0]);
         assert_eq!(shown.style.texture_mix_val(), 1.0);
         assert_eq!(shown.style.image_fit_val(), ImageFit::Fill);
+    }
+
+    // ==========================================================================
+    // Nested Stencil Masks (Phase 3) & View-Masking-View (Phase 4)
+    // ==========================================================================
+
+    #[test]
+    fn stencil_mask_depth_overflow_drops_excess_and_preserves_content() {
+        // Debug builds carry large per-frame recursion stacks across 256 nested
+        // views, exceeding Rust's 2 MiB default test thread stack.
+        let handle = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                use crate::api::{MAX_STENCIL_MASK_DEPTH, Shape, Style};
+
+                // Nest MAX_STENCIL_MASK_DEPTH + 1 (256) clip_shape containers around a leaf.
+                let mut node =
+                    View::new().style(Style::new().size(40.0, 40.0).background(Color::RED));
+                let total_levels = usize::from(MAX_STENCIL_MASK_DEPTH) + 1;
+                for _ in 0..total_levels {
+                    node = View::new()
+                        .style(Style::new().size(40.0, 40.0).clip_shape(Shape::Ellipse))
+                        .child(node);
+                }
+
+                let mut tree = ViewTree::new(node).expect("failed to create view tree");
+                tree.compute_layout(100.0, 100.0).expect("layout");
+                let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+
+                assert_eq!(
+                    scene.drops.stencil_mask_depth, 1,
+                    "the 256th nested clip_shape must be counted as Dropped::StencilMaskDepth"
+                );
+                let leaf_group = scene
+                    .quad_groups
+                    .iter()
+                    .find(|g| g.quads.iter().any(|q| q.style.background == Color::RED))
+                    .expect("leaf content must still draw past MAX_STENCIL_MASK_DEPTH");
+                assert_eq!(
+                    leaf_group.clip_shapes.len(),
+                    usize::from(MAX_STENCIL_MASK_DEPTH),
+                    "leaf clip_shapes must clamp cleanly at MAX_STENCIL_MASK_DEPTH"
+                );
+                assert_eq!(
+                    leaf_group.clip_shapes.last().unwrap().depth,
+                    MAX_STENCIL_MASK_DEPTH
+                );
+            })
+            .expect("spawn stack thread");
+        handle.join().expect("overflow test panicked");
+    }
+
+    #[test]
+    fn view_mask_layout_isolation_and_event_exclusion() {
+        use crate::api::{FlexDirection, MaskMode, Style, ViewMaskConfig};
+
+        // Host is 120x80 inside a row beside a 60x80 sibling.
+        // Mask view has width_full/height_full and an interactive click handler
+        // that must NEVER be hit-tested or affect the sibling's x coordinate.
+        let mask_view = View::new()
+            .key("mask-root")
+            .style(Style::new().fill().background(Color::WHITE))
+            .hit_testable();
+
+        let host = View::new()
+            .key("masked-host")
+            .style(Style::new().size(120.0, 80.0).background(Color::RED))
+            .mask_with(mask_view, ViewMaskConfig::new().mode(MaskMode::Luminance));
+        let host_id = host.id();
+
+        let sibling = View::new()
+            .key("sibling")
+            .style(Style::new().size(60.0, 80.0).background(Color::BLUE));
+        let sibling_id = sibling.id();
+
+        let root = View::new()
+            .style(
+                Style::new()
+                    .size(200.0, 100.0)
+                    .flex_direction(FlexDirection::Row),
+            )
+            .child(host)
+            .child(sibling);
+
+        let mut tree = ViewTree::new(root).expect("view tree");
+        tree.compute_layout(200.0, 100.0).expect("layout");
+
+        // Sibling sits immediately after host (x = 120) — mask did not enter flex layout.
+        let sibling_bounds = tree.get_bounds(sibling_id).expect("sibling bounds");
+        assert!((sibling_bounds.x - 120.0).abs() < 0.01);
+        assert!((sibling_bounds.width - 60.0).abs() < 0.01);
+
+        // Mask root is mounted and laid out into host's local [0..120, 0..80] box.
+        assert!(tree.mask_view_of(host_id).is_some());
+        assert!(
+            tree.view_by_key("mask-root").is_none(),
+            "mask view keys must not leak into main tree key lookup"
+        );
+
+        // Hit testing over the host must NEVER return the mask view.
+        let hit = tree.hit_test_overlay_aware(60.0, 40.0);
+        assert_eq!(hit, Some((None, host_id)));
+
+        // Generated scene attaches ViewMaskData with local 120x80 mask quad.
+        let scene = tree.generate_clipped_scene_uncached(&InteractionContext::new(), 0.0);
+        let masked_group = scene
+            .quad_groups
+            .iter()
+            .find(|g| g.filter.as_ref().and_then(|f| f.view_mask()).is_some())
+            .expect("expected FilterRegion with ViewMaskData");
+        let vm = masked_group.filter.as_ref().unwrap().view_mask().unwrap();
+        assert_eq!(vm.config.mode, MaskMode::Luminance);
+        assert_eq!(vm.quad_groups.len(), 1);
+        assert_eq!(vm.quad_groups[0].quads[0].position[0], 0.0);
+        assert_eq!(vm.quad_groups[0].quads[0].position[1], 0.0);
+        assert_eq!(vm.quad_groups[0].quads[0].size, [120.0, 80.0]);
+    }
+
+    #[test]
+    fn view_mask_mutation_updates_content_hash_and_invalidates_scene_cache() {
+        use crate::api::Style;
+
+        let make_tree = |mask_width: f32| {
+            View::new()
+                .key("host")
+                .style(Style::new().size(100.0, 100.0).background(Color::RED))
+                .mask(
+                    View::new().style(
+                        Style::new()
+                            .size(mask_width, 100.0)
+                            .background(Color::WHITE),
+                    ),
+                )
+        };
+
+        let mut tree = ViewTree::new(make_tree(40.0)).expect("tree");
+        tree.compute_layout(100.0, 100.0).expect("layout 1");
+        let ctx = InteractionContext::new();
+        let scene1 = tree.generate_clipped_scene(&ctx, 0.0);
+        let h1 = scene1
+            .quad_groups
+            .iter()
+            .find_map(|g| g.filter.as_ref()?.view_mask().map(|vm| vm.content_hash))
+            .expect("mask hash 1");
+
+        tree.set_root(make_tree(80.0)).expect("set_root");
+        tree.compute_layout(100.0, 100.0).expect("layout 2");
+        let scene2 = tree.generate_clipped_scene(&ctx, 0.0);
+        let h2 = scene2
+            .quad_groups
+            .iter()
+            .find_map(|g| g.filter.as_ref()?.view_mask().map(|vm| vm.content_hash))
+            .expect("mask hash 2");
+
+        assert_ne!(
+            h1, h2,
+            "mutating mask view must change ViewMaskData::content_hash"
+        );
+        let vm2 = scene2
+            .quad_groups
+            .iter()
+            .find_map(|g| g.filter.as_ref()?.view_mask())
+            .expect("mask data 2");
+        assert_eq!(vm2.quad_groups[0].quads[0].size[0], 80.0);
     }
 }

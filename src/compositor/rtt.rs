@@ -175,6 +175,8 @@ impl Compositor {
                     plane_3d: p
                         .plane_3d
                         .map(|pl| pl.shifted_text_origin(-offset_x, -offset_y)),
+                    clip_shapes: Vec::new(),
+                    prepared_stencil_range: None,
                 }
             })
             .collect();

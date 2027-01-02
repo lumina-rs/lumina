@@ -242,6 +242,7 @@ pub enum StencilMode {
 
 impl StencilMode {
     /// Creates a write mode with the given reference value.
+    #[allow(dead_code)]
     pub fn write(reference: u8) -> Self {
         Self::Write { reference }
     }
@@ -315,6 +316,7 @@ impl StencilMode {
     }
 
     /// Returns the stencil reference value, or 0 if disabled.
+    #[allow(dead_code)]
     pub fn reference(&self) -> u32 {
         match self {
             Self::Disabled => 0,
@@ -454,6 +456,18 @@ impl SdfVariantContext {
             &self.shader_module,
             self.surface_format,
             mode,
+        )
+    }
+
+    pub(crate) fn create_stencil_increment_variant(
+        &self,
+        device: &wgpu::Device,
+    ) -> SdfStencilPipeline {
+        build_sdf_stencil_increment_variant(
+            device,
+            &self.pipeline_layout,
+            &self.shader_module,
+            self.surface_format,
         )
     }
 
@@ -1297,6 +1311,25 @@ impl SdfPipeline {
         )
     }
 
+    /// Creates a stencil-write pipeline variant that computes exact geometric
+    /// intersections of nested clip shapes using `CompareFunction::Equal` +
+    /// `StencilOperation::IncrementClamp`.
+    ///
+    /// Drawing nested shapes `0..depth` with `set_stencil_reference(level)`
+    /// increments pixels inside every ancestor shape from `level` to `level + 1`
+    /// in a single render pass, leaving exactly the intersection at `depth`.
+    pub(crate) fn create_stencil_increment_variant(
+        &self,
+        device: &wgpu::Device,
+    ) -> SdfStencilPipeline {
+        build_sdf_stencil_increment_variant(
+            device,
+            &self.pipeline_layout,
+            &self.shader_module,
+            self.surface_format,
+        )
+    }
+
     /// Extracts sendable handles for building stencil and mask-write variants
     /// off-thread during post-frame-1 warmup.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1470,6 +1503,7 @@ impl SdfStencilPipeline {
 
     /// Returns the stencil reference value for `set_stencil_reference()`.
     #[inline]
+    #[allow(dead_code)]
     pub fn stencil_reference(&self) -> u32 {
         self.mode.reference()
     }
@@ -1572,6 +1606,78 @@ fn build_sdf_stencil_variant(
     SdfStencilPipeline {
         pipeline,
         mode,
+        pipeline_layout: pipeline_layout.clone(),
+        shader_module: shader.clone(),
+        surface_format,
+        additive_pipeline: OnceLock::new(),
+        multiply_pipeline: OnceLock::new(),
+        screen_pipeline: OnceLock::new(),
+        shader_blend_pipeline: OnceLock::new(),
+    }
+}
+
+fn build_sdf_stencil_increment_variant(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
+) -> SdfStencilPipeline {
+    let stencil_face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Equal,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::IncrementClamp,
+    };
+    let depth_stencil = wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Stencil8,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Always),
+        stencil: wgpu::StencilState {
+            front: stencil_face,
+            back: stencil_face,
+            read_mask: 0xFF,
+            write_mask: 0xFF,
+        },
+        bias: wgpu::DepthBiasState::default(),
+    };
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("SDF Pipeline (Stencil Increment Intersection)"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(QuadVertex::LAYOUT), Some(CompactInstance::LAYOUT)],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_stencil_write"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::empty(),
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(depth_stencil),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    SdfStencilPipeline {
+        pipeline,
+        mode: StencilMode::Write { reference: 1 },
         pipeline_layout: pipeline_layout.clone(),
         shader_module: shader.clone(),
         surface_format,

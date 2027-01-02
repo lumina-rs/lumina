@@ -21,7 +21,7 @@ pub struct TextureMaskUniforms {
     pub offset: [f32; 2],
     /// `0 = Fill, 1 = Cover, 2 = Contain, 3 = None`.
     pub fit: u32,
-    /// `0 = Alpha, 1 = Luminance`.
+    /// `0 = Alpha, 1 = Straight Luminance, 2 = Premultiplied Luminance`.
     pub mode: u32,
     /// `0 = normal, 1 = inverted`.
     pub invert: u32,

@@ -158,6 +158,21 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 - **Tested by:** `eight_filter_layers_all_draw_on_the_first_frame`,
   `layers_whose_chain_changes_every_frame_all_draw_every_frame`
 
+### `TARGETS_PER_VIEW_MASK`
+
+`src/compositor/clipped/filter_layer.rs`
+
+- **Value:** `1`
+- **Unit:** count (scratch targets one view-masked layer holds at once from `view_mask_pool`)
+- **Bounds:** targets `view_mask_pool` hands out between two `release_active` calls: one offscreen
+  mask RTT
+- **Derived from:** a `View::mask` layer renders its mask subtree into one element-sized offscreen
+  RTT and feeds that texture view into `TextureMaskPipeline` (which blurs and composites using
+  `layer_filter_pool`'s targets); each masked layer releases the previous target before acquiring
+- **Past it:** unreachable: each view-masked layer asks for one target; a refusal would fail the
+  frame (`RenderFailed`), and a frame holds any number of view-masked layers
+- **Tested by:** `multiple_view_masked_layers_in_one_frame`
+
 ### `CACHED_LAYER_SCREENS`
 
 `src/compositor/compositor.rs`
@@ -1015,13 +1030,32 @@ The keys are the item's path within its file: `CONST`, `Type::CONST`, or
 
 - **Value:** `64.0`
 - **Unit:** logical px (Gaussian blur radius, σ = radius / 2)
-- **Bounds:** blur radius of `TextureMaskConfig::blur` applied to a texture mask before compositing
+- **Bounds:** blur radius of `TextureMaskConfig::blur` and `ViewMaskConfig::blur` applied to a mask
+  before compositing
 - **Derived from:** bounds the separable Gaussian blur kernel (`3 * σ * scale`) on mask scratch targets
   so a single large mask blur cannot stall the GPU pass while covering soft UI vignettes and glow
   falloffs
-- **Past it:** `TextureMaskConfig::blur` and `TextureMaskConfig::effective_blur_radius` clamp radii
-  above `64.0` to `64.0` (and negative or non-finite radii to `0.0`) silently
-- **Tested by:** `texture_mask_blur_radius_clamps_to_max_mask_blur_radius`
+- **Past it:** `TextureMaskConfig::blur`, `ViewMaskConfig::blur`, and their
+  `effective_blur_radius` helpers clamp radii above `64.0` to `64.0` (and negative or non-finite
+  radii to `0.0`) silently
+- **Tested by:** `texture_mask_blur_radius_clamps_to_max_mask_blur_radius`,
+  `view_mask_config_defaults_builders_and_blur_clamping`
+
+### `MAX_STENCIL_MASK_DEPTH`
+
+`src/api/mask.rs`
+
+- **Value:** `u8::MAX`
+- **Unit:** count (nested `Style::clip_shape` levels in one clip stack)
+- **Bounds:** maximum stencil-clip nesting depth written into the `Stencil8` attachment (`1..=255`,
+  reserving `0` for cleared pixels outside the clip)
+- **Derived from:** `wgpu::TextureFormat::Stencil8` stores an 8-bit unsigned integer (`0..=255`)
+  with `0` reserved for cleared exterior pixels; each nested `clip_shape` increments matching pixels
+  by `1` via `StencilOperation::IncrementClamp`, making `255` (`u8::MAX`) the exact hardware ceiling
+- **Past it:** any `clip_shape` nested past depth `255` is dropped from the stencil stack — content
+  still draws clipped to the first `255` ancestor shapes without wrapping or panicking, and the
+  frame counts the excess in `Dropped::StencilMaskDepth`
+- **Tested by:** `stencil_mask_depth_overflow_drops_excess_and_preserves_content`
 
 ### `POLYLINE_MITER_LIMIT`
 

@@ -19,7 +19,7 @@ use crate::api::{Color, FilterChain, Quad, Shape, ViewId};
 ///
 /// Contains all the information needed to render a clip mask to the stencil buffer:
 /// the shape primitive, its position/size in logical pixels, and corner radii.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ClipRegion {
     /// The shape to clip to.
@@ -30,6 +30,8 @@ pub struct ClipRegion {
     pub corner_radii: [f32; 4],
     /// Stencil nesting depth (1-based). Used for nested clip regions.
     pub depth: u8,
+    /// Clockwise 2D planar rotation in radians about the center of `bounds`.
+    pub rotation: f32,
 }
 
 impl ClipRegion {
@@ -40,7 +42,14 @@ impl ClipRegion {
             bounds,
             corner_radii,
             depth,
+            rotation: 0.0,
         }
+    }
+
+    /// Sets the clockwise 2D rotation (in radians) of this clip region about its center.
+    pub const fn with_rotation(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        self
     }
 
     /// Mutates this clip region in place and returns it.
@@ -108,7 +117,138 @@ pub enum FilterAncestorClip {
     },
 }
 
-/// A CSS `filter` chain applied to an element's own rendered subtree.
+/// Rendered scene of a [`View::mask`](crate::View::mask) view, laid out in the
+/// masked element's local coordinate box (`0..width × 0..height`).
+#[derive(Debug, Clone)]
+pub struct ViewMaskData {
+    /// Mask rendering configuration (mode, invert, blur_radius, offset).
+    pub config: crate::api::ViewMaskConfig,
+    /// Mask view's generated clipped quad groups in local `[0..w, 0..h]` coords.
+    pub quad_groups: Vec<ClippedQuadGroup>,
+    /// Mask view's positioned text in local `[0..w, 0..h]` coords.
+    pub text: Vec<PositionedText>,
+    /// Deterministic content fingerprint covering `config`, `quad_groups`, and
+    /// `text` for O(1) `FilterRegion` identity, `LayerFilterCache` keying, and
+    /// `DamageTracker` invalidation.
+    pub content_hash: u64,
+}
+
+impl PartialEq for ViewMaskData {
+    fn eq(&self, other: &Self) -> bool {
+        self.content_hash == other.content_hash
+            && self.config == other.config
+            && self.quad_groups.len() == other.quad_groups.len()
+            && self.text.len() == other.text.len()
+    }
+}
+
+impl ViewMaskData {
+    /// Builds a [`ViewMaskData`] and computes its deterministic content hash.
+    pub fn new(
+        config: crate::api::ViewMaskConfig,
+        quad_groups: Vec<ClippedQuadGroup>,
+        text: Vec<PositionedText>,
+    ) -> Self {
+        let content_hash = Self::hash_contents(&config, &quad_groups, &text);
+        Self {
+            config,
+            quad_groups,
+            text,
+            content_hash,
+        }
+    }
+
+    /// Recomputes `content_hash` after mutating `config`, `quad_groups`, or `text`.
+    pub(crate) fn rehash(&mut self) {
+        self.content_hash = Self::hash_contents(&self.config, &self.quad_groups, &self.text);
+    }
+
+    fn hash_contents(
+        config: &crate::api::ViewMaskConfig,
+        quad_groups: &[ClippedQuadGroup],
+        text: &[PositionedText],
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::hash::FastHasher::default();
+        config.hash_params(&mut h);
+        quad_groups.len().hash(&mut h);
+        for g in quad_groups {
+            if let Some(c) = g.clip_rect {
+                1u8.hash(&mut h);
+                for v in c {
+                    v.to_bits().hash(&mut h);
+                }
+            } else {
+                0u8.hash(&mut h);
+            }
+            g.clip_shapes.len().hash(&mut h);
+            for cs in &g.clip_shapes {
+                for v in cs.bounds {
+                    v.to_bits().hash(&mut h);
+                }
+                for r in cs.corner_radii {
+                    r.to_bits().hash(&mut h);
+                }
+                cs.rotation.to_bits().hash(&mut h);
+                cs.depth.hash(&mut h);
+                std::mem::discriminant(&cs.shape).hash(&mut h);
+            }
+            if let Some(ref m) = g.alpha_mask {
+                1u8.hash(&mut h);
+                for v in m.bounds {
+                    v.to_bits().hash(&mut h);
+                }
+                for r in m.corner_radii {
+                    r.to_bits().hash(&mut h);
+                }
+                m.feather.to_bits().hash(&mut h);
+                std::mem::discriminant(&m.shape).hash(&mut h);
+            } else {
+                0u8.hash(&mut h);
+            }
+            g.quads.len().hash(&mut h);
+            for q in &g.quads {
+                for v in q.position {
+                    v.to_bits().hash(&mut h);
+                }
+                for v in q.size {
+                    v.to_bits().hash(&mut h);
+                }
+                q.style.paint_hash().hash(&mut h);
+            }
+        }
+        text.len().hash(&mut h);
+        for t in text {
+            t.text.hash(&mut h);
+            crate::api::text_content::hash_styled_spans(&t.spans, &mut h);
+            t.x.to_bits().hash(&mut h);
+            t.y.to_bits().hash(&mut h);
+            t.z_index.to_bits().hash(&mut h);
+            t.width.to_bits().hash(&mut h);
+            t.height.to_bits().hash(&mut h);
+            t.font_size.to_bits().hash(&mut h);
+            t.line_height.to_bits().hash(&mut h);
+            for c in t.color {
+                c.to_bits().hash(&mut h);
+            }
+            t.text_scale.to_bits().hash(&mut h);
+            t.rotation.to_bits().hash(&mut h);
+            t.font_family.hash(&mut h);
+            t.font_weight.hash(&mut h);
+            t.clip_shapes.len().hash(&mut h);
+            for cs in &t.clip_shapes {
+                for v in cs.bounds {
+                    v.to_bits().hash(&mut h);
+                }
+                cs.rotation.to_bits().hash(&mut h);
+                cs.depth.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+}
+
+/// A CSS `filter` chain (or texture/view mask) applied to an element's own rendered subtree.
 ///
 /// Unlike [`AlphaMaskRegion`] (which clips an element's *children*), a filter is
 /// a **stacking-context isolation**: the element *and* its entire subtree render
@@ -145,6 +285,9 @@ pub struct FilterRegion {
     /// Optional texture-based alpha/luminance mask applied to this layer's
     /// rendered content.
     pub(crate) texture_mask: Option<crate::api::TextureMaskConfig>,
+    /// Optional view-based alpha/luminance mask rendered from a mask [`View`](crate::View)
+    /// subtree into an offscreen mask RTT and applied to this layer's content.
+    pub(crate) view_mask: Option<std::sync::Arc<ViewMaskData>>,
     /// Routing identity, fixed at construction; see [`identity`](Self::identity).
     id: u64,
 }
@@ -161,6 +304,7 @@ impl FilterRegion {
             1.0,
             FilterAncestorClip::FromGroup,
             None,
+            None,
         )
     }
 
@@ -174,6 +318,7 @@ impl FilterRegion {
             bounds,
             opacity,
             FilterAncestorClip::FromGroup,
+            None,
             None,
         )
     }
@@ -196,6 +341,7 @@ impl FilterRegion {
                 alpha_mask,
             },
             self.texture_mask,
+            self.view_mask,
         )
     }
 
@@ -208,6 +354,20 @@ impl FilterRegion {
             self.opacity,
             self.ancestor_clip,
             Some(config),
+            self.view_mask,
+        )
+    }
+
+    /// Attaches a rendered view mask ([`View::mask`](crate::View::mask)) to this layer.
+    pub fn with_view_mask(self, data: std::sync::Arc<ViewMaskData>) -> Self {
+        Self::build(
+            self.chain,
+            self.bounds,
+            self.element,
+            self.opacity,
+            self.ancestor_clip,
+            self.texture_mask,
+            Some(data),
         )
     }
 
@@ -215,6 +375,12 @@ impl FilterRegion {
     #[inline]
     pub fn texture_mask(&self) -> Option<&crate::api::TextureMaskConfig> {
         self.texture_mask.as_ref()
+    }
+
+    /// Returns the layer's rendered view mask data, if any.
+    #[inline]
+    pub fn view_mask(&self) -> Option<&ViewMaskData> {
+        self.view_mask.as_deref()
     }
 
     /// This layer, holding `bounds` — the same element and chain, under a
@@ -227,6 +393,7 @@ impl FilterRegion {
             self.opacity,
             self.ancestor_clip.clone(),
             self.texture_mask,
+            self.view_mask.clone(),
         )
     }
 
@@ -237,6 +404,7 @@ impl FilterRegion {
         opacity: f32,
         ancestor_clip: FilterAncestorClip,
         texture_mask: Option<crate::api::TextureMaskConfig>,
+        view_mask: Option<std::sync::Arc<ViewMaskData>>,
     ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hasher = crate::hash::FastHasher::default();
@@ -281,6 +449,12 @@ impl FilterRegion {
         } else {
             0u8.hash(&mut hasher);
         }
+        if let Some(ref vm) = view_mask {
+            1u8.hash(&mut hasher);
+            vm.content_hash.hash(&mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
         Self {
             chain,
             bounds,
@@ -288,6 +462,7 @@ impl FilterRegion {
             opacity,
             ancestor_clip,
             texture_mask,
+            view_mask,
             id: hasher.finish(),
         }
     }
@@ -295,7 +470,7 @@ impl FilterRegion {
     /// True for a [fade region](Self::fade): the layer only composites, so it
     /// needs one target and no filter pass.
     pub fn is_fade(&self) -> bool {
-        self.chain.is_empty() && self.texture_mask.is_none()
+        self.chain.is_empty() && self.texture_mask.is_none() && self.view_mask.is_none()
     }
 
     /// The identity that routes a glyph to its layer: the same `u64` for every
@@ -364,6 +539,8 @@ pub(crate) struct SceneDrops {
     /// Filtered elements inside a filtered ancestor: each renders as its own
     /// layer, which the ancestor's filter never reaches.
     pub(crate) nested_filters: usize,
+    /// Stencil `clip_shape`s nested deeper than [`MAX_STENCIL_MASK_DEPTH`](crate::MAX_STENCIL_MASK_DEPTH).
+    pub(crate) stencil_mask_depth: usize,
 }
 
 /// Opacity at or above which a fading subtree is not worth a layer: the fade
@@ -998,6 +1175,9 @@ pub struct PositionedText {
     pub overflow: TextOverflow,
     /// Clip bounds [x, y, width, height] for rendering, if applicable
     pub clip_bounds: Option<[f32; 4]>,
+    /// Stack of stencil clip shapes (`Style::clip_shape`) inherited from
+    /// ancestors (or this view itself), intersected via the stencil buffer.
+    pub clip_shapes: Vec<ClipRegion>,
     /// Optional drop shadow effect
     pub shadow: Option<TextShadow>,
     /// Optional outline/stroke effect
@@ -1104,6 +1284,7 @@ impl Default for PositionedText {
             paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
+            clip_shapes: Vec::new(),
             shadow: None,
             outline: None,
             vibrant: None,
@@ -1165,6 +1346,10 @@ impl PositionedText {
         if let Some(ref mut clip) = self.clip_bounds {
             clip[0] += offset_x;
             clip[1] += offset_y;
+        }
+        for shape in &mut self.clip_shapes {
+            shape.bounds[0] += offset_x;
+            shape.bounds[1] += offset_y;
         }
         if let Some(ref mut plane) = self.plane_3d {
             *plane = plane.shifted_text_origin(offset_x, offset_y);
@@ -1520,12 +1705,7 @@ mod tests {
     #[test]
     fn clip_region_stores_shape_and_bounds() {
         use crate::api::Shape;
-        let region = ClipRegion {
-            shape: Shape::Ellipse,
-            bounds: [10.0, 20.0, 100.0, 100.0],
-            corner_radii: [0.0; 4],
-            depth: 1,
-        };
+        let region = ClipRegion::new(Shape::Ellipse, [10.0, 20.0, 100.0, 100.0], [0.0; 4], 1);
         assert_eq!(region.shape, Shape::Ellipse);
         assert_eq!(region.bounds, [10.0, 20.0, 100.0, 100.0]);
         assert_eq!(region.depth, 1);
@@ -1534,18 +1714,8 @@ mod tests {
     #[test]
     fn clip_region_nested_depth() {
         use crate::api::Shape;
-        let outer = ClipRegion {
-            shape: Shape::Ellipse,
-            bounds: [0.0, 0.0, 200.0, 200.0],
-            corner_radii: [0.0; 4],
-            depth: 1,
-        };
-        let inner = ClipRegion {
-            shape: Shape::RoundedRect,
-            bounds: [50.0, 50.0, 100.0, 100.0],
-            corner_radii: [8.0; 4],
-            depth: 2,
-        };
+        let outer = ClipRegion::new(Shape::Ellipse, [0.0, 0.0, 200.0, 200.0], [0.0; 4], 1);
+        let inner = ClipRegion::new(Shape::RoundedRect, [50.0, 50.0, 100.0, 100.0], [8.0; 4], 2);
         assert!(inner.depth > outer.depth);
         assert_eq!(inner.corner_radii, [8.0; 4]);
     }
@@ -1813,6 +1983,7 @@ mod tests {
             paper: None,
             overflow: TextOverflow::Clip,
             clip_bounds: None,
+            clip_shapes: Vec::new(),
             shadow: None,
             outline: None,
             vibrant: None,

@@ -568,6 +568,11 @@ pub struct ViewTree {
     ///
     /// Layers are ordered back-to-front (first = bottom, last = top).
     pub(super) overlays: Vec<OverlayLayer>,
+    /// Companion layout trees for views that carry a [`View::mask`](crate::View::mask)
+    /// subtree, keyed by the masked host's [`ViewId`]. Each mask tree is laid
+    /// out into its host's local `[0..w, 0..h]` box and never participates in
+    /// hit testing, focus traversal, or accessibility.
+    pub(super) mask_trees: HashMap<ViewId, ViewTree>,
     /// Resolver for discovering overlay registrations during layout.
     ///
     /// When set, `compute_layout_with_text` automatically discovers overlays
@@ -750,6 +755,7 @@ impl ViewTree {
             motion_preference: MotionPreference::default(),
             // Overlay system
             overlays: Vec::new(),
+            mask_trees: HashMap::new(),
             overlay_resolver: None,
             resolver_overlay_keys: HashSet::new(),
             overlays_need_text_layout: false,
@@ -860,6 +866,9 @@ impl ViewTree {
             );
         }
 
+        // Phase 5c: Mount/sync companion mask ViewTrees for views carrying `View::mask`.
+        self.sync_mask_trees()?;
+
         // Phase 6: Record visual hashes for scene fragment caching
         self.scene_cache.begin_rebuild();
         super::tree_helpers::record_visual_hashes(
@@ -877,6 +886,29 @@ impl ViewTree {
         #[cfg(debug_assertions)]
         self.debug_verify_view_paths();
 
+        Ok(())
+    }
+
+    /// Returns the mounted mask root [`View`] for the masked view identified by
+    /// `id`, if that view carries a [`View::mask`](crate::View::mask).
+    pub fn mask_view_of(&self, id: ViewId) -> Option<&View> {
+        self.mask_trees.get(&id).map(ViewTree::root)
+    }
+
+    /// Mounts newly attached [`View::mask`] subtrees into `self.mask_trees` and
+    /// drops mask trees for views no longer present in `self.view_to_node`.
+    pub(super) fn sync_mask_trees(&mut self) -> Result<(), LayoutError> {
+        let tokens = self.design_tokens;
+        let scale = self.scale_factor;
+        let mut mounted: Vec<(ViewId, ViewTree)> = Vec::new();
+        extract_mask_views_recursive(&mut self.root, tokens, scale, &mut mounted)?;
+        for (id, tree) in mounted {
+            self.mask_trees.insert(id, tree);
+        }
+        if !self.mask_trees.is_empty() {
+            self.mask_trees
+                .retain(|id, _| self.view_to_node.contains_key(id));
+        }
         Ok(())
     }
 
@@ -1060,6 +1092,9 @@ impl ViewTree {
         resolve_design_tokens(&mut self.root, &tokens);
         for overlay in &mut self.overlays {
             overlay.tree.set_design_tokens(tokens);
+        }
+        for mask_tree in self.mask_trees.values_mut() {
+            mask_tree.set_design_tokens(tokens);
         }
         // The views' structure is unchanged, but the spacing their layout
         // nodes were built from moved: the next layout rebuilds the node
@@ -1581,6 +1616,8 @@ impl ViewTree {
         let parent_key_for_cache =
             parent_id.and_then(|pid| Self::find_key_for_id(&self.key_to_id, pid));
 
+        self.sync_mask_trees()?;
+
         if let Some(subtree_view) = view_at_in(&self.root, &self.view_paths, target_id) {
             self.scene_cache.record_subtree_visual_hashes(
                 subtree_view,
@@ -1661,7 +1698,7 @@ impl ViewTree {
     }
 
     /// Finds the key for a ViewId by reverse lookup in a key→id map.
-    fn find_key_for_id(
+    pub(super) fn find_key_for_id(
         key_to_id: &HashMap<Cow<'static, str>, ViewId>,
         id: ViewId,
     ) -> Option<Cow<'static, str>> {
@@ -2133,6 +2170,27 @@ impl LiveContent {
         self.continuous_animations.extend(new.continuous_animations);
         self.foreign_textures.extend(new.foreign_textures);
     }
+}
+
+/// Walks `view` recursively, moving any unmounted [`View::mask`] subtrees into
+/// freshly constructed companion [`ViewTree`]s configured with `tokens` and
+/// `scale`.
+fn extract_mask_views_recursive(
+    view: &mut View,
+    tokens: crate::api::design::DesignTokens,
+    scale: f32,
+    out: &mut Vec<(ViewId, ViewTree)>,
+) -> Result<(), LayoutError> {
+    if let Some(mask_view) = view.view_mask.as_deref_mut().and_then(|m| m.view.take()) {
+        let mut mask_tree = ViewTree::new(mask_view)?;
+        mask_tree.set_design_tokens(tokens);
+        mask_tree.set_scale_factor(scale);
+        out.push((view.id(), mask_tree));
+    }
+    for child in &mut view.children {
+        extract_mask_views_recursive(child, tokens, scale, out)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

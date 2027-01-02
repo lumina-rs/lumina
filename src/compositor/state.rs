@@ -1070,6 +1070,12 @@ pub struct QueuedText {
     pub(crate) call_order: u32,
     /// Optional 3D planar transform + perspective camera (logical px).
     pub(crate) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+    /// Stack of stencil clip shapes (`Style::clip_shape`) carried over from
+    /// [`crate::layout::PositionedText::clip_shapes`].
+    pub(crate) clip_shapes: Vec<crate::layout::ClipRegion>,
+    /// `(stencil_start, stencil_count)` range inside `background_buffer`
+    /// populated by `prepare_clipped_frame` for stencil-clipped text runs.
+    pub(crate) prepared_stencil_range: Option<(u32, u32)>,
 }
 
 /// The pipeline a non-vibrant text draws through.
@@ -2915,6 +2921,8 @@ mod tests {
             align_in_buffer: false,
             call_order: 0,
             plane_3d: None,
+            clip_shapes: Vec::new(),
+            prepared_stencil_range: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new();
@@ -2981,6 +2989,8 @@ mod tests {
             align_in_buffer: false,
             call_order: 0,
             plane_3d: None,
+            clip_shapes: Vec::new(),
+            prepared_stencil_range: None,
         };
         let sorted =
             SortedRenderData::from_items(&[], vec![text(auto), text(auto), text(blue)], false);
@@ -3130,6 +3140,8 @@ mod tests {
             align_in_buffer: false,
             call_order: 0,
             plane_3d: None,
+            clip_shapes: Vec::new(),
+            prepared_stencil_range: None,
         }
     }
 
@@ -3256,6 +3268,8 @@ mod tests {
             align_in_buffer: false,
             call_order: 0,
             plane_3d: None,
+            clip_shapes: Vec::new(),
+            prepared_stencil_range: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
 
@@ -3323,6 +3337,8 @@ mod tests {
             align_in_buffer: false,
             call_order: 0,
             plane_3d: None,
+            clip_shapes: Vec::new(),
+            prepared_stencil_range: None,
         }];
         let sorted = SortedRenderData::from_items(&quads, text, false);
         let text_ranges = HashMap::new(); // No ranges provided

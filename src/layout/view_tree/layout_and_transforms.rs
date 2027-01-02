@@ -46,6 +46,7 @@ impl ViewTree {
         }
         self.layout_computed_at = None;
         self.update_cached_bounds();
+        self.layout_mask_trees(None)?;
         self.compute_content_fits();
         #[cfg(debug_assertions)]
         self.lint_layout_without_text_measurer();
@@ -381,6 +382,40 @@ impl ViewTree {
         }
         self.refresh_wrapped_text_measurements(text_measurer);
         self.update_cached_bounds();
+        self.layout_mask_trees(Some(text_measurer))?;
+        Ok(())
+    }
+
+    /// Lays out every companion [`View::mask`](crate::View::mask) tree into its
+    /// host view's computed local `[0..width, 0..height]` box.
+    pub(in crate::layout) fn layout_mask_trees(
+        &mut self,
+        mut text_measurer: Option<&mut dyn TextMeasurer>,
+    ) -> Result<(), LayoutError> {
+        if self.mask_trees.is_empty() {
+            return Ok(());
+        }
+        let sizes: Vec<(ViewId, f32, f32)> = self
+            .mask_trees
+            .keys()
+            .filter_map(|&id| {
+                let node = self.view_to_node.get(&id).copied()?;
+                let layout = self.layout.get_layout(node).ok()?;
+                Some((id, layout.size.width.max(0.0), layout.size.height.max(0.0)))
+            })
+            .collect();
+        for (id, w, h) in sizes {
+            if let Some(mask_tree) = self.mask_trees.get_mut(&id) {
+                match text_measurer.as_deref_mut() {
+                    Some(measurer) => {
+                        mask_tree.compute_layout_with_dyn_text(w, h, measurer)?;
+                    }
+                    None => {
+                        mask_tree.compute_layout(w, h)?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

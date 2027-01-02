@@ -94,6 +94,10 @@ impl Default for TextUniforms {
 /// [`atlas_bind_group`](Self::atlas_bind_group).
 pub struct TextPipeline {
     pipeline: wgpu::RenderPipeline,
+    stencil_pipeline: std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader_module: wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
     queue: wgpu::Queue,
@@ -150,6 +154,10 @@ impl TextPipeline {
 
         Self {
             pipeline,
+            stencil_pipeline: std::sync::Arc::new(std::sync::OnceLock::new()),
+            pipeline_layout,
+            shader_module: shader,
+            surface_format,
             uniform_bind_group_layout,
             common,
             queue: queue.clone(),
@@ -162,6 +170,10 @@ impl TextPipeline {
     pub(crate) fn share(&self) -> Self {
         Self {
             pipeline: self.pipeline.clone(),
+            stencil_pipeline: self.stencil_pipeline.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader_module: self.shader_module.clone(),
+            surface_format: self.surface_format,
             uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
             common: self.common.share(),
             queue: self.queue.clone(),
@@ -193,6 +205,25 @@ impl TextPipeline {
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    /// Returns a stencil-tested render pipeline variant (`CompareFunction::Equal`),
+    /// lazily compiled on first stencil-clipped text pass.
+    #[cfg_attr(not(feature = "text"), allow(dead_code))]
+    pub(crate) fn stencil_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.stencil_pipeline.get_or_init(|| {
+            super::glyph_render_pipeline_with_depth_stencil(
+                device,
+                "Text Pipeline (Stencil)",
+                &self.pipeline_layout,
+                &self.shader_module,
+                "fs_main",
+                TextInstance::LAYOUT,
+                self.surface_format,
+                wgpu::BlendState::ALPHA_BLENDING,
+                Some(super::stencil_equal_test_state()),
+            )
+        })
     }
 
     /// Returns a reference to the vertex buffer.
@@ -306,10 +337,20 @@ struct ShadowCoverageTarget {
 /// [`atlas_bind_group`](Self::atlas_bind_group).
 pub struct StyledTextPipeline {
     pipeline: wgpu::RenderPipeline,
+    stencil_pipeline: std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader_module: wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
     #[cfg(feature = "text")]
     shadow_coverage_pipeline: wgpu::RenderPipeline,
     #[cfg(feature = "text")]
     shadow_composite_pipeline: wgpu::RenderPipeline,
+    #[cfg(feature = "text")]
+    shadow_composite_stencil_pipeline: std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>,
+    #[cfg(feature = "text")]
+    shadow_composite_layout: wgpu::PipelineLayout,
+    #[cfg(feature = "text")]
+    shadow_composite_shader: wgpu::ShaderModule,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     #[cfg(feature = "text")]
     shadow_composite_uniform_layout: wgpu::BindGroupLayout,
@@ -424,7 +465,13 @@ impl StyledTextPipeline {
             });
 
         #[cfg(feature = "text")]
-        let (shadow_composite_uniform_layout, shadow_coverage_layout, shadow_composite_pipeline) = {
+        let (
+            shadow_composite_uniform_layout,
+            shadow_coverage_layout,
+            shadow_composite_layout,
+            shadow_composite_shader,
+            shadow_composite_pipeline,
+        ) = {
             let shadow_composite_shader =
                 device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Styled Text Shadow Composite Shader"),
@@ -492,16 +539,28 @@ impl StyledTextPipeline {
             (
                 shadow_composite_uniform_layout,
                 shadow_coverage_layout,
+                shadow_composite_layout,
+                shadow_composite_shader,
                 shadow_composite_pipeline,
             )
         };
 
         Self {
             pipeline,
+            stencil_pipeline: std::sync::Arc::new(std::sync::OnceLock::new()),
+            pipeline_layout,
+            shader_module: shader,
+            surface_format,
             #[cfg(feature = "text")]
             shadow_coverage_pipeline,
             #[cfg(feature = "text")]
             shadow_composite_pipeline,
+            #[cfg(feature = "text")]
+            shadow_composite_stencil_pipeline: std::sync::Arc::new(std::sync::OnceLock::new()),
+            #[cfg(feature = "text")]
+            shadow_composite_layout,
+            #[cfg(feature = "text")]
+            shadow_composite_shader,
             uniform_bind_group_layout,
             #[cfg(feature = "text")]
             shadow_composite_uniform_layout,
@@ -523,10 +582,20 @@ impl StyledTextPipeline {
     pub(crate) fn share(&self) -> Self {
         Self {
             pipeline: self.pipeline.clone(),
+            stencil_pipeline: self.stencil_pipeline.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader_module: self.shader_module.clone(),
+            surface_format: self.surface_format,
             #[cfg(feature = "text")]
             shadow_coverage_pipeline: self.shadow_coverage_pipeline.clone(),
             #[cfg(feature = "text")]
             shadow_composite_pipeline: self.shadow_composite_pipeline.clone(),
+            #[cfg(feature = "text")]
+            shadow_composite_stencil_pipeline: self.shadow_composite_stencil_pipeline.clone(),
+            #[cfg(feature = "text")]
+            shadow_composite_layout: self.shadow_composite_layout.clone(),
+            #[cfg(feature = "text")]
+            shadow_composite_shader: self.shadow_composite_shader.clone(),
             uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
             #[cfg(feature = "text")]
             shadow_composite_uniform_layout: self.shadow_composite_uniform_layout.clone(),
@@ -562,6 +631,67 @@ impl StyledTextPipeline {
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    /// Returns a stencil-tested render pipeline variant (`CompareFunction::Equal`),
+    /// lazily compiled on first stencil-clipped styled text pass.
+    pub(crate) fn stencil_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.stencil_pipeline.get_or_init(|| {
+            super::glyph_render_pipeline_with_depth_stencil(
+                device,
+                "Styled Text Pipeline (Stencil)",
+                &self.pipeline_layout,
+                &self.shader_module,
+                "fs_main",
+                StyledTextInstance::LAYOUT,
+                self.surface_format,
+                wgpu::BlendState::ALPHA_BLENDING,
+                Some(super::stencil_equal_test_state()),
+            )
+        })
+    }
+
+    /// Returns a stencil-tested variant of the shadow coverage composite pipeline.
+    #[cfg(feature = "text")]
+    pub(crate) fn shadow_composite_stencil_pipeline(
+        &self,
+        device: &wgpu::Device,
+    ) -> &wgpu::RenderPipeline {
+        self.shadow_composite_stencil_pipeline.get_or_init(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Styled Text Shadow Composite Pipeline (Stencil)"),
+                layout: Some(&self.shadow_composite_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shadow_composite_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(crate::backend::buffers::QuadVertex::LAYOUT)],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shadow_composite_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.surface_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(super::stencil_equal_test_state()),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
     }
 
     /// Returns a reference to the additive `R8Unorm` shadow coverage pipeline.

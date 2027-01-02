@@ -268,6 +268,9 @@ impl ViewTree {
     /// [`ScreenTransition`](super::ScreenTransition) recursively.
     pub(crate) fn for_each_active_tree(&self, visit: &mut impl FnMut(&ViewTree)) {
         visit(self);
+        for mask_tree in self.mask_trees.values() {
+            mask_tree.for_each_active_tree(visit);
+        }
         for layer in self.overlays() {
             layer.tree.for_each_active_tree(visit);
         }
@@ -281,6 +284,9 @@ impl ViewTree {
     #[allow(dead_code)]
     pub(crate) fn for_each_active_tree_mut(&mut self, visit: &mut impl FnMut(&mut ViewTree)) {
         visit(self);
+        for mask_tree in self.mask_trees.values_mut() {
+            mask_tree.for_each_active_tree_mut(visit);
+        }
         for layer in self.overlays_mut() {
             layer.tree.for_each_active_tree_mut(visit);
         }
@@ -577,6 +583,18 @@ impl ViewTree {
         let mut dirtied = Vec::new();
         let mut changed =
             apply_texture_masks_recursive(self.root_mut(), lookup, None, &mut dirtied);
+        let mut mask_hosts_changed = Vec::new();
+        for (&host_id, mask_tree) in &mut self.mask_trees {
+            if mask_tree.apply_texture_masks_with(lookup) {
+                changed = true;
+                mask_hosts_changed.push(host_id);
+            }
+        }
+        for host_id in mask_hosts_changed {
+            if let Some(key) = Self::find_key_for_id(&self.key_to_id, host_id) {
+                dirtied.push(key);
+            }
+        }
         for layer in self.overlays_mut() {
             changed |= layer.tree.apply_texture_masks_with(lookup);
         }
@@ -610,6 +628,18 @@ impl ViewTree {
         let mut dirtied = Vec::new();
         let mut changed =
             apply_image_textures_recursive(self.root_mut(), lookup, None, &mut dirtied);
+        let mut mask_hosts_changed = Vec::new();
+        for (&host_id, mask_tree) in &mut self.mask_trees {
+            if mask_tree.apply_image_textures_with(lookup) {
+                changed = true;
+                mask_hosts_changed.push(host_id);
+            }
+        }
+        for host_id in mask_hosts_changed {
+            if let Some(key) = Self::find_key_for_id(&self.key_to_id, host_id) {
+                dirtied.push(key);
+            }
+        }
         for layer in self.overlays_mut() {
             changed |= layer.tree.apply_image_textures_with(lookup);
         }
@@ -1212,7 +1242,8 @@ pub(crate) fn clip_shapes_match(a: &[ClipRegion], b: &[ClipRegion]) -> bool {
         ra.depth == rb.depth
             && ra.bounds == rb.bounds
             && ra.corner_radii == rb.corner_radii
-            && std::mem::discriminant(&ra.shape) == std::mem::discriminant(&rb.shape)
+            && ra.rotation.to_bits() == rb.rotation.to_bits()
+            && ra.shape == rb.shape
     })
 }
 
@@ -1810,46 +1841,46 @@ mod tests {
 
     #[test]
     fn clip_shapes_match_different_lengths() {
-        let a = vec![ClipRegion {
-            shape: crate::api::Shape::Ellipse,
-            bounds: [0.0, 0.0, 100.0, 100.0],
-            corner_radii: [0.0; 4],
-            depth: 1,
-        }];
+        let a = vec![ClipRegion::new(
+            crate::api::Shape::Ellipse,
+            [0.0, 0.0, 100.0, 100.0],
+            [0.0; 4],
+            1,
+        )];
         assert!(!clip_shapes_match(&a, &[]));
     }
 
     #[test]
     fn clip_shapes_match_same() {
-        let a = vec![ClipRegion {
-            shape: crate::api::Shape::Ellipse,
-            bounds: [10.0, 20.0, 100.0, 50.0],
-            corner_radii: [8.0; 4],
-            depth: 1,
-        }];
-        let b = vec![ClipRegion {
-            shape: crate::api::Shape::Ellipse,
-            bounds: [10.0, 20.0, 100.0, 50.0],
-            corner_radii: [8.0; 4],
-            depth: 1,
-        }];
+        let a = vec![ClipRegion::new(
+            crate::api::Shape::Ellipse,
+            [10.0, 20.0, 100.0, 50.0],
+            [8.0; 4],
+            1,
+        )];
+        let b = vec![ClipRegion::new(
+            crate::api::Shape::Ellipse,
+            [10.0, 20.0, 100.0, 50.0],
+            [8.0; 4],
+            1,
+        )];
         assert!(clip_shapes_match(&a, &b));
     }
 
     #[test]
     fn clip_shapes_match_different_bounds() {
-        let a = vec![ClipRegion {
-            shape: crate::api::Shape::Ellipse,
-            bounds: [0.0, 0.0, 100.0, 100.0],
-            corner_radii: [0.0; 4],
-            depth: 1,
-        }];
-        let b = vec![ClipRegion {
-            shape: crate::api::Shape::Ellipse,
-            bounds: [10.0, 10.0, 100.0, 100.0],
-            corner_radii: [0.0; 4],
-            depth: 1,
-        }];
+        let a = vec![ClipRegion::new(
+            crate::api::Shape::Ellipse,
+            [0.0, 0.0, 100.0, 100.0],
+            [0.0; 4],
+            1,
+        )];
+        let b = vec![ClipRegion::new(
+            crate::api::Shape::Ellipse,
+            [10.0, 10.0, 100.0, 100.0],
+            [0.0; 4],
+            1,
+        )];
         assert!(!clip_shapes_match(&a, &b));
     }
 

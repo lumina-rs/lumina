@@ -42,8 +42,47 @@ struct ConvertedGroup {
     instances: Vec<QuadInstance>,
     scroll_container_key: Option<std::sync::Arc<str>>,
     filter: Option<FilterLayer>,
+    view_mask_converted: Option<ConvertedViewMask>,
     isolated_layer: Option<IsolatedLayer>,
     call_order: u32,
+}
+
+/// Converted quads and stencil clip shapes for a [`FilterRegion::view_mask`]
+/// subtree prior to scaling and appending into `scaled_quad_buffer`.
+struct ConvertedViewMask {
+    dims: (u32, u32),
+    mask_scale: f32,
+    groups: Vec<ConvertedViewMaskGroup>,
+    needs_stencil: bool,
+    #[cfg(feature = "text")]
+    text_clip_shapes: Vec<Vec<QuadInstance>>,
+}
+
+struct ConvertedViewMaskGroup {
+    clip_rect: Option<[f32; 4]>,
+    alpha_mask: Option<AlphaMaskRegion>,
+    stencil_instances: Vec<QuadInstance>,
+    quad_instances: Vec<QuadInstance>,
+}
+
+/// Converts one [`ClipRegion`] into the unit SDF quad rendered into the stencil
+/// attachment during Pass 1.
+fn clip_region_to_quad(region: &ClipRegion) -> Quad {
+    let mut style = Style::new()
+        .background(Color::WHITE)
+        .with_corner_radii_px(region.corner_radii)
+        .shape(region.shape.clone());
+    if region.rotation.abs() > 1e-6 {
+        style.rotation = region.rotation;
+        style.transform_origin = [0.5, 0.5];
+    }
+    Quad {
+        position: [region.bounds[0], region.bounds[1], 0.5],
+        size: [region.bounds[2], region.bounds[3]],
+        style,
+        render_layer: Default::default(),
+        camera: None,
+    }
 }
 
 /// Phase counts and z-band cut positions derived from the frame's groups and text.
@@ -107,6 +146,8 @@ struct PreparedBackdrops {
 struct ConvertedClippedGroups {
     converted_groups: Vec<ConvertedGroup>,
     clip_shape_instances: Vec<QuadInstance>,
+    #[cfg(feature = "text")]
+    text_clip_shape_instances: Vec<(usize, Vec<QuadInstance>)>,
     fitted_screens: Vec<ScreenComposite>,
     screen_rtt_geometry: HashMap<u8, RttGeometry>,
     fitted_scroll_infos: Vec<ScrollContainerInfo>,
@@ -181,6 +222,8 @@ impl Compositor {
         let (mut group_ranges, direct_scroll_keys, max_z) = self.accumulate_clipped_group_ranges(
             converted.converted_groups,
             &converted.clip_shape_instances,
+            #[cfg(feature = "text")]
+            &converted.text_clip_shape_instances,
             &converted.fitted_scroll_infos,
             &converted.single_use_scroll,
             &phases.phase_cuts,
@@ -319,7 +362,26 @@ impl Compositor {
         scroll_containers: &[ScrollContainerInfo],
         screen_composites: &[ScreenComposite],
     ) -> ClippedPhaseSummary {
-        let needs_stencil = groups.iter().any(|g| !g.clip_shapes.is_empty());
+        let group_needs_stencil = groups.iter().any(|g| {
+            !g.clip_shapes.is_empty()
+                || g.filter
+                    .as_ref()
+                    .and_then(|f| f.view_mask())
+                    .is_some_and(|vm| {
+                        vm.quad_groups.iter().any(|mg| !mg.clip_shapes.is_empty())
+                            || vm.text.iter().any(|mt| !mt.clip_shapes.is_empty())
+                    })
+        });
+        #[cfg(feature = "text")]
+        let needs_stencil = group_needs_stencil
+            || self
+                .state
+                .text
+                .queued_text
+                .iter()
+                .any(|t| !t.clip_shapes.is_empty());
+        #[cfg(not(feature = "text"))]
+        let needs_stencil = group_needs_stencil;
 
         // Count only groups that will actually emit a `ClippedGroupRange` —
         // a group whose quads all leave for the layer-overlay phase renders
@@ -691,6 +753,7 @@ impl Compositor {
                             instances: band_instances,
                             scroll_container_key: group.scroll_container_key.clone(),
                             filter: filter.clone(),
+                            view_mask_converted: None,
                             isolated_layer: group.isolated_layer.clone(),
                             call_order: group.call_order,
                         });
@@ -706,6 +769,7 @@ impl Compositor {
                         instances,
                         scroll_container_key: group.scroll_container_key.clone(),
                         filter: filter.clone(),
+                        view_mask_converted: None,
                         isolated_layer: group.isolated_layer.clone(),
                         call_order: group.call_order,
                     });
@@ -735,28 +799,161 @@ impl Compositor {
         // registered). Walk `converted_groups`, not `groups`: the range-building
         // loop consumes these instances with a per-group cursor, and a z-band
         // split duplicates its group's clip shapes — one stencil write per piece.
+        let max_stencil_depth = usize::from(crate::api::MAX_STENCIL_MASK_DEPTH);
         let mut clip_shape_instances: Vec<QuadInstance> = Vec::new();
         if phases.needs_stencil {
-            for cg in &converted_groups {
+            for cg in &mut converted_groups {
+                if cg.clip_shapes.len() > max_stencil_depth {
+                    let dropped = cg.clip_shapes.len() - max_stencil_depth;
+                    self.state
+                        .fidelity
+                        .note_dropped(crate::compositor::Dropped::StencilMaskDepth, dropped);
+                    cg.clip_shapes.truncate(max_stencil_depth);
+                }
                 for region in &cg.clip_shapes {
-                    let clip_quad = Quad {
-                        position: [region.bounds[0], region.bounds[1], 0.5],
-                        size: [region.bounds[2], region.bounds[3]],
-                        style: Style::new()
-                            .background(Color::WHITE)
-                            .with_corner_radii_px(region.corner_radii)
-                            .shape(region.shape.clone()),
-                        render_layer: Default::default(),
-                        camera: None,
-                    };
-                    clip_shape_instances.extend(self.convert_quads(&[clip_quad]));
+                    clip_shape_instances.extend(self.convert_quads(&[clip_region_to_quad(region)]));
                 }
             }
+        }
+
+        // Convert clip shapes carried by queued text items before `sync_tables`
+        // so any custom polygons/paths inside a text clip shape are registered.
+        #[cfg(feature = "text")]
+        let mut text_clip_shape_instances: Vec<(usize, Vec<QuadInstance>)> = Vec::new();
+        #[cfg(feature = "text")]
+        if phases.needs_stencil {
+            let text_clips: Vec<(usize, Vec<ClipRegion>)> = self
+                .state
+                .text
+                .queued_text
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.clip_shapes.is_empty())
+                .map(|(i, t)| (i, t.clip_shapes.clone()))
+                .collect();
+            for (idx, mut shapes) in text_clips {
+                if shapes.len() > max_stencil_depth {
+                    let dropped = shapes.len() - max_stencil_depth;
+                    self.state
+                        .fidelity
+                        .note_dropped(crate::compositor::Dropped::StencilMaskDepth, dropped);
+                    shapes.truncate(max_stencil_depth);
+                }
+                let mut converted_shapes = Vec::with_capacity(shapes.len());
+                for region in &shapes {
+                    converted_shapes.extend(self.convert_quads(&[clip_region_to_quad(region)]));
+                }
+                if !converted_shapes.is_empty() {
+                    text_clip_shape_instances.push((idx, converted_shapes));
+                }
+            }
+        }
+
+        // Convert `View::mask` subtrees once per unique filter layer span head,
+        // before `sync_tables` so all mask materials, gradients, and polygons
+        // are uploaded cleanly in the frame's single table sync.
+        let mut seen_view_mask_spans: HashSet<(u64, Option<u8>, Option<Arc<str>>)> = HashSet::new();
+        for cg in &mut converted_groups {
+            let Some(filter_layer) = cg.filter.as_ref() else {
+                continue;
+            };
+            let Some(vm) = filter_layer.region.view_mask() else {
+                continue;
+            };
+            let span_key = (
+                filter_layer.region.identity(),
+                cg.screen_layer,
+                cg.scroll_container_key.clone(),
+            );
+            if !seen_view_mask_spans.insert(span_key) {
+                continue;
+            }
+            let vm = vm.clone();
+            let [_, _, ew, eh] = filter_layer.region.element;
+            let raw_w = (ew * scale).ceil().max(1.0);
+            let raw_h = (eh * scale).ceil().max(1.0);
+            let max_dim_f = max_texture_dim as f32;
+            let (mask_w, mask_h, mask_scale) = if raw_w > max_dim_f || raw_h > max_dim_f {
+                self.state
+                    .fidelity
+                    .note_degraded(crate::compositor::Degraded::Resolution, 1);
+                let shrink = (max_dim_f / raw_w).min(max_dim_f / raw_h);
+                (
+                    (raw_w * shrink).floor().max(1.0) as u32,
+                    (raw_h * shrink).floor().max(1.0) as u32,
+                    scale * shrink,
+                )
+            } else {
+                (raw_w as u32, raw_h as u32, scale)
+            };
+
+            let mut mask_groups = Vec::with_capacity(vm.quad_groups.len());
+            let mut mask_needs_stencil = false;
+            for mg in &vm.quad_groups {
+                if mg.quads.is_empty() {
+                    continue;
+                }
+                let mut quad_instances = self.convert_quads(&mg.quads);
+                let phys_clip = if mg.alpha_mask.is_some() {
+                    NO_CLIP
+                } else {
+                    physical_clip(mg.clip_rect, mask_scale)
+                };
+                for inst in &mut quad_instances {
+                    inst.clip_rect = phys_clip;
+                }
+                let shape_count = mg.clip_shapes.len().min(max_stencil_depth);
+                if mg.clip_shapes.len() > max_stencil_depth {
+                    self.state.fidelity.note_dropped(
+                        crate::compositor::Dropped::StencilMaskDepth,
+                        mg.clip_shapes.len() - max_stencil_depth,
+                    );
+                }
+                let mut stencil_instances = Vec::with_capacity(shape_count);
+                for region in mg.clip_shapes.iter().take(shape_count) {
+                    stencil_instances.extend(self.convert_quads(&[clip_region_to_quad(region)]));
+                }
+                if !stencil_instances.is_empty() {
+                    mask_needs_stencil = true;
+                }
+                mask_groups.push(ConvertedViewMaskGroup {
+                    clip_rect: mg.clip_rect,
+                    alpha_mask: mg.alpha_mask.clone(),
+                    stencil_instances,
+                    quad_instances,
+                });
+            }
+
+            #[cfg(feature = "text")]
+            let mut text_clip_shapes = Vec::with_capacity(vm.text.len());
+            #[cfg(feature = "text")]
+            for mt in &vm.text {
+                let shape_count = mt.clip_shapes.len().min(max_stencil_depth);
+                let mut converted_shapes = Vec::with_capacity(shape_count);
+                for region in mt.clip_shapes.iter().take(shape_count) {
+                    converted_shapes.extend(self.convert_quads(&[clip_region_to_quad(region)]));
+                }
+                if !converted_shapes.is_empty() {
+                    mask_needs_stencil = true;
+                }
+                text_clip_shapes.push(converted_shapes);
+            }
+
+            cg.view_mask_converted = Some(ConvertedViewMask {
+                dims: (mask_w, mask_h),
+                mask_scale,
+                groups: mask_groups,
+                needs_stencil: mask_needs_stencil,
+                #[cfg(feature = "text")]
+                text_clip_shapes,
+            });
         }
 
         ConvertedClippedGroups {
             converted_groups,
             clip_shape_instances,
+            #[cfg(feature = "text")]
+            text_clip_shape_instances,
             fitted_screens,
             screen_rtt_geometry,
             fitted_scroll_infos,
@@ -789,7 +986,7 @@ impl Compositor {
                     resources.sdf_stencil_write = Some(
                         resources
                             .sdf_pipeline
-                            .create_stencil_variant(device, StencilMode::write(1)),
+                            .create_stencil_increment_variant(device),
                     );
                 }
                 if resources.sdf_stencil_test.is_none() {
@@ -829,6 +1026,7 @@ impl Compositor {
         &mut self,
         converted_groups: Vec<ConvertedGroup>,
         clip_shape_instances: &[QuadInstance],
+        #[cfg(feature = "text")] text_clip_shape_instances: &[(usize, Vec<QuadInstance>)],
         scroll_containers: &[ScrollContainerInfo],
         single_use_scroll: &HashSet<String>,
         phase_cuts: &PhaseCuts,
@@ -970,12 +1168,91 @@ impl Compositor {
                 }
             };
 
+            let mut filter = cg.filter;
+            if let (Some(cvm), Some(fl)) = (cg.view_mask_converted, filter.as_mut()) {
+                let m_scale = cvm.mask_scale;
+                let m_needs_scaling = (m_scale - 1.0).abs() >= 0.001;
+                let mut prepared_groups = Vec::with_capacity(cvm.groups.len());
+                for mg in cvm.groups {
+                    let m_stencil_start = self.state.scaled_quad_buffer.len() as u32;
+                    for q in &mg.stencil_instances {
+                        let mut scaled = if m_needs_scaling {
+                            q.scaled(m_scale)
+                        } else {
+                            *q
+                        };
+                        scaled.position[2] = 0.5;
+                        self.state.scaled_quad_buffer.push(scaled);
+                    }
+                    let m_stencil_count =
+                        self.state.scaled_quad_buffer.len() as u32 - m_stencil_start;
+
+                    let m_content_start = self.state.scaled_quad_buffer.len() as u32;
+                    for q in &mg.quad_instances {
+                        let mut scaled = if m_needs_scaling {
+                            q.scaled(m_scale)
+                        } else {
+                            *q
+                        };
+                        scaled.position[2] = if max_z > 0.0 {
+                            (q.position[2] / max_z) * 0.999 + 0.0005
+                        } else {
+                            0.5
+                        };
+                        self.state.scaled_quad_buffer.push(scaled);
+                    }
+                    let m_content_count =
+                        self.state.scaled_quad_buffer.len() as u32 - m_content_start;
+                    prepared_groups.push(PreparedViewMaskGroup {
+                        clip_rect: mg.clip_rect,
+                        alpha_mask: mg.alpha_mask,
+                        stencil_start: m_stencil_start,
+                        stencil_count: m_stencil_count,
+                        content_start: m_content_start,
+                        content_count: m_content_count,
+                    });
+                }
+
+                #[cfg(feature = "text")]
+                let mut text_stencil_ranges = Vec::with_capacity(cvm.text_clip_shapes.len());
+                #[cfg(feature = "text")]
+                for shapes in &cvm.text_clip_shapes {
+                    if shapes.is_empty() {
+                        text_stencil_ranges.push(None);
+                    } else {
+                        let s_start = self.state.scaled_quad_buffer.len() as u32;
+                        for q in shapes {
+                            let mut scaled = if m_needs_scaling {
+                                q.scaled(m_scale)
+                            } else {
+                                *q
+                            };
+                            scaled.position[2] = 0.5;
+                            self.state.scaled_quad_buffer.push(scaled);
+                        }
+                        let s_count = self.state.scaled_quad_buffer.len() as u32 - s_start;
+                        text_stencil_ranges.push(Some((s_start, s_count)));
+                    }
+                }
+
+                fl.prepared_view_mask = Some(Box::new(PreparedViewMask {
+                    dims: cvm.dims,
+                    mask_scale: m_scale,
+                    groups: prepared_groups,
+                    needs_stencil: cvm.needs_stencil,
+                    #[cfg(feature = "text")]
+                    text_stencil_ranges,
+                    #[cfg(feature = "text")]
+                    text_runs: Vec::new(),
+                }));
+            }
+
             group_ranges.push(ClippedGroupRange {
                 clip_rect: cg.clip_rect,
                 has_stencil,
                 has_alpha_mask: cg.alpha_mask.is_some(),
                 alpha_mask: cg.alpha_mask,
-                filter: cg.filter,
+                filter,
                 stencil_start,
                 stencil_count,
                 strata,
@@ -992,6 +1269,25 @@ impl Compositor {
                 #[cfg(feature = "text")]
                 layer_text: Vec::new(),
             });
+        }
+
+        // Append stencil clip shapes for queued text runs into the same
+        // `scaled_quad_buffer` before upload, stamping each `QueuedText` with
+        // its `(stencil_start, stencil_count)` range.
+        #[cfg(feature = "text")]
+        for (text_idx, shapes) in text_clip_shape_instances {
+            let s_start = self.state.scaled_quad_buffer.len() as u32;
+            for q in shapes {
+                let mut scaled = if needs_scaling { q.scaled(scale) } else { *q };
+                scaled.position[2] = 0.5;
+                self.state.scaled_quad_buffer.push(scaled);
+            }
+            let s_count = self.state.scaled_quad_buffer.len() as u32 - s_start;
+            if s_count > 0
+                && let Some(qt) = self.state.text.queued_text.get_mut(*text_idx)
+            {
+                qt.prepared_stencil_range = Some((s_start, s_count));
+            }
         }
 
         // Scroll containers carrying backdrop blur, or non-quiescent / single-use
@@ -2434,6 +2730,7 @@ fn promote_post_split_rounded_masks<'a>(
                 instances: insts,
                 scroll_container_key: template.scroll_container_key.clone(),
                 filter: template.filter.clone(),
+                view_mask_converted: None,
                 isolated_layer: template.isolated_layer.clone(),
                 call_order: template.call_order,
             }
@@ -2711,6 +3008,7 @@ mod tests {
             ],
             scroll_container_key: None,
             filter: None,
+            view_mask_converted: None,
             isolated_layer: None,
             call_order: 0,
         }];

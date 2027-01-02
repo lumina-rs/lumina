@@ -99,6 +99,10 @@ impl Default for SdfTextUniforms {
 /// [`atlas_bind_group`](Self::atlas_bind_group).
 pub struct SdfTextPipeline {
     pipeline: wgpu::RenderPipeline,
+    stencil_pipeline: std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader_module: wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     style_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
@@ -158,6 +162,10 @@ impl SdfTextPipeline {
 
         Self {
             pipeline,
+            stencil_pipeline: std::sync::Arc::new(std::sync::OnceLock::new()),
+            pipeline_layout,
+            shader_module: shader,
+            surface_format,
             uniform_bind_group_layout,
             style_bind_group_layout,
             common,
@@ -171,6 +179,10 @@ impl SdfTextPipeline {
     pub(crate) fn share(&self) -> Self {
         Self {
             pipeline: self.pipeline.clone(),
+            stencil_pipeline: self.stencil_pipeline.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader_module: self.shader_module.clone(),
+            surface_format: self.surface_format,
             uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
             style_bind_group_layout: self.style_bind_group_layout.clone(),
             common: self.common.share(),
@@ -203,6 +215,24 @@ impl SdfTextPipeline {
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    /// Returns a stencil-tested render pipeline variant (`CompareFunction::Equal`),
+    /// lazily compiled on first stencil-clipped scalable text pass.
+    pub(crate) fn stencil_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.stencil_pipeline.get_or_init(|| {
+            super::glyph_render_pipeline_with_depth_stencil(
+                device,
+                "SDF Text Pipeline (Stencil)",
+                &self.pipeline_layout,
+                &self.shader_module,
+                "fs_main",
+                SdfTextInstance::LAYOUT,
+                self.surface_format,
+                wgpu::BlendState::ALPHA_BLENDING,
+                Some(super::stencil_equal_test_state()),
+            )
+        })
     }
 
     /// Returns a reference to the vertex buffer.

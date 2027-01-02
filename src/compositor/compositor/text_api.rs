@@ -219,6 +219,8 @@ impl Compositor {
                 align_in_buffer: item.align_in_buffer,
                 call_order,
                 plane_3d: item.plane_3d,
+                clip_shapes: item.clip_shapes,
+                prepared_stencil_range: None,
             });
         }
     }

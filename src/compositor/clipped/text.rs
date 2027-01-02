@@ -238,11 +238,12 @@ impl Compositor {
                         for instance in color.iter_mut() {
                             instance.set_clip_rect(phys_clip);
                         }
-                        band.push_glyphs_3d(
+                        band.push_glyphs_stenciled(
                             GlyphLane::Color,
                             color_before as u32,
                             color.len() as u32,
                             phys_plane,
+                            text.prepared_stencil_range,
                         );
                         continue;
                     }
@@ -262,21 +263,23 @@ impl Compositor {
                             scale,
                         )?;
                         let after = state.text.scaled_sdf_text_buffer.len() as u32;
-                        band.push_glyphs_3d(
+                        band.push_glyphs_stenciled(
                             GlyphLane::Scalable,
                             before,
                             after - before,
                             phys_plane,
+                            text.prepared_stencil_range,
                         );
                         let color = &mut state.text.scaled_color_text_buffer[color_before..];
                         for instance in color.iter_mut() {
                             instance.set_clip_rect(phys_clip);
                         }
-                        band.push_glyphs_3d(
+                        band.push_glyphs_stenciled(
                             GlyphLane::Color,
                             color_before as u32,
                             color.len() as u32,
                             phys_plane,
+                            text.prepared_stencil_range,
                         );
                         continue;
                     }
@@ -291,31 +294,34 @@ impl Compositor {
                     for instance in plain.iter_mut() {
                         instance.set_clip_rect(phys_clip);
                     }
-                    band.push_glyphs_3d(
+                    band.push_glyphs_stenciled(
                         GlyphLane::Plain,
                         plain_before as u32,
                         plain.len() as u32,
                         phys_plane,
+                        text.prepared_stencil_range,
                     );
                     let styled = &mut state.text.scaled_styled_text_buffer[styled_before..];
                     for instance in styled.iter_mut() {
                         instance.set_clip_rect(phys_clip);
                     }
-                    band.push_glyphs_3d(
+                    band.push_glyphs_stenciled(
                         GlyphLane::Styled,
                         styled_before as u32,
                         styled.len() as u32,
                         phys_plane,
+                        text.prepared_stencil_range,
                     );
                     let color = &mut state.text.scaled_color_text_buffer[color_before..];
                     for instance in color.iter_mut() {
                         instance.set_clip_rect(phys_clip);
                     }
-                    band.push_glyphs_3d(
+                    band.push_glyphs_stenciled(
                         GlyphLane::Color,
                         color_before as u32,
                         color.len() as u32,
                         phys_plane,
+                        text.prepared_stencil_range,
                     );
                 }
 
@@ -546,6 +552,104 @@ impl Compositor {
                     }
                 }
             }
+        }
+
+        // View-mask text: accumulate text belonging to any `View::mask` subtree
+        // into the same frame's shared text buffers (at `mask_scale`, in local
+        // mask coordinates `[0..ew, 0..eh]`) so `filter_layer.rs` draws crisp
+        // text-as-mask letterforms into the offscreen mask RTT in a single submit.
+        for gr in group_ranges.iter_mut() {
+            let Some(filter_layer) = gr.filter.as_mut() else {
+                continue;
+            };
+            let Some(pvm) = filter_layer.prepared_view_mask.as_mut() else {
+                continue;
+            };
+            let Some(vm) = filter_layer.region.view_mask() else {
+                continue;
+            };
+            if vm.text.is_empty() {
+                continue;
+            }
+            let mask_items: Vec<crate::compositor::state::QueuedText> = vm
+                .text
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| {
+                    let style = if item.shadow.is_some() || item.outline.is_some() {
+                        let mut ts = crate::text::TextStyle::new().fill(item.color);
+                        if let Some(shadow) = &item.shadow {
+                            let sc = shadow.color.to_linear_rgba();
+                            if shadow.blur > 0.0 {
+                                ts = ts.shadow_blur(sc, shadow.offset, shadow.blur);
+                            } else {
+                                ts = ts.shadow(sc, shadow.offset);
+                            }
+                        }
+                        if let Some(outline) = &item.outline {
+                            ts = ts.outline(outline.color.to_linear_rgba(), outline.width);
+                        }
+                        Some(ts)
+                    } else {
+                        None
+                    };
+                    let prepared_stencil_range =
+                        pvm.text_stencil_ranges.get(idx).copied().flatten();
+                    crate::compositor::state::QueuedText {
+                        content: item.text.clone(),
+                        spans: item.spans.clone(),
+                        position: [item.x, item.y],
+                        z_index: item.z_index,
+                        font_size: item.font_size,
+                        line_height: item.line_height,
+                        color: crate::api::Color::from_linear_array(item.color),
+                        paper: item
+                            .paper
+                            .map(|[r, g, b]| crate::api::Color::linear_rgb(r, g, b)),
+                        max_width: Some(item.width),
+                        scalable: item.scalable,
+                        style,
+                        clip_bounds: item.clip_bounds,
+                        vibrant: None,
+                        render_layer: item.render_layer,
+                        font_family: item.font_family.clone(),
+                        letter_spacing: item.letter_spacing,
+                        font_weight: item.font_weight,
+                        font_style: item.font_style,
+                        font_features: item.font_features.clone(),
+                        font_variations: item.font_variations.clone(),
+                        text_scale: item.text_scale,
+                        rotation: item.rotation,
+                        overflow: item.overflow,
+                        scroll_container_key: None,
+                        filter_layer: None,
+                        isolated_layer: None,
+                        screen_layer: None,
+                        overlay_index: None,
+                        view_key: None,
+                        edit_text_id: None,
+                        edit_info: None,
+                        direction: item.direction,
+                        align: item.align,
+                        paragraph_direction: item.paragraph_direction,
+                        align_in_buffer: item.align_in_buffer,
+                        call_order: 0,
+                        plane_3d: item.plane_3d,
+                        clip_shapes: Vec::new(),
+                        prepared_stencil_range,
+                    }
+                })
+                .collect();
+            let band = accumulate_phase(
+                &mask_items,
+                &mut self.state,
+                self.resources
+                    .as_mut()
+                    .ok_or(CompositorError::NotInitialized)?,
+                queue,
+                pvm.mask_scale,
+            )?;
+            pvm.text_runs = band.into_glyph_runs();
         }
 
         // Isolated-layer text: the filtered-text phase's shape, one layer at a
@@ -969,9 +1073,94 @@ impl Compositor {
         let mut idx = skip_runs;
         while idx < runs.len() {
             match &runs[idx] {
+                TextRun::Glyphs(first) if first.stencil_range.is_some() => {
+                    let run = *first;
+                    idx += 1;
+                    let Some((stencil_start, stencil_count)) = run.stencil_range else {
+                        continue;
+                    };
+                    let clamped_scissor = scissor_rect.and_then(|[x, y, sw, sh]| {
+                        crate::compositor::clamp_scissor_rect(x, y, sw, sh, width, height)
+                    });
+                    if scissor_rect.is_some() && clamped_scissor.is_none() {
+                        continue;
+                    }
+                    let is_scene = viewport_offset == [0.0, 0.0]
+                        && self.resources.as_ref().is_some_and(|r| {
+                            r.clip_stencil_buffer
+                                .as_ref()
+                                .is_some_and(|ds| ds.width == width && ds.height == height)
+                        });
+                    let transient_ds = if is_scene {
+                        None
+                    } else {
+                        crate::backend::render_targets::DepthStencilBuffer::new(
+                            device,
+                            width,
+                            height,
+                            crate::backend::render_targets::DepthStencilMode::StencilOnly,
+                            Some("Lumina Text Stencil Buffer"),
+                        )
+                        .ok()
+                    };
+                    let sdf_uniforms = crate::backend::pipelines::SdfFrameUniforms::new(
+                        [width as f32, height as f32],
+                        0.0,
+                        None,
+                    )
+                    .for_rtt([width as f32, height as f32], viewport_offset);
+                    let frame_bg = {
+                        let resources = self
+                            .resources
+                            .as_ref()
+                            .ok_or(CompositorError::NotInitialized)?;
+                        resources
+                            .sdf_pipeline
+                            .create_frame_bind_group(device, &sdf_uniforms, None)
+                    };
+                    self.encode_stencil_intersection_write(
+                        encoder,
+                        target,
+                        (width, height),
+                        is_scene,
+                        clamped_scissor,
+                        &frame_bg,
+                        transient_ds.as_ref(),
+                        stencil_start,
+                        stencil_count,
+                    )?;
+                    let resources = self
+                        .resources
+                        .as_ref()
+                        .ok_or(CompositorError::NotInitialized)?;
+                    let ds = match transient_ds.as_ref() {
+                        Some(ds) => ds,
+                        None => resources.clip_stencil_buffer.as_ref().ok_or_else(|| {
+                            CompositorError::RenderFailed(
+                                "clip stencil buffer not initialized".into(),
+                            )
+                        })?,
+                    };
+                    draw_glyph_run_stenciled(
+                        resources,
+                        device,
+                        encoder,
+                        target,
+                        run,
+                        width,
+                        height,
+                        viewport_offset,
+                        scissor_rect,
+                        Some((ds, stencil_count)),
+                        None,
+                    )?;
+                    self.record_capture_phase(run.lane.label(), 1, run.count, (width, height));
+                }
                 TextRun::Glyphs(_) => {
                     let run_start = idx;
-                    while idx < runs.len() && matches!(runs[idx], TextRun::Glyphs(_)) {
+                    while idx < runs.len()
+                        && matches!(runs[idx], TextRun::Glyphs(g) if g.stencil_range.is_none())
+                    {
                         idx += 1;
                     }
                     let resources = self
@@ -1123,6 +1312,11 @@ pub(super) fn prepare_leading_glyph_runs(
     for run in band.runs() {
         match *run {
             TextRun::Glyphs(glyphs) => {
+                // Stencil-clipped text requires a Stencil8 attachment and a
+                // stencil write pass, so it cannot fuse into a plain quad pass.
+                if glyphs.stencil_range.is_some() {
+                    break;
+                }
                 // Multi-glyph blurred shadows render through a per-run R8Unorm
                 // coverage target before compositing onto the destination, so
                 // they cannot fuse into the preceding quad render pass.
@@ -1164,7 +1358,7 @@ pub(super) fn prepare_leading_glyph_runs(
 /// while it holds other parts of the compositor.
 #[cfg(feature = "text")]
 #[allow(clippy::too_many_arguments)]
-fn draw_glyph_run(
+fn draw_glyph_run_stenciled(
     resources: &CompositorResources,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
@@ -1174,10 +1368,11 @@ fn draw_glyph_run(
     height: u32,
     viewport_offset: [f32; 2],
     scissor_rect: Option<[u32; 4]>,
+    stencil: Option<(&crate::backend::render_targets::DepthStencilBuffer, u32)>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> Result<(), CompositorError> {
     use crate::compositor::render::glyph_draw::{
-        GlyphDrawKind, GlyphPassSpec, PlainGlyphSource, draw_glyph_pass,
+        GlyphDrawKind, GlyphPassSpec, PlainGlyphSource, draw_glyph_pass_stenciled,
     };
     let kind = match run.lane {
         GlyphLane::Plain => GlyphDrawKind::Plain {
@@ -1194,7 +1389,7 @@ fn draw_glyph_run(
             source: GlyphSource::Frame,
         },
     };
-    draw_glyph_pass(
+    draw_glyph_pass_stenciled(
         resources,
         device,
         encoder,
@@ -1211,6 +1406,7 @@ fn draw_glyph_run(
             plane_3d: run.plane_3d,
             kind,
         },
+        stencil,
         timestamp_writes,
     )
 }
@@ -1230,7 +1426,7 @@ pub(super) fn draw_glyph_runs(
     height: u32,
 ) -> Result<(), CompositorError> {
     for &run in runs {
-        draw_glyph_run(
+        draw_glyph_run_stenciled(
             resources,
             device,
             encoder,
@@ -1241,7 +1437,81 @@ pub(super) fn draw_glyph_runs(
             [0.0, 0.0],
             None,
             None,
+            None,
         )?;
     }
     Ok(())
+}
+
+impl Compositor {
+    /// Draws glyph runs into an offscreen layer (`FilterLayer` or `View::mask`
+    /// RTT), honouring any `clip_shape` stencil ranges on individual runs by
+    /// writing their nested stencil intersection into `layer_stencil` first.
+    #[cfg(feature = "text")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_layer_glyph_runs(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        runs: &[GlyphRun],
+        width: u32,
+        height: u32,
+        frame_bind_group: &wgpu::BindGroup,
+        layer_stencil: Option<&crate::backend::render_targets::DepthStencilBuffer>,
+    ) -> Result<(), CompositorError> {
+        for &run in runs {
+            if let Some((stencil_start, stencil_count)) = run.stencil_range
+                && let Some(ds) = layer_stencil
+            {
+                self.encode_stencil_intersection_write(
+                    encoder,
+                    target,
+                    (width, height),
+                    false,
+                    None,
+                    frame_bind_group,
+                    Some(ds),
+                    stencil_start,
+                    stencil_count,
+                )?;
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                draw_glyph_run_stenciled(
+                    resources,
+                    device,
+                    encoder,
+                    target,
+                    run,
+                    width,
+                    height,
+                    [0.0, 0.0],
+                    None,
+                    Some((ds, stencil_count)),
+                    None,
+                )?;
+            } else {
+                let resources = self
+                    .resources
+                    .as_ref()
+                    .ok_or(CompositorError::NotInitialized)?;
+                draw_glyph_run_stenciled(
+                    resources,
+                    device,
+                    encoder,
+                    target,
+                    run,
+                    width,
+                    height,
+                    [0.0, 0.0],
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+        }
+        Ok(())
+    }
 }

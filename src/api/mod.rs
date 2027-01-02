@@ -94,7 +94,11 @@ pub use macos_chrome::{
     MacosTitlebarStyle, MacosUtilityWindow, MacosVibrancy, MacosVibrancyMaterial,
     MacosVibrancyState, MacosWindowChrome, MacosWindowLevel,
 };
-pub use mask::{MAX_MASK_BLUR_RADIUS, MaskFit, MaskMode, TextureMaskConfig};
+pub(crate) use mask::ViewMask;
+pub use mask::{
+    MAX_MASK_BLUR_RADIUS, MAX_STENCIL_MASK_DEPTH, MaskFit, MaskMode, TextureMaskConfig,
+    ViewMaskConfig,
+};
 pub use os_services::{
     DragOperation, Notification, NotificationError, OutboundDragItem, OutboundDragPayload,
     RichClipboardPayload, SpellChecker, SpellRange, send_notification,

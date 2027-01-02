@@ -10,6 +10,10 @@ use crate::backend::buffers::TextInstance;
 /// Pipeline for rendering premultiplied RGBA color glyphs from a color atlas.
 pub struct ColorTextPipeline {
     pipeline: wgpu::RenderPipeline,
+    stencil_pipeline: std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader_module: wgpu::ShaderModule,
+    surface_format: wgpu::TextureFormat,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     common: GlyphPipelineCommon,
     queue: wgpu::Queue,
@@ -67,6 +71,10 @@ impl ColorTextPipeline {
 
         Self {
             pipeline,
+            stencil_pipeline: std::sync::Arc::new(std::sync::OnceLock::new()),
+            pipeline_layout,
+            shader_module: shader,
+            surface_format,
             uniform_bind_group_layout,
             common,
             queue: queue.clone(),
@@ -79,6 +87,10 @@ impl ColorTextPipeline {
     pub(crate) fn share(&self) -> Self {
         Self {
             pipeline: self.pipeline.clone(),
+            stencil_pipeline: self.stencil_pipeline.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader_module: self.shader_module.clone(),
+            surface_format: self.surface_format,
             uniform_bind_group_layout: self.uniform_bind_group_layout.clone(),
             common: self.common.share(),
             queue: self.queue.clone(),
@@ -110,6 +122,24 @@ impl ColorTextPipeline {
     #[inline]
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
+    }
+
+    /// Returns a stencil-tested render pipeline variant (`CompareFunction::Equal`),
+    /// lazily compiled on first stencil-clipped color-glyph pass.
+    pub(crate) fn stencil_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.stencil_pipeline.get_or_init(|| {
+            super::glyph_render_pipeline_with_depth_stencil(
+                device,
+                "Color Text Pipeline (Stencil)",
+                &self.pipeline_layout,
+                &self.shader_module,
+                "fs_main",
+                TextInstance::LAYOUT,
+                self.surface_format,
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                Some(super::stencil_equal_test_state()),
+            )
+        })
     }
 
     /// Returns a reference to the unit-quad vertex buffer.

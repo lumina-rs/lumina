@@ -299,6 +299,41 @@ pub(super) fn alpha_masks_match(
         && std::mem::discriminant(&a.shape) == std::mem::discriminant(&b.shape)
 }
 
+/// Prepared GPU buffer ranges for one [`FilterRegion::view_mask`] subtree,
+/// uploaded alongside the main frame's `background_buffer` and text buffers.
+#[derive(Clone, Debug)]
+pub(super) struct PreparedViewMask {
+    /// Physical pixel dimensions `(w, h)` of the mask offscreen RTT.
+    pub(super) dims: (u32, u32),
+    /// Uniform scale factor applied when rasterizing the mask (equals the
+    /// frame `scale`, reduced proportionally only if the element exceeds the
+    /// device's `max_texture_dimension_2d`).
+    pub(super) mask_scale: f32,
+    /// Member quad groups in local `[0..ew, 0..eh]` space, referencing
+    /// non-overlapping ranges of `background_buffer`.
+    pub(super) groups: Vec<PreparedViewMaskGroup>,
+    /// True if any mask group or mask text uses `clip_shape` stencils.
+    pub(super) needs_stencil: bool,
+    /// Per-mask-text `(stencil_start, stencil_count)` ranges in
+    /// `background_buffer`, parallel to `ViewMaskData::text`.
+    #[cfg(feature = "text")]
+    pub(super) text_stencil_ranges: Vec<Option<(u32, u32)>>,
+    /// Accumulated glyph runs for the mask view's text, in draw order.
+    #[cfg(feature = "text")]
+    pub(super) text_runs: Vec<GlyphRun>,
+}
+
+/// One quad group inside a [`PreparedViewMask`].
+#[derive(Clone, Debug)]
+pub(super) struct PreparedViewMaskGroup {
+    pub(super) clip_rect: Option<[f32; 4]>,
+    pub(super) alpha_mask: Option<crate::layout::AlphaMaskRegion>,
+    pub(super) stencil_start: u32,
+    pub(super) stencil_count: u32,
+    pub(super) content_start: u32,
+    pub(super) content_count: u32,
+}
+
 /// A filtered group's layer, decided once while planning so the filter arm,
 /// the layer's text and backdrops, and the layer cache agree on it.
 #[derive(Clone, Debug)]
@@ -324,6 +359,9 @@ pub(super) struct FilterLayer {
     /// `ancestor_alpha_mask` and must clip inside the filter RTT before the
     /// filter chain runs.
     pub(super) has_inner_alpha_mask: bool,
+    /// Prepared buffer ranges for this layer's [`FilterRegion::view_mask`],
+    /// populated only on the span head by `prepare_clipped_frame`.
+    pub(super) prepared_view_mask: Option<Box<PreparedViewMask>>,
 }
 
 /// Resolves a filter layer's composite-time ancestor clip from its
@@ -421,6 +459,7 @@ impl FilterLayer {
                         g,
                         ancestor_alpha_mask.as_ref(),
                     ),
+                    prepared_view_mask: None,
                 })
                 .collect(),
         )
@@ -501,6 +540,36 @@ pub(super) fn layer_filter_span_cache_key(
     } else {
         0u8.hash(&mut hasher);
     }
+    if let Some(vm) = filter.view_mask() {
+        1u8.hash(&mut hasher);
+        vm.content_hash.hash(&mut hasher);
+        (filter.element[0] - ox).to_bits().hash(&mut hasher);
+        (filter.element[1] - oy).to_bits().hash(&mut hasher);
+        filter.element[2].to_bits().hash(&mut hasher);
+        filter.element[3].to_bits().hash(&mut hasher);
+        for mg in &vm.quad_groups {
+            for q in &mg.quads {
+                if q.style
+                    .inline_material
+                    .as_deref()
+                    .is_some_and(|m| m.is_cursor_reactive() || m.is_time_animated())
+                {
+                    return None;
+                }
+                if q.style.shows_texture() {
+                    match texture_stamp(q.style.texture_id()) {
+                        TextureStamp::Dynamic => return None,
+                        TextureStamp::Versioned { id, generation } => {
+                            (id, generation).hash(&mut hasher);
+                        }
+                        TextureStamp::None => {}
+                    }
+                }
+            }
+        }
+    } else {
+        0u8.hash(&mut hasher);
+    }
 
     // Subtree content: appearance + size of every quad, plus inner clips,
     // all relative to the target's origin so a whole-pixel translation keeps
@@ -543,6 +612,7 @@ pub(super) fn layer_filter_span_cache_key(
             for r in cs.corner_radii {
                 r.to_bits().hash(&mut hasher);
             }
+            cs.rotation.to_bits().hash(&mut hasher);
             cs.depth.hash(&mut hasher);
             std::mem::discriminant(&cs.shape).hash(&mut hasher);
         }
@@ -713,6 +783,9 @@ pub(super) struct GlyphRun {
     pub(super) count: u32,
     /// Physical-px 3D planar transform for perspective-projected text (`None` = 2D).
     pub(super) plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+    /// Optional `(stencil_start, stencil_count)` range in `background_buffer`
+    /// for text inside one or more `Style::clip_shape` ancestors.
+    pub(super) stencil_range: Option<(u32, u32)>,
 }
 
 /// A run of a band's text that draws in one go.
@@ -768,18 +841,21 @@ impl BandText {
     /// The next line's `count` glyphs from `start` in `lane`'s buffer (flat 2D).
     #[cfg(test)]
     pub(super) fn push_glyphs(&mut self, lane: GlyphLane, start: u32, count: u32) {
-        self.push_glyphs_3d(lane, start, count, None);
+        self.push_glyphs_stenciled(lane, start, count, None, None);
     }
 
     /// The next line's `count` glyphs from `start` in `lane`'s buffer, tagged
-    /// with an optional physical-px 3D planar transform. Consecutive runs
-    /// coalesce only when they share the exact same `plane_3d`.
-    pub(super) fn push_glyphs_3d(
+    /// with an optional physical-px 3D planar transform and optional stencil
+    /// clip-shape range `(start, count)` in `background_buffer`. Consecutive
+    /// runs coalesce only when they share the exact same `plane_3d` and
+    /// `stencil_range`.
+    pub(super) fn push_glyphs_stenciled(
         &mut self,
         lane: GlyphLane,
         start: u32,
         count: u32,
         plane_3d: Option<crate::math::transform3d::PlaneTransform3D>,
+        stencil_range: Option<(u32, u32)>,
     ) {
         if count == 0 {
             return;
@@ -788,6 +864,7 @@ impl BandText {
             && run.lane == lane
             && run.start + run.count == start
             && run.plane_3d == plane_3d
+            && run.stencil_range == stencil_range
         {
             run.count += count;
             return;
@@ -797,6 +874,7 @@ impl BandText {
             start,
             count,
             plane_3d,
+            stencil_range,
         }));
     }
 
@@ -1823,6 +1901,7 @@ mod band_text_tests {
             start,
             count,
             plane_3d: None,
+            stencil_range: None,
         })
     }
 
@@ -1920,12 +1999,14 @@ mod band_text_tests {
                     start: 0,
                     count: 2,
                     plane_3d: None,
+                    stencil_range: None,
                 },
                 GlyphRun {
                     lane: GlyphLane::Plain,
                     start: 0,
                     count: 4,
                     plane_3d: None,
+                    stencil_range: None,
                 },
             ]
         );

@@ -1389,6 +1389,31 @@ impl Compositor {
             } else {
                 0_u8.hash(&mut h);
             }
+            if let Some(vm) = filter_layer.region.view_mask() {
+                1_u8.hash(&mut h);
+                vm.content_hash.hash(&mut h);
+                hash_f32_slice(&mut h, &filter_layer.region.element);
+                for mg in &vm.quad_groups {
+                    for q in &mg.quads {
+                        if q.style.shows_texture() {
+                            match textures.map(|tm| tm.texture_stamp(q.style.texture_id())) {
+                                Some(crate::backend::textures::TextureStamp::None) => {
+                                    0_u8.hash(&mut h)
+                                }
+                                Some(crate::backend::textures::TextureStamp::Versioned {
+                                    id,
+                                    generation,
+                                }) => (1_u8, id, generation).hash(&mut h),
+                                Some(crate::backend::textures::TextureStamp::Dynamic) | None => {
+                                    (2_u8, self.frame_number).hash(&mut h)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                0_u8.hash(&mut h);
+            }
             span_indices.len().hash(&mut h);
             for &gi in span_indices {
                 let gr = &group_ranges[gi];

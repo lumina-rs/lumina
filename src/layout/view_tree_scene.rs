@@ -1654,8 +1654,49 @@ fn enter_scene_node<'a>(
         .texture_mask_ref()
         .copied()
         .filter(|m| m.texture != crate::api::TextureId::NONE);
+    let active_view_mask: Option<std::sync::Arc<super::types::ViewMaskData>> = if !ctx.flat
+        && let Some(vm) = view.view_mask.as_deref()
+        && let Some(mask_tree) = tree.mask_trees.get(&view.id())
+    {
+        let mut mask_scene =
+            mask_tree.generate_clipped_scene_uncached(&InteractionContext::new(), alpha);
+        let mask_scale = combined_scale * scale;
+        if (mask_scale - 1.0).abs() > 1e-4 {
+            let xform = super::LayerTransform {
+                scale: [mask_scale, mask_scale],
+                anchor: [0.0, 0.0],
+                offset: [0.0, 0.0],
+                opacity: 1.0,
+                z_offset: 0.0,
+            };
+            for group in &mut mask_scene.quad_groups {
+                xform.apply_group(group);
+            }
+            for item in &mut mask_scene.text {
+                xform.apply_text(item);
+            }
+        }
+        let mut cfg = vm.config;
+        if (mask_scale - 1.0).abs() > 1e-4 {
+            cfg.offset.0 *= mask_scale;
+            cfg.offset.1 *= mask_scale;
+            cfg.blur_radius =
+                (cfg.blur_radius * mask_scale).clamp(0.0, crate::api::MAX_MASK_BLUR_RADIUS);
+        }
+        drops.nested_filters += mask_scene.drops.nested_filters;
+        drops.stencil_mask_depth += mask_scene.drops.stencil_mask_depth;
+        Some(std::sync::Arc::new(super::types::ViewMaskData::new(
+            cfg,
+            mask_scene.quad_groups,
+            mask_scene.text,
+        )))
+    } else {
+        None
+    };
     let effective_filter_owned: Option<Box<FilterRegion>> = (!ctx.flat
-        && (!effective_style.filter_chain().is_empty() || active_texture_mask.is_some()))
+        && (!effective_style.filter_chain().is_empty()
+            || active_texture_mask.is_some()
+            || active_view_mask.is_some()))
     .then(|| {
         let mut region = FilterRegion::new(
             effective_style.filter_chain().clone(),
@@ -1664,6 +1705,9 @@ fn enter_scene_node<'a>(
         .with_ancestor_clip(ctx.clip, ctx.alpha_mask.cloned());
         if let Some(mask) = active_texture_mask {
             region = region.with_texture_mask(mask);
+        }
+        if let Some(vm_data) = active_view_mask {
+            region = region.with_view_mask(vm_data);
         }
         Box::new(region)
     });
@@ -1843,11 +1887,13 @@ fn enter_scene_node<'a>(
             current_clip,
             ctx.viewport_clip,
             current_clip_shapes,
-            [x, y, width, height],
+            [quad_x, quad_y, width, height],
+            total_rot,
             clip_corner_radii,
             clip_padding_box,
             clip_padding_radii,
             cached_container_overscan_margins,
+            drops,
         );
 
     let mut main_quad = Quad {
@@ -1951,6 +1997,9 @@ fn enter_scene_node<'a>(
         && let Some(tc) = &view.text_content
         && tc.is_laid_out()
     {
+        let text_clip_shapes: &[ClipRegion] = child_clip_shapes_owned
+            .as_deref()
+            .map_or(current_clip_shapes, Vec::as_slice);
         emit_node_text(
             tree,
             view,
@@ -1984,6 +2033,7 @@ fn enter_scene_node<'a>(
             effective_font_features,
             paper,
             current_clip,
+            text_clip_shapes,
             current_scroll_key,
             effective_filter,
             text_items,
@@ -2308,6 +2358,7 @@ fn emit_node_text(
     effective_font_features: Option<&crate::api::FontFeatures>,
     paper: Option<[f32; 3]>,
     current_clip: Option<[f32; 4]>,
+    current_clip_shapes: &[ClipRegion],
     current_scroll_key: Option<&std::sync::Arc<str>>,
     effective_filter: Option<&FilterRegion>,
     text_items: &mut Vec<PositionedText>,
@@ -2534,6 +2585,7 @@ fn emit_node_text(
         paper,
         overflow: tc.overflow,
         clip_bounds,
+        clip_shapes: current_clip_shapes.to_vec(),
         shadow: tc.shadow,
         outline: tc.outline,
         vibrant: tc.vibrant,
@@ -2584,6 +2636,7 @@ fn hoistable_scroll_rounded_clip(
 ) -> Option<Option<([f32; 4], [f32; 4])>> {
     if !ctx.clip_shapes.is_empty()
         || view.style.clip_shape_ref().is_some()
+        || view.view_mask.is_some()
         || view
             .style
             .texture_mask_ref()
@@ -2757,10 +2810,12 @@ fn build_child_clip_and_mask(
     current_viewport_clip: Option<[f32; 4]>,
     current_clip_shapes: &[ClipRegion],
     bounds: [f32; 4],
+    rotation: f32,
     clip_corner_radii: [f32; 4],
     padding_box: [f32; 4],
     padding_corner_radii: [f32; 4],
     cached_container_overscan_margins: Option<[f32; 4]>,
+    drops: &mut SceneDrops,
 ) -> (
     Option<[f32; 4]>,
     Option<[f32; 4]>,
@@ -2787,21 +2842,23 @@ fn build_child_clip_and_mask(
         current_viewport_clip
     };
 
-    let child_clip_shapes_owned = view
-        .style
-        .clip_shape_ref()
-        .filter(|_| !flat)
-        .map(|clip_shape| {
-            let depth = (current_clip_shapes.len() as u8) + 1;
-            let mut shapes = current_clip_shapes.to_vec();
-            shapes.push(ClipRegion {
-                shape: clip_shape.clone(),
-                bounds,
-                corner_radii: clip_corner_radii,
-                depth,
+    let child_clip_shapes_owned =
+        view.style
+            .clip_shape_ref()
+            .filter(|_| !flat)
+            .and_then(|clip_shape| {
+                if current_clip_shapes.len() >= usize::from(crate::api::MAX_STENCIL_MASK_DEPTH) {
+                    drops.stencil_mask_depth += 1;
+                    return None;
+                }
+                let depth = (current_clip_shapes.len() as u8) + 1;
+                let mut shapes = current_clip_shapes.to_vec();
+                shapes.push(
+                    ClipRegion::new(clip_shape.clone(), bounds, clip_corner_radii, depth)
+                        .with_rotation(rotation),
+                );
+                Some(Box::new(shapes))
             });
-            Box::new(shapes)
-        });
 
     let child_alpha_mask_owned = if flat || cached_container_overscan_margins.is_some() {
         None
@@ -3185,10 +3242,12 @@ fn walk_skipped_cached_scroll_subtree(
             ctx.viewport_clip,
             ctx.clip_shapes,
             [x, y, width, height],
+            0.0,
             clip_corner_radii,
             padding_box,
             padding_corner_radii,
             None,
+            drops,
         );
     let child_clip_shapes_ref: &[ClipRegion] = child_clip_shapes_owned
         .as_deref()

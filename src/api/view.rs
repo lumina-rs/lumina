@@ -205,6 +205,10 @@ pub struct View {
     /// on a container, or by the per-child override builders. The engine reads
     /// it during presence reconciliation.
     pub(crate) presence: Option<Box<ViewPresence>>,
+
+    /// View-based mask subtree and configuration (boxed; `None` for most views).
+    /// Set by [`mask`](Self::mask) or [`mask_with`](Self::mask_with).
+    pub(crate) view_mask: Option<Box<crate::api::ViewMask>>,
 }
 
 /// Unique identifier for a view in the view graph.
@@ -259,6 +263,14 @@ fn content_hash(data: &[u8]) -> u64 {
     hasher.finish()
 }
 
+/// Recursively resolves design tokens across an unmounted mask subtree.
+fn resolve_mask_tokens_recursive(view: &mut View, tokens: &crate::api::design::DesignTokens) {
+    view.resolve_design_tokens(tokens);
+    for child in &mut view.children {
+        resolve_mask_tokens_recursive(child, tokens);
+    }
+}
+
 impl View {
     /// Resolves this view's design-token steps against `tokens`: its text
     /// tier, its style's spacing and radii, and every override that can
@@ -276,6 +288,9 @@ impl View {
         }
         if let Some(over) = self.drag.as_mut().and_then(|d| d.drag_over_style.as_mut()) {
             over.resolve_design_tokens(tokens);
+        }
+        if let Some(mask_view) = self.view_mask.as_deref_mut().and_then(|m| m.view.as_mut()) {
+            resolve_mask_tokens_recursive(mask_view, tokens);
         }
     }
 
@@ -315,6 +330,7 @@ impl View {
             #[cfg(feature = "raster-images")]
             raster_mask_image: None,
             presence: None,
+            view_mask: None,
             hit_testable: false,
             interaction_group: false,
             scroll_timeline: None,
@@ -400,6 +416,7 @@ impl View {
             self.raster_mask_image = None;
         }
         self.presence = None;
+        self.view_mask = None;
         self.scroll_timeline = None;
         self.scroll_keyframes = None;
     }
@@ -1117,6 +1134,50 @@ impl View {
         config.texture = TextureId::NONE;
         self.style.effects_mut().texture_mask = Some(config);
         self
+    }
+
+    /// Masks this view and its entire subtree using another [`View`]'s rendered
+    /// output (alpha channel).
+    ///
+    /// The mask view is laid out into this view's local bounding box
+    /// (`0..width × 0..height`), rendered into an offscreen mask surface, and
+    /// applied to this view and all of its descendants (backgrounds, gradients,
+    /// images, borders, backdrop blur, text, and child views). The mask view is
+    /// purely visual — it never affects layout of siblings and never receives
+    /// pointer, keyboard, focus, or accessibility events.
+    ///
+    /// For luminance mode, inversion, blur softness, or offset, use
+    /// [`mask_with`](Self::mask_with).
+    #[inline]
+    pub fn mask(self, mask_view: View) -> Self {
+        self.mask_with(mask_view, crate::api::ViewMaskConfig::new())
+    }
+
+    /// Masks this view and its entire subtree using another [`View`]'s rendered
+    /// output with custom [`ViewMaskConfig`](crate::api::ViewMaskConfig)
+    /// (alpha/luminance mode, inversion, blur softness, and offset).
+    #[inline]
+    pub fn mask_with(mut self, mask_view: View, config: crate::api::ViewMaskConfig) -> Self {
+        self.view_mask = Some(Box::new(crate::api::ViewMask::new(mask_view, config)));
+        self
+    }
+
+    /// Returns the unmounted mask [`View`] attached via [`mask`](Self::mask) or
+    /// [`mask_with`](Self::mask_with), if present.
+    ///
+    /// Once mounted into a [`ViewTree`](crate::layout::ViewTree), the mask
+    /// subtree is owned by the tree's companion mask layout map (see
+    /// [`ViewTree::mask_view_of`](crate::layout::ViewTree::mask_view_of)).
+    #[inline]
+    pub fn mask_view(&self) -> Option<&View> {
+        self.view_mask.as_deref().and_then(|m| m.view.as_ref())
+    }
+
+    /// Returns the [`ViewMaskConfig`](crate::api::ViewMaskConfig) attached via
+    /// [`mask`](Self::mask) or [`mask_with`](Self::mask_with), if any.
+    #[inline]
+    pub fn mask_config(&self) -> Option<&crate::api::ViewMaskConfig> {
+        self.view_mask.as_deref().map(|m| &m.config)
     }
 
     /// Marks this view as containing HDR content.

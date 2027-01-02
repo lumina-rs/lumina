@@ -54,6 +54,11 @@ pub enum Dropped {
     /// long as the device binds (1.3 million): its outlined or
     /// distance-field glyphs draw in the table's first appearance.
     TableFull,
+    /// A [`Style::clip_shape`](crate::Style::clip_shape) nested deeper than
+    /// [`MAX_STENCIL_MASK_DEPTH`](crate::MAX_STENCIL_MASK_DEPTH) (255): content
+    /// still draws clipped to the first 255 ancestor shapes, while the excess
+    /// clip shape is dropped.
+    StencilMaskDepth,
 }
 
 impl Dropped {
@@ -70,6 +75,7 @@ impl Dropped {
         Self::TextFeature,
         Self::OverDeviceLimit,
         Self::TableFull,
+        Self::StencilMaskDepth,
     ];
 
     /// What one is, what several are, and why it was dropped.
@@ -109,6 +115,11 @@ impl Dropped {
                 "quad",
                 "quads",
                 "its row did not fit a GPU table as long as the device binds",
+            ),
+            Self::StencilMaskDepth => (
+                "stencil clip shape",
+                "stencil clip shapes",
+                "nested deeper than the 8-bit stencil limit (255)",
             ),
         }
     }

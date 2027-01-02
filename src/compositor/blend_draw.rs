@@ -47,13 +47,18 @@ impl QuadBufferSlot {
     }
 }
 
-/// Optional stencil attachment for stencil-clipped SDF draws.
+/// Optional stencil attachment and reference depth for stencil-clipped SDF draws.
 #[derive(Clone, Copy)]
 pub(crate) enum BlendStencilTarget<'a> {
-    /// Use `resources.clip_stencil_buffer` (window-sized main scene stencil).
-    ClipBuffer,
-    /// Use a caller-owned transient stencil buffer (scroll/screen RTTs).
-    Override(&'a DepthStencilBuffer),
+    /// Use `resources.clip_stencil_buffer` (window-sized main scene stencil)
+    /// testing `stencil == reference`.
+    ClipBuffer { reference: u32 },
+    /// Use a caller-owned transient stencil buffer (scroll/filter/mask RTTs)
+    /// testing `stencil == reference`.
+    Override {
+        buffer: &'a DepthStencilBuffer,
+        reference: u32,
+    },
 }
 
 /// Reusable backdrop-snapshot texture for shader-composited CSS blend modes.
@@ -683,6 +688,7 @@ fn resolve_stencil<'a>(
     Option<(
         &'a DepthStencilBuffer,
         &'a crate::backend::pipelines::SdfStencilPipeline,
+        u32,
     )>,
     CompositorError,
 > {
@@ -692,15 +698,16 @@ fn resolve_stencil<'a>(
     let stencil_test = resources.sdf_stencil_test.as_ref().ok_or_else(|| {
         CompositorError::RenderFailed("stencil test pipeline not initialized".into())
     })?;
-    let ds = match target {
-        BlendStencilTarget::ClipBuffer => {
-            resources.clip_stencil_buffer.as_ref().ok_or_else(|| {
+    let (ds, reference) = match *target {
+        BlendStencilTarget::ClipBuffer { reference } => {
+            let buf = resources.clip_stencil_buffer.as_ref().ok_or_else(|| {
                 CompositorError::RenderFailed("clip stencil buffer not initialized".into())
-            })?
+            })?;
+            (buf, reference)
         }
-        BlendStencilTarget::Override(buf) => buf,
+        BlendStencilTarget::Override { buffer, reference } => (buffer, reference),
     };
-    Ok(Some((ds, stencil_test)))
+    Ok(Some((ds, stencil_test, reference)))
 }
 
 fn draw_normal_fast_path(
@@ -727,7 +734,7 @@ fn draw_normal_fast_path(
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: stencil.map(|(ds, _)| ds.as_stencil_attachment(false)),
+                depth_stencil_attachment: stencil.map(|(ds, _, _)| ds.as_stencil_attachment(false)),
                 timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -739,9 +746,9 @@ fn draw_normal_fast_path(
             if let Some([vw, vh]) = params.explicit_viewport {
                 render_pass.set_viewport(0.0, 0.0, vw, vh, 0.0, 1.0);
             }
-            if let Some((_, stencil_pipe)) = stencil {
+            if let Some((_, stencil_pipe, reference)) = stencil {
                 render_pass.set_pipeline(stencil_pipe.pipeline());
-                render_pass.set_stencil_reference(stencil_pipe.stencil_reference());
+                render_pass.set_stencil_reference(reference);
             } else {
                 render_pass.set_pipeline(resources.sdf_pipeline.pipeline());
             }
@@ -798,7 +805,7 @@ fn draw_hardware_segment(
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: stencil.map(|(ds, _)| ds.as_stencil_attachment(false)),
+                depth_stencil_attachment: stencil.map(|(ds, _, _)| ds.as_stencil_attachment(false)),
                 timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -818,10 +825,10 @@ fn draw_hardware_segment(
             let mut draws = 0u32;
             for run in runs {
                 if current_mode != Some(run.mode) {
-                    if let Some((_, stencil_pipe)) = stencil {
+                    if let Some((_, stencil_pipe, reference)) = stencil {
                         render_pass
                             .set_pipeline(stencil_pipe.hardware_blend_pipeline(device, run.mode));
-                        render_pass.set_stencil_reference(stencil_pipe.stencil_reference());
+                        render_pass.set_stencil_reference(reference);
                     } else {
                         render_pass.set_pipeline(
                             resources
@@ -966,7 +973,7 @@ fn draw_shader_blend_segment(
                     },
                     depth_slice: None,
                 })],
-                depth_stencil_attachment: stencil.map(|(ds, _)| ds.as_stencil_attachment(false)),
+                depth_stencil_attachment: stencil.map(|(ds, _, _)| ds.as_stencil_attachment(false)),
                 timestamp_writes,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -978,9 +985,9 @@ fn draw_shader_blend_segment(
             if let Some([vw, vh]) = params.explicit_viewport {
                 render_pass.set_viewport(0.0, 0.0, vw, vh, 0.0, 1.0);
             }
-            if let Some((_, stencil_pipe)) = stencil {
+            if let Some((_, stencil_pipe, reference)) = stencil {
                 render_pass.set_pipeline(stencil_pipe.shader_blend_pipeline(device));
-                render_pass.set_stencil_reference(stencil_pipe.stencil_reference());
+                render_pass.set_stencil_reference(reference);
             } else {
                 render_pass.set_pipeline(resources.sdf_pipeline.shader_blend_pipeline(device));
             }

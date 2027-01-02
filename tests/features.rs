@@ -143,3 +143,6 @@ mod host_embedded;
 
 #[path = "features/texture_mask.rs"]
 mod texture_mask;
+
+#[path = "features/nested_and_view_masks.rs"]
+mod nested_and_view_masks;

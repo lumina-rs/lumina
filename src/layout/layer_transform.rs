@@ -231,6 +231,13 @@ impl LayerTransform {
             cb[0] += self.offset[0];
             cb[1] += self.offset[1];
         }
+        for shape in &mut text.clip_shapes {
+            if has_scale {
+                self.scale_rect(&mut shape.bounds);
+            }
+            shape.bounds[0] += self.offset[0];
+            shape.bounds[1] += self.offset[1];
+        }
     }
 
     /// Applies the transform to a whole group: its quads and its clip.
@@ -341,6 +348,15 @@ impl LayerTransform {
                 let avg_scale = (self.scale[0].abs() + self.scale[1].abs()) * 0.5;
                 mask.blur_radius =
                     (mask.blur_radius * avg_scale).clamp(0.0, crate::api::MAX_MASK_BLUR_RADIUS);
+            }
+            if has_scale && let Some(ref mut vm_arc) = filter.view_mask {
+                let vm = std::sync::Arc::make_mut(vm_arc);
+                vm.config.offset.0 *= self.scale[0];
+                vm.config.offset.1 *= self.scale[1];
+                let avg_scale = (self.scale[0].abs() + self.scale[1].abs()) * 0.5;
+                vm.config.blur_radius = (vm.config.blur_radius * avg_scale)
+                    .clamp(0.0, crate::api::MAX_MASK_BLUR_RADIUS);
+                vm.rehash();
             }
         }
     }
@@ -599,12 +615,12 @@ mod tests {
         };
         let mut group = ClippedQuadGroup {
             clip_rect: Some([0.0, 0.0, 100.0, 100.0]),
-            clip_shapes: vec![ClipRegion {
-                shape: Shape::RoundedRect,
-                bounds: [0.0, 0.0, 50.0, 50.0],
-                corner_radii: [0.0; 4],
-                depth: 1,
-            }],
+            clip_shapes: vec![ClipRegion::new(
+                Shape::RoundedRect,
+                [0.0, 0.0, 50.0, 50.0],
+                [0.0; 4],
+                1,
+            )],
             alpha_mask: Some(AlphaMaskRegion {
                 shape: Shape::Ellipse,
                 bounds: [10.0, 10.0, 20.0, 20.0],

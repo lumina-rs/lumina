@@ -915,6 +915,7 @@ pub(crate) fn release_frame_targets(compositor: &mut Compositor, textures: &mut 
 /// Counts the filters a scene walk met but could not apply.
 fn note_scene_drops(compositor: &mut Compositor, drops: SceneDrops) {
     compositor.note_dropped(Dropped::NestedFilter, drops.nested_filters);
+    compositor.note_dropped(Dropped::StencilMaskDepth, drops.stencil_mask_depth);
 }
 
 /// When a clipped frame combines groups from multiple submission `call_order`s
@@ -2017,7 +2018,13 @@ mod tests {
     #[test]
     fn note_scene_drops_forwards_counts_to_compositor_fidelity_report() {
         let mut comp = Compositor::create_empty(200, 200, 1.0);
-        note_scene_drops(&mut comp, SceneDrops { nested_filters: 2 });
+        note_scene_drops(
+            &mut comp,
+            SceneDrops {
+                nested_filters: 2,
+                stencil_mask_depth: 0,
+            },
+        );
         let report = comp.take_fidelity_report();
         assert_eq!(report.dropped(Dropped::NestedFilter), 2);
     }

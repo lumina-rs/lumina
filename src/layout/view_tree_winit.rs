@@ -251,6 +251,9 @@ impl ViewTree {
         for overlay in &mut self.overlays {
             overlay.tree.set_scale_factor(scale);
         }
+        for mask_tree in self.mask_trees.values_mut() {
+            mask_tree.set_scale_factor(scale);
+        }
         if let Some(st) = self.screen_transition.as_deref_mut() {
             st.outgoing.set_scale_factor(scale);
             st.incoming.set_scale_factor(scale);

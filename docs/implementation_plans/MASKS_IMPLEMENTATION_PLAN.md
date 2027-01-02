@@ -1,10 +1,12 @@
 # Masks Implementation Plan
 
-**Status:** Phase 1 (shape-based alpha masking) COMPLETE. Phase 2 (texture masks) COMPLETE. Phase 3 (nested stencil masks) NOT STARTED. Phase 4 (view-masking-view) NOT STARTED.
+**Status:** ALL PHASES COMPLETE — Phase 1 (shape-based alpha masking) COMPLETE. Phase 2 (texture masks) COMPLETE. Phase 3 (nested stencil masks) COMPLETE. Phase 4 (view-masking-view) COMPLETE.
 
 **What's done:**
 - Phase 1: Shape-based alpha masking with feathering via `alpha_mask: Option<Shape>` on Style + RTT compositing, inherited by children, golden tests in `tests/visual/alpha_masks.rs`, demos in `examples/effects/alpha_mask_demo.rs` and `examples/effects/clip_shape_demo.rs`.
 - Phase 2: Texture-based alpha/luminance masking (`src/api/mask.rs`, `src/backend/shaders/texture_mask.wgsl`, `src/backend/pipelines/texture_mask.rs`, `src/compositor/clipped/filter_layer.rs`) via `Style`/`View::{texture_mask, texture_mask_config}` and declarative `View::{texture_mask_image, texture_mask_image_config}`, masking entire subtrees (backgrounds, images, gradients, backdrop blur, children, and text), supporting `MaskFit::{Fill, Cover, Contain, None}`, `MaskMode::{Alpha, Luminance}`, `offset`, `invert`, soft `blur(0..=64)` via `BlurPipeline`, `Filter::DropShadow` silhouette following, `LayerFilterCache` + `DamageTracker` invalidation via `TextureStamp`, and 8 Metal GPU tests in `tests/features/texture_mask.rs`.
+- Phase 3: Nested stencil masks (`MAX_STENCIL_MASK_DEPTH = 255`, `Dropped::StencilMaskDepth`, `ClipRegion::rotation`, `PositionedText::clip_shapes`, `SdfPipeline::create_stencil_increment_variant`, `src/compositor/clipped/stencil.rs`, stencil-tested variants on `TextPipeline`/`ColorTextPipeline`/`StyledTextPipeline`/`SdfTextPipeline`) intersecting arbitrary nested `clip_shape` hierarchies in a single `Equal` + `IncrementClamp` stencil pass across quads, backdrop blurs, and all glyph lanes, cleanly isolating siblings and nested RTTs.
+- Phase 4: View-masking-view (`View::mask`, `View::mask_with`, `ViewMaskConfig`, `ViewMaskData`, `ViewTree::mask_trees`, `CompositorResources::view_mask_pool`, premultiplied Rec. 709 luminance mode in `texture_mask.wgsl`, `src/compositor/clipped/filter_layer.rs`) laying out mask subtrees in local `[0..w, 0..h]` coordinates isolated from sibling layout/hit-testing/focus/a11y, rendering gradients/shapes/children/images/text into pooled mask RTTs, composing with `invert`/`blur`/`offset`/`Filter::DropShadow`, and invalidating `SceneCache`, `LayerFilterCache`, and `DamageTracker` cleanly. Verified by unit tests + 8 Metal GPU tests in `tests/features/nested_and_view_masks.rs`.
 
 ## Overview
 

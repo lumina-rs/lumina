@@ -2150,6 +2150,7 @@ impl Compositor {
         if let Some(resources) = self.resources.as_mut() {
             for pool in [
                 resources.layer_filter_pool.as_mut(),
+                resources.view_mask_pool.as_mut(),
                 resources.isolation_scratch.as_mut(),
                 resources.isolation_sums.as_mut(),
             ]
