@@ -84,8 +84,8 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 
 # Accessibility - OS-level screen reader integration
 # Optional: disabled for embedded builds where accessibility isn't available
-accesskit = { version = "0.24.1", optional = true }
-accesskit_winit = { version = "0.33.2", optional = true }
+accesskit = { version = "0.25.2", optional = true }
+accesskit_winit = { version = "0.34.3", optional = true }
 
 # Utilities - Zero-cost safe data casting for GPU buffers
 bytemuck = { version = "1.24.0", features = ["derive"] }
@@ -221,7 +221,7 @@ wasm-bindgen-test = "0.3.56"
 proptest = "1.11"
 # Reads published text the way every platform adapter does, so a test sees
 # a caret AccessKit would drop. Already built as the adapters' dependency.
-accesskit_consumer = "0.38"
+accesskit_consumer = "0.39.3"
 # Host unit tests for `platform::android::ime::AndroidImeTranslator`.
 android-text-input = "0.1"
 # Host unit tests for `platform::ios::ime::IosImeTranslator`.

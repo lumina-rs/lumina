@@ -120,7 +120,26 @@ impl ViewTree {
         use crate::api::shortcuts::Key;
 
         match action {
-            AccessibilityAction::Click(view) => self.dispatch_click(view),
+            AccessibilityAction::Click(view) => {
+                let clicked = self.dispatch_click(view);
+                // Activating an editable, focusable field (e.g. VoiceOver
+                // double-tap `accessibilityActivate`) focuses it and summons
+                // the soft keyboard even when the field's `on_click` handler
+                // only handles pointer-tap caret placement.
+                let focused_editable = self
+                    .view_at(view)
+                    .filter(|v| v.a11y().editable && self.is_view_focusable(v))
+                    .and_then(|v| v.get_key())
+                    .map(|key| std::borrow::Cow::Owned(key.to_owned()));
+                if let Some(key) = focused_editable {
+                    self.change_focus(state, Some(key));
+                    state.set_focus_visible(true);
+                    state.request_ime_summon();
+                    true
+                } else {
+                    clicked
+                }
+            }
             // The vertical arrow first, then the horizontal one, so a control
             // laid out along either axis is stepped by the key it answers.
             // Vertical leads because a control that also edits text — a spin
@@ -139,6 +158,11 @@ impl ViewTree {
                 self.reveal_request = Some(std::borrow::Cow::Owned(key.to_owned()));
                 true
             }
+            AccessibilityAction::Scroll {
+                view,
+                delta_x,
+                delta_y,
+            } => self.dispatch_scroll(view, delta_x, delta_y),
             AccessibilityAction::Focus(view) => {
                 let Some(key) = self
                     .view_at(view)

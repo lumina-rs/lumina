@@ -29,7 +29,7 @@ Versions were checked on 2026-09-21.
 | Android entry point (`android_main`) | nothing | 1 attribute, in a macro crate |
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
 | Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
-| iOS UIKit: safe-area insets, `UIScene` lifecycle, `UITraitCollection` preferences, haptics, `UIPasteboard`, share sheet, and native pickers | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | `ui_view` ref cast, main-thread dispatch, `UITraitCollection`/`UIColor`/`UIPasteboard`/`UIActivityViewController` UIKit calls, and ObjC delegate classes (`LuminaIosSceneDelegate`, `LuminaDocumentPickerDelegate`, `LuminaImagePickerDelegate`) |
+| iOS UIKit: safe-area insets, `UIScene` lifecycle, `UITraitCollection` preferences, VoiceOver/UIAccessibility helpers, haptics, `UIPasteboard`, share sheet, and native pickers | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`); iOS accessibility tree (`UIAccessibilityContainer` / `UIAccessibilityElement` / `UITextInput` / live notifications) covered safely by `accesskit_winit` 0.34.3 (`accesskit_ios` 0.3.0) | `ui_view` ref cast, main-thread dispatch, early-startup `sharedApplication` check, `UITraitCollection`/`UIColor`/`UIPasteboard`/`UIActivityViewController`/`UIAccessibilityPostNotification` UIKit calls, and ObjC delegate classes (`LuminaIosSceneDelegate`, `LuminaDocumentPickerDelegate`, `LuminaImagePickerDelegate`) |
 | Android JNI: `WindowInsets`, `moveTaskToBack`, `Configuration` / Material You preferences, haptics, `ClipboardManager`, and Share Sheet | `crates/lumina-android-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 1 call (`with_activity`'s `env.as_cast_raw`), shared by every module; plus 1 call in `android-text-input` |
 | Killing a process group (devtools) | `nix` 0.30 `killpg` | none |
 | Persistent mapped GPU buffers | wgpu `Queue::write_buffer_with` | none |
@@ -189,8 +189,25 @@ UIKit interactions serialize synchronously onto the main thread via
 - **Window pointer & main-thread bridge (`src/ios_util.rs`, `src/lib.rs`):**
   `SendUiViewPtr` (`unsafe impl Send`) transports a borrowed `UIView` pointer
   across synchronous main-thread dispatch while `&impl HasWindowHandle` stays
-  alive on the caller's stack; `LuminaIosSceneDelegate` (`define_class!`)
-  forwards `UIScene` activation/deactivation via `NSNotificationCenter`.
+  alive on the caller's stack; `try_shared_application` calls
+  `+[UIApplication sharedApplication]` via `msg_send!` so pre-`UIApplicationMain`
+  reads return `None` instead of panicking on NULL; `LuminaIosSceneDelegate`
+  (`define_class!`) forwards `UIScene` activation/deactivation via
+  `NSNotificationCenter`.
+- **VoiceOver / UIKit accessibility (`src/a11y.rs` + `accesskit_ios` 0.3.0):**
+  The UIKit accessibility tree (`UIAccessibilityContainer`, `UIAccessibilityElement`,
+  `UITextInput` surrogate, `accessibilityHitTest:withEvent:`, traits, actions,
+  and live-region notifications) is covered safely by `accesskit_winit` 0.34.3
+  → `accesskit_ios` 0.3.0 (compatible with `winit` 0.30, coexists cleanly with
+  `objc2` 0.6 / `objc2-ui-kit` 0.3.2, keeps `lumina` `unsafe_code = "forbid"`,
+  and neither swizzles `WinitApplicationDelegate` nor touches `WinitView`'s
+  `CAMetalLayer`). `crates/lumina-ios-platform/src/a11y.rs` exposes direct
+  VoiceOver/assistive-technology status queries (`UIAccessibilityIsVoiceOverRunning`,
+  `SwitchControl`, `SpeakScreen`, `AssistiveTouch` — all safe in `objc2-ui-kit`
+  0.3.2) and `UIAccessibilityPostNotification` (`AnnouncementNotification` with
+  an `NSAttributedString` carrying `UIAccessibilitySpeechAttributeAnnouncementPriority`,
+  `LayoutChangedNotification`, and `ScreenChangedNotification`) synchronously on
+  the main thread.
 - **`UITraitCollection` & `UIAccessibility` preferences (`src/traits.rs`):**
   reads `UITraitCollection::{currentTraitCollection, userInterfaceStyle,
   accessibilityContrast, preferredContentSizeCategory}` (marked `unsafe` in

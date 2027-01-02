@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **iOS VoiceOver accessibility & UIKit assistive-technology parity (`accesskit 0.25.2` / `accesskit_winit 0.34.3` / `accesskit_ios 0.3.0`, `crates/lumina-ios-platform/src/a11y.rs`, `lumina::platform::ios`, `lumina::a11y`):**
+  - Upgraded the private AccessKit backend to `accesskit 0.25.2` + `accesskit_winit 0.34.3` (`accesskit_ios 0.3.0`), enabling full iOS VoiceOver UIKit exposure (`UIAccessibilityContainer`, `UIAccessibilityElement`, `UITextInput` text-field support with caret/selection and cut/copy/paste, `accessibilityHitTest:withEvent:`, KVO-safe dynamic subclassing, focusable container child traversal, and priority-attributed live-region announcements) while keeping `lumina` `unsafe_code = "forbid"`.
+  - Published explicit view keys (`!key.starts_with("__")`) as `author_id` (surfacing as UIKit `accessibilityIdentifier` on iOS, `AXIdentifier` on macOS, and `AutomationId` on Windows), marked non-editable `Role::TextField` views `read_only`, and advertised `Action::Click` on editable `TextField`s so VoiceOver double-tap (`accessibilityActivate`) focuses the field and summons the soft keyboard.
+  - Added `Advertised::scroll` and `AccessibilityAction::Scroll { view, delta_x, delta_y }` so scrollable views advertise `Action::ScrollUp`/`ScrollDown`/`ScrollLeft`/`ScrollRight` and respond to iOS VoiceOver three-finger `accessibilityScroll:` page gestures.
+  - Added safe, panic-free iOS VoiceOver status and notification helpers (`IosAccessibilityStatus`, `AnnouncementPriority`, `accessibility_status`, `is_voiceover_running`, `post_announcement`, `post_layout_changed`, `post_screen_changed`) in `crates/lumina-ios-platform` and re-exported `IosAccessibilityStatus`, `accessibility_status`, `is_voiceover_running`, and `post_accessibility_announcement` under `lumina::platform::ios`.
+
+### Fixed
+- **Preserved `WinitDriver` / `WebDriver` state on idempotent `Renderer::set_window` calls (`src/backend/renderer.rs`):** calling `Renderer::set_window` again with the same `Arc<Window>` (`Arc::ptr_eq`) now keeps the existing window driver intact instead of recreating it from scratch and silently dropping the attached AccessKit bridge (`a11y_bridge`), Android activity handle, and mobile IME driver.
+- **Prevented early-startup iOS panic when reading `SystemPreferences` before `UIApplicationMain` (`crates/lumina-ios-platform/src/ios_util.rs`, `src/traits.rs`):** guarded `+[UIApplication sharedApplication]` via `try_shared_application` so reading iOS traits/preferences during pre-`run()` app state initialization returns safe defaults instead of panicking on a NULL `UIApplication` singleton.
+
 ## [0.4.3] - 2026-12-30
 
 ### Added

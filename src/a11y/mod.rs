@@ -1,8 +1,9 @@
-//! Accessibility support via AccessKit and browser ARIA.
+//! Accessibility support via AccessKit (desktop & iOS) and browser ARIA.
 //!
-//! This module provides integration with AccessKit for screen reader
-//! and assistive technology support on desktop, and ARIA-based accessibility
-//! for web/WASM targets.
+//! This module provides integration with AccessKit for screen reader and
+//! assistive technology support on desktop (macOS VoiceOver, Windows NVDA/Narrator,
+//! Linux Orca) and iOS (UIKit VoiceOver via `accesskit_ios`), plus ARIA-based
+//! accessibility for web/WASM targets.
 //!
 //! # Desktop Usage
 //!

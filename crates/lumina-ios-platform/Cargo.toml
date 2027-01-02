@@ -2,7 +2,7 @@
 name = "lumina-ios-platform"
 version = "0.1.0"
 edition = "2024"
-description = "Safe iOS UIKit platform bridge for Lumina (safeAreaInsets, UIScene lifecycle, UITraitCollection preferences, haptics, UIPasteboard, share sheet, and native pickers)"
+description = "Safe iOS UIKit platform bridge for Lumina (safeAreaInsets, UIScene lifecycle, UITraitCollection preferences, VoiceOver/UIAccessibility helpers, haptics, UIPasteboard, share sheet, and native pickers)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
 rust-version = "1.96"
@@ -19,6 +19,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
+    "NSAttributedString",
     "NSData",
     "NSDictionary",
     "NSEnumerator",
@@ -33,6 +34,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "block2",
     "objc2-core-foundation",
     "UIAccessibility",
+    "UIAccessibilityConstants",
     "UIActivity",
     "UIActivityViewController",
     "UIApplication",

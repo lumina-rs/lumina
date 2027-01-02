@@ -424,3 +424,67 @@ fn reveal_records_a_request_for_the_frame_loop() {
     assert_eq!(tree.take_reveal_request().as_deref(), Some("street"));
     assert_eq!(tree.take_reveal_request(), None, "drained once");
 }
+
+#[test]
+fn activating_an_editable_field_focuses_it_and_summons_ime() {
+    let field = View::new()
+        .key("email")
+        .focusable(true)
+        .on_ime(|_| EventResult::Consume)
+        .accessibility(
+            crate::a11y::AccessibilityAttrs::new()
+                .role(Role::TextField)
+                .editable(true)
+                .value("ada@example.com"),
+        );
+    let readonly = View::new().key("readonly").focusable(true).accessibility(
+        crate::a11y::AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .editable(false)
+            .value("locked"),
+    );
+    let mut tree = laid_out(View::new().child(field).child(readonly));
+    let mut state = InteractionContext::new();
+
+    let readonly_id = tree.find_view_by_key("readonly").expect("readonly");
+    assert!(
+        !tree.perform_accessibility_action(&mut state, AccessibilityAction::Click(readonly_id))
+    );
+    assert_eq!(state.focused(), None);
+    assert!(!state.take_ime_summon());
+
+    let email_id = tree.find_view_by_key("email").expect("email");
+    assert!(tree.perform_accessibility_action(&mut state, AccessibilityAction::Click(email_id)));
+    assert_eq!(state.focused(), Some("email"));
+    assert!(state.is_focus_visible());
+    assert!(state.take_ime_summon());
+}
+
+#[test]
+fn scroll_action_dispatches_to_scroll_container() {
+    let deltas = Rc::new(RefCell::new(Vec::new()));
+    let scroller = View::new()
+        .key("page")
+        .role(Role::ScrollView)
+        .style(Style::new().width(320.0).height(240.0))
+        .on_scroll({
+            let deltas = deltas.clone();
+            move |event| {
+                deltas.borrow_mut().push((event.delta_x, event.delta_y));
+                EventResult::Consume
+            }
+        });
+    let mut tree = laid_out(scroller);
+    let mut state = InteractionContext::new();
+    let page_id = tree.find_view_by_key("page").expect("page");
+
+    assert!(tree.perform_accessibility_action(
+        &mut state,
+        AccessibilityAction::Scroll {
+            view: page_id,
+            delta_x: 0.0,
+            delta_y: -192.0,
+        },
+    ));
+    assert_eq!(*deltas.borrow(), vec![(0.0, -192.0)]);
+}

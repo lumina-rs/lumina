@@ -242,6 +242,43 @@ impl ViewTree {
         })
     }
 
+    /// Dispatches a synthetic phaseless scroll event starting at `view_id` and
+    /// bubbling along its ancestors until a scroll handler consumes it or a
+    /// `contain_scroll` boundary stops propagation.
+    pub(super) fn dispatch_scroll(&mut self, view_id: ViewId, delta_x: f32, delta_y: f32) -> bool {
+        crate::api::batch(|| {
+            let (x, y) = self
+                .get_rendered_bounds(view_id)
+                .map(|r| self.tree_to_window(r.x + r.width * 0.5, r.y + r.height * 0.5))
+                .unwrap_or((0.0, 0.0));
+            let event = ScrollEvent {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                precise: false,
+                phase: ScrollPhase::Unknown,
+                momentum: false,
+                modifiers: self.modifiers,
+            };
+            for id in path_to_root(self, view_id) {
+                let Some(view) = self.view_at(id) else {
+                    continue;
+                };
+                let contains = view.style.contain_scroll;
+                if view.has_scroll_handler()
+                    && self.call_scroll_handler(id, &event).is_some_and(handled)
+                {
+                    return true;
+                }
+                if contains {
+                    break;
+                }
+            }
+            false
+        })
+    }
+
     /// Offers a pointer event to each view of `path` in order, until one
     /// handles it (returns anything but [`EventResult::Propagate`]).
     ///

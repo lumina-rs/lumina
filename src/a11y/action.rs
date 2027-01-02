@@ -41,6 +41,21 @@ pub enum AccessibilityAction {
     /// Bring the specified view into the visible region of whatever scrolls
     /// around it
     Reveal(ViewId),
+    /// Scroll the specified scroll container by a logical-pixel delta.
+    ///
+    /// Uses [`ScrollEvent`](crate::api::ScrollEvent) sign conventions: positive
+    /// `delta_y` moves content down toward the top (revealing earlier items),
+    /// negative `delta_y` moves content up toward the bottom (revealing later
+    /// items); positive `delta_x` moves content right, negative moves content
+    /// left.
+    Scroll {
+        /// Target scroll container view
+        view: ViewId,
+        /// Horizontal scroll delta in logical pixels
+        delta_x: f32,
+        /// Vertical scroll delta in logical pixels
+        delta_y: f32,
+    },
 }
 
 impl AccessibilityAction {
@@ -53,7 +68,8 @@ impl AccessibilityAction {
             | Self::SetTextSelection { view, .. }
             | Self::Increment(view)
             | Self::Decrement(view)
-            | Self::Reveal(view) => *view,
+            | Self::Reveal(view)
+            | Self::Scroll { view, .. } => *view,
         }
     }
 }

@@ -1,5 +1,6 @@
-//! iOS platform services (haptics, `UIPasteboard`, share sheet, native
-//! document/photo pickers, `UIScene` lifecycle bridge, and soft-keyboard IME).
+//! iOS platform services (VoiceOver accessibility helpers, haptics,
+//! `UIPasteboard`, share sheet, native document/photo pickers, `UIScene`
+//! lifecycle bridge, and soft-keyboard IME).
 //!
 //! All service types and entry points in this module are compiled on every
 //! target (including desktop, Android, and `wasm32`) so cross-platform apps
@@ -153,6 +154,81 @@ pub enum MobilePhotoResult {
 #[cfg(target_os = "ios")]
 pub fn install_scene_lifecycle_bridge() {
     lumina_ios_platform::install_scene_lifecycle_bridge();
+}
+
+/// Snapshot of active iOS assistive technologies reported by UIKit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct IosAccessibilityStatus {
+    /// `true` when VoiceOver is running (`UIAccessibilityIsVoiceOverRunning`).
+    pub voiceover_running: bool,
+    /// `true` when Switch Control is running (`UIAccessibilityIsSwitchControlRunning`).
+    pub switch_control_running: bool,
+    /// `true` when Speak Screen is enabled (`UIAccessibilityIsSpeakScreenEnabled`).
+    pub speak_screen_enabled: bool,
+    /// `true` when AssistiveTouch is running (`UIAccessibilityIsAssistiveTouchRunning`).
+    pub assistive_touch_running: bool,
+}
+
+impl IosAccessibilityStatus {
+    /// Returns `true` if any queried iOS assistive technology is active.
+    pub const fn any_active(&self) -> bool {
+        self.voiceover_running
+            || self.switch_control_running
+            || self.speak_screen_enabled
+            || self.assistive_touch_running
+    }
+}
+
+/// Queries live iOS assistive-technology status (VoiceOver, Switch Control,
+/// Speak Screen, AssistiveTouch).
+///
+/// Returns [`IosAccessibilityStatus::default`] on non-iOS targets.
+pub fn accessibility_status() -> IosAccessibilityStatus {
+    #[cfg(target_os = "ios")]
+    {
+        let status = lumina_ios_platform::accessibility_status();
+        IosAccessibilityStatus {
+            voiceover_running: status.voiceover_running,
+            switch_control_running: status.switch_control_running,
+            speak_screen_enabled: status.speak_screen_enabled,
+            assistive_touch_running: status.assistive_touch_running,
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        IosAccessibilityStatus::default()
+    }
+}
+
+/// Returns `true` when iOS VoiceOver is currently running.
+///
+/// Returns `false` on non-iOS targets.
+pub fn is_voiceover_running() -> bool {
+    accessibility_status().voiceover_running
+}
+
+/// Posts a spoken VoiceOver announcement on iOS via
+/// `UIAccessibilityAnnouncementNotification`.
+///
+/// When `assertive` is `true`, uses `UIAccessibilityPriorityHigh`; otherwise
+/// queues politely with `UIAccessibilityPriorityLow`. Returns `false` for
+/// empty/whitespace-only text or on non-iOS targets.
+pub fn post_accessibility_announcement(text: &str, assertive: bool) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        let priority = if assertive {
+            lumina_ios_platform::AnnouncementPriority::Assertive
+        } else {
+            lumina_ios_platform::AnnouncementPriority::Polite
+        };
+        lumina_ios_platform::post_announcement(text, priority)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (text, assertive);
+        false
+    }
 }
 
 /// Triggers a native haptic feedback pulse on iOS.
@@ -428,6 +504,11 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[test]
     fn non_ios_mobile_services_are_safe_noops() {
+        assert_eq!(accessibility_status(), IosAccessibilityStatus::default());
+        assert!(!accessibility_status().any_active());
+        assert!(!is_voiceover_running());
+        assert!(!post_accessibility_announcement("Saved", false));
+        assert!(!post_accessibility_announcement("Error", true));
         assert!(!trigger_haptic(HapticKind::Selection));
         assert_eq!(clipboard_get_text(), None);
         assert!(!clipboard_set_text("hello"));

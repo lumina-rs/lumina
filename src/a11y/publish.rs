@@ -164,6 +164,9 @@ pub struct Advertised {
     pub step: bool,
     /// Something scrolls around the view, so it can be brought into view.
     pub reveal: bool,
+    /// The view handles scroll events, so assistive technology can page-scroll it
+    /// (for example, iOS VoiceOver three-finger swipe via `accessibilityScroll:`).
+    pub scroll: bool,
 }
 
 impl Advertised {
@@ -177,6 +180,7 @@ impl Advertised {
             reveal: view
                 .get_key()
                 .is_some_and(|key| !tree.scroll_ancestors_of_key(key).is_empty()),
+            scroll: view.handlers().is_some_and(|h| h.on_scroll.is_some()),
         }
     }
 }

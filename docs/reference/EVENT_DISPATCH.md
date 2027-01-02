@@ -215,10 +215,7 @@ never reaches a pane's shortcuts.
 
 ## Assistive technology actions
 
-On desktop, AccessKit delivers a screen reader's requests on its own thread. `AccessibilityBridge`
-queues each one and asks the window for a redraw. The next animated frame
-(`animated_view_tree`) drains the queue after layout, performs each
-action, and then publishes the tree (`Frame::sync_accessibility`).
+On desktop and iOS, AccessKit (`accesskit_winit`, backed by `accesskit_ios` on iOS) delivers a screen reader's requests. `AccessibilityBridge` queues each one and asks the window for a redraw. The next animated frame (`animated_view_tree`) drains the queue after layout, performs each action, and then publishes the tree (`Frame::sync_accessibility`).
 
 - **Node ids come from view keys** (`node_id_for`), scoped by the layer the view belongs to, so they
   survive the rebuilds that replace every `ViewId` and two trees can repeat a key without colliding
@@ -227,9 +224,7 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
   resolver's layers are every frame — still reaches the view in its place. A request for a node no
   longer present is dropped. The tree is re-sent after input, after any rebuild, and every frame a
   layer is open (a resolver builds its layers afresh, so no counter can say whether they changed).
-- **Nodes advertise what they answer** (`advertise_actions`): Click for a view with `on_click`,
-  Focus for a view `is_view_focusable` accepts, and SetValue and SetTextSelection for editable
-  attributes. Screen readers offer only advertised actions.
+- **Nodes advertise what they answer** (`advertise_actions`): Click for a view with `on_click` (and editable `TextField`s, so VoiceOver `accessibilityActivate` starts editing), Focus for a view `is_view_focusable` accepts, SetValue and SetTextSelection for editable attributes (`read_only` when non-editable), ScrollUp/ScrollDown/ScrollLeft/ScrollRight for views with `on_scroll` (for iOS VoiceOver three-finger `accessibilityScroll:`), and explicit non-auto view keys as `author_id` (UIKit `accessibilityIdentifier` / `AXIdentifier` / `AutomationId`). Screen readers offer only advertised actions.
 - **Editability is derived, not declared.** An `on_ime` handler is the channel SetValue and
   SetTextSelection arrive on, so registering one makes the view editable (`View::on_ime`); an
   `ime_content` declaration makes it multiline or a password in the same way. A view that publishes
@@ -251,10 +246,13 @@ action, and then publishes the tree (`Frame::sync_accessibility`).
   what a platform announces as a proportion; a `Role::ProgressBar` without one is announced as
   *indeterminate*.
 - **Performing** (`ViewTree::perform_accessibility_action`): Click activates like Space or Enter
-  (`dispatch_click`, bubbling); Focus moves focus with the ring shown, only to a view that takes
-  focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the view's attributes report;
-  SetTextSelection maps AccessKit `TextRun` positions back to real-text byte offsets (mapping a
-  password's bullets by grapheme index) and delivers `ImeEvent::SetSelection`.
+  (`dispatch_click`, bubbling) and, on an editable focusable view, focuses it and requests an IME
+  summon so VoiceOver double-tap opens the soft keyboard; Focus moves focus with the ring shown,
+  only to a view that takes focus; SetValue delivers `ImeEvent::ReplaceRange` over the value the
+  view's attributes report; SetTextSelection maps AccessKit `TextRun` positions back to real-text
+  byte offsets (mapping a password's bullets by grapheme index) and delivers
+  `ImeEvent::SetSelection`; Scroll dispatches a synthetic phaseless `ScrollEvent` along the scroll
+  container's ancestor path.
 
 **Overlay layers are published beside the main tree** (`ViewTree::accessible_trees`). One window
 node is the published root; the main tree and each layer hang from it in paint order, each at its

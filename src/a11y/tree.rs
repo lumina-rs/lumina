@@ -276,12 +276,17 @@ pub(crate) fn build_node(
             node.set_placeholder(placeholder.clone());
         }
 
-        // Editable text fields should have actions
+        // Editable text fields advertise edit, selection, focus, and click
+        // activation (VoiceOver double-tap `accessibilityActivate` dispatches
+        // `Action::Click` to begin editing); non-editable fields mark
+        // `read_only` so platform adapters do not expose them as editable inputs.
         if attrs.editable {
             node.add_action(accesskit::Action::SetValue);
             node.add_action(accesskit::Action::SetTextSelection);
-            // Also support focus for text editing
             node.add_action(accesskit::Action::Focus);
+            node.add_action(accesskit::Action::Click);
+        } else {
+            node.set_read_only();
         }
     }
 
@@ -467,8 +472,72 @@ impl AccessibilityTreeBuilder {
             (accesskit::Action::Increment, _) => Some(AccessibilityAction::Increment(view)),
             (accesskit::Action::Decrement, _) => Some(AccessibilityAction::Decrement(view)),
             (accesskit::Action::ScrollIntoView, _) => Some(AccessibilityAction::Reveal(view)),
+            (
+                accesskit::Action::ScrollUp
+                | accesskit::Action::ScrollDown
+                | accesskit::Action::ScrollLeft
+                | accesskit::Action::ScrollRight,
+                _,
+            ) => {
+                let (step_x, step_y) = scroll_page_step(tree, view);
+                let (delta_x, delta_y) = match request.action {
+                    // AccessKit scroll actions name the direction the content
+                    // moves: ScrollUp shifts content up (negative delta_y,
+                    // revealing lower content); ScrollDown shifts content down
+                    // (positive delta_y, revealing upper content).
+                    accesskit::Action::ScrollUp => (0.0, -step_y),
+                    accesskit::Action::ScrollDown => (0.0, step_y),
+                    accesskit::Action::ScrollLeft => (-step_x, 0.0),
+                    accesskit::Action::ScrollRight => (step_x, 0.0),
+                    _ => (0.0, 0.0),
+                };
+                Some(AccessibilityAction::Scroll {
+                    view,
+                    delta_x,
+                    delta_y,
+                })
+            }
             _ => None,
         }
+    }
+}
+
+/// Fraction of a scroll container's viewport scrolled per assistive-technology
+/// page scroll (`accessibilityScroll:` / `Action::Scroll*`), matching standard
+/// screen-reader page overlap so reading context is preserved across pages.
+const ACCESSIBILITY_SCROLL_PAGE_FRACTION: f32 = 0.8;
+/// Fallback logical-pixel scroll step when a container has no non-zero layout
+/// bounds yet.
+const ACCESSIBILITY_SCROLL_FALLBACK_STEP: f32 = 240.0;
+/// Minimum logical-pixel scroll step so small containers still make visible
+/// progress on each assistive-technology scroll gesture.
+const ACCESSIBILITY_SCROLL_MIN_STEP: f32 = 40.0;
+
+fn scroll_page_step(tree: &ViewTree, view: ViewId) -> (f32, f32) {
+    let bounds = tree
+        .get_node_for_view(view)
+        .and_then(|node| tree.get_layout(node).ok())
+        .or_else(|| {
+            tree.overlays().find_map(|layer| {
+                layer
+                    .tree
+                    .get_node_for_view(view)
+                    .and_then(|node| layer.tree.get_layout(node).ok())
+            })
+        });
+    let axis_step = |extent: f32| {
+        if extent.is_finite() && extent > 0.0 {
+            (extent * ACCESSIBILITY_SCROLL_PAGE_FRACTION).max(ACCESSIBILITY_SCROLL_MIN_STEP)
+        } else {
+            ACCESSIBILITY_SCROLL_FALLBACK_STEP
+        }
+    };
+    match bounds {
+        Some(layout) => (axis_step(layout.size.width), axis_step(layout.size.height)),
+        None => (
+            ACCESSIBILITY_SCROLL_FALLBACK_STEP,
+            ACCESSIBILITY_SCROLL_FALLBACK_STEP,
+        ),
     }
 }
 
@@ -494,6 +563,12 @@ pub(crate) fn advertise_actions(node: &mut Node, actions: &Advertised) {
     }
     if actions.reveal {
         node.add_action(accesskit::Action::ScrollIntoView);
+    }
+    if actions.scroll {
+        node.add_action(accesskit::Action::ScrollUp);
+        node.add_action(accesskit::Action::ScrollDown);
+        node.add_action(accesskit::Action::ScrollLeft);
+        node.add_action(accesskit::Action::ScrollRight);
     }
 }
 
@@ -1094,5 +1169,88 @@ mod tests {
         assert_eq!(node.numeric_value(), Some(320.0));
         assert_eq!(node.min_numeric_value(), Some(0.0));
         assert_eq!(node.max_numeric_value(), Some(1200.0));
+    }
+
+    #[test]
+    fn editable_and_readonly_text_fields_advertise_accurate_semantics() {
+        let editable = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Name")
+            .editable(true);
+        let editable_node = build_node(&editable, vec![], None, 1.0);
+        assert!(!editable_node.is_read_only());
+        assert!(editable_node.supports_action(accesskit::Action::Click));
+        assert!(editable_node.supports_action(accesskit::Action::Focus));
+        assert!(editable_node.supports_action(accesskit::Action::SetValue));
+        assert!(editable_node.supports_action(accesskit::Action::SetTextSelection));
+
+        let readonly = AccessibilityAttrs::new()
+            .role(Role::TextField)
+            .label("Read-only")
+            .editable(false);
+        let readonly_node = build_node(&readonly, vec![], None, 1.0);
+        assert!(readonly_node.is_read_only());
+        assert!(!readonly_node.supports_action(accesskit::Action::SetValue));
+        assert!(!readonly_node.supports_action(accesskit::Action::SetTextSelection));
+    }
+
+    #[test]
+    fn scroll_actions_resolve_with_viewport_page_step_and_sign_convention() {
+        let scroller = View::new()
+            .key("scroller")
+            .role(Role::ScrollView)
+            .style(crate::api::Style::new().width(300.0).height(500.0))
+            .on_scroll(|_| crate::api::EventResult::Consume);
+        let mut tree = ViewTree::new(scroller).expect("tree");
+        tree.compute_layout(300.0, 500.0).expect("layout");
+        let view = tree.find_view_by_key("scroller").expect("scroller");
+
+        let mut builder = AccessibilityTreeBuilder::new();
+        let node_id = builder.get_or_create_node_id(None, tree.root());
+
+        let resolve = |action| {
+            builder.resolve_action(
+                &tree,
+                &ActionRequest {
+                    action,
+                    target_tree: TreeId::ROOT,
+                    target_node: node_id,
+                    data: None,
+                },
+            )
+        };
+
+        assert_eq!(
+            resolve(accesskit::Action::ScrollUp),
+            Some(AccessibilityAction::Scroll {
+                view,
+                delta_x: 0.0,
+                delta_y: -400.0,
+            })
+        );
+        assert_eq!(
+            resolve(accesskit::Action::ScrollDown),
+            Some(AccessibilityAction::Scroll {
+                view,
+                delta_x: 0.0,
+                delta_y: 400.0,
+            })
+        );
+        assert_eq!(
+            resolve(accesskit::Action::ScrollLeft),
+            Some(AccessibilityAction::Scroll {
+                view,
+                delta_x: -240.0,
+                delta_y: 0.0,
+            })
+        );
+        assert_eq!(
+            resolve(accesskit::Action::ScrollRight),
+            Some(AccessibilityAction::Scroll {
+                view,
+                delta_x: 240.0,
+                delta_y: 0.0,
+            })
+        );
     }
 }

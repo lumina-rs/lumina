@@ -128,15 +128,17 @@ mod ios {
     use objc2_core_foundation::CGFloat;
     use objc2_ui_kit::{
         UIAccessibilityContrast, UIAccessibilityDarkerSystemColorsEnabled,
-        UIAccessibilityIsReduceMotionEnabled, UIAccessibilityIsReduceTransparencyEnabled,
-        UIApplication, UIColor, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle,
+        UIAccessibilityIsReduceMotionEnabled, UIAccessibilityIsReduceTransparencyEnabled, UIColor,
+        UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle,
     };
     use raw_window_handle::HasWindowHandle;
 
     use super::{
         IosColorScheme, IosPreferences, dynamic_type_scale_for_category, sanitize_rgba_components,
     };
-    use crate::ios_util::{extract_ui_view_ptr, find_active_window, run_on_main};
+    use crate::ios_util::{
+        extract_ui_view_ptr, find_active_window, run_on_main, try_shared_application,
+    };
 
     pub(super) fn read_preferences<W: HasWindowHandle>(window: Option<&W>) -> IosPreferences {
         let view_ptr = window.and_then(extract_ui_view_ptr);
@@ -193,8 +195,9 @@ mod ios {
             let increase_contrast =
                 UIAccessibilityDarkerSystemColorsEnabled() || high_contrast_trait;
 
-            let app = UIApplication::sharedApplication(mtm);
-            let app_category = app.preferredContentSizeCategory().to_string();
+            let app_category = try_shared_application(mtm)
+                .map(|app| app.preferredContentSizeCategory().to_string())
+                .unwrap_or_default();
             let text_scale = if app_category.is_empty() || app_category.contains("Unspecified") {
                 // SAFETY: Reading immutable `preferredContentSizeCategory` on the main thread.
                 #[allow(unsafe_code)]

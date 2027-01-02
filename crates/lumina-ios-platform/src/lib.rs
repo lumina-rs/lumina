@@ -14,6 +14,9 @@
 //!   `UIWindowScene` and keeps the scene delegate's `window` property in sync.
 //! - [`traits`] reads `UITraitCollection`, `UIAccessibility`, Dynamic Type
 //!   (`UIContentSizeCategory`), and resolved `tintColor` into [`IosPreferences`].
+//! - [`a11y`] queries live VoiceOver / Switch Control / Speak Screen /
+//!   AssistiveTouch status and posts UIKit accessibility notifications
+//!   (`Announcement`, `LayoutChanged`, `ScreenChanged`).
 //! - [`haptics`] triggers native Taptic Engine feedback via
 //!   `UIImpactFeedbackGenerator`, `UISelectionFeedbackGenerator`, and
 //!   `UINotificationFeedbackGenerator`.
@@ -24,6 +27,7 @@
 //! - [`pickers`] presents native document (`UIDocumentPickerViewController`)
 //!   and photo (`UIImagePickerController`) pickers.
 
+pub mod a11y;
 pub mod clipboard;
 pub mod haptics;
 #[cfg(target_os = "ios")]
@@ -32,6 +36,10 @@ pub mod pickers;
 pub mod share;
 pub mod traits;
 
+pub use a11y::{
+    AnnouncementPriority, IosAccessibilityStatus, accessibility_status, is_voiceover_running,
+    post_announcement, post_layout_changed, post_screen_changed, sanitize_announcement_text,
+};
 pub use clipboard::{
     clear_clipboard, get_clipboard_image_png, get_clipboard_text, get_clipboard_url,
     set_clipboard_image_png, set_clipboard_text, set_clipboard_url,

@@ -57,6 +57,19 @@ pub(crate) fn extract_ui_view_ptr(window: &impl HasWindowHandle) -> Option<SendU
     }
 }
 
+/// Returns `UIApplication.sharedApplication` once `UIApplicationMain` has
+/// initialized the singleton, or `None` during early startup before
+/// `UIApplicationMain` runs (where `UIApplication::sharedApplication` would
+/// panic on a NULL return).
+pub(crate) fn try_shared_application(_mtm: MainThreadMarker) -> Option<Retained<UIApplication>> {
+    // SAFETY: `+[UIApplication sharedApplication]` is safe on the main thread
+    // and returns `nil` before `UIApplicationMain` initializes the singleton.
+    #[allow(unsafe_code)]
+    unsafe {
+        objc2::msg_send![objc2::class!(UIApplication), sharedApplication]
+    }
+}
+
 /// Finds the active key (or first connected) `UIWindow` on the main thread.
 pub(crate) fn find_active_window(mtm: MainThreadMarker) -> Option<Retained<UIWindow>> {
     if let Some(window) = crate::ios_impl::attached_window() {
@@ -70,7 +83,7 @@ pub(crate) fn find_active_window(mtm: MainThreadMarker) -> Option<Retained<UIWin
             return Some(first);
         }
     }
-    let app = UIApplication::sharedApplication(mtm);
+    let app = try_shared_application(mtm)?;
     for scene in app.connectedScenes() {
         if let Ok(ws) = scene.downcast::<UIWindowScene>() {
             if let Some(key) = ws.keyWindow() {

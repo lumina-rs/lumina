@@ -12,7 +12,7 @@
 //! [`from_arc_window`](crate::backend::Renderer::from_arc_window) and updated
 //! every frame via [`animated_view_tree`](crate::backend::Frame::animated_view_tree).
 
-use accesskit::{ActionRequest, Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+use accesskit::{ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -144,6 +144,7 @@ struct LuminaActivationHandler {
 
 impl accesskit::ActivationHandler for LuminaActivationHandler {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        tracing::debug!("a11y: request_initial_tree called");
         self.listening.store(true, Ordering::Relaxed);
         self.activated.store(true, Ordering::Relaxed);
         if let Some(window) = self.window.upgrade() {
@@ -299,6 +300,7 @@ impl AccessibilityBridge {
                 live_snapshot,
                 announcements,
             } = staged;
+            tracing::debug!(nodes = update.nodes.len(), "a11y: publish update_if_active");
             let run_offsets =
                 complete_text_fields(&mut update.nodes, &fields, layouts, scale_factor);
             committed = Some((run_offsets, live_snapshot, announcements));
@@ -390,6 +392,11 @@ fn build_tree_update_with_live(
             crate::api::ResolvedDirection::Ltr => accesskit::TextDirection::LeftToRight,
             crate::api::ResolvedDirection::Rtl => accesskit::TextDirection::RightToLeft,
         });
+        if let Some(key) = node.view.get_key()
+            && !key.starts_with("__")
+        {
+            ak_node.set_author_id(key.to_owned());
+        }
         if let Some(position) = node.scroll_position {
             ak_node.set_numeric_value(position);
         }
@@ -428,7 +435,7 @@ fn build_tree_update_with_live(
     StagedUpdate {
         update: TreeUpdate {
             nodes,
-            tree: Some(Tree::new(WINDOW_NODE_ID)),
+            tree: Some(TreeInfo::new(WINDOW_NODE_ID)),
             tree_id: TreeId::ROOT,
             focus,
         },
@@ -1462,7 +1469,9 @@ mod tests {
     /// discarded-frame recovery.
     #[test]
     fn desktop_live_announcements_fire_once_across_all_accesskit_platforms() {
-        use accesskit_consumer::{Node as ConsumerNode, Tree as ConsumerTree, TreeChangeHandler};
+        use accesskit_consumer::{
+            NodeRef as ConsumerNode, Tree as ConsumerTree, TreeChangeHandler,
+        };
 
         #[derive(Default)]
         struct LiveRecorder {
@@ -1792,5 +1801,56 @@ mod tests {
         let id1 = builder.node_id(dup_views[1]).expect("second dup id");
         assert_eq!(id0, node_id_for_key(None, "dup"));
         assert_ne!(id0, id1);
+    }
+
+    #[test]
+    fn explicit_keys_publish_author_id_and_scroll_containers_advertise_scroll_actions() {
+        let root = View::new()
+            .key("form-scroll")
+            .role(Role::ScrollView)
+            .on_scroll(|_| crate::api::EventResult::Consume)
+            .child(
+                View::new()
+                    .key("submit-btn")
+                    .role(Role::Button)
+                    .label("Submit"),
+            )
+            .child(
+                View::new()
+                    .role(Role::StaticText)
+                    .label("Auto-keyed caption"),
+            );
+
+        let tree = make_view_tree(root, 400.0, 600.0);
+        let mut builder = AccessibilityTreeBuilder::new();
+        let staged = build_tree_update(&mut builder, &tree, None);
+        assert_well_formed(&staged.update);
+
+        let by_id: std::collections::HashMap<NodeId, &Node> = staged
+            .update
+            .nodes
+            .iter()
+            .map(|(id, node)| (*id, node))
+            .collect();
+
+        let scroll_node = by_id[&node_id_for_key(None, "form-scroll")];
+        assert_eq!(scroll_node.author_id(), Some("form-scroll"));
+        assert!(scroll_node.supports_action(accesskit::Action::ScrollUp));
+        assert!(scroll_node.supports_action(accesskit::Action::ScrollDown));
+        assert!(scroll_node.supports_action(accesskit::Action::ScrollLeft));
+        assert!(scroll_node.supports_action(accesskit::Action::ScrollRight));
+
+        let submit_node = by_id[&node_id_for_key(None, "submit-btn")];
+        assert_eq!(submit_node.author_id(), Some("submit-btn"));
+
+        // Auto-keyed caption (`__...`) must not leak internal positional keys as author_id.
+        let caption_view = tree
+            .root()
+            .child_views()
+            .iter()
+            .find(|v| v.a11y().label.as_deref() == Some("Auto-keyed caption"))
+            .expect("caption view");
+        let caption_id = builder.node_id(caption_view.id()).expect("caption id");
+        assert_eq!(by_id[&caption_id].author_id(), None);
     }
 }

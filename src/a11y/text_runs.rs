@@ -407,7 +407,7 @@ mod tests {
     use super::*;
     use crate::a11y::tree::WINDOW_NODE_ID;
     use crate::text::TextRenderer;
-    use accesskit::{Tree, TreeId, TreeUpdate};
+    use accesskit::{TreeId, TreeInfo, TreeUpdate};
 
     const FIELD: PublishedNodeId = PublishedNodeId(7);
     const UNBOUNDED: f32 = 100_000.0;
@@ -739,7 +739,7 @@ mod tests {
         accesskit_consumer::Tree::new(
             TreeUpdate {
                 nodes,
-                tree: Some(Tree::new(WINDOW_NODE_ID)),
+                tree: Some(TreeInfo::new(WINDOW_NODE_ID)),
                 tree_id: TreeId::ROOT,
                 focus: field_id,
             },
@@ -1035,7 +1035,7 @@ mod tests {
         let tree = accesskit_consumer::Tree::new(
             TreeUpdate {
                 nodes,
-                tree: Some(Tree::new(WINDOW_NODE_ID)),
+                tree: Some(TreeInfo::new(WINDOW_NODE_ID)),
                 tree_id: TreeId::ROOT,
                 focus: field_id,
             },

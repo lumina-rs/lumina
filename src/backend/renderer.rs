@@ -970,7 +970,31 @@ impl<'window> Renderer<'window> {
     /// This is set automatically by [`create_window`](Renderer::create_window) and
     /// [`from_arc_window`](Renderer::from_arc_window). Only needed when using
     /// [`Renderer::new`] directly (e.g., on WASM where you create the window separately).
+    ///
+    /// Calling `set_window` again with the same `Arc<Window>` is idempotent and
+    /// preserves any attached accessibility bridge, mobile IME/activity handles,
+    /// and driver state instead of recreating the driver from scratch.
     pub fn set_window(&mut self, window: Arc<winit::window::Window>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let same_window = matches!(
+            &self.window_driver,
+            super::window_driver::WindowDriver::Winit(driver)
+                if Arc::ptr_eq(&driver.window, &window)
+        );
+        #[cfg(target_arch = "wasm32")]
+        let same_window = matches!(
+            &self.window_driver,
+            super::window_driver::WindowDriver::Web(driver)
+                if Arc::ptr_eq(&driver.window, &window)
+        );
+
+        if same_window {
+            if let Some(chrome) = self.macos_chrome.as_ref() {
+                self.window_driver.apply_macos_chrome(chrome);
+            }
+            return;
+        }
+
         self.transactional_present = false;
         #[cfg(target_os = "ios")]
         if lumina_ios_platform::attach_to_window_scene(window.as_ref()) {
