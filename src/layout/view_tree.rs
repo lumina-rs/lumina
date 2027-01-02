@@ -897,13 +897,29 @@ impl ViewTree {
 
     /// Mounts newly attached [`View::mask`] subtrees into `self.mask_trees` and
     /// drops mask trees for views no longer present in `self.view_to_node`.
+    ///
+    /// Uses an explicit heap work stack so deep trees stay well within tight
+    /// debug thread stacks (such as Windows's 1 MiB default stack).
     pub(super) fn sync_mask_trees(&mut self) -> Result<(), LayoutError> {
-        let tokens = self.design_tokens;
-        let scale = self.scale_factor;
-        let mut mounted: Vec<(ViewId, ViewTree)> = Vec::new();
-        extract_mask_views_recursive(&mut self.root, tokens, scale, &mut mounted)?;
-        for (id, tree) in mounted {
-            self.mask_trees.insert(id, tree);
+        let mut pending: Vec<(ViewId, View)> = Vec::new();
+        let mut stack: Vec<&mut View> = vec![&mut self.root];
+        while let Some(view) = stack.pop() {
+            if let Some(mask_view) = view.view_mask.as_deref_mut().and_then(|m| m.view.take()) {
+                pending.push((view.id(), mask_view));
+            }
+            for child in view.children.iter_mut().rev() {
+                stack.push(child);
+            }
+        }
+        if !pending.is_empty() {
+            let tokens = self.design_tokens;
+            let scale = self.scale_factor;
+            for (id, mask_view) in pending {
+                let mut mask_tree = ViewTree::new(mask_view)?;
+                mask_tree.set_design_tokens(tokens);
+                mask_tree.set_scale_factor(scale);
+                self.mask_trees.insert(id, mask_tree);
+            }
         }
         if !self.mask_trees.is_empty() {
             self.mask_trees
@@ -2170,27 +2186,6 @@ impl LiveContent {
         self.continuous_animations.extend(new.continuous_animations);
         self.foreign_textures.extend(new.foreign_textures);
     }
-}
-
-/// Walks `view` recursively, moving any unmounted [`View::mask`] subtrees into
-/// freshly constructed companion [`ViewTree`]s configured with `tokens` and
-/// `scale`.
-fn extract_mask_views_recursive(
-    view: &mut View,
-    tokens: crate::api::design::DesignTokens,
-    scale: f32,
-    out: &mut Vec<(ViewId, ViewTree)>,
-) -> Result<(), LayoutError> {
-    if let Some(mask_view) = view.view_mask.as_deref_mut().and_then(|m| m.view.take()) {
-        let mut mask_tree = ViewTree::new(mask_view)?;
-        mask_tree.set_design_tokens(tokens);
-        mask_tree.set_scale_factor(scale);
-        out.push((view.id(), mask_tree));
-    }
-    for child in &mut view.children {
-        extract_mask_views_recursive(child, tokens, scale, out)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

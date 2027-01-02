@@ -1654,42 +1654,17 @@ fn enter_scene_node<'a>(
         .texture_mask_ref()
         .copied()
         .filter(|m| m.texture != crate::api::TextureId::NONE);
-    let active_view_mask: Option<std::sync::Arc<super::types::ViewMaskData>> = if !ctx.flat
+    let active_view_mask = if !ctx.flat
         && let Some(vm) = view.view_mask.as_deref()
         && let Some(mask_tree) = tree.mask_trees.get(&view.id())
     {
-        let mut mask_scene =
-            mask_tree.generate_clipped_scene_uncached(&InteractionContext::new(), alpha);
-        let mask_scale = combined_scale * scale;
-        if (mask_scale - 1.0).abs() > 1e-4 {
-            let xform = super::LayerTransform {
-                scale: [mask_scale, mask_scale],
-                anchor: [0.0, 0.0],
-                offset: [0.0, 0.0],
-                opacity: 1.0,
-                z_offset: 0.0,
-            };
-            for group in &mut mask_scene.quad_groups {
-                xform.apply_group(group);
-            }
-            for item in &mut mask_scene.text {
-                xform.apply_text(item);
-            }
-        }
-        let mut cfg = vm.config;
-        if (mask_scale - 1.0).abs() > 1e-4 {
-            cfg.offset.0 *= mask_scale;
-            cfg.offset.1 *= mask_scale;
-            cfg.blur_radius =
-                (cfg.blur_radius * mask_scale).clamp(0.0, crate::api::MAX_MASK_BLUR_RADIUS);
-        }
-        drops.nested_filters += mask_scene.drops.nested_filters;
-        drops.stencil_mask_depth += mask_scene.drops.stencil_mask_depth;
-        Some(std::sync::Arc::new(super::types::ViewMaskData::new(
-            cfg,
-            mask_scene.quad_groups,
-            mask_scene.text,
-        )))
+        Some(build_active_view_mask(
+            mask_tree,
+            vm.config,
+            combined_scale * scale,
+            alpha,
+            drops,
+        ))
     } else {
         None
     };
@@ -3453,6 +3428,47 @@ fn compute_absolute_position(
     } else {
         (x, y)
     }
+}
+
+/// Generates a host node's companion view-mask scene out of line so
+/// [`enter_scene_node`]'s recursive stack frame does not reserve stack slots
+/// for [`InteractionContext`] and [`SceneOutput`] on unmasked nodes.
+#[inline(never)]
+fn build_active_view_mask(
+    mask_tree: &ViewTree,
+    mut cfg: crate::api::ViewMaskConfig,
+    mask_scale: f32,
+    alpha: f32,
+    drops: &mut SceneDrops,
+) -> std::sync::Arc<super::types::ViewMaskData> {
+    let mut mask_scene =
+        mask_tree.generate_clipped_scene_uncached(&InteractionContext::new(), alpha);
+    if (mask_scale - 1.0).abs() > 1e-4 {
+        let xform = super::LayerTransform {
+            scale: [mask_scale, mask_scale],
+            anchor: [0.0, 0.0],
+            offset: [0.0, 0.0],
+            opacity: 1.0,
+            z_offset: 0.0,
+        };
+        for group in &mut mask_scene.quad_groups {
+            xform.apply_group(group);
+        }
+        for item in &mut mask_scene.text {
+            xform.apply_text(item);
+        }
+        cfg.offset.0 *= mask_scale;
+        cfg.offset.1 *= mask_scale;
+        cfg.blur_radius =
+            (cfg.blur_radius * mask_scale).clamp(0.0, crate::api::MAX_MASK_BLUR_RADIUS);
+    }
+    drops.nested_filters += mask_scene.drops.nested_filters;
+    drops.stencil_mask_depth += mask_scene.drops.stencil_mask_depth;
+    std::sync::Arc::new(super::types::ViewMaskData::new(
+        cfg,
+        mask_scene.quad_groups,
+        mask_scene.text,
+    ))
 }
 
 #[cfg(test)]
