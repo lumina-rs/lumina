@@ -18,14 +18,27 @@
 //!   `DecorView.performHapticFeedback(int)`.
 //! - [`clipboard`] reads, writes (plain text and HTML), and clears Android's
 //!   `ClipboardManager`.
+//! - [`a11y`] bridges Android TalkBack on `NativeActivity` via
+//!   `accesskit_android::InjectingAdapter` (embedded DEX, behind the `a11y`
+//!   feature) and queries/announces through `AccessibilityManager`.
+//! - [`pickers`] presents Android's Storage Access Framework document picker
+//!   (`ACTION_OPEN_DOCUMENT`) and Photo Picker (`ACTION_PICK_IMAGES`) via an
+//!   embedded-DEX headless `Fragment` with zero Gradle or manifest edits.
 //! - [`share`] presents Android's system Share Sheet via `Intent.ACTION_SEND`
 //!   and `Intent.createChooser`.
 
+pub mod a11y;
 pub mod clipboard;
 pub mod haptics;
+pub mod pickers;
 pub mod preferences;
 pub mod share;
 
+#[cfg(all(target_os = "android", feature = "a11y"))]
+pub use a11y::AndroidAccessibilityAdapter;
+pub use a11y::{AndroidAccessibilityStatus, AnnouncementPriority, sanitize_announcement_text};
+#[cfg(target_os = "android")]
+pub use a11y::{accessibility_status, is_talkback_running, post_announcement};
 pub use clipboard::{CLEAR_PRIMARY_CLIP_MIN_SDK, uses_clear_primary_clip};
 #[cfg(target_os = "android")]
 pub use clipboard::{clear_clipboard, get_clipboard_text, set_clipboard_html, set_clipboard_text};
@@ -36,6 +49,12 @@ pub use haptics::{
     HAPTIC_KEYBOARD_TAP, HAPTIC_LONG_PRESS, HAPTIC_REJECT, HAPTIC_VIRTUAL_KEY, HapticKind,
     haptic_constant_for_kind,
 };
+pub use pickers::{
+    DEFAULT_DOCUMENT_MIME, DocumentPickerConfig, MAX_PICKER_FILE_BYTES, PhotoPickerResult,
+    PickerResult, normalize_mime_types,
+};
+#[cfg(target_os = "android")]
+pub use pickers::{present_document_picker, present_photo_picker};
 #[cfg(target_os = "android")]
 pub use preferences::read_preferences;
 pub use preferences::{

@@ -30,7 +30,7 @@ Versions were checked on 2026-09-21.
 | Android JNI: JavaVM | `jni` 0.22 `JavaVM::singleton()` | none |
 | Android JNI: native-method registration | `jni` 0.22 `bind_java_type!` | none |
 | iOS UIKit: safe-area insets, `UIScene` lifecycle, `UITraitCollection` preferences, VoiceOver/UIAccessibility helpers, haptics, `UIPasteboard`, share sheet, and native pickers | `crates/lumina-ios-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`); iOS accessibility tree (`UIAccessibilityContainer` / `UIAccessibilityElement` / `UITextInput` / live notifications) covered safely by `accesskit_winit` 0.34.3 (`accesskit_ios` 0.3.0) | `ui_view` ref cast, main-thread dispatch, early-startup `sharedApplication` check, `UITraitCollection`/`UIColor`/`UIPasteboard`/`UIActivityViewController`/`UIAccessibilityPostNotification` UIKit calls, and ObjC delegate classes (`LuminaIosSceneDelegate`, `LuminaDocumentPickerDelegate`, `LuminaImagePickerDelegate`) |
-| Android JNI: `WindowInsets`, `moveTaskToBack`, `Configuration` / Material You preferences, haptics, `ClipboardManager`, and Share Sheet | `crates/lumina-android-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 1 call (`with_activity`'s `env.as_cast_raw`), shared by every module; plus 1 call in `android-text-input` |
+| Android JNI: `WindowInsets`, `moveTaskToBack`, `Configuration` / Material You preferences, TalkBack accessibility (`accesskit_android` 0.10.0), SAF document/photo pickers, haptics, `ClipboardManager`, and Share Sheet | `crates/lumina-android-platform` (`unsafe_code = "deny"`, no exported `unsafe fn`) | 1 call (`with_activity`'s `env.as_cast_raw`), shared by every module (including TalkBack & SAF pickers); plus 1 call in `android-text-input` |
 | Killing a process group (devtools) | `nix` 0.30 `killpg` | none |
 | Persistent mapped GPU buffers | wgpu `Queue::write_buffer_with` | none |
 | Memory-mapped font files | reading the file instead | none |
@@ -268,10 +268,14 @@ and exports no `unsafe fn`:
   global reference for the duration of an attached JNI call and clearing any
   pending `JavaException`. Every Android Activity bridge (`window_insets`,
   `move_task_to_back`, `preferences` for `Configuration` / `Settings.Global` /
-  `Settings.Secure` / Material You accent, `haptics` for
+  `Settings.Secure` / Material You accent, `a11y` for `AccessibilityManager`
+  status/announcements + `accesskit_android` 0.10.0 `InjectingAdapter` on
+  `NativeActivity`'s full-viewport `android.R.id.content` container, `pickers` for embedded-DEX
+  `PickerFragment` SAF `ACTION_OPEN_DOCUMENT` & `ACTION_PICK_IMAGES` via safe
+  `ByteBuffer.wrap` + `jni 0.22` `bind_java_type!`, `haptics` for
   `DecorView.performHapticFeedback`, `clipboard` for `ClipboardManager` /
   `ClipData`, and `share` for `Intent.ACTION_SEND` + `Intent.createChooser`)
-  reuses that single helper with zero additional `unsafe` blocks, keeping
+  reuses that single helper with **zero additional `unsafe` blocks**, keeping
   `lumina` `unsafe_code = "forbid"`.
 - **Not covered:** a custom activity outside android-activity. No crate hands
   out a typed Activity, and taking a raw pointer would put `unsafe` back in

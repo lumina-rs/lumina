@@ -36,7 +36,10 @@ use crate::layout::ViewTree;
 /// Created automatically by [`Renderer::from_arc_window`](crate::backend::Renderer::from_arc_window)
 /// when the `a11y` feature is enabled and the window is created invisible.
 pub struct AccessibilityBridge {
+    #[cfg(not(target_os = "android"))]
     adapter: accesskit_winit::Adapter,
+    #[cfg(target_os = "android")]
+    adapter: lumina_android_platform::AndroidAccessibilityAdapter,
     tree_builder: AccessibilityTreeBuilder,
     /// Pending action requests from assistive technology.
     pending_actions: Arc<Mutex<Vec<ActionRequest>>>,
@@ -178,10 +181,12 @@ impl accesskit::ActionHandler for LuminaActionHandler {
 
 /// Deactivation handler. Frames stop building trees; a reader that comes
 /// back asks for the tree afresh through the activation handler.
+#[cfg(not(target_os = "android"))]
 struct LuminaDeactivationHandler {
     listening: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl accesskit::DeactivationHandler for LuminaDeactivationHandler {
     fn deactivate_accessibility(&mut self) {
         self.listening.store(false, Ordering::Relaxed);
@@ -208,6 +213,7 @@ impl AccessibilityBridge {
         let activated = Arc::new(AtomicBool::new(false));
         let listening = Arc::new(AtomicBool::new(false));
 
+        #[cfg(not(target_os = "android"))]
         let adapter = accesskit_winit::Adapter::with_direct_handlers(
             event_loop,
             window,
@@ -224,6 +230,22 @@ impl AccessibilityBridge {
                 listening: Arc::clone(&listening),
             },
         );
+        #[cfg(target_os = "android")]
+        let adapter = {
+            use winit::platform::android::ActiveEventLoopExtAndroid;
+            lumina_android_platform::AndroidAccessibilityAdapter::new(
+                event_loop.android_app(),
+                LuminaActivationHandler {
+                    activated: Arc::clone(&activated),
+                    listening: Arc::clone(&listening),
+                    window: Arc::downgrade(window),
+                },
+                LuminaActionHandler {
+                    queue: Arc::clone(&pending_actions),
+                    window: Arc::downgrade(window),
+                },
+            )
+        };
 
         let mut tree_builder = AccessibilityTreeBuilder::new();
         tree_builder.set_window_label(window_title);
@@ -249,7 +271,10 @@ impl AccessibilityBridge {
         window: &winit::window::Window,
         event: &winit::event::WindowEvent,
     ) {
+        #[cfg(not(target_os = "android"))]
         self.adapter.process_event(window, event);
+        #[cfg(target_os = "android")]
+        let _ = (window, event);
     }
 
     /// Marks the accessibility tree as needing an update.
@@ -424,6 +449,28 @@ fn build_tree_update_with_live(
     let mut window = Node::new(Role::Window);
     if let Some(label) = builder.window_label() {
         window.set_label(label.to_owned());
+    }
+    let mut window_bounds: Option<accesskit::Rect> = None;
+    for root_id in &published.roots {
+        let target = NodeId(root_id.0);
+        if let Some(rect) = nodes
+            .iter()
+            .find(|(id, _)| *id == target)
+            .and_then(|(_, n)| n.bounds())
+        {
+            window_bounds = Some(match window_bounds {
+                None => rect,
+                Some(acc) => accesskit::Rect {
+                    x0: acc.x0.min(rect.x0),
+                    y0: acc.y0.min(rect.y0),
+                    x1: acc.x1.max(rect.x1),
+                    y1: acc.y1.max(rect.y1),
+                },
+            });
+        }
+    }
+    if let Some(bounds) = window_bounds {
+        window.set_bounds(bounds);
     }
     window.set_children(roots);
     nodes.push((WINDOW_NODE_ID, window));
@@ -864,6 +911,13 @@ mod tests {
         let tree = make_view_tree(root, 800.0, 600.0);
         let mut builder = AccessibilityTreeBuilder::new();
         let update = build_tree_update(&mut builder, &tree, None).update;
+
+        // Window node should carry the union bounds of its root(s)
+        let win_bounds = window(&update).bounds().expect("window should have bounds");
+        assert_eq!(
+            (win_bounds.x0, win_bounds.y0, win_bounds.x1, win_bounds.y1),
+            (0.0, 0.0, 800.0, 600.0)
+        );
 
         // Root node should have bounds covering the full area
         let (_, root_node) = &update.nodes[0];

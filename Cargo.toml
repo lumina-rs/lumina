@@ -366,9 +366,9 @@ raster-images-extra = [
   "image/ff",
 ]
 
-# Accessibility support (AccessKit on desktop, ARIA on web)
+# Accessibility support (AccessKit on desktop/iOS/Android, ARIA on web)
 # Disabled for embedded builds where screen readers aren't available
-a11y = ["dep:accesskit", "dep:accesskit_winit"]
+a11y = ["dep:accesskit", "dep:accesskit_winit", "lumina-android-platform/a11y"]
 
 # Text rendering via Parley + HarfRust + Fontique
 # Disabled only for embedded-minimal builds with pre-rendered text assets

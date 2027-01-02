@@ -470,7 +470,7 @@ pub use platform::{
 };
 
 // Mobile platform service re-exports (iOS + Android; cross-platform-safe no-ops off mobile)
-pub use platform::android::AndroidSharePayload;
+pub use platform::android::{AndroidAccessibilityStatus, AndroidSharePayload};
 pub use platform::ios::{
     HapticKind, MobileDocumentPickerConfig, MobilePhotoResult, MobilePickerResult, ShareItem,
 };

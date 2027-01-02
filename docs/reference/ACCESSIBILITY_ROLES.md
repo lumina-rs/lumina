@@ -4,7 +4,7 @@ What a view says it *is*. The mechanics of publishing — node ids, overlay reac
 are in [EVENT_DISPATCH.md](EVENT_DISPATCH.md); this is the vocabulary those mechanics carry, and the
 reasoning behind each choice, so a widget author picks a role by precedent rather than by feel.
 
-`Role` is Lumina's own enum, mapped to AccessKit on desktop and iOS (`a11y::tree::convert_role`) and to ARIA
+`Role` is Lumina's own enum, mapped to AccessKit on desktop, iOS, and Android (`a11y::tree::convert_role`) and to ARIA
 on web (`a11y::web::role_to_aria_string`). Both mappings are exhaustive matches, so a role added to
 the vocabulary cannot reach only one platform.
 
@@ -173,4 +173,4 @@ report one, nothing in Lumina changes it.
   the text as its name, so every caption and line of copy is heard. Derived, not declared — a view
   that gives itself a role or a name keeps it.
 - **A role outside the name-from-descendants list needs its own name.** See the switch above.
-- **Live announcements are routed centrally by both bridges.** Views declare `.live(Live::Polite | Live::Assertive)` alongside their semantic role and label. On desktop and iOS, `AccessibilityBridge` diffs live nodes across delivered frames and publishes synthesized `Role::Label` announcement nodes (so macOS reads `node.value()`, iOS `accesskit_ios` posts `UIAccessibilityAnnouncementNotification` with high/low priority, Linux AT-SPI and Windows UIA fire once, and Windows does not expose `UIA_ValuePatternId` on `Alert`/`Status` containers). On web, `WebAccessibilityBridge` owns persistent, alternating `aria-live` slots mounted in `document.body` outside `role="application"`, and sets `aria-live="off"` on shadow nodes to prevent duplicate announcements.
+- **Live announcements are routed centrally by both bridges.** Views declare `.live(Live::Polite | Live::Assertive)` alongside their semantic role and label. On desktop, iOS, and Android, `AccessibilityBridge` diffs live nodes across delivered frames and publishes synthesized `Role::Label` announcement nodes (so macOS reads `node.value()`, iOS `accesskit_ios` posts `UIAccessibilityAnnouncementNotification` with high/low priority, Android `accesskit_android` sets live-region updates for TalkBack, Linux AT-SPI and Windows UIA fire once, and Windows does not expose `UIA_ValuePatternId` on `Alert`/`Status` containers). On web, `WebAccessibilityBridge` owns persistent, alternating `aria-live` slots mounted in `document.body` outside `role="application"`, and sets `aria-live="off"` on shadow nodes to prevent duplicate announcements.

@@ -16,7 +16,86 @@
 #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
 pub(crate) mod ime;
 
-pub use crate::platform::ios::HapticKind;
+pub use crate::platform::ios::{
+    HapticKind, MobileDocumentPickerConfig, MobilePhotoResult, MobilePickerResult,
+};
+
+/// Default MIME type matching any openable document (`"*/*"`).
+pub const DEFAULT_DOCUMENT_MIME: &str = "*/*";
+
+/// Snapshot of active Android accessibility services reported by
+/// `AccessibilityManager`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct AndroidAccessibilityStatus {
+    /// `true` when any Android accessibility service is enabled
+    /// (`AccessibilityManager.isEnabled`).
+    pub accessibility_enabled: bool,
+    /// `true` when touch exploration (e.g., TalkBack) is enabled
+    /// (`AccessibilityManager.isTouchExplorationEnabled`).
+    pub touch_exploration_enabled: bool,
+}
+
+impl AndroidAccessibilityStatus {
+    /// Returns `true` if any queried Android accessibility service is active.
+    pub const fn any_active(&self) -> bool {
+        self.accessibility_enabled || self.touch_exploration_enabled
+    }
+}
+
+/// Queries live Android accessibility service status from `AccessibilityManager`.
+///
+/// Returns [`AndroidAccessibilityStatus::default`] on non-Android targets or
+/// when no active `AndroidApp` is registered.
+pub fn accessibility_status() -> AndroidAccessibilityStatus {
+    #[cfg(target_os = "android")]
+    {
+        let Some(app) = active_android_app() else {
+            return AndroidAccessibilityStatus::default();
+        };
+        let status = lumina_android_platform::accessibility_status(&app);
+        AndroidAccessibilityStatus {
+            accessibility_enabled: status.accessibility_enabled,
+            touch_exploration_enabled: status.touch_exploration_enabled,
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        AndroidAccessibilityStatus::default()
+    }
+}
+
+/// Returns `true` when Android TalkBack / touch exploration is running.
+///
+/// Returns `false` on non-Android targets.
+pub fn is_talkback_running() -> bool {
+    accessibility_status().touch_exploration_enabled
+}
+
+/// Posts a spoken accessibility announcement on Android via
+/// `AccessibilityManager` (`AccessibilityEvent.TYPE_ANNOUNCEMENT`).
+///
+/// Returns `false` for empty/whitespace-only text, when Android accessibility
+/// is inactive, or on non-Android targets.
+pub fn post_accessibility_announcement(text: &str, assertive: bool) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Some(app) = active_android_app() else {
+            return false;
+        };
+        let priority = if assertive {
+            lumina_android_platform::AnnouncementPriority::Assertive
+        } else {
+            lumina_android_platform::AnnouncementPriority::Polite
+        };
+        lumina_android_platform::post_announcement(&app, text, priority)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (text, assertive);
+        false
+    }
+}
 
 #[cfg(target_os = "android")]
 static ACTIVE_ANDROID_APP: std::sync::Mutex<
@@ -242,9 +321,100 @@ pub fn present_share_sheet(payload: &AndroidSharePayload) -> bool {
     }
 }
 
+/// Presents Android's Storage Access Framework document picker
+/// (`Intent.ACTION_OPEN_DOCUMENT`).
+///
+/// Accepts MIME types (e.g. `"application/pdf"`, `"image/*"`) or common Apple
+/// UTIs (e.g. `"public.item"`, `"com.adobe.pdf"`) in
+/// [`MobileDocumentPickerConfig::content_types`]. Selected `content://` URIs
+/// are copied into the app's cache directory before invoking `on_result` with
+/// local paths. On non-Android targets or when no active `AndroidApp` is
+/// registered, invokes `on_result(MobilePickerResult::Unavailable)` immediately
+/// and returns `false`.
+pub fn present_document_picker(
+    config: &MobileDocumentPickerConfig,
+    on_result: impl FnOnce(MobilePickerResult) + Send + 'static,
+) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Some(app) = active_android_app() else {
+            on_result(MobilePickerResult::Unavailable);
+            return false;
+        };
+        let mapped = lumina_android_platform::DocumentPickerConfig::build(|c| {
+            c.content_types = config.content_types.clone();
+            c.allows_multiple = config.allows_multiple;
+        });
+        lumina_android_platform::present_document_picker(&app, &mapped, move |res| {
+            let converted = match res {
+                lumina_android_platform::PickerResult::Selected(paths) => {
+                    MobilePickerResult::Selected(paths)
+                }
+                lumina_android_platform::PickerResult::Cancelled => MobilePickerResult::Cancelled,
+                lumina_android_platform::PickerResult::Unavailable => {
+                    MobilePickerResult::Unavailable
+                }
+                _ => MobilePickerResult::Unavailable,
+            };
+            on_result(converted);
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = config;
+        on_result(MobilePickerResult::Unavailable);
+        false
+    }
+}
+
+/// Presents Android's native Photo Picker (`MediaStore.ACTION_PICK_IMAGES` on
+/// API 33+, falling back to `Intent.ACTION_OPEN_DOCUMENT` with `"image/*"` on
+/// API 26–32).
+///
+/// On non-Android targets or when no active `AndroidApp` is registered,
+/// invokes `on_result(MobilePhotoResult::Unavailable)` immediately and returns
+/// `false`.
+pub fn present_photo_picker(on_result: impl FnOnce(MobilePhotoResult) + Send + 'static) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Some(app) = active_android_app() else {
+            on_result(MobilePhotoResult::Unavailable);
+            return false;
+        };
+        lumina_android_platform::present_photo_picker(&app, move |res| {
+            let converted = match res {
+                lumina_android_platform::PhotoPickerResult::SelectedPath(path) => {
+                    MobilePhotoResult::SelectedPath(path)
+                }
+                lumina_android_platform::PhotoPickerResult::Cancelled => {
+                    MobilePhotoResult::Cancelled
+                }
+                lumina_android_platform::PhotoPickerResult::Unavailable => {
+                    MobilePhotoResult::Unavailable
+                }
+                _ => MobilePhotoResult::Unavailable,
+            };
+            on_result(converted);
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        on_result(MobilePhotoResult::Unavailable);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_accessibility_status_defaults_inactive() {
+        let status = AndroidAccessibilityStatus::default();
+        assert!(!status.accessibility_enabled);
+        assert!(!status.touch_exploration_enabled);
+        assert!(!status.any_active());
+    }
 
     #[test]
     fn android_share_payload_defaults_and_builders() {
@@ -301,5 +471,26 @@ mod tests {
         assert!(!present_share_sheet(
             &AndroidSharePayload::new().with_text("hello")
         ));
+        assert_eq!(
+            accessibility_status(),
+            AndroidAccessibilityStatus::default()
+        );
+        assert!(!is_talkback_running());
+        assert!(!post_accessibility_announcement("Saved", false));
+
+        let (tx_doc, rx_doc) = std::sync::mpsc::channel();
+        assert!(!present_document_picker(
+            &MobileDocumentPickerConfig::default(),
+            move |res| {
+                let _ = tx_doc.send(res);
+            }
+        ));
+        assert_eq!(rx_doc.recv().ok(), Some(MobilePickerResult::Unavailable));
+
+        let (tx_photo, rx_photo) = std::sync::mpsc::channel();
+        assert!(!present_photo_picker(move |res| {
+            let _ = tx_photo.send(res);
+        }));
+        assert_eq!(rx_photo.recv().ok(), Some(MobilePhotoResult::Unavailable));
     }
 }

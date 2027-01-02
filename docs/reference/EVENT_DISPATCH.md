@@ -215,7 +215,7 @@ never reaches a pane's shortcuts.
 
 ## Assistive technology actions
 
-On desktop and iOS, AccessKit (`accesskit_winit`, backed by `accesskit_ios` on iOS) delivers a screen reader's requests. `AccessibilityBridge` queues each one and asks the window for a redraw. The next animated frame (`animated_view_tree`) drains the queue after layout, performs each action, and then publishes the tree (`Frame::sync_accessibility`).
+On desktop, iOS, and Android, AccessKit (`accesskit_winit` on desktop/iOS and `lumina-android-platform`'s `accesskit_android::InjectingAdapter` on Android `NativeActivity`) delivers a screen reader's requests. `AccessibilityBridge` queues each one and asks the window for a redraw. The next animated frame (`animated_view_tree`) drains the queue after layout, performs each action, and then publishes the tree (`Frame::sync_accessibility`).
 
 - **Node ids come from view keys** (`node_id_for`), scoped by the layer the view belongs to, so they
   survive the rebuilds that replace every `ViewId` and two trees can repeat a key without colliding

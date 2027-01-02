@@ -2,12 +2,25 @@
 name = "lumina-android-platform"
 version = "0.1.0"
 edition = "2024"
-description = "Safe Android JNI Activity platform bridge for Lumina (WindowInsets, moveTaskToBack, Configuration/Material You preferences, haptics, clipboard, share sheet)"
+description = "Safe Android JNI Activity platform bridge for Lumina (WindowInsets, moveTaskToBack, Configuration/Material You preferences, TalkBack accessibility, SAF document/photo pickers, haptics, clipboard, share sheet)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/lumina"
 rust-version = "1.96"
 
+[package.metadata.docs.rs]
+# docs.rs images do not ship an Android SDK (javac + d8), so build the host
+# surface cleanly there.
+default-target = "x86_64-unknown-linux-gnu"
+
+[features]
+default = []
+# Enables TalkBack accessibility tree bridging via `accesskit_android` on
+# `NativeActivity` (embedded DEX, zero Gradle).
+a11y = ["dep:accesskit", "dep:accesskit_android"]
+
 [target.'cfg(target_os = "android")'.dependencies]
+accesskit = { version = "0.25.2", optional = true }
+accesskit_android = { version = "0.10.0", features = ["embedded-dex"], optional = true }
 android-activity = "0.6.1"
 jni = "0.22.4"
 tracing = "0.1"
